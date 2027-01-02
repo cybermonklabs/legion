@@ -2770,6 +2770,104 @@ describe("the room that Envoy cards take in a context", () => {
     expect(claims.every(({ became }) => became.join() === "released")).toBe(true);
   });
 
+  test("a context clear frees the room of retired sends the untagged host accepts only after it", async () => {
+    const { frames, state, handed } = harness();
+    const sending = Promise.withResolvers<void>();
+    const claims = Array.from({ length: 33 }, () => notingClaim());
+    state.rejectHand = (identity) => (identity.eventId === "gh-1" ? undefined : sending.promise);
+    for (const [n, { claim }] of claims.entries()) {
+      let relayOpen = true;
+      frames.sendCard(
+        "s1",
+        "a".repeat(CARD_MAX),
+        "aside",
+        githubOf(1000 + n),
+        claim,
+        undefined,
+        false,
+        {
+          isCurrent: () => relayOpen,
+        }
+      );
+      relayOpen = false;
+      frames.handBackWithdrawn();
+    }
+    state.lines = [RESET];
+    frames.contextCleared("s1");
+    sending.resolve();
+    await settled();
+    const fresh = notingClaim();
+    state.onHand = (identity) => {
+      state.lines = [...state.lines, { card: identity }];
+    };
+    frames.sendCard("s1", "b".repeat(CARD_MAX), "aside", githubOf(1), fresh.claim);
+    for (let beat = 0; beat < 40; beat++) {
+      frames.requestSent("s1");
+      frames.handBackWithdrawn();
+    }
+    await settled();
+
+    expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1"]);
+    expect(bytesOf(handed[0]?.content)).toBe(CARD_MAX);
+    expect(claims.every(({ became }) => became.join() === "released")).toBe(true);
+    expect(fresh.became).toEqual(["conversation"]);
+    expect(frames.waiting()).toBe(0);
+  });
+
+  test.each([
+    ["has no line, is handed again", "after", false, ["gh-1"], [], 1],
+    ["has its line, ends as written", "after", true, [], ["conversation"], 0],
+    ["was handed after the reset entry, stays with the host", "before", false, [], [], 1],
+  ] as const)(
+    "a current card whose send the untagged host accepts only after a context clear %s",
+    async (_what, reset, hasLine, handedAgain, ends, waiting) => {
+      const { frames, state, handed } = harness();
+      const card = githubOf(1);
+      const { claim, became } = notingClaim();
+      const sending = Promise.withResolvers<void>();
+      let sends = 0;
+      state.rejectHand = () => (sends++ === 0 ? sending.promise : undefined);
+      if (reset === "before") state.lines = [RESET];
+      frames.sendCard("s1", "event words", "aside", card, claim);
+      state.lines = [RESET];
+      frames.contextCleared("s1");
+      if (hasLine) state.lines = [RESET, { card }];
+      sending.resolve();
+      await settled();
+
+      expect(handed.map(({ identity }) => identity.eventId)).toEqual([...handedAgain]);
+      expect(became).toEqual([...ends]);
+      expect(frames.waiting()).toBe(waiting);
+    }
+  );
+
+  test("a card whose send the untagged host takes into its new queue only after a context clear comes twice, settles once, and is not lost", async () => {
+    const { frames, state } = harness();
+    const card = githubOf(1);
+    const { claim, became } = notingClaim();
+    const sending = Promise.withResolvers<void>();
+    const hostQueue: HandledIdentity[] = [];
+    let sends = 0;
+    state.rejectHand = () => (sends++ === 0 ? sending.promise : undefined);
+    state.onHand = (identity) => hostQueue.push(identity);
+    frames.sendCard("s1", "event words", "aside", card, claim);
+    state.lines = [RESET];
+    frames.contextCleared("s1");
+    state.settled = false;
+    hostQueue.push(card);
+    sending.resolve();
+    await settled();
+
+    expect(hostQueue).toEqual([card, card]);
+    expect(became).toEqual([]);
+    for (const queued of hostQueue) {
+      state.lines = [...state.lines, { card: queued }];
+      await frames.written({ card: queued });
+    }
+    expect(became).toEqual(["conversation"]);
+    expect(frames.waiting()).toBe(0);
+  });
+
   test.each(["aside", "inert"] as const)(
     "an unresolved %s send stops holding up its queue after two heartbeats and keeps its byte charge",
     async (deliverAs) => {
