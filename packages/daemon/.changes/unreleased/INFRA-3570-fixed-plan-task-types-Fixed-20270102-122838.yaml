@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `register_plan` takes a version of the selected plan of an `owner-alone` issue that changes only the text of its `implementer` task. Before, it answered `409 PLAN_REFUSED`, because Legion gave the plan's `acceptance` task the `review` type of the built-in acceptance role, where the selected plan records that task with no type. A task that keeps its id and role in the selected plan of a `default` or `owner-alone` issue now keeps the type that plan records. A version that changes more than the text of the work task is still refused with `409 PLAN_REFUSED` (contract entry 20270102122804).
+time: 2027-01-02T12:28:38Z
+custom:
+  Issue: INFRA-3570
