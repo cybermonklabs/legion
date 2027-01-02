@@ -306,24 +306,33 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   // or a head sight may come while a removal runs, so each rule is read again just before each tree goes. One eviction
   // runs at a time: a call while one runs resolves [] at once, so two never remove trees for the same missing space.
   // A tree whose rm failed answers no more but still holds its space ({ removed: false }): the eviction ends there, and
-  // the next one removes what trash/ holds first, and no ready tree while any of it stays (onTrashKept(count)).
+  // the next one removes what trash/ holds first, and no ready tree while any of it stays (onTrashKept(count)). What
+  // another removal (a failed build's checkout) moves into trash/ during the eviction is removed before the next tree
+  // is picked too: its space may be what is missing.
   let evicting = false;
+  // Waits until trash/ holds nothing the emptier can still remove: a pass for what it lists, then another for what came
+  // in during that pass, which the pass did not list. Returns how many entries a pass listed and left (rm failed). Call
+  // it only when trash/ holds entries, so an eviction with nothing there moves its first tree at once.
+  async function settleTrash() {
+    for (let waiting = trashNames(); waiting.length > 0; waiting = trashNames()) {
+      await emptyTrash();
+      const kept = waiting.filter((n) => fs.existsSync(path.join(dirs.trash, n))).length;
+      if (kept > 0) return kept;
+    }
+    return 0;
+  }
   async function evict({ inUse = new Set(), onEvict = () => {}, onTrashKept = () => {} } = {}) {
     const evicted = [];
     // The leftovers cleanWork is removing free space as they go: evicting now would remove trees that are not in the way.
     if (evicting || clearing > 0 || ratio() >= minFreeRatio) return evicted;
     evicting = true;
     try {
-      const waiting = trashNames();
-      if (waiting.length > 0) {
-        await emptyTrash();
-        const kept = waiting.filter((n) => fs.existsSync(path.join(dirs.trash, n))).length;
-        if (kept > 0) {
-          onTrashKept(kept);
-          return evicted;
-        }
-        if (ratio() >= minFreeRatio) return evicted;
+      const kept = trashNames().length > 0 ? await settleTrash() : 0;
+      if (kept > 0) {
+        onTrashKept(kept);
+        return evicted;
       }
+      if (ratio() >= minFreeRatio) return evicted;
       const candidates = [];
       const graceEnds = now() - EVICT_GRACE_MS;
       for (const id of repositoryIds()) {
@@ -341,6 +350,11 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       }
       candidates.sort((a, b) => a.usedAt - b.usedAt);
       for (const c of candidates) {
+        const keptNow = trashNames().length > 0 ? await settleTrash() : 0;
+        if (keptNow > 0) {
+          onTrashKept(keptNow);
+          break;
+        }
         if (ratio() >= minFreeRatio) break;
         const { repositoryId: id, commit } = c;
         const ready = readReady(id, commit);

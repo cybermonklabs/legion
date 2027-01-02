@@ -180,6 +180,57 @@ test("a tree whose removal fails ends the eviction, and the next eviction remove
   assert.deepEqual(ready(), [b, c]);
 });
 
+test("a checkout moved into trash/ while an eviction retries a failed removal is removed before another tree", async (t) => {
+  const [a, b, c] = ["a", "b", "c"].map(sha);
+  const gate = tmpdir("cgq-rm.");
+  const [allowed, retrying, release] = ["allowed", "retrying", "release"].map((n) =>
+    path.join(gate, n)
+  );
+  const checkout = { path: "" };
+  const holdsCheckout = (s) =>
+    Boolean(checkout.path) &&
+    (fs.existsSync(checkout.path) ||
+      fs.readdirSync(s.dirs.trash).some((n) => n.startsWith(`${path.basename(checkout.path)}.`)));
+  // The volume is short of space while tree a or the checkout is on it; with both gone, b and c fit.
+  const store = storeOf(["a", "b", "c"], {
+    freeRatio: (s) => (holds(s, a) || holdsCheckout(s) ? 0 : 1),
+  });
+  // rm fails on a's trash entry until allowed; then it holds a's removal until release exists.
+  const real = ["/usr/bin/rm", "/bin/rm"].find((p) => fs.existsSync(p));
+  fs.writeFileSync(
+    path.join(gate, "rm"),
+    `#!/bin/sh\ncase "$3" in '${store.dirs.trash}/${a}.'*) [ -e '${allowed}' ] || exit 75; : > '${retrying}'; while [ ! -e '${release}' ]; do sleep 0.05; done ;; esac\nexec ${real} "$@"\n`,
+    { mode: 0o755 }
+  );
+  const pathBefore = process.env.PATH;
+  process.env.PATH = `${gate}:${pathBefore}`;
+  t.after(() => {
+    process.env.PATH = pathBefore;
+  });
+  const ready = () =>
+    store
+      .listReady(ID)
+      .map((r) => r.commit)
+      .sort();
+  assert.deepEqual(await store.evict({}), [{ repositoryId: ID, commit: a, removed: false }]);
+  fs.writeFileSync(allowed, "");
+  checkout.path = store.newStaging(ID, sha("d"));
+  const evicting = store.evict({});
+  await waitFor("the eviction's second removal of a", () => fs.existsSync(retrying));
+  // A failed build's checkout goes while a's removal runs: after the pass that removes a listed trash/.
+  const discarded = store.discard(checkout.path);
+  assert.ok(holdsCheckout(store) && !fs.existsSync(checkout.path), "the checkout is in trash/");
+  fs.writeFileSync(release, "");
+  const [evicted, removal] = await Promise.all([evicting, discarded]);
+  assert.equal(removal, "gone");
+  assert.ok(!holds(store, a) && !holdsCheckout(store), "a and the checkout are removed");
+  assert.deepEqual(
+    { ready: ready(), evicted },
+    { ready: [b, c], evicted: [] },
+    "with a and the checkout gone the space is free: b and c stay"
+  );
+});
+
 test("an install removes a tree left at its commit, and its own checkout at a ready commit, without holding the event loop", async (t) => {
   const store = storeOf([], {});
   const c = sha("c");
