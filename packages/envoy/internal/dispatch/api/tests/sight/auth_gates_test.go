@@ -46,7 +46,7 @@ var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
 		"access.(*Server).agentOpenAskCounts", "github.(*Server).githubAccount", "asks.(*Reads).beside", "graphkit.(*Server).DefineSubject", "results.(*Server).dryRunCheckResultFrom", "issues.(*Server).issueChildBranch", "documentkit.(*Server).coverageBy", "issues.(*Server).IssueEventBasis", "inbox.(*Server).marksPage",
 		"inbox.(*Server).LoadUserAgentStates", "graphkit.queryDuplicateCandidates", "going.(*Server).readGoingRunWithPlan", "issues.(*Server).readIssueDetails",
-		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "core.readStoredEvents", "searchkit.(*Server).RelatedSearch", "results.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
+		"issues.(*Server).ReadIssueParts", "searchkit.(*Server).readIssueKey", "graph.(*Server).ReadPersonNodes", "eventkit.ReadStoredEvents", "searchkit.(*Server).RelatedSearch", "results.(*Server).ResolveCheckRows", "issues.(*Server).retireReportLaunch",
 		"going.(*Server).undoGoingEffects", "platform.WaitingPairs", "graphkit.DocumentAtAddress", "issuekit.LockReasoningOwners", "graphkit.NodeOf", "issuekit.ReadIssueWriteRows", "searchkit.relatedMatchKeywords", "searchkit.queryRelatedTermCounts",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.Closure", "refs.IssueDescendants",
@@ -338,7 +338,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of what a Legion daemon reported", Gate: "legion.repeatedObservations", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/projects/"+own.Key+"/legion/observations?from="+
 			url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))+"&to="+url.QueryEscape(time.Now().Add(time.Hour).UTC().Format(time.RFC3339)), nil)},
 		{What: "a person's read of every project's admission block", Gate: "sightkit.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/legion/admission-blocks", nil)},
-		{What: "a person's read of an ask", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask, nil)},
+		{What: "a person's read of an ask", Gate: "eventkit.ReadAskSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask, nil)},
 		{What: "a person's list of asks without a source", Gate: "access.Resolve", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks", nil)},
 		{What: "a person's comment placed under an ask", Gate: "conversationkit.resolveUnder", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments",
 			map[string]any{"body": "It stands under the ask.", "under": "dispatch://" + own.Issue + "/ask/" + own.Ask})},
@@ -390,7 +390,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's change of an issue's status", Gate: "sightkit.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
 		{What: "a credential's result of a check", Gate: "sightkit.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
 		{What: "a credential's retraction of a result", Gate: "sightkit.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
-		{What: "a person's retraction of a result that explains an earlier one", Gate: "core.SeesResult", Status: http.StatusOK,
+		{What: "a person's retraction of a result that explains an earlier one", Gate: "resultkit.SeesResult", Status: http.StatusOK,
 			Send: asPerson(http.MethodPut, "/api/v2/results/"+passed+"/state", map[string]any{"state": "retracted", "reason": "It read another commit."})},
 		{What: "a person's read of a refused close that an older build stored", Gate: "core.CollectDefectsAsOwner", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, workflow+"/close", nil)},
@@ -494,11 +494,11 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: asPerson(http.MethodPost, issue+apitest.NodePath("comment/"+uuid.NewString(), "pointers"), map[string]any{
 				"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
 			})},
-		{What: "a definition of an ask's words", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+		{What: "a definition of an ask's words", Gate: "eventkit.ReadAskSeen", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			_, err := api.ServerDefineSubjectForTest(rig.Served, ctx, graphkit.DefineInputForTest{AskID: own.Ask}, person, []string{"way"})
 			return err
 		})},
-		{What: "a spec form's finding in another document", Gate: "core.specFormHeldFrom", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+		{What: "a spec form's finding in another document", Gate: "speckit.specFormHeldFrom", Status: http.StatusOK, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			_, _, _, err := core.SpecFormAnswerForForTest(ctx, api.ServerDepsForTest(rig.Served).Store.Pool, gone.ID, nil, []core.SpecFormFindingForTest{{ArtifactID: own.Document}}, core.SpecFormListForTest{})
 			return err
 		})},
@@ -569,7 +569,7 @@ func limitedMemberGateRows(t *testing.T, gates *testserver.GateReads) []apitest.
 		{What: "their edit beside another person's", Gate: "core.(*Server).participantsSeen", Status: http.StatusConflict, Send: inside(func(context.Context) error {
 			return &docs.ErrEditLost{ArtifactID: document, Participants: []model.Actor{{Kind: "user", ID: apitest.NamedPersonAuthor}}}
 		})},
-		{What: "their read of an ask at a past time", Gate: "core.ReadAskSeen", Status: http.StatusOK, Send: atPresentCut("/api/v1/asks/" + ask)},
+		{What: "their read of an ask at a past time", Gate: "eventkit.ReadAskSeen", Status: http.StatusOK, Send: atPresentCut("/api/v1/asks/" + ask)},
 		{What: "their read of an issue's asks at a past time", Gate: "sightkit.ReadSightRow", Status: http.StatusOK, Send: atPresentCut(issue + "/asks")},
 	}
 }

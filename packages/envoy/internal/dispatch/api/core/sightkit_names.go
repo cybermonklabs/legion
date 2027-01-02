@@ -140,7 +140,6 @@ var (
 	errNotPlanArchitect           = sightkit.ErrNotPlanArchitect
 	inboxRecipientPersonQuery     = sightkit.InboxRecipientPersonQuery
 	inboxRecipientVisibleQuery    = sightkit.InboxRecipientVisibleQuery
-	seenAskStatement              = sightkit.SeenAskStatement
 )
 
 func ActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue string, project string, run string) (string, error) {
@@ -255,12 +254,12 @@ func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
 	return sightkit.CredentialArgumentIn(ctx)
 }
 
-func CurrentSessionMove(ctx context.Context, q store.Queryer, session string) (sightkit.SessionMoveCurrent, error) {
-	return sightkit.CurrentSessionMove(ctx, q, session)
-}
-
 func CredentialEnded(refusal error) bool {
 	return sightkit.CredentialEnded(refusal)
+}
+
+func CurrentSessionMove(ctx context.Context, q store.Queryer, session string) (sightkit.SessionMoveCurrent, error) {
+	return sightkit.CurrentSessionMove(ctx, q, session)
 }
 
 func CurrentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
@@ -671,24 +670,8 @@ func WriteCredentialOf(ctx context.Context) *sightkit.WriteCredential {
 	return sightkit.WriteCredentialOf(ctx)
 }
 
-func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	return sightkit.CachedViewerFrom(ctx, includeWriteScope)
-}
-
 func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte, recipients *model.WriteRecipients) error {
 	return sightkit.DeliverWriteAnswer(w, r, status, headers, body, recipients)
-}
-
-func hasDispatchJudgeShape(credential *model.Credential) bool {
-	return sightkit.HasDispatchJudgeShape(credential)
-}
-
-func isDispatchJudge(actor model.Actor) bool {
-	return sightkit.IsDispatchJudge(actor)
-}
-
-func judgeAdmits(admission *routing.JudgeAdmission, method string, path wirekit.PathValues) bool {
-	return sightkit.JudgeAdmits(admission, method, path)
 }
 
 func mergeWriteRecipientAttempts(existing []model.WriteRecipientAttempt, incoming []model.WriteRecipientAttempt) []model.WriteRecipientAttempt {
@@ -735,7 +718,9 @@ func provesServiceAlone(caller model.Actor) bool {
 	return sightkit.ProvesServiceAlone(caller)
 }
 
-func recordHeldUp(err error) bool { return sightkit.RecordHeldUp(err) }
+func recordHeldUp(err error) bool {
+	return sightkit.RecordHeldUp(err)
+}
 
 func requestNativeSessionID(r *http.Request) (string, error) {
 	return sightkit.RequestNativeSessionID(r)

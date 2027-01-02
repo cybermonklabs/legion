@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -105,13 +104,6 @@ func rewriteChangedIssues(changed []byte, rewrite func(issue []byte) ([]byte, er
 		return changed, nil
 	}
 	return json.Marshal(entries)
-}
-
-func withoutIssueEligibility(stored []byte) ([]byte, error) {
-	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
-		return stored, nil
-	}
-	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
 }
 
 func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {

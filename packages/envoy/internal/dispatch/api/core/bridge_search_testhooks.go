@@ -3,7 +3,6 @@
 package core
 
 import (
-	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -57,12 +56,6 @@ type ServerSearchStateFieldsForTest struct {
 	SearchCutKeywordBudget time.Duration
 	SearchFallbackBudget   time.Duration
 }
-
-func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
-
-func FillRecordReadRereadAtForTest(v *fillRecordRead) *atomic.Int64 { return &v.rereadAt }
-
-var FillRecordReadStateForTest = (*fillRecordRead).State
 
 func MeaningFilteredBudgetAllowanceForTest(v *MeaningFilteredBudget) *time.Duration {
 	return &v.Allowance
@@ -144,10 +137,6 @@ func NewMeaningSettingForTest(f MeaningSettingFieldsForTest) *MeaningSetting {
 type RelatedMeaningSlotFieldsForTest struct {
 	Slots MeaningSlots
 }
-
-type FillRecordReadForTest = fillRecordRead
-
-const FillRecordRereadForTest = fillRecordReread
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

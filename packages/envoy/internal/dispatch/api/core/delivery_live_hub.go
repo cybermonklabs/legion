@@ -404,13 +404,6 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 	return g
 }
 
-func Signal(wake chan struct{}) {
-	select {
-	case wake <- struct{}{}:
-	default:
-	}
-}
-
 func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
 }

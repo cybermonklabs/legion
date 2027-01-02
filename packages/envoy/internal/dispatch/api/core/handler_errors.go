@@ -186,7 +186,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
-			return formRefusal.body(name)
+			return formRefusal.Body(name)
 		})
 		return
 	}
