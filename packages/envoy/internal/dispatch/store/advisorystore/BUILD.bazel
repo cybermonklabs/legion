@@ -5,8 +5,6 @@ go_library(
     srcs = [
         "batch.go",
         "batch_keys.go",
-        "external_link_testhooks.go",
-        "lifted_prepare_testhooks.go",
         "lockwait.go",
         "order.go",
         "order_testhooks.go",
@@ -16,6 +14,8 @@ go_library(
         "rows.go",
         "take.go",
         "take_keys.go",
+        "take_keys_nohooks.go",
+        "take_keys_testhooks.go",
         "test_hook_testhooks.go",
         "timers.go",
         "writeclock.go",
@@ -64,13 +64,14 @@ go_test(
         "README.md",  # keep
     ],
     embed = [":advisorystore"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 8,  # keep
     tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore/lockrecords",
         "//packages/envoy/internal/dispatch/store/sqlstate",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/argumentbytes",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

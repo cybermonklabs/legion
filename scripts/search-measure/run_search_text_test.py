@@ -2,7 +2,7 @@
 
 A fixture whose schema stores older versions as deltas holds such a version's text only through
 `artifact_version_text`, and a fixture of an older schema has no such function. The tests install
-that function from the server's own migrations. The server is SEARCH_MEASURE_TEST_PG_DSN, else
+that function from the newest baseline of the server's own migrations. The server is SEARCH_MEASURE_TEST_PG_DSN, else
 LEGION_TEST_PG_DSN. With neither set the tests skip, and under GITHUB_ACTIONS they fail, since the
 CI target starts a Postgres and sets LEGION_TEST_PG_DSN. Each test reads a database of its own,
 named afresh, and drops it after.
@@ -13,6 +13,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import pathlib  # noqa: E402
+import re  # noqa: E402
 import unittest  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -22,8 +23,8 @@ from case_text import digest  # noqa: E402
 from stream_test import scratch_database  # noqa: E402
 
 MIGRATIONS = pathlib.Path(__file__).resolve().parents[2] / "packages/envoy/internal/dispatch/store/migrations"
-ACCESSOR = ("20261222010748_artifact_versions_text_form.up.sql",
-            "20261222010749_artifact_version_text_functions.up.sql")
+ACCESSOR = (r"^CREATE TABLE public\.artifact_version_forms \(.*?^\);$",
+            r"^CREATE FUNCTION public\.artifact_version_text\(.*?^end \$\$;$")
 ARTIFACT = "00000000-0000-4000-8000-000000000001"
 OTHER = "00000000-0000-4000-8000-000000000002"
 OLDER = "The retries go through the durable queue."
@@ -52,8 +53,9 @@ class FixtureVersionTextTest(unittest.TestCase):
         load_fixture.psql(self.dsn, VERSIONS)
 
     def store_older_as_delta(self, base, whole):
-        for name in ACCESSOR:
-            load_fixture.psql(self.dsn, (MIGRATIONS / name).read_text())
+        baseline = max(MIGRATIONS.glob("*_baseline.up.sql")).read_text()
+        for statement in ACCESSOR:
+            load_fixture.psql(self.dsn, re.search(statement, baseline, re.MULTILINE | re.DOTALL).group())
         load_fixture.psql(self.dsn, f"""
             insert into artifact_versions (artifact_id, number, markdown)
               values ('{ARTIFACT}', 1, null), {whole};

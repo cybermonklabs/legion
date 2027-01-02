@@ -87,7 +87,7 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name), false)
+	return l.keyStatement(name, l.fillRows(name))
 }
 
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {

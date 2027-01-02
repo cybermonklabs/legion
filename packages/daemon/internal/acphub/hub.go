@@ -61,10 +61,12 @@ type Agent interface {
 	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
 }
 
-// Message is a message of a client. Actor is who wrote it, and is empty when the client does not say.
+// Message is a message of a client. Actor is who wrote it, and is empty when the client does not say. Key is the
+// dedupe_key of the envelope that brought it, and is empty when it has none.
 type Message struct {
 	ID     string
 	Actor  string
+	Key    string
 	Blocks []acp.ContentBlock
 }
 

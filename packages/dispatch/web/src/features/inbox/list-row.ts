@@ -1,17 +1,17 @@
-import type { InboxThreadKind } from "@legion/contracts";
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-
 import type {
   ApprovalGateLine,
   Artifact,
   Ask,
   AskUrgency,
   InboxRow,
+  InboxThreadKind,
   InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
-} from "../../api/types";
+} from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+
 import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";

@@ -31,7 +31,7 @@ func TestTheApprovalModeIsThePersonsOwnAndStartsNewConversations(t *testing.T) {
 		t.Fatalf("a mode never saved reads %q, want ask", mode)
 	}
 	refused := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.GoingApprovalModePath, map[string]string{"mode": "sideways"}, "")
-	apitest.RequireRefused(t, refused, http.StatusBadRequest, apicode.RunModeUnknown.Name())
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, apicode.InvalidInput.Name())
 	if mode := readMode(w.Alice, "read the mode after a refused write"); mode != goingrun.ModeAsk {
 		t.Fatalf("a refused write left the mode %q, want ask", mode)
 	}

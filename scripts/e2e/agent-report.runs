@@ -1,0 +1,6 @@
+first agent-report.sh --program claude-code --case through --spec-file agent-report-texts/work.md
+first agent-report.sh --program claude-code --case other --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case lost-answer --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case killed --spec-file agent-report-texts/work.md
+agent-report.sh --program claude-code --case refused --spec-file agent-report-texts/refused.md
+agent-report.sh --program claude-code --case replaced --spec-file agent-report-texts/replaced.md

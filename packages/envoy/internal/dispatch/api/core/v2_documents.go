@@ -9,10 +9,7 @@ import (
 )
 
 var (
-	DocumentMissingRefusal = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
-
-	ProjectMissingRefusal    = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
-	ProjectNotCoveredRefusal = apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}
+	ProjectMissingRefusal = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
 )
 
 type OutsideSchemaDocument struct {

@@ -751,3 +751,26 @@ func TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered(t *testing.T) {
 		}
 	})
 }
+
+func TestAReadinessReadAtStartWhoseLeaseIsHeldElsewhereIsTriedAgainUntilItsContextEnds(t *testing.T) {
+	t.Parallel()
+	r, _ := newReadinessTestReconcile(t)
+	holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
+	ended := make(chan struct{})
+	var stop context.CancelFunc
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		ctx, stop = context.WithCancel(ctx)
+		go func() {
+			defer close(ended)
+			r.readGitHubReadinessAtStart(ctx, leases)
+		}()
+	})
+	for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
+		next := clock.Now().Add(wait)
+		clock.AwaitArmedAt(t, "the wait before the next read at start", next)
+		clock.Set(next)
+	}
+	clock.AwaitArmed(t, "the wait that the end of the context cuts short", 1)
+	stop()
+	testwait.Receive(t, "the end of the read at start", ended)
+}

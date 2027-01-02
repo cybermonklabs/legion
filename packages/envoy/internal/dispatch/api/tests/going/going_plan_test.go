@@ -96,10 +96,10 @@ func askNodeFacts(t *testing.T, w testserver.CommandWitness, ask string) map[str
 		t.Fatal(err)
 	}
 	for _, relation := range relations {
-		if facts[relation.Kind] != "" {
-			facts[relation.Kind] += ","
+		if facts[relation.Kind.String()] != "" {
+			facts[relation.Kind.String()] += ","
 		}
-		facts[relation.Kind] += relation.ToKind + "/" + relation.ToID
+		facts[relation.Kind.String()] += relation.ToKind + "/" + relation.ToID
 	}
 	return facts
 }

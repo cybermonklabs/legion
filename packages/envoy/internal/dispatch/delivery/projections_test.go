@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -280,11 +281,11 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 
 	replayed := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 804, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-804")
-	r.awaitRepairFloor(r.publish(contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: replayed.SourceEventID,
-		ReplayOf: &contracts.ReplayOf{PublishedAt: time.Now().Add(-time.Hour), StreamEpoch: r.streamEpoch(), StreamSeq: r.consumer().AckFloor.Stream + 1},
-		Body:     json.RawMessage(replayed.Payload),
-	})))
+	r.awaitRepairFloor(r.publish(contractstest.Replay{
+		Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Delivery: replayed.SourceEventID,
+		Of:   contracts.ReplayOf{PublishedAt: time.Now().Add(-time.Hour), StreamEpoch: r.streamEpoch(), StreamSeq: r.consumer().AckFloor.Stream + 1},
+		Body: json.RawMessage(replayed.Payload),
+	}.Envelope()))
 	testwait.Until(t, "the replayed run in the window's view", func() (bool, bool) {
 		view, ok := windowViewRow(t, ctx, r.pool, window[0], 7, head)
 		return ok, ok && len(view.Runs) == 1 && view.Runs[0].Conclusion == "failure"

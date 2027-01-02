@@ -1,0 +1,14 @@
+# nats-sets-read-service-reads-the-leases: the store login of the read service may also read the leases of the role service, whose account the new layout then opens to it.
+# package: ./cmd/cipherd/
+# must fail: TestProgramsSignInOnBothSets/catchup-store_as_catchup-store
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -36,7 +36,7 @@
+ 		native.DeadLetterPrefix + "*.*",
+ 		"notifications.envoy.notice.>",
+ 	}
+-	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket} {
++	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket, "KV_envoy_role_leases"} {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
+ 	}
+ 	return built(Permissions{

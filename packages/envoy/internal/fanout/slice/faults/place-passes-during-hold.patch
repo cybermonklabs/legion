@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/frontier.go b/packages/envoy/internal/fanout/slice/frontier.go
+--- a/packages/envoy/internal/fanout/slice/frontier.go
++++ b/packages/envoy/internal/fanout/slice/frontier.go
+@@ -100,9 +100,6 @@
+ }
+ 
+ func (f *frontier) known() uint64 {
+-	if f.holding {
+-		return f.mail
+-	}
+ 	return f.newest
+ }
+ 

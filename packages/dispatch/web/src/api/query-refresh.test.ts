@@ -553,6 +553,72 @@ test("the whole-cache refresh reads every document's map and no source's binding
   }
 });
 
+test("a refresh that discards two queries keeps the read that the first one's read sends of the second", async () => {
+  const client = newClient();
+  const sent: string[] = [];
+  const read = async (name: string) => {
+    sent.push(name);
+    return name;
+  };
+  const count = { queryFn: () => read("count"), queryKey: ["count"] };
+  const list = new QueryObserver(client, {
+    queryFn: () => {
+      void client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
+      return read("list");
+    },
+    queryKey: ["list"],
+  });
+  const stops = [
+    list.subscribe(() => undefined),
+    new QueryObserver(client, { ...count, staleTime: Number.POSITIVE_INFINITY }).subscribe(
+      () => undefined
+    ),
+  ];
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    sent.length = 0;
+    refreshQueries(client, [
+      { discardData: true, queryKey: ["list"] },
+      { discardData: true, queryKey: ["count"] },
+    ]);
+    expect(client.getQueryData(["list"])).toBeUndefined();
+    expect(client.getQueryData(["count"])).toBeUndefined();
+    await settle();
+    expect(client.getQueryData<string>(["count"])).toBe("count");
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(sent).toEqual(["count", "list"]);
+  } finally {
+    for (const stop of stops) stop();
+    client.clear();
+  }
+});
+
+test("a refresh that discards a query reads it again when it cancels a read begun in the same millisecond", async () => {
+  const client = newClient();
+  let sent = 0;
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      sent += 1;
+      return sent;
+    },
+    queryKey: ["list"],
+  }).subscribe(() => undefined);
+  try {
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(sent).toBe(1);
+    void client.refetchQueries({ queryKey: ["list"] });
+    refreshQueries(client, [{ discardData: true, queryKey: ["list"] }]);
+    expect(client.getQueryData(["list"])).toBeUndefined();
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    expect(client.getQueryState(["list"])?.fetchStatus).toBe("idle");
+    expect(client.getQueryData<number>(["list"])).toBe(sent);
+    expect(sent).toBeGreaterThan(1);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
 test("the whole-cache refresh passes an inactive or failed binding by, and reads a document map that was in flight once more", async () => {
   const client = newClient();
   const inactive = questionsQuery(textOf("comment", "comment-inactive"));

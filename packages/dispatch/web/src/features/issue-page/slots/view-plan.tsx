@@ -1,3 +1,4 @@
+import type { StepRecord } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,10 +10,8 @@ import {
   useState,
 } from "react";
 import { useLocation } from "react-router-dom";
-
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
-import type { StepRecord } from "../../../api/types";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -106,18 +105,18 @@ func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader mo
 
 //carry:part comment_delivery_route.go
 
-func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner core.Owner) {
+func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner core.Owner, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	var input core.CommentInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ValidateAndWriteComment(w, r, owner, input)
+	s.ValidateAndWriteComment(w, r, owner, input, recovery)
 }
 
-func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput) {
+func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.ValidateAndWriteComment(w, r, owner, input)
+		s.ValidateAndWriteComment(w, r, owner, input, recovery)
 	}) {
 		return
 	}
@@ -184,7 +183,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader})
+	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader}, recovery)
 }
 
 type ValidatedComment struct {
@@ -196,7 +195,7 @@ type ValidatedComment struct {
 	Reader     model.Actor       `json:"-" dispatch:"private"`
 }
 
-func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, validated ValidatedComment) {
+func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, validated ValidatedComment, recovery core.RecoveryHandle[core.CommentRecovery]) {
 	input, actor, visibility, delivery, parties := validated.Input, validated.Actor, validated.Visibility, validated.Delivery, validated.Parties
 	mentionTargets := parties.Targets
 	isSuggestion := input.Suggestion != nil
@@ -332,7 +331,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		return
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return core.QueueRequestKeyRecovery(r.Context(), b, core.CommentRecovery{CommentID: rowID, JoinedThread: joinedThread, Under: threadTarget.Under.address()})
+		return recovery.Queue(r.Context(), b, core.CommentRecovery{CommentID: rowID, JoinedThread: joinedThread, Under: threadTarget.Under.address()})
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

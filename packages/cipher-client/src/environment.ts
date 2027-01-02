@@ -206,6 +206,26 @@ export async function tokenFileClient(
   return new TokenFileClient(path, key, session, read);
 }
 
+export const PROCESS_KEY_FILE_VAR = "LEGION_PROCESS_KEY_FILE";
+
+export async function processKey(env: BrokerEnvironment): Promise<DpopKey> {
+  const file = env[PROCESS_KEY_FILE_VAR]?.trim() ?? "";
+  if (file !== "") {
+    const named = `the key file that ${PROCESS_KEY_FILE_VAR} names`;
+    let pem: string;
+    try {
+      pem = await readFile(file, "utf8");
+    } catch (error) {
+      throw new SettingError(`read ${named}: ${readErrorCode(error)}`);
+    }
+    return await importDpopKey(pem, named, SettingError);
+  }
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "")
+    throw new SettingError(`neither ${PROCESS_KEY_FILE_VAR} nor ${KEY_DIR_VAR} is set`);
+  return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
+}
+
 async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);

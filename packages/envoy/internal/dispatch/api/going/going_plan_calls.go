@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -148,6 +149,8 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, undoneGoingField(field))
 		}
+	case code == apicode.WriteConflict:
+		return line, false, &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother)}
 	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight:
 		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, goingCodeWords(code))
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:
@@ -481,7 +484,7 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing, goingRowBegunWords)
 	}
 	if guard != nil && guard.lost.Load() {
-		if guard.passed.Load() {
+		if guard.passedInAWrite() {
 			return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 		}
 		if !call.Keyed {
@@ -547,10 +550,11 @@ func (a *AgentListener) carryOutCall(
 		}
 	}
 	told := GoingAnswerMessage(code, answer)
+	_, editsBlocks := Of(a.S).GoingAPI.EditedDocument(call.Method, call.Path)
 	switch {
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		told = goingRowMovedWords
-	case code == apicode.DocumentVersionMoved:
+	case editsBlocks && code == apicode.PreconditionFailed:
 		told = goingDocumentMovedWords
 	}
 	if !named && answer.Status >= 500 {
@@ -568,8 +572,10 @@ func (a *AgentListener) carryOutCall(
 }
 
 type goingWordsGuard struct {
-	check        store.BeforeCommit
-	lost, passed atomic.Bool
+	check   store.BeforeCommit
+	lost    atomic.Bool
+	passing sync.Mutex
+	passed  []*store.Attempt
 }
 
 func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWordsGuard {
@@ -593,8 +599,16 @@ func (g *goingWordsGuard) lostIn(ctx context.Context, backend *PlanBackend, run 
 		g.lost.Store(true)
 		return core.Errorf(apicode.GoingPlanChanged, "%s", goingRowWordsLost)
 	}
-	g.passed.Store(true)
+	g.passing.Lock()
+	defer g.passing.Unlock()
+	g.passed = append(g.passed, store.AttemptFrom(ctx))
 	return nil
+}
+
+func (g *goingWordsGuard) passedInAWrite() bool {
+	g.passing.Lock()
+	defer g.passing.Unlock()
+	return slices.ContainsFunc(g.passed, func(attempt *store.Attempt) bool { return attempt == nil || len(attempt.Durable()) != 0 })
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, words string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

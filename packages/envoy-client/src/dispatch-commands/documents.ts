@@ -41,6 +41,7 @@ import {
   type ReadingContext,
   type ResolvedArtifact,
   stringArg,
+  textWithStored,
 } from "./context";
 import {
   OPEN_BLOCK_ASK_THE_HUMAN,
@@ -216,7 +217,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
     lostOps === undefined || (lostOps !== null && lostOps.length === 0)
       ? ""
       : lostOps === null
-        ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read — re-read it"
+        ? "; could not confirm this edit survived, because the live document is being reloaded or holds a tree too deep to read, or because Dispatch ran out of time to check — re-read it"
         : `; ${versionText} carries text the live document no longer has: a concurrent change removed what ${lostOps.length === 1 ? "operation" : "operations"} ${lostOps.join(", ")} wrote — re-read the document`;
   const applied = `${head}${unchangedText}${lostText}`;
   const editAskText =
@@ -411,12 +412,15 @@ export async function docReadCommand(
     ...(approval === undefined ? [] : [approval]),
   ];
   return {
-    text: [
+    ...textWithStored(
+      "",
       document.markdown,
-      ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
-      ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
-    ].join("\n\n"),
-    stored: document.markdown,
+      [
+        "",
+        ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
+        ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
+      ].join("\n\n")
+    ),
     details:
       resolved.owner.kind === "project"
         ? {

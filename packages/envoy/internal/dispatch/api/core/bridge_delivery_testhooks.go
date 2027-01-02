@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
@@ -81,10 +80,6 @@ func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legi
 }
 
 var ProvesServiceAloneForTest = provesServiceAlone
-
-func RuleCallerActorForTest(v *RuleCaller) model.Actor { return v.Actor }
-
-func RuleCallerBrokerForTest(v *RuleCaller) bool { return v.Broker }
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

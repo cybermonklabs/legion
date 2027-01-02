@@ -43,7 +43,6 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	var kept core.ListAnswerKey
 	issueHeld := false
 	if !atCut && !limited {
-		generation := s.ListAnswerGeneration()
 		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -54,7 +53,8 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		kept = s.ListAnswerKeyFor(r, generation, eventFeedRoute, key, "")
+		kept = core.ListAnswerKeyFor(r, eventFeedRoute, key, "")
+		kept.Begun = basis.begun
 		kept.Etag = s.eventFeedETag(who, basis, options, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return
@@ -107,6 +107,7 @@ func (s *Server) eventFeedETag(who model.Actor, basis EventFeedBasis, options co
 }
 
 type EventFeedBasis struct {
+	begun     core.ListReadBegun
 	lastSeq   int
 	createdAt time.Time
 	scopes    string
@@ -118,7 +119,7 @@ func (s *Server) IssueEventBasis(ctx context.Context, page string, arguments []a
 	if page != "" {
 		query = issueEventBasisHead + page + issueEventBasisTail
 	}
-	var basis EventFeedBasis
+	basis := EventFeedBasis{begun: s.Hooks.BeginListRead()}
 	err := s.Deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EventFeedBasis{}, nil

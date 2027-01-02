@@ -3,6 +3,7 @@ package going
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -44,7 +45,7 @@ func (s *Server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 	}
 	words := strings.TrimSpace(input.Words)
 	if words == "" {
-		core.WriteError(w, r, apicode.GoingInput, "words is required: what the person typed")
+		core.WriteError(w, r, apicode.InvalidInput, "words is required: what the person typed")
 		return
 	}
 	if length := text.Units16(words); length > contracts.GoingWordsMax {
@@ -52,6 +53,15 @@ func (s *Server) postGoingLine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chip, err := goingContextFrom(input.Context)
+	// The routes of runs and questions answer a context they do not take with codes of their own;
+	// the line answers the one code of its case.
+	var refused *apicode.Refused
+	if errors.As(err, &refused) {
+		refused.Code = apicode.InvalidInput
+		if errors.Is(err, errContextPastBound) {
+			refused.Code = apicode.CapExceeded
+		}
+	}
 	if err == nil {
 		err = s.HideLostPlaces(r.Context(), person, &chip)
 	}

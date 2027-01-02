@@ -16,6 +16,7 @@ import {
   type UserState,
 } from "@legion/contracts";
 import {
+  hashKey,
   type InfiniteData,
   QueryClient,
   QueryClientProvider,
@@ -41,10 +42,10 @@ import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { eventRefreshTargets } from "../../api/event-refresh";
+import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
-import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
+import { isLiveQuery, owesRefresh, refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
@@ -2108,6 +2109,33 @@ test.each(PAGED_LISTS)(
   }
 );
 
+test("Blocks drops its issues when the reader's access changes, then draws as many as the reader had opened, with the focus on the same one", async () => {
+  const user = userEvent.setup();
+  const restoreReads = stubManyEntries();
+  const queryClient = detailsQueryClient();
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
+  const row = () => detailsRow(PROPERTY_LABELS.blocks);
+  const issues = () => within(row()).queryAllByRole("link");
+
+  try {
+    await waitFor(() => expect(issues()).toHaveLength(PAGE_SIZE));
+    await user.click(within(row()).getByRole("button", { name: SHOW_MORE }));
+    expect(issues()).toHaveLength(2 * PAGE_SIZE);
+    const focused = issues()[32];
+    act(() => focused?.focus());
+
+    act(() => refreshQueries(queryClient, accessChangeReads));
+    await waitFor(() => expect(issues(), "the old issues stayed").toHaveLength(0));
+    expect(row().contains(document.activeElement), "the focus left the row").toBe(true);
+    await waitFor(() => expect(issues().length).toBeGreaterThan(0), { timeout: 5_000 });
+    expect(issues(), "the row folded back to its first issues").toHaveLength(2 * PAGE_SIZE);
+    expect(document.activeElement?.textContent).toBe(focused?.textContent ?? "");
+  } finally {
+    unmount();
+    restoreReads();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
   const user = userEvent.setup();
@@ -2475,6 +2503,61 @@ test("Referenced by's control keeps the number it named while the list is closed
     expect(details.margin()).toBe(referencedByControlName(45));
     expect(details.page).toHaveBeenCalledTimes(1);
     expect(details.count).toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("a closed Referenced by drops its number when the reader's access changes and names the new one without a press, though the first read of it fails", async () => {
+  const details = countedReferencedBy();
+  const change = () => act(() => refreshQueries(details.queryClient, accessChangeReads));
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
+    await waitFor(() => expect(details.readsOut()).toBe(0));
+    await details.toggle();
+    expect(details.margin()).toBe(referencedByControlName(45));
+
+    const offline = details.holdCount();
+    details.list.rows = CITING_COMMENTS.slice(0, 30);
+    change();
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(undefined)));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await act(async () => offline.reject(readFailure()));
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    change();
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)), {
+      timeout: 5_000,
+    });
+    details.readCountAlone();
+    expect(
+      owesRefresh(details.queryClient, { queryHash: hashKey(details.countKey) }),
+      "an event reads the count of a closed list"
+    ).toBe(false);
+    expect(details.count).toHaveBeenCalledTimes(3);
+    expect(details.page, "the closed list read its rows").toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by closed before its count answered names the number when the reader's access changes", async () => {
+  const details = countedReferencedBy();
+  const unanswered = details.holdCount();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    await details.toggle();
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    details.list.rows = CITING_COMMENTS.slice(0, 30);
+    act(() => refreshQueries(details.queryClient, accessChangeReads));
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)), {
+      timeout: 5_000,
+    });
+    await act(async () => unanswered.resolve({ count: 45 }));
+    expect(details.margin()).toBe(referencedByControlName(30));
   } finally {
     details.restore();
   }

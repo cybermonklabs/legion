@@ -2,6 +2,7 @@ package copywrite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,18 +26,25 @@ type Mailboxes struct {
 
 // NewMailboxes reads stream through js; each request ends at limit.
 func NewMailboxes(js jetstream.JetStream, stream string, limit time.Duration) (Mailboxes, error) {
-	prefix := js.Options().APIPrefix
-	reads, err := bus.JetStreamOn(js.Conn(), nats.APIPrefix(prefix))
-	return Mailboxes{reads: reads, leader: bus.JetStreamAPI{Requests: js.Conn(), Prefix: prefix}, stream: stream, limit: limit}, err
+	on := present{js: js, prefix: js.Options().APIPrefix}
+	_, err := on.reads()
+	return Mailboxes{reads: on, leader: bus.JetStreamAPI{Requests: on, Prefix: on.prefix}, stream: stream, limit: limit}, err
 }
 
-// At reads the entry at seq. Its error is nats.ErrMsgNotFound only where the leader's state holds no entry
-// there, and bus.ErrUnreadableSubject where the leader holds one that two reads did not find.
+// errAboveEnd says nothing about the entry: a leader that is behind can still get it.
+var errAboveEnd = errors.New("copywrite: the mailboxes' leader ends below the entry")
+
+// At reads the entry at seq, which was stored. Its error is nats.ErrMsgNotFound only where the leader's state holds
+// no entry there and reaches seq, and bus.ErrUnreadableSubject where the leader holds one that two reads did not find.
 func (m Mailboxes) At(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error) {
 	return m.read(ctx, fmt.Sprintf("entry %d", seq), func(ctx context.Context) (*nats.RawStreamMsg, error) {
 		return m.reads.GetMsg(m.stream, seq, nats.Context(ctx))
 	}, func(found *nats.RawStreamMsg) bool { return found.Sequence == seq }, func(leader bus.JetStreamAPI) (bool, error) {
-		return bus.HoldsSequence(ctx, leader, m.stream, seq)
+		held, isReached, err := bus.ReachedSequence(ctx, leader, m.stream, seq)
+		if err == nil && !isReached {
+			err = fmt.Errorf("%w: entry %d", errAboveEnd, seq)
+		}
+		return held, err
 	})
 }
 

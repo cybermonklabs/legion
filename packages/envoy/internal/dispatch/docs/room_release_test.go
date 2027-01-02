@@ -84,7 +84,7 @@ func TestRoomsTheAPIOpenedGiveTheirSpaceBackOnceIdle(t *testing.T) {
 		}
 	}
 	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
-		sweepIdleRoomsNow(service)
+		service.closeIdleRooms(time.Now().Add(keptAfterEdit + time.Minute))
 		return len(service.srv.Rooms()) == 0
 	})
 	connection, err := dialDocument(t, httpServer.URL, untouched)
@@ -168,7 +168,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 }
 
 func sweepIdleRoomsNow(service *Service) {
-	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+	service.closeIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 }
 
 func createDocuments(t *testing.T, database *store.Store, n int) []string {
@@ -223,6 +223,11 @@ func createDocuments(t *testing.T, database *store.Store, n int) []string {
 
 func appendThroughAPI(t *testing.T, service *Service, id string) {
 	t.Helper()
+	appendAs(t, service, id, model.Actor{Kind: "session", ID: "agent"})
+}
+
+func appendAs(t *testing.T, service *Service, id string, actor model.Actor) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -232,7 +237,7 @@ func appendThroughAPI(t *testing.T, service *Service, id string) {
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	ops := []model.EditOp{{Op: "insert", After: "end", Markdown: "Room cap probe."}}
-	if _, err := service.ApplyOps(joined, id, ops, model.Actor{Kind: "session", ID: "agent"}, nil); err != nil {
+	if _, err := service.ApplyOps(joined, id, ops, actor, nil); err != nil {
 		t.Fatalf("edit document %s: %v", id, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {

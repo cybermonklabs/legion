@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) GateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -24,7 +25,7 @@ func (s *Server) GateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 		return requestkit.Of(s.Server).RefusingGate(route, lateRefuses, next)
 	case facts.LateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.LateGate(s.Server, route, next) }
-	case facts.OwnSession && (!route.Decoded() || route.Body.Kind == core.BodyUploadForAPI):
+	case facts.OwnSession && (!route.Decoded() || route.Body.Kind == routing.BodyUpload):
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return s.gateUploadActor(route, next) }
 	default:
 		return next
@@ -44,7 +45,7 @@ func (s *Server) GateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 }
 
 func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := core.PatternWildcards(route.Pattern)
+	wildcards := routing.PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -72,7 +73,7 @@ func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 				upload.Close()
 			}
 		}()
-		r, prepared, ready := requestkit.Of(s.Server).PrepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
+		r, prepared, ready := requestkit.Of(s.Server).PrepareKeyedRequest(w, r, &route, wildcards, core.KeyedRoute{Refuse: route.Recovery.Keyed.Refuse}, func(r *http.Request, discarded bool) (bool, error) {
 			if route.Decoded() {
 				supplied, err := documents.RepeatedUploadActor(r.WithContext(r.Context()), media)
 				if err != nil {

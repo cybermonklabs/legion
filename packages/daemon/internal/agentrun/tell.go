@@ -5,9 +5,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
+
+const daemonTimeout = 30 * time.Second
 
 func (r *runner) poke() {
 	select {
@@ -62,7 +63,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 			r.log.Warn("the end of a turn waits for the answer to a saved request", "turn", end.Turn, "key", end.Saved[i])
 			return false
 		}
-		call, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
+		call, done := context.WithTimeout(ctx, daemonTimeout)
 		err := r.daemon.TurnEnded(call, end)
 		done()
 		if err == nil {
@@ -86,7 +87,7 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 }
 
 func (r *runner) sendSaved(ctx context.Context) (left bool) {
-	call, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
+	call, done := context.WithTimeout(ctx, daemonTimeout)
 	defer done()
 	reports := r.forwardSaved(call, false)
 	waits := r.forwardSaved(call, true)

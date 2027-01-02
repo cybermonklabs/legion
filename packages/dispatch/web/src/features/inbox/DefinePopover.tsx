@@ -1,11 +1,10 @@
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
-import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
@@ -348,7 +347,7 @@ export function DefinePopover({
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
         ) : shownDraft?.length ? (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2" role="status">
             {shownDraft.map(({ meaning: text }, index) => (
               <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}

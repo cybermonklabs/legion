@@ -7,7 +7,7 @@ import { askSignInAgain } from "../../../api/query-client";
 import { RUN_READS } from "../../../api/run-refresh";
 import type { GoingBlockData } from "../../../api/types";
 import { endedWithoutVerdict } from "../../writes/keyed-write";
-import { useWrites } from "../../writes/write-store";
+import { useWrites } from "../../writes/useWrites";
 import {
   type EndWords,
   endWords,

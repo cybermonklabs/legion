@@ -24,6 +24,10 @@ import (
 // ErrClosed means the reader has been closed.
 var ErrClosed = errors.New("log reader closed")
 
+// ErrSetBack ends a reading of a durable that another reading has set back. The caller opens the
+// durable again only while its own claim stands, since that ends the other reading in turn.
+var ErrSetBack = errors.New("log reader set back by another reading")
+
 // DefaultWindow bounds the messages read ahead of Next.
 const DefaultWindow = 10000
 
@@ -57,17 +61,71 @@ func WithNotes(note func(unanswered.Note)) Option {
 	return func(o *options) error { o.note = note; return nil }
 }
 
-// Info is the leader's log identity, settings, bounds and clock at one read.
+// Info is the leader's log identity, settings, bounds, clock and lead at one read.
 type Info struct {
 	LogID       string
 	First, Last uint64
 	At          time.Time
 	Config      jetstream.StreamConfig
+	Lead        Lead
+}
+
+// Lead is one lead of a stream: the server that leads it and since when, in nanoseconds since 1970, so a
+// server that lost the lead and took it back has another one. A stream with one copy names no time.
+type Lead struct {
+	Server string
+	Since  int64
+}
+
+// ReadInfo reads a stream's Info without a reader.
+func ReadInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info, error) {
+	handle, err := unanswered.Ask(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, stream) })
+	if err != nil {
+		return Info{}, err
+	}
+	return InfoOf(handle.CachedInfo(), stream)
+}
+
+// InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started
+// can answer with a count of nothing.
+func InfoOf(answer *jetstream.StreamInfo, stream string) (Info, error) {
+	if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+		return Info{}, err
+	}
+	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
+		return Info{}, fmt.Errorf("the state of stream %s: %w", stream, err)
+	}
+	id := answer.Config.Metadata[bus.StreamIDMetadataKey]
+	if id == "" {
+		return Info{}, fmt.Errorf("log %s has no %s identity", stream, bus.StreamIDMetadataKey)
+	}
+	info := Info{
+		LogID: id, First: answer.State.FirstSeq, Last: answer.State.LastSeq,
+		At: answer.TimeStamp, Config: answer.Config, Lead: Lead{Server: answer.Cluster.Leader},
+	}
+	if since := answer.Cluster.LeaderSince; since != nil {
+		info.Lead.Since = since.UnixNano()
+	}
+	return info, nil
 }
 
 // Open owns an ephemeral reading from from, inclusive; CheckSettings is separate.
 func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint64, opts ...Option) (*Reader, error) {
-	if from == 0 {
+	return open(ctx, &Reader{js: js, stream: stream, next: from}, opts)
+}
+
+// OpenDurable sets the provisioned consumer durable back to from, inclusive, and reads on from there. It
+// refuses a start above the number that the log stores next. A start below the log's first number gives
+// a Hole from Next.
+func OpenDurable(ctx context.Context, js jetstream.JetStream, stream, durable string, from uint64, opts ...Option) (*Reader, error) {
+	if durable == "" {
+		return nil, errors.New("log reader needs the name of its durable")
+	}
+	return open(ctx, &Reader{js: js, stream: stream, consumer: durable, durable: true, next: from}, opts)
+}
+
+func open(ctx context.Context, r *Reader, opts []Option) (*Reader, error) {
+	if r.next == 0 {
 		return nil, errors.New("log read start must be greater than zero")
 	}
 	cfg := options{window: DefaultWindow}
@@ -76,22 +134,26 @@ func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint6
 			return nil, err
 		}
 	}
-	r := &Reader{js: js, stream: stream, next: from, window: cfg.window, wait: unanswered.Wait{What: "log", Note: cfg.note}}
+	r.window, r.wait = cfg.window, unanswered.Wait{What: "log", Note: cfg.note}
 	info, err := r.Info(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if r.durable && r.next > info.Last+1 {
+		return nil, fmt.Errorf("log read start %d is above the log's next number %d", r.next, info.Last+1)
+	}
 	r.logID = info.LogID
 	r.ctx, r.cancel = context.WithCancel(context.Background())
-	if err := r.createConsumer(ctx); err != nil {
+	if err := r.place(ctx); err != nil {
 		r.cancel()
 		return nil, err
 	}
 	return r, nil
 }
 
-// Next returns only in-order deliveries of this reader's consumer. Of all errors only the few that no
-// further request can mend end it: after each other one it reads on, for as long as ctx lives.
+// Next returns the messages in order, without a gap, from the reader's start on. Of all errors only
+// ErrSetBack, a Hole and the few that no further request can mend end the reading: after each other one it
+// reads on, for as long as ctx lives.
 func (r *Reader) Next(ctx context.Context) (route.Message, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -146,30 +208,21 @@ func (r *Reader) read(ctx context.Context) (route.Message, error) {
 		if r.terminal != nil {
 			return route.Message{}, r.terminal
 		}
-		if r.pending.Seq != 0 {
-			if r.pending.Seq > r.next {
-				m, err := r.Get(ctx, r.next)
-				if errors.Is(err, nats.ErrMsgNotFound) {
-					first := r.next
-					last := first
-					for seq := first + 1; seq < r.pending.Seq; seq++ {
-						if _, err := r.Get(ctx, seq); err == nil {
-							break
-						} else if !errors.Is(err, nats.ErrMsgNotFound) {
-							return route.Message{}, err
-						}
-						last = seq
-					}
-					r.terminal = &Hole{First: first, Last: last}
-					r.endBatch()
-					return route.Message{}, r.terminal
-				}
-				if err != nil {
+		if r.next <= r.passed {
+			m, err := r.Get(ctx, r.next)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				if err := r.missing(ctx); err != nil {
 					return route.Message{}, err
 				}
-				r.next++
-				return m, nil
+				continue
 			}
+			if err != nil {
+				return route.Message{}, err
+			}
+			r.next++
+			return m, nil
+		}
+		if r.pending.Seq != 0 {
 			if copyrules.OnEnvoyLane(r.pending.Subject) {
 				raw, err := r.raw(ctx, r.pending.Seq)
 				if errors.Is(err, nats.ErrMsgNotFound) {
@@ -192,61 +245,60 @@ func (r *Reader) read(ctx context.Context) (route.Message, error) {
 			r.next++
 			return m, nil
 		}
-		if r.handle == nil {
-			if err := r.createConsumer(ctx); err != nil {
+		if !r.placed {
+			if err := r.place(ctx); err != nil {
 				return route.Message{}, err
 			}
 			r.note(unanswered.Note{Kind: unanswered.Restarted, At: time.Now()})
 		}
-		if r.batch == nil {
-			fetchCtx, cancel := context.WithCancel(r.ctx)
-			r.beforePull = r.js.Conn().LastError()
-			batch, err := r.handle.Fetch(min(r.window, pullBatchMessages), jetstream.FetchContext(fetchCtx), jetstream.FetchHeartbeat(time.Second), jetstream.FetchMaxBytes(pullBatchBytes))
-			if err != nil {
-				cancel()
+		if r.pull == nil {
+			if err := r.startPull(); err != nil {
 				r.leaveConsumer()
 				return route.Message{}, err
 			}
-			r.batchCancel = cancel
-			r.batch, r.messages = batch, batch.Messages()
 		}
-		select {
-		case <-ctx.Done():
-			return route.Message{}, ctx.Err()
-		case <-r.ctx.Done():
-			return route.Message{}, ErrClosed
-		case delivered, ok := <-r.messages:
-			if !ok {
-				err := r.batch.Error()
-				r.endBatch()
-				if err == nil {
-					r.wait.End()
-					continue
-				}
-				if refused := r.missingRight(r.beforePull, r.api("CONSUMER.MSG.NEXT."+r.stream+"."+r.consumer)); refused != nil {
-					err = refused
-				}
-				r.leaveConsumer()
-				return route.Message{}, err
+		err := r.receive(ctx)
+		switch {
+		case err == nil:
+			r.wait.End()
+		case errors.Is(err, ErrSetBack):
+			r.endBatch()
+			r.terminal = err
+		case ctx.Err() != nil || r.ctx.Err() != nil:
+			return route.Message{}, err
+		default:
+			if refused := r.missingRight(r.beforePull, r.api("CONSUMER.MSG.NEXT."+r.stream+"."+r.consumer)); refused != nil {
+				err = refused
 			}
-			m, accepted, err := r.accept(delivered)
-			if errors.Is(err, errDeliveryOrder) {
-				r.leaveConsumer()
-				return route.Message{}, err
-			}
-			if err != nil {
-				r.terminal = err
-				r.endBatch()
-				return route.Message{}, err
-			}
-			if accepted {
-				r.pending = m
-			}
+			r.leaveConsumer()
+			return route.Message{}, err
 		}
 	}
 }
 
-// Close stops reading and deletes this reader's ephemeral consumer.
+func (r *Reader) missing(ctx context.Context) error {
+	info, err := r.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if info.Last < r.next {
+		r.leaveConsumer()
+		return nil
+	}
+	last := max(r.next, min(info.First-1, r.passed))
+	for ; last < r.passed; last++ {
+		if _, err := r.Get(ctx, last+1); err == nil {
+			break
+		} else if !errors.Is(err, nats.ErrMsgNotFound) {
+			return err
+		}
+	}
+	r.endBatch()
+	r.terminal = &Hole{First: r.next, Last: last}
+	return nil
+}
+
+// Close stops reading. It deletes the reader's consumer where the reader made it, and leaves a durable.
 func (r *Reader) Close() error {
 	r.closeOnce.Do(func() {
 		r.cancel()
@@ -254,7 +306,7 @@ func (r *Reader) Close() error {
 		defer r.mu.Unlock()
 		r.endBatch()
 		r.pending = route.Message{}
-		if r.handle != nil {
+		if r.placed && !r.durable {
 			ctx, cancel := context.WithTimeout(context.Background(), r.js.Options().DefaultTimeout)
 			defer cancel()
 			r.closeErr = r.js.DeleteConsumer(ctx, r.stream, r.consumer)
@@ -272,18 +324,7 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	info := stream.CachedInfo()
-	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
-		return Info{}, err
-	}
-	id := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if id == "" {
-		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
-	}
-	return Info{
-		LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq,
-		At: info.TimeStamp, Config: info.Config,
-	}, nil
+	return InfoOf(stream.CachedInfo(), r.stream)
 }
 
 // Get reads an exact log message at the leader, never with a direct get. It leaves a header that cannot be
@@ -297,11 +338,17 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 	if len(raw.Header) != 0 {
 		header, _ = nats.DecodeHeadersMsg(raw.Header)
 	}
-	m := route.Message{LogID: r.logID, Seq: raw.Sequence, StoredAt: raw.Time.UnixNano(), Subject: raw.Subject, Header: header, Data: raw.Data}
+	m := withHeaderFacts(route.Message{LogID: r.logID, Seq: raw.Sequence, StoredAt: raw.Time.UnixNano(), Subject: raw.Subject, Header: header, Data: raw.Data})
 	if copyrules.OnEnvoyLane(m.Subject) {
 		m.HeaderBlock = raw.Header
 	}
 	return m, nil
+}
+
+func withHeaderFacts(m route.Message) route.Message {
+	m.First, _ = bus.FirstSubject(m.Subject, m.Header)
+	_, m.RoleCopy = m.Header[bus.RoleCopyHeader]
+	return m
 }
 
 var (
@@ -359,7 +406,20 @@ func (r *Reader) api(request string) string {
 	return prefix + "." + request
 }
 
-func (r *Reader) createConsumer(ctx context.Context) error {
+func (r *Reader) place(ctx context.Context) error {
+	if r.durable {
+		reset, err := ask(ctx, r, r.api("CONSUMER.RESET."+r.stream+"."+r.consumer), func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
+			return r.js.ResetConsumerToSequence(ctx, r.stream, r.consumer, r.next)
+		})
+		if err == nil && (reset.Stream != r.stream || reset.Name != r.consumer || reset.ResetSeq != r.next) {
+			err = fmt.Errorf("%w: it sets back %s on %s to %d", bus.ErrOtherAnswer, reset.Name, reset.Stream, reset.ResetSeq)
+		}
+		if err != nil {
+			return fmt.Errorf("set the log reader %s back to %d: %w", r.consumer, r.next, err)
+		}
+		r.placed, r.deliverySeq = true, 0
+		return nil
+	}
 	name := nuid.Next()
 	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), func(ctx context.Context) (jetstream.Consumer, error) {
 		return r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
@@ -374,26 +434,24 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 		return err
 	}
 	if made := handle.CachedInfo(); made.Stream != r.stream || made.Name != name {
+		r.leave(name)
 		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
 	}
-	r.handle, r.consumer = handle, name
-	r.deliverySeq = 0
+	r.consumer, r.placed, r.deliverySeq = name, true, 0
 	return nil
-}
-
-func (r *Reader) endBatch() {
-	if r.batchCancel != nil {
-		r.batchCancel()
-		r.batchCancel = nil
-	}
-	r.batch, r.messages = nil, nil
 }
 
 func (r *Reader) leaveConsumer() {
 	r.endBatch()
-	r.handle = nil
+	r.placed, r.passed, r.pending = false, 0, route.Message{}
+	if !r.durable {
+		r.leave(r.consumer)
+	}
+}
+
+func (r *Reader) leave(consumer string) {
 	conn := r.js.Conn()
-	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), conn.NewInbox(), nil)
+	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+consumer), conn.NewInbox(), nil)
 }
 
 type storedMessage struct {
@@ -402,6 +460,15 @@ type storedMessage struct {
 	Header   []byte    `json:"hdrs"`
 	Data     []byte    `json:"data"`
 	Time     time.Time `json:"time"`
+}
+
+// StoredAt reads at the log's leader when it stored message seq. It needs no reader.
+func StoredAt(ctx context.Context, js jetstream.JetStream, stream string, seq uint64) (time.Time, error) {
+	raw, err := (&Reader{js: js, stream: stream}).raw(ctx, seq)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return raw.Time, nil
 }
 
 func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {

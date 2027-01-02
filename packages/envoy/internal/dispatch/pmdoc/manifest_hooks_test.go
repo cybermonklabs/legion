@@ -1346,7 +1346,7 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 		t.Fatal(err)
 	}
 	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
-	quote, err := FindQuote(live, "Copy.", nil, nil)
+	quote, err := FindQuote(live, "Copy.", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

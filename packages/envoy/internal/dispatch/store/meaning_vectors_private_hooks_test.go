@@ -17,8 +17,9 @@ import (
 
 func (p partitionedProject) settled(t *testing.T, stage string, want bool) {
 	t.Helper()
-	if got, err := meaningwork.Settled(t.Context(), p.db.Pool,
-		MeaningPartitionOwedSQL, MeaningPartitionMustGoSQL, MeaningPartitionAwaitsGraphSQL); err != nil || got != want {
+	if got, err := meaningwork.Settled(t.Context(), p.db.Pool, meaningwork.Conditions{
+		PartitionOwed: MeaningPartitionOwedSQL, PartitionMustGo: MeaningPartitionMustGoSQL, AwaitsGraph: MeaningPartitionAwaitsGraphSQL,
+	}); err != nil || got != want {
 		t.Errorf("%s: settled = %t (%v), want %t", stage, got, err, want)
 	}
 }

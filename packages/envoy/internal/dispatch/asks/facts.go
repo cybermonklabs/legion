@@ -93,6 +93,53 @@ func WaitsOn(ctx context.Context, q store.Queryer, ask Ask) (string, error) {
 	return person, nil
 }
 
+// Unread is what an ask fails with that would wait on a person who does not read its project. The routes say so to the
+// caller, since the words depend on who asks and on whom the request named.
+type Unread struct{ Person string }
+
+func (u Unread) Error() string {
+	return "the person whom the ask would wait on does not read its project"
+}
+
+// EveryoneReadsSQL says that no project is private and nobody is limited, so that no ask waits on a person who does not read
+// its project. Where it holds, its callers leave RefuseUnread out.
+const EveryoneReadsSQL = `not (public.dispatch_privacy_active() or ` + store.MayHideSQL + `)`
+
+// RefuseUnread fails with Unread where the ask waits on a person who does not read its project, as access.Answer says it:
+// somebody who never signed in reads a public project.
+func RefuseUnread(ctx context.Context, q store.Queryer, ask Ask) error {
+	var person string
+	var err error
+	if ask.AskedOf != nil {
+		person = *ask.AskedOf
+	} else if person, err = WaitsOn(ctx, q, ask); err != nil {
+		return err
+	}
+	project, _, err := graphstore.ScopeOf(ctx, q, ask.IssueKey, ask.ArtifactID)
+	if err != nil {
+		return err
+	}
+	if project == "" || person == "" {
+		return nil
+	}
+	asked, err := access.Answer(ctx, q, project, person)
+	if err != nil {
+		return err
+	}
+	if !asked.Visible {
+		return Unread{Person: person}
+	}
+	return nil
+}
+
+// RefuseUnread refuses the new ask as the function RefuseUnread does. A question that opens with agents waits on nobody.
+func (n New) RefuseUnread(ctx context.Context, q store.Queryer) error {
+	if n.everyoneReads || openingTurn(n) != nil {
+		return nil
+	}
+	return RefuseUnread(ctx, q, Ask{IssueKey: n.IssueKey, ArtifactID: n.ArtifactID, AskedOf: n.AskedOf})
+}
+
 // StatesUnchecked are the states of the asks with the ids, as the graph holds them.
 func StatesUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
 	found, err := q.Query(ctx, `select a.id::text, a.state from `+rows.Judged(rows.ID, rows.State)+` a where a.id = any($1::uuid[])`, ids)

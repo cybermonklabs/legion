@@ -116,14 +116,10 @@ func claimantOf() from {
 	}
 }
 
-const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
-  and (t.project_key is not null or t.owner is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
-
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
-// plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
-// own, so none adds such rows to a run of this shape.
+// plans of an earlier shape come from, so they are closed. No server works on a run of a later shape than its own, so none
+// adds such rows to a run of this shape.
 const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -295,6 +291,9 @@ func init() {
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
+	placeDirectPosts(RowSecurityClasses)
+	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
@@ -315,14 +314,7 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stamp
 		if parent.Table == "agent_sessions" {
 			placed = "p.project_key is not null"
 		}
-		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
-		if placed != "" {
-			exists = "exists (select from public." + parent.Table + " p where (" + parent.On + ") and " + placed + ")"
-		}
-		if read != nil {
-			exists = read.exists(parent, placed)
-		}
-		sources = append(sources, exists)
+		sources = append(sources, read.exists(parent, placed))
 	}
 	present := "(" + strings.Join(sources, " or ") + ")"
 	if name == "going_events" {

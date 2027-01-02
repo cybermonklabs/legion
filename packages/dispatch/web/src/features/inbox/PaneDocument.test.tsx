@@ -1,10 +1,16 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
@@ -13,13 +19,6 @@ import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  CommentRead,
-  IssueDetails,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";

@@ -18,6 +18,9 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	if !w.Plan.TaskForm() {
 		return w.readLegacyTaskPulls(ctx, q)
 	}
+	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
+		return err
+	}
 	var repositories []string
 	var numbers []int
 	var issueRepositories []string
@@ -43,7 +46,12 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		}
 		slot := w.Slot(attempt.TaskKey)
 		selected := selectedAttempt(slot, attempt)
-		if slot != nil && !slot.Cancelled && PlanTask(attempt.Definition).ProducesWork() {
+		if attempt.BoundPull != nil {
+			subject := *attempt.BoundPull
+			subject.Repository = attempt.Definition.Repository
+			addSubject(subject, false)
+		}
+		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]
@@ -52,7 +60,10 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
 					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
 				}
-				if !selected {
+				// A released task keeps its result (TaskResultAttempt), and the CI of that result
+				// still settles (SettleProducerCI), so its pull request is read as the selected
+				// attempt's is.
+				if !selected && w.TaskResultAttempt(slot) != attempt {
 					fix, _ := w.ciRepairRound(slot, attempt)
 					if slot.ClosedAt != nil || fix == "" || subject.RepositoryID <= 0 || subject.PullID <= 0 {
 						continue

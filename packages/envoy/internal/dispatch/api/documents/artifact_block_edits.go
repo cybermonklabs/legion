@@ -21,7 +21,7 @@ import (
 )
 
 type blockEditsInput struct {
-	Version     int              `json:"version" required:"true" minimum:"1" description:"The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 DOCUMENT_VERSION_MOVED."`
+	Version     int              `json:"version" required:"true" minimum:"1" description:"The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 PRECONDITION_FAILED."`
 	Edits       []blockEditInput `json:"edits" required:"true" nullable:"false" minItems:"1" description:"The top-level blocks to replace, each named once, in any order."`
 	DeleteCount *int64           `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the edits were made at; absent is 0. Edits made at another count are refused 409 and store nothing."`
 	Actor       *model.Actor     `json:"actor"`
@@ -70,33 +70,33 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	personScoped := s.personScoped(r, actor)
 	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	core.SuccessorValue(r, "id", artifact.ID)
 	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	for _, edit := range input.Edits {
 		if itemblocks.CheckDecisionBlocks("edits", edit.Markdown) != nil {
-			core.WriteError(w, r, apicode.InvalidAskBlock, fmt.Sprintf(
+			core.WriteError(w, r, apicode.InvalidInput, fmt.Sprintf(
 				"the edit of block %q holds an ask block: a block edit writes no ask block into a document, because an ask block there opens an ask to people; ask with POST /api/v2/issues/{key}/asks instead", edit.Block))
 			return
 		}
 	}
 	text, err := s.Deps.Docs.TextWithAsks(r.Context(), artifact.ID, false)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	stands, unsettled, err := documentkit.VersionOfText(r.Context(), s.Deps.Store.Pool, artifact.ID, text.Kept)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	if stands == nil || unsettled || *stands != input.Version {
-		core.WriteError(w, r, apicode.DocumentVersionMoved, versionMovedWords(artifact.Name, input.Version, stands, unsettled))
+		core.WriteError(w, r, apicode.PreconditionFailed, versionMovedWords(artifact.Name, input.Version, stands, unsettled))
 		return
 	}
 	edits := make([]docs.BlockEdit, len(input.Edits))
@@ -105,25 +105,25 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	rewrite, err := s.Deps.Docs.RewriteBlocks(r.Context(), artifact.ID, edits)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	if rewrite.Token != text.Token {
-		core.WriteError(w, r, apicode.DocumentVersionMoved, versionMovedWords(artifact.Name, input.Version, nil, true))
+		core.WriteError(w, r, apicode.PreconditionFailed, versionMovedWords(artifact.Name, input.Version, nil, true))
 		return
 	}
 	empty, err := holdsNoText(rewrite.Markdown)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	if empty {
 		words, err := noTextWords(artifact.Name, rewrite.Runs)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
+			s.WriteHandlerError(w, r, blockEditRefusal(err))
 			return
 		}
-		core.WriteError(w, r, apicode.InvalidOp, words)
+		core.WriteError(w, r, apicode.InvalidInput, words)
 		return
 	}
 	documentkit.Of(s.Server).PauseContentWrite(r.Context(), artifact.ID)
@@ -142,12 +142,12 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		return core.ClaimDocument(tx, artifact)
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	defer tx.Rollback(r.Context())
 	if err := documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
@@ -159,31 +159,31 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		DocumentPrecondition(&model.EditPrecondition{Document: rewrite.Token}, input.DeleteCount))
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
-		core.WriteError(w, r, apicode.DocumentVersionMoved, versionMovedWords(artifact.Name, input.Version, nil, true))
+		core.WriteError(w, r, apicode.PreconditionFailed, versionMovedWords(artifact.Name, input.Version, nil, true))
 		return
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	undo, err := blockEditsUndo(written.Tree, rewrite)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	if err := docs.MoveApprovalAsk(documentCtx, tx, s.Deps.Events, artifact.ID, written.Version, written.Markdown, actor, false); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
-	if err := docs.CarryUploadedApproval(documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, written.Version.Number,
+	if err := docs.CarryUploadedApproval(documentCtx, tx, s.Deps.Events, s.Deps.SpecForm.CarryBreaksForm, artifact.ID, written.Version,
 		written.Markdown, written.ReadBack); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	event, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name,
 		docs.VersionResult{Version: written.Version, Wrote: true, Changes: written.Changes, Blocks: written.Blocks}, nil)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	route := core.RouteName(r.Context())
@@ -195,7 +195,7 @@ func (s *Server) editBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	s.PublishFirst(r.Context(), ledger, event)
 	if err := ledger.CommitReading(r.Context(), nil); err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, blockEditRefusal(err))
 		return
 	}
 	s.Deps.Docs.ScheduleSettlement(artifact.ID)
@@ -218,6 +218,47 @@ func versionMovedWords(name string, read int, stands *int, unsettled bool) strin
 		now = "stands at version " + strconv.Itoa(*stands)
 	}
 	return fmt.Sprintf("%s %s, and the edit was read at version %d: read the document again with GET /api/v2/artifacts/{id}?include=text, and make the edit on what it holds now", name, now, read)
+}
+
+// blockEditRefusal answers a refusal of the document's writes with the one code of its case, where
+// the other writes of a document answer codes of their own: a value the document does not take,
+// a delete_count above the document's among them, is INVALID_INPUT, and a document deleted since
+// the caller read it is PRECONDITION_FAILED, as one that moved on to another version is.
+func blockEditRefusal(err error) error {
+	if refused := (*apicode.Refused)(nil); errors.As(err, &refused) {
+		answered := *refused
+		switch refused.Code {
+		case apicode.InvalidMarkdown, apicode.InvalidAskBlock, apicode.InvalidCICheck, apicode.InvalidCheckBranches, apicode.InvalidOp, apicode.DeleteCountNotRead:
+			answered.Code = apicode.InvalidInput
+		case apicode.DocumentDeletedSinceRead:
+			answered.Code = apicode.PreconditionFailed
+		default:
+			return err
+		}
+		return &answered
+	}
+	var askBlock *docs.ErrInvalidAskBlock
+	var ciCheck *docs.ErrInvalidCICheck
+	var branches *docs.ErrInvalidCheckBranches
+	var op *docs.ErrInvalidOp
+	var notRead *docs.DeleteCountNotReadError
+	switch {
+	case errors.Is(err, docs.ErrDocumentDeletedSinceRead):
+		return core.Errorf(apicode.PreconditionFailed, "%s", docs.DocumentDeletedSinceReadMessage)
+	case errors.As(err, &notRead):
+		return core.Errorf(apicode.InvalidInput, "%s", notRead.Message())
+	case errors.As(err, &askBlock):
+		return core.Errorf(apicode.InvalidInput, "%s", askBlock.Error())
+	case errors.As(err, &ciCheck):
+		return core.Errorf(apicode.InvalidInput, "%s", ciCheck.Error())
+	case errors.As(err, &branches):
+		return core.Errorf(apicode.InvalidInput, "%s", branches.Error())
+	case errors.As(err, &op):
+		return core.Errorf(apicode.InvalidInput, "%s", op.Error())
+	case errors.Is(err, docs.ErrInvalidMarkdown), errors.Is(err, pmdoc.ErrBlockPointer):
+		return core.Errorf(apicode.InvalidInput, "%s", err.Error())
+	}
+	return err
 }
 
 func holdsNoText(markdown string) (bool, error) {

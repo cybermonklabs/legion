@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -396,7 +396,7 @@
+@@ -405,7 +405,7 @@
  		s.result.Err = cause.Error()
  	} else if err != nil {
  		s.result.Err = err.Error()

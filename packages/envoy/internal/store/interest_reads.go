@@ -265,6 +265,15 @@ func latestStored(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.L
 	return bus.LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
 }
 
+// InterestUnreadable reports whether the stream's leader lists sessionID's interest record and cannot read it.
+// A registration of such a session finds no row to plan on, and each of its writes is refused as an
+// ErrInterestPlanConflict.
+func (r *Registry) InterestUnreadable(ctx context.Context, sessionID string) bool {
+	kv, _ := r.watcher.Handle()
+	_, err := kv.GetListedFromLeader(ctx, sessionID)
+	return errors.Is(err, bus.ErrUnreadableSubject)
+}
+
 func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -332,6 +341,8 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 	return out
 }
 
+// CaughtUpInterest answers whether a row of a copy that has caught up follows one of subjects. A row whose
+// record the stream's leader cannot read may follow any of them, so beside one the answer is true.
 func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bool, error) {
 	progress, err := r.watcher.WaitCaughtUp(ctx, time.Second)
 	if err != nil {
@@ -342,6 +353,9 @@ func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bo
 	}
 	if err := r.Servable(); err != nil {
 		return false, err
+	}
+	if len(r.watcher.Unread()) > 0 {
+		return true, nil
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()

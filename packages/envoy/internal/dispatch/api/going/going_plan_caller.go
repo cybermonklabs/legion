@@ -305,12 +305,10 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	if !goingplan.SameSinceShown(row, before, *plan, landings) {
+	if !goingplan.SameSinceShown(backend.Lookups.Catalogue, row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
-	if observe := a.S.AfterGoingObserve.Load(); observe != nil {
-		(*observe)(ctx, row.Item)
-	}
+	a.S.Hooks.RunAfterGoingObserve(ctx, row.Item)
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return unless(err, "the run's person can no longer make this change")
 	}
@@ -327,7 +325,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return nil
 		}
 		fresh, err := reader.Observe(ctx, row.Change())
-		if err != nil || goingplan.SameSinceShown(row, fresh, *plan, landings) {
+		if err != nil || goingplan.SameSinceShown(reader.Lookups.Catalogue, row, fresh, *plan, landings) {
 			return nil
 		}
 		return a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
@@ -377,7 +375,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 	}
-	mutation.Keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
+	mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
@@ -421,10 +419,12 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		kept := landing
-		kept.Answer = goingLandedAnswer(status, effect)
-		kept.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, kept, "done")
+		landed := landing
+		landed.Answer, landed.Effect = goingLandedAnswer(kept.Status, kept.Effect), kept.Effect
+		if kept.Body != nil {
+			landed.Answer.Body = kept.Body
+		}
+		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
 	writing, written := goingWriteTime(core.WithoutAuthTime(writeCtx), try)
 	defer written()
@@ -539,7 +539,6 @@ var goingRetryCodes = func() map[apicode.Code]bool {
 		apicode.AdvancesRevision,
 		apicode.CloseRevisionStale,
 		apicode.PrivacyRevisionStale,
-		apicode.DocumentVersionMoved,
 		apicode.ReviewVersionMoved,
 		apicode.DocumentDeletedSinceRead,
 		apicode.EditLostToConcurrentChange,
@@ -716,7 +715,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		return refusal
 	}
 	plan.State = "waiting"
-	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	plan.Rows[index].State, plan.Rows[index].Observation, plan.Rows[index].ChangedSinceApproval = "waiting", before, true
 	if review := plan.Rows[index].Review; review != nil && review.Outcome == goingplan.ReviewPassed {
 		reason, err := Of(a.S).autoReviewHolds(ctx, tx, plan.Rows[index], model.CanonicalLogin(caller.Actor.ID))
 		if err != nil {

@@ -94,7 +94,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Going:    goingapi.Declared{Row: "Write the requirements and checks of", Own: goingapi.OwnApproval, Example: "add a requirement that exports finish within a minute"},
-		Handler:  (&Server{Server: s}).writeNodeOperations,
+		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),
 		Resource: "node-operations", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: requestkit.NodeOperationsInput{}},
 		Shape: core.RouteShape{
@@ -105,7 +105,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Replay: core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayNodeOperations),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
@@ -134,8 +133,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.writeNodeOperations) {
+func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.NodeOperationsRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeOperations(w, r, recovery)
+	}) {
 		return
 	}
 	key := r.PathValue("key")
@@ -179,7 +180,7 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 	for index, node := range written {
 		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
+	if err := recovery.Bind(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

@@ -23,6 +23,11 @@ var (
 	notTagChar  = regexp.MustCompile(`[^[:alnum:]_.]`)
 )
 
+// TaggedFilter returns a -test.run filter, one part for each package of inputs, that names the tests of
+// its test files that //go:build tag constrains. It names the functions that the test main of rules_go
+// (go/tools/builders/generate_test_main.go) runs: a Test or Fuzz function with no result list and one
+// parameter of type *x.T or *x.F, and an example with an Output comment. It leaves out the names that
+// nogo's tests analyzer refuses: a lower-case letter after Test or Fuzz, and a generic test.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {

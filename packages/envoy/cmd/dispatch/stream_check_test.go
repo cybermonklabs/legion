@@ -141,15 +141,23 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	held := hold.Hold()
+	held, heldAt := hold.Hold(), make(chan time.Time, 1)
+	go func() {
+		<-held
+		heldAt <- time.Now()
+	}()
 	p := checkDispatchStartsWithoutNATS(t, hold.URL())
-	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
+	began := testwait.Receive(t, "the proxy to hold a NATS handshake", heldAt)
 	hold.Release()
 	dialGaveUp := logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox")
 	p.awaitLoggedLine(t, dialGaveUp)
 	outbox := p.loggedLineAt(t, dialGaveUp)
-	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
-		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
+	checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start"))
+	// The start's own dial and its stream check each take one dial's bound. Side by side with them, the
+	// outbox's dial ends with the check at the latest, give or take a little; after them, it ends one
+	// bound later, which is half of what the two took.
+	if late, took := outbox.Sub(checked), checked.Sub(began); late >= took/4 {
+		t.Fatalf("the outbox's first dial gave up %s after the start's stream check, which ended %s after the first dial began: the start waited for the two one after the other", late, took)
 	}
 }
 

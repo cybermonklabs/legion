@@ -149,7 +149,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true, ForceMeaningVectorWalk: form.walked})
 			var mu sync.Mutex
 			var ran []core.MeaningItemKindForTest
-			rig.Served.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
+			rig.Served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
 				mu.Lock()
 				defer mu.Unlock()
 				ran = append(ran, core.MeaningItemSeenKindForTest(&item))
@@ -157,7 +157,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 			}
 			bound := apitest.SharedWaitBound(t)
 			(*api.ServerSearchBoundForTest(rig.Served)) = bound
-			rig.Served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+			rig.Served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
 				(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
 				return budget
 			}

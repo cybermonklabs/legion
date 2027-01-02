@@ -277,12 +277,10 @@ func mpTakenTimes(m mpMessage, n int) *mpFrameLog {
 	return &mpFrameLog{frames: map[string][]mpFrame{m.session: frames}}
 }
 
-// notOnceUnlessResent, the check the SIGKILL rows end on, passes a second copy of a message whose
-// session's relay logged a line after which it sends that session's frames again: its pause after
-// the receipt wait, and the hand-back of a run whose term ended. A successor stopped past its
-// receipt wait and its lease's validity, with the session's answers to its frames unread, writes
-// one of them when it is continued, and sends an answered frame again under its own event id
-// whenever that runs before its reply handler reads the answer.
+// notOnceUnlessResent, the check the replaced-connection row ends on
+// (TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen), passes a second copy of a
+// message whose session's relay logged a line after which it sends that session's frames again:
+// its pause after the receipt wait, and the hand-back of a run whose term ended.
 func TestTheOnceCheckPassesASecondCopyAfterItsRelayLoggedAResend(t *testing.T) {
 	t.Parallel()
 	m := mpMessage{event: "evt-mp-resent", session: "ses_mp_resent", published: time.Now()}

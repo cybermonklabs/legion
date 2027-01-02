@@ -788,17 +788,21 @@ func occurrence(markdown string, b block) (int, bool) {
 		return 0, false
 	}
 	finder := doc.QuoteFinder()
-	places, err := finder.NearestFirst(b.words, span.From)
+	places, err := finder.Matches(b.words)
 	if err != nil {
 		return 0, false
 	}
-	for _, place := range places {
-		if span.From <= place.From && place.To <= span.To {
-			index, count, found := finder.OccurrenceOf(b.words, place)
-			return index, found && count > 1
+	var first *pmdoc.Range
+	for index, place := range places {
+		if span.From <= place.From && place.To <= span.To && (first == nil || place.From < first.From) {
+			first = &places[index]
 		}
 	}
-	return 0, false
+	if first == nil {
+		return 0, false
+	}
+	index, count, found := finder.OccurrenceOf(b.words, *first)
+	return index, found && count > 1
 }
 
 func (b block) wordsOf(markdown string) string {

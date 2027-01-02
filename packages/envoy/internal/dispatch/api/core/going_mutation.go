@@ -17,20 +17,25 @@ import (
 type GoingMutationKey struct{}
 
 type GoingRouteMutation struct {
-	Item          string                                                      `json:"-" dispatch:"private"`
-	Fields        []string                                                    `json:"-" dispatch:"private"`
-	Sequence      *int                                                        `json:"-" dispatch:"private"`
-	Session       string                                                      `json:"-" dispatch:"private"`
-	Following     *bool                                                       `json:"-" dispatch:"private"`
-	Rank          *string                                                     `json:"-" dispatch:"private"`
-	BeforeIssue   func(context.Context, pgx.Tx) error                         `json:"-" dispatch:"private"`
-	Keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
-	Reject        *goingplan.Effect                                           `json:"-" dispatch:"private"`
-	MarkRejection func(kept bool)                                             `json:"-" dispatch:"private"`
-	AnswerBody    json.RawMessage                                             `json:"-" dispatch:"private"`
-	Made          []string                                                    `json:"-" dispatch:"private"`
-	withdrawn     []string
-	stopped       int
+	Item        string                                         `json:"-" dispatch:"private"`
+	Fields      []string                                       `json:"-" dispatch:"private"`
+	Sequence    *int                                           `json:"-" dispatch:"private"`
+	Session     string                                         `json:"-" dispatch:"private"`
+	Following   *bool                                          `json:"-" dispatch:"private"`
+	Rank        *string                                        `json:"-" dispatch:"private"`
+	BeforeIssue func(context.Context, pgx.Tx) error            `json:"-" dispatch:"private"`
+	Keep        func(context.Context, pgx.Tx, GoingKept) error `json:"-" dispatch:"private"`
+	Reject      *goingplan.Effect                              `json:"-" dispatch:"private"`
+	Made        []string                                       `json:"-" dispatch:"private"`
+	withdrawn   []string
+	stopped     int
+}
+
+type GoingKept struct {
+	Effect         *goingplan.Effect `json:"-" dispatch:"private"`
+	Status         int               `json:"-" dispatch:"private"`
+	Body           json.RawMessage   `json:"-" dispatch:"private"`
+	SuggestionKept bool              `json:"-" dispatch:"private"`
 }
 
 func GoingMutation(ctx context.Context) *GoingRouteMutation {
@@ -39,7 +44,11 @@ func GoingMutation(ctx context.Context) *GoingRouteMutation {
 }
 
 func (m *GoingRouteMutation) PrepareIssueWrite(ctx context.Context, tx pgx.Tx) error {
-	if m == nil || m.BeforeIssue == nil {
+	if m == nil {
+		return nil
+	}
+	m.withdrawn, m.stopped = nil, 0
+	if m.BeforeIssue == nil {
 		return nil
 	}
 	return m.BeforeIssue(ctx, tx)
@@ -55,6 +64,34 @@ func (m *GoingRouteMutation) CheckIssue(issue model.Issue) error {
 	if m.Sequence == nil || *m.Sequence != issue.LastSeq {
 		return ErrIssueChanged()
 	}
+	return nil
+}
+
+// AskOutside runs ask, a question that a route puts outside Dispatch before it writes the item (the
+// listener's answer about a claim's holder), before the write's sequence is read. Where the item's
+// sequence is still the one the run read, the write is checked against the sequence the item holds
+// once ask has answered, so a write to the item while the answer is awaited is no change after
+// approval; the route judges again, under its lock, what it asked about.
+func (m *GoingRouteMutation) AskOutside(ctx context.Context, q Queryer, ask func() error) error {
+	if m == nil || m.Sequence == nil {
+		return ask()
+	}
+	read := func() (sequence int, err error) {
+		err = q.QueryRow(ctx, `select last_seq from issues where key = $1`, m.Item).Scan(&sequence)
+		return sequence, err
+	}
+	before, err := read()
+	if err != nil {
+		return err
+	}
+	if err := ask(); err != nil || before != *m.Sequence {
+		return err
+	}
+	after, err := read()
+	if err != nil {
+		return err
+	}
+	m.Sequence = &after
 	return nil
 }
 
@@ -91,7 +128,7 @@ func (m *GoingRouteMutation) KeepIssue(ctx context.Context, tx pgx.Tx, kind stri
 				Beside: m.beside(before, after)}
 		}
 	}
-	return m.Keep(ctx, tx, effect, status)
+	return m.Keep(ctx, tx, GoingKept{Effect: effect, Status: status})
 }
 
 func GoingClaimValue(issue model.Issue) json.RawMessage {

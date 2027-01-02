@@ -90,6 +90,12 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"a write to such a path", http.MethodPost, "/api/v1/no-such-route"},
 		{"a method gone from a path that has another", http.MethodDelete, "/api/v1/events/log"},
 		{"a path below a route", http.MethodGet, "/api/v1/events/log/x"},
+		{"the ended list of broadcasts", http.MethodGet, "/api/v1/broadcasts"},
+		{"the ended read of one broadcast", http.MethodGet, "/api/v1/broadcasts/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
+		{"one issue's Legion state, which /api/v2 answers", http.MethodGet, "/api/v1/issues/CORE-1/legion"},
+		{"an issue's attestations, which /api/v2 lists", http.MethodGet, "/api/v1/issues/CORE-1/attestations"},
+		{"a lens, which /api/v2 takes", http.MethodPost, "/api/v1/issues/CORE-1/lenses"},
+		{"a new priority, which /api/v2 takes", http.MethodPost, "/api/v1/priorities"},
 		{"a method no build awaits on an awaited path", http.MethodPatch, "/api/v1/comments/5a660655-04ad-4ce0-8a9b-93dd03c412b7/direct-replies"},
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
@@ -100,6 +106,8 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
 		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
 		{"the end of an ask's snooze", http.MethodDelete, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},
+		{"the related-item check of a query, whose path still takes a body", http.MethodGet, "/api/v1/projects/CORE/related"},
+		{"a broadcast's send", http.MethodPost, "/api/v1/broadcasts"},
 	} {
 		response := serveAt(handler, request.method, request.path)
 		body := requireCodedRefusal(t, request.what, response, http.StatusGone, "API_V1_ENDED")

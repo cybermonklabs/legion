@@ -21,7 +21,7 @@ func TestASessionHearsOnceOfTheGapOfACreateWhoseAnswerWasLost(t *testing.T) {
 		ctx, subject := testwait.Context(t), contracts.LegacyAgentSubject(session)
 		publishStored(t, owner, subject, "before")
 		consumers.createFault = func(name string) error {
-			if _, err := consumers.upsert(ctx, name, consumers.freshConfig(name, session, 1, []string{subject}), "create"); err != nil {
+			if _, err := consumers.upsert(ctx, name, consumers.freshConfig(name, session, 1, []string{subject}, 0), "create"); err != nil {
 				return err
 			}
 			consumers.infoFault = func(string) error { return nats.ErrTimeout }

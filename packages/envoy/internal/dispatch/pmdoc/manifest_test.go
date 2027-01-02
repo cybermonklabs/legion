@@ -601,3 +601,23 @@ var releaseBeforeRefusedSizes = []string{
 	"Infinitym", "1e2m", "9007199254740992m", "150119987579017h", "150119987579016h32m",
 	"999999999999999999999999m", "30s", "90mm", "90 m", "m", "h", "90M", "-5", "1.5",
 }
+
+func TestABlocksAttributesAreWalkedInOneOrder(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse(":::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"Friday is free.\" shaped=\"dispatch://CORE-1/spec#b-r1\" replaced=\"false\"}\nWe chose Friday.\n:::\n")
+	if err != nil {
+		t.Fatalf("read a decision: %v", err)
+	}
+	for range 20 {
+		var names []string
+		active.Load().eachElement([]*Node{doc}, func(element Element) bool {
+			if element.Kind == AttributeElement {
+				names = append(names, element.Name)
+			}
+			return true
+		})
+		if want := []string{"replaced", "shaped", "uncertainty", "uncertainty_reason"}; !slices.Equal(names, want) {
+			t.Fatalf("the walk names the attributes %q, want %q", names, want)
+		}
+	}
+}

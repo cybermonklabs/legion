@@ -114,7 +114,7 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		return renderedTree{}, authorCapture{}, err
 	}
 	if fromStore {
-		capture = capture.withoutInflight(actor)
+		capture = capture.withoutInflight(nil, actor)
 	}
 	rendered.head, rendered.again = &stored.head, render
 	return rendered, capture, nil
@@ -159,6 +159,19 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	}), nil
 }
 
+// kept for one release: stored-ask-state
+func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
+	kept := false
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
+		return !kept
+	})
+	if !kept {
+		return nil, nil
+	}
+	return askBlocksWithAnAsk(ctx, tx, artifactID, tree)
+}
+
 func (s *Service) refuseFailedRoom(room string, state *roomState) error {
 	err := state.failure()
 	if err != nil {
@@ -192,7 +205,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	}
 	s.serviceSeams.runAfterCaptureFork(room)
 	if write.cold {
-		capture = capture.withoutInflight(actor)
+		capture = capture.withoutInflight(write, actor)
 	}
 	render := func() (renderedTree, error) {
 		return renderStorable(ctx, tx, room, func() (*pmdoc.Node, error) {
