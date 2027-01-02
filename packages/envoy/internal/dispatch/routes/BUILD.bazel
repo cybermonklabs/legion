@@ -40,7 +40,10 @@ go_library(
         "v2/going/**",
     ]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
@@ -69,6 +72,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/github",

@@ -137,6 +137,46 @@ func TestAnOperationOfBothVersionsIsServedAtBoth(t *testing.T) {
 	}
 }
 
+// TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst names two operations of both versions by
+// their /api/v1 addresses: each request there is refused as it was, and the same one at /api/v2 with the
+// codes of a new address, where the input's own bounds hold too.
+func TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst(t *testing.T) {
+	t.Parallel()
+	const paints = "/projects/{key}/scratch-paints"
+	module := scratchModule()
+	for index, name := range module.Served {
+		if method, path, _ := strings.Cut(name, " "); path == paints {
+			module.Served[index] = method + " /api/v1" + path
+		}
+	}
+	server := apptest.New(t, apptest.WithModule(module))
+	for _, sent := range []struct {
+		why, method, query, body string
+		first, second            int
+		firstSays, secondSays    string
+	}{
+		{"a list", http.MethodGet, "?limit=1&issue=", "", http.StatusOK, http.StatusOK, `{"items":[`, `{"items":[`},
+		{"a write", http.MethodPost, "", `{"name":"red","finish":{"gloss":true}}`, http.StatusCreated, http.StatusCreated, `{"name":"red",`, `{"name":"red",`},
+		{"a limit that is no number", http.MethodGet, "?limit=few", "", http.StatusBadRequest, http.StatusBadRequest, `{"code":"INVALID_LIMIT",`, `{"code":"INVALID_INPUT",`},
+		{"a name of another type", http.MethodPost, "", `{"name":7}`, http.StatusBadRequest, http.StatusBadRequest, `{"code":"INVALID_JSON",`, `{"code":"INVALID_INPUT",`},
+		{"an unknown query key", http.MethodGet, "?colour=red", "", http.StatusBadRequest, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`, `{"code":"QUERY_KEY_UNKNOWN",`},
+	} {
+		for version, want := range map[string]struct {
+			status int
+			says   string
+		}{"/api/v1": {sent.first, sent.firstSays}, "/api/v2": {sent.second, sent.secondSays}} {
+			request := httptest.NewRequestWithContext(t.Context(), sent.method, version+strings.Replace(paints, "{key}", "ACME", 1)+sent.query, strings.NewReader(sent.body))
+			request.Header.Set(identity.UserHeader, "alice")
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			server.Mux.ServeHTTP(response, request)
+			if response.Code != want.status || !startsAs(version+"/", want.status, response.Body.String(), want.says) {
+				t.Errorf("%s at %s answered %d %s, want %d starting %s", sent.why, version, response.Code, response.Body, want.status, want.says)
+			}
+		}
+	}
+}
+
 // TestTheHumaAPIKeepsTheRules sends the scratch module what Huma would decide by rules of its own:
 // the media type a request accepts, the type and the size of its body, and what follows the body's
 // JSON. An operation answers each as its row does, and the server serves no document of Huma's.

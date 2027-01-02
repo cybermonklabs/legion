@@ -68,6 +68,12 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
 			return
 		}
+		if mounted.PassedOver != nil && (present || len(r.Header.Values(contracts.DispatchInvocationIDHeader)) != 0) {
+			if refusal := mounted.PassedOver(r); refusal != nil {
+				requestkit.Of(s.Server).WriteV2DecodeError(w, r, refusal)
+				return
+			}
+		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {

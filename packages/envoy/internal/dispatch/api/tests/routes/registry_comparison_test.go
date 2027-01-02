@@ -109,7 +109,7 @@ func differencesFromEmitted(t *testing.T, table []core.ApiRoute, moved []routing
 	if len(values) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
 	}
-	sets, err := api.SchemaSets(2, apptest.Composed(false), operations)
+	sets, err := api.SchemaSets(api.OpenAPIFile{Version: 2}, apptest.Composed(false), operations)
 	if err != nil {
 		t.Fatal(err)
 	}
