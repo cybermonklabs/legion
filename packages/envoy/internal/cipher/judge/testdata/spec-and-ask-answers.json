@@ -12,11 +12,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-1/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-1&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-1",
           "kind": "doc",
           "markdown": "# Release\n\n## Requirements\n\nThe release job may read SHARED_KEY.\n",
           "slug": "spec"
@@ -37,11 +38,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-2/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-2&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-2",
           "kind": "doc",
           "markdown": "# Release\n\n## Requirements\n\nShip it.\n",
           "slug": "spec"
@@ -62,11 +64,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-3/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-3&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-3",
           "kind": "doc",
           "markdown": "",
           "slug": "spec"
@@ -87,7 +90,7 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-4/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-4&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": []
@@ -106,11 +109,12 @@
   },
   {
     "caller": "judge",
-    "request": "GET /api/v2/issues/BRK-5/artifacts?slug=spec&include=text",
+    "request": "GET /api/v2/artifacts?issue=BRK-5&slug=spec&include=text",
     "status": 200,
     "body": {
       "items": [
         {
+          "issue_key": "BRK-5",
           "kind": "doc",
           "markdown": "",
           "slug": "spec"

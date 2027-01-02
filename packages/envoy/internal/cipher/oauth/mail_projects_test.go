@@ -126,7 +126,7 @@ func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	var partial atomic.Bool
 	var unanswered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if partial.Load() && (r.URL.Path == "/api/v2/projects/BBB/membership" || r.URL.Path == "/api/v2/projects/NEW/membership") {
+		if partial.Load() && (r.URL.Path == "/api/internal/projects/BBB/membership" || r.URL.Path == "/api/internal/projects/NEW/membership") {
 			unanswered.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"the project read is unavailable"}`))

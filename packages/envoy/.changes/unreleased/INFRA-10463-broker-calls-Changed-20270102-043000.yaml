@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The secrets broker makes four of its reads of Dispatch at new addresses: the text of an issue's spec at
+  `GET /api/v2/artifacts?issue={key}&slug=spec&include=text`, a person's member kind at
+  `GET /api/internal/access/person`, who sees a project at `GET /api/internal/projects/{key}/membership`, and a
+  project's repositories at `GET /api/internal/projects/{key}/repositories`. Its decisions stay as they are. A spec
+  answer with more than one document, or with a document of another issue or slug, is one that the broker cannot read.
+
+  This broker needs a Dispatch that has #21580 and #21155. An older Dispatch serves no such routes, and the broker then
+  decides as for any other answer that it cannot read.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-10463

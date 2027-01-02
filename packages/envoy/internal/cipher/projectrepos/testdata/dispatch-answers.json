@@ -1,0 +1,31 @@
+[
+  {
+    "caller": "project-access",
+    "request": "GET /api/internal/projects/PRIV/repositories",
+    "status": 200,
+    "body": {
+      "project": "PRIV",
+      "repositories": [
+        "acme/gadgets",
+        "acme/widgets"
+      ]
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/internal/projects/BRK/repositories",
+    "status": 200,
+    "body": {
+      "project": "BRK",
+      "repositories": []
+    }
+  },
+  {
+    "caller": "project-access",
+    "request": "GET /api/internal/projects/NOSUCH/repositories",
+    "status": 404,
+    "body": {
+      "code": "PROJECT_NOT_FOUND"
+    }
+  }
+]

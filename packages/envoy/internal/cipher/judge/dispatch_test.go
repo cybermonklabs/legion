@@ -42,7 +42,7 @@ func TestIssueReadsTheIssueAndItsSpec(t *testing.T) {
 	calls := stand.got()
 	want := []dispatchCall{
 		{http.MethodGet, "/api/v2/issues/" + testIssue + "?exclude=artifacts", "DPoP projected-token"},
-		{http.MethodGet, "/api/v2/issues/" + testIssue + "/artifacts?slug=spec&include=text", "DPoP projected-token"},
+		{http.MethodGet, "/api/v2/artifacts?issue=" + testIssue + "&slug=spec&include=text", "DPoP projected-token"},
 	}
 	if len(calls) != len(want) {
 		t.Fatalf("Dispatch got %+v; want exactly the two reads", calls)
@@ -87,9 +87,8 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 		held map[string]any
 	}{
 		{"no document", documents()},
-		{"a document named spec under another slug", documents(document("spec-2", "# Another document"))},
-		{"a file at the spec's slug", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "file", "version": 1})},
-		{"an image at the spec's slug", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "image", "version": 1})},
+		{"a file at the spec's slug", documents(map[string]any{"issue_key": testIssue, "slug": "spec", "name": "spec", "kind": "file", "version": 1})},
+		{"an image at the spec's slug", documents(map[string]any{"issue_key": testIssue, "slug": "spec", "name": "spec", "kind": "image", "version": 1})},
 	} {
 		stand := newDispatch(t, "doing", testSpec)
 		stand.spec = c.held
@@ -114,9 +113,13 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 		name string
 		held map[string]any
 	}{
-		{"a spec document with no markdown", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "doc", "version": 1})},
-		{"an answer with no list of documents", map[string]any{"total": 0, "limit": 50, "offset": 0}},
-		{"an answer whose list of documents is null", map[string]any{"items": nil, "total": 0, "limit": 50, "offset": 0}},
+		{"a spec document with no markdown", documents(map[string]any{"issue_key": testIssue, "slug": "spec", "name": "spec", "kind": "doc", "version": 1})},
+		{"an answer with no list of documents", map[string]any{"total": 0, "next": nil}},
+		{"an answer whose list of documents is null", map[string]any{"items": nil, "total": 0, "next": nil}},
+		{"two documents", documents(document("spec", testSpec), document("spec", "# Another document"))},
+		{"a document under another slug", documents(document("spec-2", "# Another document"))},
+		{"a document of another issue", documents(map[string]any{"issue_key": "INFRA-1", "slug": "spec", "name": "spec", "kind": "doc", "markdown": testSpec, "version": 1})},
+		{"a document of no issue", documents(map[string]any{"issue_key": nil, "slug": "spec", "name": "spec", "kind": "doc", "markdown": testSpec, "version": 1})},
 	} {
 		stand := newDispatch(t, "doing", testSpec)
 		stand.spec = c.held
@@ -133,8 +136,12 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 
 func TestA404OfNoIssueAndNoAskIsAFailedRead(t *testing.T) {
 	stand := newDispatch(t, "doing", testSpec)
-	stand.issueStatus, stand.askStatus, stand.refusal = http.StatusNotFound, http.StatusNotFound, "NO_ROUTE"
+	stand.specStatus, stand.askStatus, stand.refusal = http.StatusNotFound, http.StatusNotFound, "NO_ROUTE"
 	dispatch := newDispatchClient(t, stand, "projected-token")
+	if issue, err := dispatch.Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
+		t.Errorf("the spec read answered 404 NO_ROUTE = %+v, %v; want a failure of the read, and no issue without a spec", issue, err)
+	}
+	stand.issueStatus = http.StatusNotFound
 	if _, err := dispatch.Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
 		t.Errorf("the issue read answered 404 NO_ROUTE = %v; want a failure of the read", err)
 	}
