@@ -1,3 +1,4 @@
+import type { IssueReferenceSummary, IssueReferenceSummaryDocument } from "@legion/contracts";
 import { http, type RequestHandler } from "msw";
 
 import type { Artifact, ArtifactV2 } from "../api/types";
@@ -32,4 +33,27 @@ export function documentReadHandler(
       ...(include.includes("blocks") ? { blocks: [] } : {}),
     } satisfies ArtifactV2);
   });
+}
+
+export function pictureDocument(slug: string): IssueReferenceSummaryDocument {
+  return {
+    id: `artifact-${slug}`,
+    kind: "image",
+    latest_version: 1,
+    name: slug,
+    primary: false,
+    slug,
+  };
+}
+
+export function issueSummary(
+  documents: readonly IssueReferenceSummaryDocument[]
+): IssueReferenceSummary {
+  return {
+    documents: [...documents],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  };
 }
