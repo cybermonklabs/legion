@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A person can take a message back from an agent that runs behind the launcher, in the live view.
+  The message and all that came after it leave the agent's conversation, through
+  `POST /api/v2/agents/{session_id}/rewinds` with the body `{cursor, seq}`: cursor is the
+  message's `takeBackCursor`, and seq is the highest seq that the view has.
+  Dispatch marks the messages that left the conversation as **Withdrawn**, where it showed **Not run**.
+time: 2027-01-02T04:01:52Z
+custom:
+    Issue: INFRA-8609

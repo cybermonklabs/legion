@@ -51,16 +51,22 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Command           string          `json:"command"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      *struct {
+		Rewind json.RawMessage `json:"rewind"`
+	} `json:"capabilities"`
+	Command string `json:"command"`
 	legionacp.ShellResult
 	Meta updateMeta `json:"_meta"`
 }
 
 type updateMeta struct {
-	ActingFor  string `json:"dev.theorem.legion/actingFor"`
-	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
-	Turn       string `json:"dev.theorem.legion/turn"`
-	Model      string `json:"_claude/model"`
+	ActingFor  string   `json:"dev.theorem.legion/actingFor"`
+	DeliveryID string   `json:"dev.theorem.legion/deliveryId"`
+	Turn       string   `json:"dev.theorem.legion/turn"`
+	From       int64    `json:"dev.theorem.legion/from"`
+	Gone       []string `json:"dev.theorem.legion/deliveryIds"`
+	Model      string   `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
 	} `json:"claudeCode"`

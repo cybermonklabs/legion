@@ -870,13 +870,17 @@ function threadParts(
 }
 
 function userMetadata(
-  { author, state }: AgentStreamMessage,
+  { author, state, takeBackCursor }: AgentStreamMessage,
   viewer: string | undefined
 ): Pick<StreamMessage, "metadata"> {
   const other = author === undefined || isViewer(author, viewer) ? undefined : { actor: author };
-  if (other === undefined && state === undefined) return {};
+  if (other === undefined && state === undefined && takeBackCursor === undefined) return {};
   return {
-    metadata: dispatchMetadata({ author: other, sendStatus: state && sendStateText(state) }),
+    metadata: dispatchMetadata({
+      author: other,
+      sendStatus: state && sendStateText(state),
+      takeBack: takeBackCursor,
+    }),
   };
 }
 
@@ -1023,12 +1027,19 @@ export function sessionSettingsView(
 
 interface PostTurn {
   readonly dispatchMessageId: string;
+  readonly takeBack?: string | undefined;
   readonly text: string;
   readonly via: "card" | "turn";
 }
 
 /** A turn that a Dispatch post started: in the post's own words, or by the card of the event that announced it. */
-export type DispatchTurn = PostTurn | { readonly dispatchMessageId: string; readonly via: "event" };
+export type DispatchTurn =
+  | PostTurn
+  | {
+      readonly dispatchMessageId: string;
+      readonly takeBack?: string | undefined;
+      readonly via: "event";
+    };
 
 function bodyPictures(body: string): Map<string, number> {
   const written = new Map<string, number>();
@@ -1105,15 +1116,17 @@ export function dispatchTurns(
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role !== "user" || message.state !== undefined) continue;
-    const { dispatchMessageId } = message;
+    const { dispatchMessageId, takeBackCursor: takeBack } = message;
     if (typeof dispatchMessageId !== "string") {
       const post = announcedPost(message);
-      if (post !== undefined) turns.set(message.id, { dispatchMessageId: post, via: "event" });
+      if (post !== undefined)
+        turns.set(message.id, { dispatchMessageId: post, takeBack, via: "event" });
       continue;
     }
     if (message.sender === undefined) {
       turns.set(message.id, {
         dispatchMessageId,
+        takeBack,
         text: messageTexts(message).join("\n"),
         via: "turn",
       });

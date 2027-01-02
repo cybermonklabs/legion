@@ -53,6 +53,7 @@ go_test(
         "random_test.go",
         "read_test.go",
         "relay_test.go",
+        "rewind_test.go",
         "sets_test.go",
         "tool_test.go",
     ],

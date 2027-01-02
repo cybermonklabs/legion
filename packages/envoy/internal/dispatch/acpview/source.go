@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,8 +40,8 @@ const (
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
 // Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
-// answers. It dials a session only when the plugins' stream gave no answer for it, so a fault on
-// the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the plugins'
+// answers. Apart from TakeBack, it dials a session only when the plugins' stream gave no answer for it, so a fault
+// on the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the plugins'
 // stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it answers no
 // ACP.
 type Source struct {
@@ -188,6 +189,59 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 	return agentstream.Frame(encode(answer)), nil
 }
 
+func refused(err error) error {
+	if refusal := (*acp.RequestError)(nil); errors.As(err, &refusal) {
+		var data struct{ Details, Detail string }
+		_ = json.Unmarshal(refusal.Data, &data)
+		reason := cmp.Or(data.Details, data.Detail, refusal.Message)
+		return &agentstream.Refused{Reason: capText(reason, contracts.AgentStreamStopReasonChars)}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", agentstream.ErrNoAnswer, err)
+	}
+	return nil
+}
+
+// TakeBack asks the agent to take a message out of the conversation, with all that came after it, in the
+// writer's name, and answers the messages that left it. It asks no plugin: no terminal
+// takes a message back, so TakeBack answers agentstream.ErrNoResponder for a session that Dial does not reach.
+func (s *Source) TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) ([]string, error) {
+	var gone []string
+	c, err := s.join(ctx, sessionID, writer, func(l line) {
+		for _, id := range l.update.Meta.Gone {
+			message, _, _ := strings.Cut(id, "@")
+			gone = append(gone, message)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.conn.Close() }()
+	raw, err := c.conn.Call(ctx, legionacp.MethodRewind, legionacp.RewindParams{
+		SessionID: c.log.root, Cursor: cursor, Meta: acp.Meta{legionacp.KeyHeadSeq: encode(seq - c.log.start*linesPerMillisecond)},
+	})
+	var answer legionacp.RewindResult
+	if err == nil {
+		err = json.Unmarshal(raw, &answer)
+	}
+	if refusal := (*acp.RequestError)(nil); errors.As(err, &refusal) && refusal.Code == acp.NewInvalidParams(nil).Code {
+		err = nil
+	}
+	if err := refused(err); err != nil {
+		return nil, err
+	}
+	if answer.Rewound {
+		_ = c.conn.Close()
+		<-c.conn.Drained()
+		return gone, nil
+	}
+	return nil, &agentstream.Refused{Reason: cmp.Or(map[string]string{
+		legionacp.ReasonNewerMessage:   "Somebody else wrote to the agent after that. Read it, and then try again.",
+		legionacp.ReasonBackgroundWork: "A background job of the agent still runs. Try again when it has ended.",
+		"busy":                         "The agent did not end its turn in time. Try again.",
+	}[answer.Reason], "This message cannot be taken back.")}
+}
+
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
 func (s *Source) Watch(sessionID string) error { return s.others.Watch(sessionID) }
 
@@ -244,7 +298,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 		answer.Supported = new(bool)
 		return agentstream.Frame(encode(answer)), nil
 	}
-	if at.log != c.log.name {
+	if at.log != c.log.nameFor(at.session) {
 		return nil, fmt.Errorf("the program started again since this place was given: %w", agentstream.ErrNoResponder)
 	}
 	if at.picture != noPicture {
@@ -259,7 +313,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 	}
 	answer.Frames = append(answer.Frames, read.frames...)
 	if !read.start {
-		answer.Earlier = read.earlier(c.log.name, at.session)
+		answer.Earlier = read.earlier(at.log, at.session)
 	} else if read.before > 1 && at.session == "" {
 		answer.Supported = new(bool)
 	}
@@ -298,6 +352,8 @@ type client struct {
 	turn  string
 	state []line
 	take  func(line)
+
+	takenBack []line
 
 	mu   sync.Mutex
 	seen int64
@@ -358,8 +414,14 @@ func (c *client) attach(ctx context.Context, writer string) error {
 	}
 	c.log.root = joined.SessionID
 	for _, raw := range state {
-		if l, ok := readLine(raw); ok {
-			c.state = append(c.state, l)
+		l, ok := readLine(raw)
+		if !ok {
+			continue
+		}
+		c.state = append(c.state, l)
+		if l.update.Kind == legionacp.UpdateSessionRewound {
+			c.takenBack = append(c.takenBack, l)
+			c.log.takenBack = max(c.log.takenBack, l.number)
 		}
 	}
 	return nil
@@ -561,7 +623,7 @@ func (v *view) start(ctx context.Context, f *fold) (*client, error) {
 				v.take(l)
 			}
 		}
-		if again {
+		if again || f.stale {
 			v.sendSoon()
 		}
 		return nil, nil
@@ -586,7 +648,7 @@ func (s *Source) newest(ctx context.Context, c *client) (*fold, error) {
 
 func (v *view) joinAgain() bool {
 	v.mu.Lock()
-	if v.closed {
+	if v.closed || v.fold.stale {
 		v.mu.Unlock()
 		return false
 	}
@@ -654,9 +716,13 @@ func (v *view) send() {
 	frames := v.fold.since(v.sent)
 	v.sent, v.sentAt = v.fold.last, v.source.clock.Now()
 	v.fold.forget(v.source.rows)
+	stale, c := v.fold.stale, v.client
 	v.mu.Unlock()
 	for _, frame := range frames {
 		v.deliver(agentstream.Frame(frame))
+	}
+	if stale {
+		_ = c.conn.Close()
 	}
 }
 
@@ -707,10 +773,10 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	shown := f.page(v.source.rows, size)
 	whole := replay{
 		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Seq: f.head("", f.last).Seq, Frames: slices.Concat(shown.frames, state),
-		Conversation: conversationFrame{f.head("conversation", 0), "log:" + f.log.name},
+		Conversation: conversationFrame{f.head("conversation", f.log.takenBack), "log:" + f.log.nameFor("")},
 	}
 	if !shown.start {
-		whole.Earlier = encode(shown.earlier(f.log.name, ""))
+		whole.Earlier = encode(shown.earlier(f.log.nameFor(""), ""))
 	} else if shown.before <= 1 {
 		whole.Earlier = json.RawMessage("null")
 	}
