@@ -16,6 +16,7 @@
 - `TestAStateAndAWorkerRowAreStoredInTheStreamWithoutTheRoute`: both messages are in the stream, and the route got neither.
 - `TestALaneRowSentAgainAfterItsFinishWasLostIsStoredOnce`: a row sent twice is one message.
 - `TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt`: the fallback, its one alert, and the way back to the stream.
+- `TestAStateRowSentAgainWithMoreRowsIsStoredAgain`: a state row that is sent again with more rows of its transaction is a second message, so no row is lost. Without the last row's number in the id it fails.
 - `TestALaneMessageThatIsTooLargeEndsItsRowAndTheLaneGoesOn`: a message that is too large holds back neither lane. Without the rule it fails.
 - `TestALaneMessageThatTheStreamDoesNotCaptureStaysQueued` and `TestALaneRowWaitsForTheConnectionAndEndsOnlyWhenNoAttemptCanStoreIt`: the other failures.
 - `TestAStateOrWorkerRowKeepsTheNonceOfItsFirstClaim`: the nonce. Without the `coalesce` in the claim it fails.

@@ -78,3 +78,9 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 - First finding, fixed in `edd7e1984188cc7c1d4e35e8aecf7a53798d36c7` (the head of #22269): a lane message that is too large ends its row, in both lanes. The boot test reads `state_published` in place of the listener. No path found on which a message is lost or counted twice. The two audits still run.
 - Trial merge with the fix: `9973397b8d10472b9598fd6728dd03ab67201f53` (`scratch/INFRA-8524-lanes-on-main-3`). For the real merge, take the four settled files from there.
 - Jobs: `job-large-red.log` (1f38036e4, the tests without the fix, has to fail) and `job-large-green.log` (9973397b8). Send the reviewer the result.
+
+## Second answer of the reviewer, 09:12Z (7da4064452791d5ed62029912cc03d15), done in `f3e9b19615dd051b0a3a0e0674a9a20d16ab6657` (the head of #22269)
+- Five texts, the test `TestAStateRowSentAgainWithMoreRowsIsStoredAgain`, `phaseOf` deleted, `publish.ParseNonce` in the nonce test.
+- Trial merge: `2dcb0b0425aa0555d71ddc436de1570713861472` (`scratch/INFRA-8524-lanes-on-main-3`). `52029afcb` before it holds conflict markers: do not use it. The real merge takes `packages/envoy/ARCHITECTURE.md` (the login's sentence of #22220, then my two) and the worker row of `daemonGrantCalls` ("by a plain JetStream publish") from there. `main` changed `packages/envoy/ARCHITECTURE.md` and `docs/.../dispatch/envoy.md` after the trial's base, so settle those two again.
+- Left for #22571: `alertLane` holds a lane for up to 5 s for each message while the alert topic hangs (`retryUntilApplied` in `workflow_boot.go` is the pattern).
+- Jobs: `large-red` (1f38036e4), `id-red` (7745f856b, has to fail), `large-green` (9973397b8), `lanes-green` and `rest-green` (2dcb0b042). If the pod was replaced before their results, start them again: `pick.sh` and `run.sh`.
