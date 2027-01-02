@@ -15,13 +15,13 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `RELEASE_WITHOUT_THE_TABLE` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
+Before deploying this version, deploy `legion-envoy-v107.9.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
 Before that release, wait until step 6 of [the upgrade steps](/legion/dispatch/running-dispatch/#migrations) says to go on: what an older release wrote and has not sent yet would otherwise reach nobody.
 A process of a release before `legion-envoy-v102.0.0` can write no event beside this version, and the events of the other older ones reach nobody ([An event's static recipients](#two-builds-at-once)).
 An earlier release writes each follow and leave of a comment's thread to `comment_thread_follows`, or its key fill walks that table, and this version drops it.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `RELEASE_WITHOUT_THE_TABLE` (`COMMIT_WITHOUT_THE_TABLE`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v107.9.0` (`f1ab9d9748d2`), the deployment's rollback floor; fix forward instead.
 An older build looks for the mark that a write recorded its event's recipients, and for the link `delivered_to`, and this version writes neither ([Migrations](/legion/dispatch/running-dispatch/#migrations), step 7).
 A build without cybermonklabs/legion#21934 and cybermonklabs/legion#22160 writes or walks `comment_thread_follows`, and this version drops that table.
 A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
