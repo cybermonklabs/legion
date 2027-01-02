@@ -51,6 +51,7 @@ func TestEachLossOfMailIsToldOnce(t *testing.T) {
 	t.Run("a copy ends after the gap behind it was confirmed", aCopyEndsAfterTheGapBehindItWasConfirmed)
 	t.Run("copies end after the gap of a lost one behind them was confirmed", copiesEndAfterTheGapBehindThemWasConfirmed)
 	t.Run("a full record meets a loss that only mail finds", aFullRecordMeetsALossThatOnlyMailFinds)
+	t.Run("a copy for a subagent ends unread", aCopyForASubagentEndsUnread)
 	t.Run("the mailboxes come back from below the place", theMailboxesComeBackFromBelowThePlace)
 	t.Run("the records come back from below the place", theRecordsComeBackFromBelowThePlace)
 }
@@ -167,22 +168,17 @@ func aServerWithoutFilesLeadsTheMailboxes(t *testing.T) {
 }
 
 func copiesEndUnread(t *testing.T) {
-	subagent := contracts.LegacyAgentSubject(contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(lossSession)) + "~task")
-	for name, ends := range map[string]struct {
-		stand  int
-		newest posted
-	}{"all of them": {}, "all but the newest": {stand: 1}, "all of them, the newest for a subagent": {newest: posted{subject: subagent}}} {
+	for name, stand := range map[string]int{"all of them": 0, "all but the newest": 1} {
 		t.Run(name, func(t *testing.T) {
-			h, s, places := startLoss(t, 2)
-			places = append(places, h.keeps(lossSession, ends.newest))
+			h, s, places := startLoss(t, 3)
 			r := h.run(runsAs{old: h.box})
 			s.confirms(s.upTo(places[0]))
 			require.NoError(t, r.stop(t))
-			last := places[2-ends.stand]
+			last := places[2-stand]
 			h.endsMailUpTo(last.Seq)
 			p := s.program(h.run(runsAs{old: h.box, ahead: 5 * 24 * time.Hour}))
 			require.True(t, p.hearsOnceOf(last.Seq).OpenStart, "the host knows better since when")
-			require.Equal(t, seqsOf(places[3-ends.stand:]), p.got[lossSession])
+			require.Equal(t, seqsOf(places[3-stand:]), p.got[lossSession])
 		})
 	}
 }
@@ -245,6 +241,18 @@ func aCopyEndsAfterTheGapBehindItWasConfirmed(t *testing.T) {
 	require.NoError(t, r.stop(t))
 	h.endsMailUpTo(places[0].Seq)
 	s.program(h.run(runsAs{old: h.box, ahead: pastTheMail})).hearsOnceOf(places[0].Seq)
+}
+
+func aCopyForASubagentEndsUnread(t *testing.T) {
+	h, s, places := startLoss(t, 2)
+	last := h.keeps(lossSession, posted{subject: contracts.LegacyAgentSubject(contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(lossSession)) + "~task")})
+	r := h.run(runsAs{old: h.box})
+	s.confirms(s.upTo(places[0]))
+	require.NoError(t, r.stop(t))
+	h.endsMailUpTo(last.Seq)
+	p := s.program(h.run(runsAs{old: h.box, ahead: 5 * 24 * time.Hour}))
+	require.True(t, p.hearsOnceOf(last.Seq).OpenStart, "the host knows better since when")
+	require.Empty(t, p.got[lossSession])
 }
 
 func aFullRecordMeetsALossThatOnlyMailFinds(t *testing.T) {
