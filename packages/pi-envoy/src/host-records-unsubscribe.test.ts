@@ -1312,6 +1312,39 @@ describe("a person's unsubscribe on the native path", () => {
     );
 
     test(
+      "leaves what the agent followed after it, where it comes before the start has restored that follow",
+      inRow(async () => {
+        const askedAt = Date.now() - MINUTE;
+        const { host } = await followingOnNative("early", {});
+        const kept = await killed(host);
+        const envoy = new StandInEnvoy();
+        const { openSessionMail } = envoy.nativePath;
+        const given = Promise.withResolvers<unknown>();
+        Object.assign(envoy.nativePath, {
+          openSessionMail: (...asked: Parameters<typeof openSessionMail>) => {
+            const opened = openSessionMail(...asked);
+            given.resolve(envoy.library.give("m-1", removalNotice(askedAt)));
+            return opened;
+          },
+        });
+        const { dispatch } = requestingDispatch();
+        const restoring = gate();
+        const starting = start(
+          "early-restarted",
+          envoy,
+          { dispatch, meets: () => restoring.pass() },
+          kept
+        );
+        expect(await given.promise).toBe("handled");
+        restoring.open();
+        const { host: back } = await starting;
+        await settle();
+        expect(keptIn(back)).toEqual(FORMS);
+        expect(asksOf(envoy)).toEqual([]);
+      })
+    );
+
+    test(
       "leaves a topic whose other spelling the agent followed after it, though Envoy refused that one",
       inRow(async () => {
         const { host, envoy } = await followingOnNative("refused", {});

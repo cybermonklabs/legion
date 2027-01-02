@@ -5938,9 +5938,7 @@ function installDelivery(
   const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
     const since = saved?.position?.follows[subject] ?? 0;
     followOnly(subject, since);
-    const askedAt = saved?.lastAskAt.get(subject);
-    if (askedAt !== undefined)
-      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+    topicTurns.restoreAsk(subject, saved?.lastAskAt.get(subject), since);
   };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));

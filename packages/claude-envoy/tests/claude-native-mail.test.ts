@@ -2090,11 +2090,9 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
         answered,
         list: { topics, leavesOut: [], at: { ...LISTED_AT, listSeq } },
       })
-      await tool(run, "envoy_list", {})
-      await settled()
     }
     const broughtBack = async (meanwhile?: (run: NativeRun) => Promise<unknown>) => {
-      const run = await startNative()
+      const run = await startNative({ heartbeatMs: 1 })
       await tool(run, "envoy_subscribe", { topics: [ISSUE_TOPIC] })
       const topics = issueTopicsOf(run)
       await list(run, topics, 1n)
@@ -2106,9 +2104,9 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
       return { run, topics }
     }
 
-    test.each([false, true])(
-      "leaves what the agent had followed after it, with a restart before it: %s",
-      async (isRestarted) => {
+    test.each([{ isRestarted: false }, { isRestarted: true }])(
+      "leaves what the agent had followed after it, with a restart before it: $isRestarted",
+      async ({ isRestarted }) => {
         const askedAt = Date.now() - MINUTE
         const { run, topics } = await broughtBack()
         if (isRestarted) {
@@ -2121,9 +2119,9 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
       },
     )
 
-    test.each([false, true])(
-      "ends it where the agent unsubscribed meanwhile, with a restart before it: %s",
-      async (isRestarted) => {
+    test.each([{ isRestarted: false }, { isRestarted: true }])(
+      "ends it where the agent unsubscribed meanwhile, with a restart before it: $isRestarted",
+      async ({ isRestarted }) => {
         const askedAt = Date.now() - MINUTE
         const { run } = await broughtBack((run) =>
           tool(run, "envoy_unsubscribe", { topics: [ISSUE_TOPIC] }),

@@ -81,10 +81,7 @@ const followRecords = (
   inOrder: (write) => write(),
   saved: async () => savedFollows(viewOf(records)).state,
   current: async () => savedFollows(viewOf(records)),
-  append: async (lines) =>
-    add(
-      lines.map(({ change, askedAt = T0 }) => hostRecord(BINDING, "follow-change", change, askedAt))
-    ),
+  append: async (batch) => add(batch),
   async appendIf(batch, may) {
     const isAllowed = may(viewOf(records));
     if (isAllowed) add(batch);
@@ -611,6 +608,16 @@ describe("an unsubscribe request", () => {
         expect(savedFollows(viewOf(f.records)).state?.topics ?? []).toEqual([...topics]);
       }
     );
+
+    test("so one of this process does not that a newer one followed after the clock was set back", async () => {
+      const f = besideAnother(at.other);
+      for (const askedAt of [at.other, at.own]) {
+        const waiting = f.turns.wait([TOPIC], askedAt);
+        f.turns.follow([TOPIC], askedAt, waiting.turn);
+        waiting.end();
+      }
+      expect(await carriesOut(f)).toEqual([]);
+    });
 
     test("so one of another process keeps the topic also while an older ask of this process waits", async () => {
       const f = besideAnother(at.other);
@@ -1499,7 +1506,7 @@ describe("the save of a list beside another process of the session", () => {
           await turn.promise;
           return await write();
         },
-        append: async (lines) => times.push(...lines.map(({ askedAt }) => askedAt)),
+        append: async (batch) => times.push(...batch.map(({ recordedAt }) => recordedAt)),
       },
       () => undefined
     );

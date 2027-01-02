@@ -504,10 +504,7 @@ export function claudeRecordStateWriter(
       inOrder: write,
       saved: async (known) => known ?? restored.state,
       current: async () => savedFollows(await runtime.read()),
-      append: (lines) =>
-        runtime.append(
-          lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
-        ),
+      append: runtime.append,
       appendIf: runtime.appendIf,
     },
     lastAskAt,

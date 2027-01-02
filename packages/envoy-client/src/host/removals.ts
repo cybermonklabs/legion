@@ -103,6 +103,7 @@ export interface AskedUnfollow {
 export interface TopicTurns {
   moveTo(sessionID: string, isContinued: boolean): void;
   follow(topics: readonly string[], at?: number, asked?: number): void;
+  restoreAsk(topic: string, savedAskAt?: number, since?: number): void;
   wait(named: readonly string[], at: number): WaitingFollow;
   waitToRemove(topics: readonly string[], asked?: AskedUnfollow): WaitingRemoval;
   askToUnfollow(): number;
@@ -114,6 +115,7 @@ export interface TopicTurns {
   isFollowedAgain(topic: string, turn: number): boolean;
   isLeftSince(topic: string, turn: number): boolean;
   lastAskAt(topic: string): number | undefined;
+  isReplacedAsk(topic: string, askedAt: number): boolean;
   ownAskAt(topic: string, leftAt: number): number | undefined;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
@@ -204,6 +206,7 @@ interface TopicWish {
   readonly leftAt?: number;
   readonly followedAt?: number;
   readonly asks?: readonly number[];
+  readonly replacedAskAt?: number;
 }
 
 interface AskedFollow {
@@ -314,6 +317,23 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   };
   const isAwaited = (topic: string): boolean => standing(topic).length > 0;
   const lastAskAt = (topic: string): number | undefined => wishFor(topic).followedAt || undefined;
+  const follow: TopicTurns["follow"] = (topics, at = now(), asked = 0) => {
+    turn += 1;
+    for (const topic of topics) {
+      const wish = wishFor(topic);
+      const { asked: askedBefore = 0, followed, removed, followedAt = at, asks = [] } = wish;
+      const latest = followed > asked ? now() : at;
+      const { replacedAskAt = Number.NEGATIVE_INFINITY } = wish;
+      open.wishes.set(interestOf(topic), {
+        followed: turn,
+        asked: Math.max(askedBefore, asked),
+        removed,
+        followedAt: Math.max(Math.min(followedAt, latest), at),
+        asks: [...asks.filter((ask) => ask <= latest), at].slice(-ASKS_KEPT),
+        replacedAskAt: Math.max(replacedAskAt, ...asks.filter((ask) => ask > latest)),
+      });
+    }
+  };
   return {
     moveTo(sessionID, isContinued) {
       const { wishes } = open;
@@ -321,20 +341,9 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       if (!isContinued) return;
       for (const [interest, wish] of wishes) open.wishes.set(interest, wish);
     },
-    follow(topics, at = now(), asked = 0) {
-      turn += 1;
-      for (const topic of topics) {
-        const wish = wishFor(topic);
-        const { asked: askedBefore = 0, followed, removed, followedAt = at, asks = [] } = wish;
-        const latest = followed > asked ? now() : at;
-        open.wishes.set(interestOf(topic), {
-          followed: turn,
-          asked: Math.max(askedBefore, asked),
-          removed,
-          followedAt: Math.max(Math.min(followedAt, latest), at),
-          asks: [...asks.filter((ask) => ask <= latest), at].slice(-ASKS_KEPT),
-        });
-      }
+    follow,
+    restoreAsk(topic, savedAskAt = 0, since = 0) {
+      follow([topic], Math.max(since, Math.min(savedAskAt, now())));
     },
     wait(named, at) {
       turn += 1;
@@ -414,12 +423,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     newest: () => turn,
     forgetFollowTimes() {
       const { wishes } = open;
-      for (const [interest, { followedAt: _, asks: __, ...wish }] of wishes)
+      for (const [interest, { followedAt: _, asks: __, replacedAskAt: ___, ...wish }] of wishes)
         wishes.set(interest, wish);
     },
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
     isLeftSince: (topic, turn) => (wishFor(topic).leftAt ?? 0) > turn,
     lastAskAt,
+    isReplacedAsk: (topic, askedAt) =>
+      askedAt <= (wishFor(topic).replacedAskAt ?? Number.NEGATIVE_INFINITY),
     ownAskAt(topic, leftAt) {
       const fitting = (wishFor(topic).asks ?? []).filter((at) => at > 0 && at >= leftAt);
       return fitting.length === 0 ? lastAskAt(topic) : Math.min(...fitting);
@@ -561,7 +572,7 @@ export interface FollowRecords {
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(known: LedgerState | undefined): Promise<LedgerState | undefined>;
   current(): Promise<SavedFollows>;
-  append(lines: readonly FollowLine[]): Promise<unknown>;
+  append(records: readonly HostRecord[]): Promise<unknown>;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
@@ -668,6 +679,12 @@ export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): 
     const asks = new Map(topics.map((topic) => [topic, lastAskAt(topic)]));
     return (topic) => asks.get(topic);
   };
+  const saveLines = (lines: readonly FollowLine[]): Promise<unknown> =>
+    records.append(
+      lines.map(({ change, askedAt = records.now() }) =>
+        hostRecord(records.binding, "follow-change", change, askedAt)
+      )
+    );
   const append = async (
     topics: readonly string[],
     names: readonly string[],
@@ -678,7 +695,7 @@ export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): 
       added: { topics: [...topics], ...(names.length === 0 ? {} : { asked: names }) },
       removed: {},
     };
-    await records.append(linesByAsk(change, askedAt));
+    await saveLines(linesByAsk(change, askedAt));
     follows = followsAfter(await records.saved(follows), change);
   };
   return {
@@ -692,7 +709,7 @@ export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): 
         follows = await records.saved(follows);
         const change = followChange(follows, next);
         if (change !== undefined)
-          await records.append(
+          await saveLines(
             linesByAsk(change, askOf).map(({ change, askedAt = at }) => ({ change, askedAt }))
           );
         follows = next;
@@ -734,7 +751,7 @@ export function createFollowWriter(records: FollowRecords, lastAskAt: AskedAt): 
         }
         if (back === undefined) return;
         const isAskedAgain = (topic: string) => lastAskAt(topic) !== askedAt?.get(topic);
-        await records.append([
+        await saveLines([
           ...linesByAsk(back, (topic) => askedAt?.get(topic)),
           ...asksAlone(topics.filter(isAskedAgain), (names ?? []).filter(isAskedAgain), lastAskAt),
         ]);
@@ -911,12 +928,16 @@ export function createRemovals(
   ): Promise<void> => {
     await host.followsBack;
     host.signal.throwIfAborted();
-    const isNewer: IsKept = (topic, savedAskAt = Number.NEGATIVE_INFINITY) =>
+    const countedAsk = (topic: string, savedAskAt: number): number | undefined => {
+      if (host.turns.isReplacedAsk(topic, savedAskAt)) return undefined;
+      return savedAskAt > now() + FOLLOW_CLOCK_ALLOWANCE_MS ? startedAt : savedAskAt;
+    };
+    const isNewer: IsKept = (topic, savedAskAt) =>
       askedAt !== undefined &&
       isAskedAfter(
         askedAt,
         host.lastAskAt(topic),
-        savedAskAt > now() + FOLLOW_CLOCK_ALLOWANCE_MS ? startedAt : savedAskAt
+        savedAskAt === undefined ? undefined : countedAsk(topic, savedAskAt)
       );
     const { turn, end } = host.turns.waitToRemove(
       host.followed.endedBy(named).filter((topic) => !isNewer(topic)),

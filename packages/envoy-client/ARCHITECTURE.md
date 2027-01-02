@@ -407,7 +407,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The native path saves no relay position, so at a start the time comes from the saved line with the name that the agent used (`lastAskAt` of `savedFollows`).
   That line counts for each topic that the name stands for, and the time in a relay position counts where it is later.
   A saved line with a name has the time of the ask, also where the line waits for the relay's position, since a request from between the two would otherwise count as older.
-  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop during that save leaves none of them out.
+  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop of the process leaves out all of them or none.
+  A crash of the machine inside that write can leave the first of them alone in the file of Claude Code.
   The times are taken when the save is asked for, and asks from several times become several lines of one write (`linesByAsk`).
   A name whose ask is not known, such as one from an older file, gets a line with the time 0 and not with the time of its writing.
   An ask for names that the session was asked for before saves one more such line for the call (`saveRepeatedAsk`, and `followAlways` on Oh My Pi's relay).
@@ -430,15 +431,16 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   An unfollow of the agent and a person's removal forget it, also while the list lacks the topic.
 
 - At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
-  Three orders with a wrong clock still end wrongly.
+  Four orders with a wrong clock still end wrongly.
   On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
   On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
   On the relay, after a follow with a clock that ran ahead, requests are passed over until the clock has caught up.
+  On the relay, a request from between two follows ends the topic after a start with a clock that is behind that request.
 
 - Some orders are still judged wrongly, and each keeps a topic too long or ends it where no time is known.
   An ask that another process has not saved yet does not count, so a request that is carried out before that save can end the topic.
   A line from an older release can have the time of its writing, so a request from between the ask and that line is passed over.
-  After the clock was set back, a saved ask from before counts as the later one.
+  After the clock was set back, a saved ask from before counts as the later one where another process made it, or this one before its last start.
   On the native path, a request from between the agent's ask and a later one of its task subagent leaves the topic to both.
   A role that is claimed while Envoy's list already has its topic asks for nothing, so that topic has no time.
 
