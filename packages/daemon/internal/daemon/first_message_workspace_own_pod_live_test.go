@@ -20,7 +20,7 @@ const workspaceOwnPodTask = "task-d"
 const workspaceOwnPodMarker = "task-d-unpushed-marker"
 
 func (p *podWorkspaceProof) ownPodEnabled() bool {
-	return p.fault == "" && os.Getenv("FIRST_MESSAGE_POD_OWN_TASK_POD") == "1"
+	return (p.fault == "" || p.fault == "ignore-separate-pod") && os.Getenv("FIRST_MESSAGE_POD_OWN_TASK_POD") == "1"
 }
 
 func (p *podWorkspaceProof) recordOwnPodWait() {
@@ -122,7 +122,23 @@ func (p *podWorkspaceProof) observeOwnPod(client *dispatch.HTTPClient, sibling s
 		branch == read.branch && file == read.shared,
 		"sibling pod=%s process=%s branch=%s file=%s background=%d->%d", actualPod.UID,
 		actualSibling.Locator.Incarnation, branch, file, before, after)
-	p.verdict(checks, "ignore-separate-pod", "BLOCKED", "This runtime's ignored-placement fault still needs a separate arm that starts task D in its sibling's pod.")
+}
+
+func (p *podWorkspaceProof) verifyIgnoredOwnPod(client *dispatch.HTTPClient) {
+	p.t.Helper()
+	launch := p.attached(client, workspaceOwnPodTask)
+	token := p.token(workspaceOwnPodTask)
+	p.r.await("the faulted task D writes a marker in the issue pod", 3*time.Minute, func() bool { return p.model.finished(token) })
+	result := p.model.results(token)
+	who, err := issueCreateWhoami(result["task-d-whoami"].Output, launch.Session)
+	write := result["task-d-marker"]
+	cwd, _, _ := strings.Cut(write.Output, "\n")
+	marker := p.mustExec("cat", p.dir+"/.proof-task-d")
+	loc := p.startOf(workspaceOwnPodTask).locator.Sandbox
+	p.verify(append([]string{parallelWorkspaceCheck}, ownWorktreeChecks...), "ignore-separate-pod",
+		launch.Placement != nil && launch.Placement.Workspace == "pod" && loc != nil && loc.PodUID == p.pod.PodUID &&
+			err == nil && who.Project == p.r.cfg.Project && !write.IsError && cwd == p.dir && marker == workspaceOwnPodMarker,
+		"Dispatch assigned task D a pod, but its worker session=%s wrote %q in %s in the default pod=%s", launch.Session, marker, cwd, p.pod.PodUID)
 }
 
 func (p *podWorkspaceProof) recordWorkspacePodPair(issue, task corev1.Pod, session string) {

@@ -39,7 +39,7 @@ cleanup() {
   local status=$? kept=0
   trap '' INT TERM
   kind_sandbox_stop
-  rm -f -- "$work/driver.env" "$work/postgres.env" || { echo "could not remove the run's credential files from $work" >&2; kept=1; }
+  rm -f -- "$work/driver.env" "$work/postgres.env" "$work/broker-settings.env" || { echo "could not remove the run's credential files from $work" >&2; kept=1; }
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     kind_k_within 300 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
       >"$evidence/pod-logs.txt" 2>&1 || echo "could not read all pod logs" >&2
@@ -81,7 +81,9 @@ if [[ -n $earlier_image ]]; then
   kind_sandbox_load_image "$earlier_image"
 fi
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
-kind_broker_start "$root" "$work" "$image"
+if [ "${FIRST_MESSAGE_POD_OWN_TASK_POD:-}" != 1 ]; then
+  kind_broker_start "$root" "$work" "$image"
+fi
 pg_password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 (umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$pg_password" >"$work/postgres.env" &&
   printf 'LEGION_TEST_PG_DSN=postgres://postgres:%s@127.0.0.1:5432/postgres?sslmode=disable\n' "$pg_password" >"$work/driver.env")
@@ -103,6 +105,22 @@ printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
 kind_sandbox_capture 60 docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg"
 host=$kind_sandbox_captured
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
+broker_driver_env=()
+if [ "${FIRST_MESSAGE_POD_OWN_TASK_POD:-}" = 1 ]; then
+  kind_sandbox_deadline 120 docker exec "$pg" createdb -U postgres broker ||
+    fail "could not create the disposable broker database"
+  kind_sandbox_deadline 900 env CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/cipherd" ./cmd/cipherd ||
+    fail "the test broker did not build"
+  (
+    umask 077
+    {
+      printf 'BROKER_DATABASE_URL=postgres://postgres:%s@%s:5432/broker?sslmode=disable\n' "$pg_password" "$host"
+      printf 'BROKER_EXCHANGE_ACCOUNTS=%s=KIND=kind-proof-operator@example.com=legion-daemon:KIND system:serviceaccount:legion:legion-worker=KIND=kind-proof-operator@example.com\n' "$kind_broker_registrar"
+    } >"$work/broker-settings.env"
+  )
+  kind_broker_start_cipherd "$root" "$work" "$image" "$work/cipherd" "$work/broker-settings.env"
+  broker_driver_env=(-e "LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE=$kind_broker_exchange_token_file" -e "LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE=$kind_broker_dispatch_token_file")
+fi
 driver_status=0
 kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
@@ -117,6 +135,7 @@ kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --netwo
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
+  "${broker_driver_env[@]}" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
   'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "first message issue pod" first-message-pod "^TestFirstMessageInIssuePod\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" pass standin' \

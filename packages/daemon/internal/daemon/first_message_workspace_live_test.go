@@ -157,12 +157,10 @@ func newPodWorkspaceProof(t *testing.T, r *rig, client *kubernetes.Clientset, ho
 		}
 		files = append(files, workspaceIndexModelFiles(p.dir, string(launcher))...)
 	}
-	if fault == "" {
-		if !p.ownPodEnabled() {
-			p.recordOwnPodWait()
-		} else {
-			p.scriptOwnPod()
-		}
+	if p.ownPodEnabled() {
+		p.scriptOwnPod()
+	} else if fault == "" {
+		p.recordOwnPodWait()
 	}
 	for _, name := range []string{"implementer", "tester", "reviewer", "left", "right", "background", "obstructed"} {
 		steps := []issueCreateStep{{id: "workspace-" + name, command: "bash " + workspaceProofScript + " " + name}}

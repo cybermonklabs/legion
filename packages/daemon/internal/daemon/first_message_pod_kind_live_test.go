@@ -41,7 +41,7 @@ import (
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
 	if os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_PROOF") != "1" {
-		runFirstMessageInIssuePod(t, "")
+		runFirstMessageInIssuePod(t, "", 0)
 		return
 	}
 	evidence := os.Getenv("FIRST_MESSAGE_POD_EVIDENCE_DIR")
@@ -52,19 +52,20 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	earlierImage := os.Getenv("FIRST_MESSAGE_POD_EARLIER_INIT_IMAGE")
-	for _, arm := range strings.Fields(os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_FAULTS")) {
+	arms := strings.Fields(os.Getenv("FIRST_MESSAGE_POD_WORKSPACE_FAULTS"))
+	for index, arm := range arms {
 		if arm == "fallback" && earlierImage == "" {
 			continue
 		}
-		t.Run(arm, func(t *testing.T) { runFirstMessageInIssuePod(t, arm) })
+		t.Run(arm, func(t *testing.T) { runFirstMessageInIssuePod(t, arm, index) })
 	}
 	if earlierImage != "" {
-		t.Run("earlier-init", func(t *testing.T) { runFirstMessageInIssuePod(t, "earlier-init") })
+		t.Run("earlier-init", func(t *testing.T) { runFirstMessageInIssuePod(t, "earlier-init", len(arms)) })
 	}
-	t.Run("workspace", func(t *testing.T) { runFirstMessageInIssuePod(t, "") })
+	t.Run("workspace", func(t *testing.T) { runFirstMessageInIssuePod(t, "", len(arms)+1) })
 }
 
-func runFirstMessageInIssuePod(t *testing.T, fault string) {
+func runFirstMessageInIssuePod(t *testing.T, fault string, issueOffset int) {
 	t.Helper()
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
 	if fault == "earlier-init" || fault == "fallback" {
@@ -79,14 +80,39 @@ func runFirstMessageInIssuePod(t *testing.T, fault string) {
 			t.Fatalf("%s is required by scripts/e2e/first-message-pod-kind.sh", name)
 		}
 	}
+	broker := kindBrokerFromEnv(t)
+	brokerExchange := os.Getenv("LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE")
+	brokerDispatch := os.Getenv("LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE")
+	var identity []string
+	if os.Getenv("FIRST_MESSAGE_POD_OWN_TASK_POD") == "1" {
+		if brokerExchange == "" || brokerDispatch == "" {
+			t.Fatal("task D requires one disposable identity broker for its worker and scratch Dispatch")
+		}
+		identity = issueCreateDaemonIdentity(nil, broker.URL, brokerExchange)
+	}
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", func(opts *rigOptions) {
 		opts.dispatchGitHub = serveFirstMessageDispatchGitHub(t, firstMessagePodRepository)
+		if len(identity) != 0 {
+			opts.project = "KIND"
+			opts.dispatchEnv = []string{
+				"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerDispatch,
+			}
+		}
 	})
+	if len(identity) != 0 {
+		if _, err := personGet(scratchDispatchClient, r.scratch.base, "kind-proof-operator@example.com", "/api/v1/whoami"); err != nil {
+			t.Fatalf("register the Kind test operator in scratch Dispatch: %v", err)
+		}
+		for range issueOffset {
+			firstMessageIssue(t, r, "Reserve issue number for earlier workspace arm", false)
+		}
+	}
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, broker))
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		t.Fatalf("load kind configuration: %v", err)
@@ -94,7 +120,7 @@ func runFirstMessageInIssuePod(t *testing.T, fault string) {
 	r.cfg.Runtime = podConfig.Runtime
 	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
-	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base))
+	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base), identity...)
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {

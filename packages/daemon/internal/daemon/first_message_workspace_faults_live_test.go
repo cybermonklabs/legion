@@ -41,6 +41,17 @@ func (p *podWorkspaceProof) mutateStart(ctx context.Context, spec runtime.SpawnS
 	slot, _ := spec.Claim.Slot()
 	task := string(slot)
 	switch p.fault {
+	case "ignore-separate-pod":
+		if task != workspaceOwnPodTask {
+			break
+		}
+		if spec.TaskPodUID == "" && spec.Tree == p.issue {
+			return runtime.Locator{}, errors.New("task D had no explicit pod destination before the fault")
+		}
+		p.t.Logf("ignore-separate-pod replaces task D's destination tree=%s pod=%s with issue tree=%s pod=%s",
+			spec.Tree, spec.TaskPodUID, p.issue, p.pod.PodUID)
+		spec.Tree = p.issue
+		spec.TaskPodUID = ""
 	case "drop-workspace", "drop-place-key", "issue-directory", "ignore-separate-worktree":
 		if task != "left" {
 			break
@@ -207,6 +218,8 @@ func (p *podWorkspaceProof) runFault(client *dispatch.HTTPClient, impl supervise
 		p.verifyAssignedWorkspaceFault(client, writer)
 	case "issue-directory":
 		p.verifyIssueDirectoryRefusal(client)
+	case "ignore-separate-pod":
+		p.verifyIgnoredOwnPod(client)
 	case "fallback":
 		obstructed := p.attached(client, "obstructed")
 		read := p.processRead("obstructed", "before")

@@ -26,9 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPClient {
+func firstMessageTaskClient(t *testing.T, r *rig, origin string, identity ...string) *dispatch.HTTPClient {
 	t.Helper()
-	identity := sharedScratchBroker().withDaemonIdentity(nil)
+	if len(identity) == 0 {
+		identity = sharedScratchBroker().withDaemonIdentity(nil)
+	}
 	for _, variable := range identity {
 		key, value, _ := strings.Cut(variable, "=")
 		t.Setenv(key, value)
