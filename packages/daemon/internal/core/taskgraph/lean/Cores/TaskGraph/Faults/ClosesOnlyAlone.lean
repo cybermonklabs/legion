@@ -16,11 +16,17 @@ theorem breaks_closeAskedOrWaits : ¬ CloseAskedOrWaits faulty := by
   intro h
   rcases h issue (by decide) with h | h
   · revert h; decide
-  · cases h <;> simp_all [issue, running]
+  · cases h with
+    | workReturns h =>
+      obtain ⟨s, hs, r, due⟩ := h
+      obtain rfl : s = { key := "a", ready := true } := by simpa [issue] using hs
+      exact due.holds.1 rfl
+    | _ => simp_all [issue, running]
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [⟨.launch, "a", ""⟩, requestClose] ∧ faulty issue = [⟨.launch, "a", ""⟩] := by
+    Decide issue = [⟨.launch, "a", "", none⟩, requestClose] ∧
+      faulty issue = [⟨.launch, "a", "", none⟩] := by
   decide
 
 end TaskGraph.Faults.ClosesOnlyAlone

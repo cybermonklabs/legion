@@ -17,14 +17,17 @@ def issue : Issue :=
 
 theorem breaks_slotActsOrWaits : ¬ SlotActsOrWaits faulty := by
   intro h
-  rcases h issue (by decide) { key := "b", ready := true } (by decide) with h | h | h
+  rcases h issue (by decide) { key := "b", ready := true } (by decide) with h | h | ⟨r, h⟩ | h
   · revert h; decide
   · revert h; decide
+  · have h' : faulty issue = [launch { key := "a", ready := true }] := by decide
+    simp [h', launch, giveBack] at h
   · cases h <;> simp_all [issue, running]
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [⟨.launch, "a", ""⟩, ⟨.launch, "b", ""⟩] ∧ faulty issue = [⟨.launch, "a", ""⟩] := by
+    Decide issue = [⟨.launch, "a", "", none⟩, ⟨.launch, "b", "", none⟩] ∧
+      faulty issue = [⟨.launch, "a", "", none⟩] := by
   decide
 
 end TaskGraph.Faults.LaunchesOneAtATime

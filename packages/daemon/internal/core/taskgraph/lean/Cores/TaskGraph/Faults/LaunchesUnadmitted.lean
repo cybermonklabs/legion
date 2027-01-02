@@ -15,7 +15,7 @@ theorem breaks_launchNeedsTheIssue : ¬ LaunchNeedsTheIssue faulty := fun h =>
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [] ∧ faulty issue = [⟨.launch, "a", ""⟩] := by
+    Decide issue = [] ∧ faulty issue = [⟨.launch, "a", "", none⟩] := by
   decide
 
 end TaskGraph.Faults.LaunchesUnadmitted

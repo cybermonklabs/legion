@@ -1,6 +1,6 @@
 {
   "id": "step-taskgraph",
-  "protocol": "what the daemon's task graph decides about one issue: which task slots to launch or release, and when to select the default task or request the close (internal/core/taskgraph)",
+  "protocol": "what the daemon's task graph decides about one issue: which task slots to launch or release, which to give failed work back to, and when to select the default tasks or request the close (internal/core/taskgraph)",
   "owner": "INFRA-6532",
   "limit": "60s",
   "code": ["packages/daemon/internal/core/taskgraph/"],
@@ -9,10 +9,13 @@
       "Cores.TaskGraph.Proofs",
       "Cores.TaskGraph.Faults.ClosesOnlyAlone",
       "Cores.TaskGraph.Faults.ClosesUnfinished",
+      "Cores.TaskGraph.Faults.ClosesWhileReturning",
       "Cores.TaskGraph.Faults.ClosesWithNoResult",
       "Cores.TaskGraph.Faults.DropsAttempt",
+      "Cores.TaskGraph.Faults.HoldsCIReturn",
       "Cores.TaskGraph.Faults.KeepsWhileStopped",
       "Cores.TaskGraph.Faults.LaunchesCancelled",
+      "Cores.TaskGraph.Faults.LaunchesFailedWork",
       "Cores.TaskGraph.Faults.LaunchesOneAtATime",
       "Cores.TaskGraph.Faults.LaunchesRetroWorker",
       "Cores.TaskGraph.Faults.LaunchesUnadmitted",
@@ -22,6 +25,7 @@
       "Cores.TaskGraph.Faults.ReleasesAndLaunches",
       "Cores.TaskGraph.Faults.ReleasesRetroWorker",
       "Cores.TaskGraph.Faults.ReleasesUnadmitted",
+      "Cores.TaskGraph.Faults.ReturnsWhileWaiting",
       "Cores.TaskGraph.Faults.SelectsDefaultLast",
       "Cores.TaskGraph.Faults.TakesAnotherTeams"
     ],
@@ -44,6 +48,11 @@
       "name": "TaskGraph.launchOnlyWhenDue",
       "module": "Cores.TaskGraph.Proofs",
       "test": "TestLean/launchOnlyWhenDue"
+    },
+    {
+      "name": "TaskGraph.returnOnlyWhenDue",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/returnOnlyWhenDue"
     },
     {
       "name": "TaskGraph.neverAnotherTeams",
@@ -113,6 +122,16 @@
       "valid_test": "TestLean/Faults.ClosesUnfinished.valid"
     },
     {
+      "id": "lean-closes-while-returning",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ClosesWhileReturning",
+      "refutes": "TaskGraph.closeOnlyWhenSettled",
+      "witness": "TaskGraph.Faults.ClosesWhileReturning.breaks_closeOnlyWhenSettled",
+      "test": "TestLean/Faults.ClosesWhileReturning.breaks_closeOnlyWhenSettled",
+      "valid": "TaskGraph.Faults.ClosesWhileReturning.valid",
+      "valid_test": "TestLean/Faults.ClosesWhileReturning.valid"
+    },
+    {
       "id": "lean-closes-with-no-result",
       "kind": "lean",
       "module": "Cores.TaskGraph.Faults.ClosesWithNoResult",
@@ -133,6 +152,16 @@
       "valid_test": "TestLean/Faults.DropsAttempt.valid"
     },
     {
+      "id": "lean-holds-ci-return",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.HoldsCIReturn",
+      "refutes": "TaskGraph.slotActsOrWaits",
+      "witness": "TaskGraph.Faults.HoldsCIReturn.breaks_slotActsOrWaits",
+      "test": "TestLean/Faults.HoldsCIReturn.breaks_slotActsOrWaits",
+      "valid": "TaskGraph.Faults.HoldsCIReturn.valid",
+      "valid_test": "TestLean/Faults.HoldsCIReturn.valid"
+    },
+    {
       "id": "lean-keeps-while-stopped",
       "kind": "lean",
       "module": "Cores.TaskGraph.Faults.KeepsWhileStopped",
@@ -151,6 +180,16 @@
       "test": "TestLean/Faults.LaunchesCancelled.breaks_launchOnlyWhenDue",
       "valid": "TaskGraph.Faults.LaunchesCancelled.valid",
       "valid_test": "TestLean/Faults.LaunchesCancelled.valid"
+    },
+    {
+      "id": "lean-launches-failed-work",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesFailedWork",
+      "refutes": "TaskGraph.launchOnlyWhenDue",
+      "witness": "TaskGraph.Faults.LaunchesFailedWork.breaks_launchOnlyWhenDue",
+      "test": "TestLean/Faults.LaunchesFailedWork.breaks_launchOnlyWhenDue",
+      "valid": "TaskGraph.Faults.LaunchesFailedWork.valid",
+      "valid_test": "TestLean/Faults.LaunchesFailedWork.valid"
     },
     {
       "id": "lean-launches-one-at-a-time",
@@ -243,6 +282,16 @@
       "valid_test": "TestLean/Faults.ReleasesUnadmitted.valid"
     },
     {
+      "id": "lean-returns-while-waiting",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ReturnsWhileWaiting",
+      "refutes": "TaskGraph.returnOnlyWhenDue",
+      "witness": "TaskGraph.Faults.ReturnsWhileWaiting.breaks_returnOnlyWhenDue",
+      "test": "TestLean/Faults.ReturnsWhileWaiting.breaks_returnOnlyWhenDue",
+      "valid": "TaskGraph.Faults.ReturnsWhileWaiting.valid",
+      "valid_test": "TestLean/Faults.ReturnsWhileWaiting.valid"
+    },
+    {
       "id": "lean-selects-default-last",
       "kind": "lean",
       "module": "Cores.TaskGraph.Faults.SelectsDefaultLast",
@@ -272,6 +321,12 @@
       "id": "go-no-close-beside-another-action",
       "kind": "go",
       "test": "TestDecideAgreesWithLean/no_close_beside_another_action",
+      "refutes": "TestDecideAgreesWithLean"
+    },
+    {
+      "id": "go-a-return-is-a-launch",
+      "kind": "go",
+      "test": "TestDecideAgreesWithLean/a_return_is_a_launch",
       "refutes": "TestDecideAgreesWithLean"
     }
   ]

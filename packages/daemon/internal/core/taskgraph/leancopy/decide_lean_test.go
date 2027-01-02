@@ -3,6 +3,7 @@
 package leancopy_test
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"iter"
@@ -21,15 +22,30 @@ type decideFunc func(taskgraph.Issue) []taskgraph.Action
 
 var kinds = map[string]taskgraph.ActionKind{
 	"SelectDefault": taskgraph.SelectDefault, "Launch": taskgraph.Launch,
-	"Release": taskgraph.Release, "RequestClose": taskgraph.RequestClose,
+	"Release": taskgraph.Release, "RequestClose": taskgraph.RequestClose, "Return": taskgraph.Return,
 }
 
 func put(w *leancodec.Writer, v reflect.Value) {
 	switch v.Kind() {
 	case reflect.Bool:
 		w.Bool(v.Bool())
+	case reflect.Uint8:
+		w.Len(int(v.Uint()))
 	case reflect.String:
 		w.String(v.String())
+	case reflect.Pointer:
+		w.Bool(!v.IsNil())
+		if !v.IsNil() {
+			put(w, v.Elem())
+		}
+	case reflect.Map:
+		keys := v.MapKeys()
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return cmp.Compare(a.String(), b.String()) })
+		w.Len(len(keys))
+		for _, key := range keys {
+			put(w, key)
+			put(w, v.MapIndex(key))
+		}
 	case reflect.Slice:
 		w.Len(v.Len())
 		for i := range v.Len() {
@@ -44,18 +60,43 @@ func put(w *leancodec.Writer, v reflect.Value) {
 	}
 }
 
-func copyDecides(issue taskgraph.Issue) ([]taskgraph.Action, error) {
+func encoded(v any) []byte {
 	var w leancodec.Writer
-	put(&w, reflect.ValueOf(issue))
-	answer, err := leancopy.TaskGraph.RoundTrip(0, w.Bytes())
+	put(&w, reflect.ValueOf(v))
+	return w.Bytes()
+}
+
+func readStrings(r *leancodec.Reader) []string {
+	return leancodec.ReadList(r, (*leancodec.Reader).String)
+}
+
+func copyDecides(issue taskgraph.Issue) ([]taskgraph.Action, error) {
+	answer, err := leancopy.TaskGraph.RoundTrip(0, encoded(issue))
 	if err != nil {
 		return nil, fmt.Errorf("the copy does not read the fields of this issue: %w", err)
 	}
 	r := leancodec.NewReader(answer)
 	actions := leancodec.ReadList(r, func(r *leancodec.Reader) taskgraph.Action {
-		return taskgraph.Action{Kind: kinds[r.String()], Task: r.String(), Attempt: r.String()}
+		action := taskgraph.Action{Kind: kinds[r.String()], Task: r.String(), Attempt: r.String()}
+		if r.Bool() {
+			action.Retry = &taskgraph.Retry{Round: r.String(), Findings: readStrings(r), CI: readStrings(r)}
+		}
+		return action
 	})
 	return actions, r.Done()
+}
+
+func shown(actions []taskgraph.Action) string {
+	texts := make([]string, len(actions))
+	for i, action := range actions {
+		retry := action.Retry
+		action.Retry = nil
+		texts[i] = fmt.Sprintf("%+v", action)
+		if retry != nil {
+			texts[i] += fmt.Sprintf(" for %+v", *retry)
+		}
+	}
+	return fmt.Sprint(texts)
 }
 
 func firstDifference(decide decideFunc, groups iter.Seq[[]taskgraph.Issue]) (compared int, seen map[taskgraph.ActionKind]int, err error) {
@@ -69,8 +110,8 @@ func firstDifference(decide decideFunc, groups iter.Seq[[]taskgraph.Issue]) (com
 					return
 				}
 				actions := decide(issue)
-				if !slices.Equal(actions, lean) {
-					err = fmt.Errorf("%+v: Go decides %+v and the copy %+v", issue, actions, lean)
+				if !bytes.Equal(encoded(actions), encoded(lean)) {
+					err = fmt.Errorf("%+v: Go decides %s and the copy %s", issue, shown(actions), shown(lean))
 					return
 				}
 				for _, action := range actions {
@@ -148,6 +189,63 @@ func smallIssues(yield func([]taskgraph.Issue) bool) {
 	}
 }
 
+func returnIssues(yield func([]taskgraph.Issue) bool) {
+	running := taskgraph.Issue{
+		Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
+		Slots:        []taskgraph.Slot{{Key: "a", TeamRun: "ours", Attempt: "1", LaunchReady: true}},
+		SelectedWork: []taskgraph.TaskSettlement{{Finished: true}},
+	}
+	stands := taskgraph.FailureAttempt{Receipt: "result", Current: true}
+	failed := taskgraph.FailureAttempt{Receipt: "finding", Decision: "fail", Failed: []string{"1"}}
+	named := taskgraph.FailureRound{ID: "round", Members: []string{"m"}, Failed: []string{"1"}, Reports: []string{"finding"}}
+	group := []taskgraph.Issue{running}
+	add := func(result, member taskgraph.FailureAttempt, round taskgraph.FailureRound) {
+		for _, failures := range []map[string][]string{nil, {"1": {"build"}}} {
+			issue := running
+			issue.FailureAttempts = map[string]taskgraph.FailureAttempt{"1": result, "m": member}
+			issue.FailureRounds = []taskgraph.FailureRound{round}
+			issue.CIFailures = failures
+			group = append(group, issue)
+		}
+	}
+	for _, result := range everyFlag(taskgraph.FailureAttempt{}, taskgraph.FailureAttempt{Receipt: "result"}) {
+		add(result, failed, named)
+	}
+	if !yield(group) {
+		return
+	}
+	var rounds []taskgraph.FailureRound
+	for _, id := range []string{"", "round"} {
+		for _, members := range [][]string{{"m"}, {"m", "unknown"}, {"m", "next"}} {
+			for _, names := range [][]string{nil, {"1"}} {
+				for _, reports := range [][]string{nil, {"finding"}} {
+					for _, released := range [][]string{nil, {"m"}, {"m", "next"}} {
+						rounds = append(rounds, taskgraph.FailureRound{ID: id, Members: members, Failed: names, Reports: reports, Released: released})
+					}
+				}
+			}
+		}
+	}
+	for _, round := range everyFlag(rounds...) {
+		group = nil
+		for _, receipt := range []string{"", "finding"} {
+			for _, decision := range []string{"pass", "fail", "waiting"} {
+				for _, next := range []string{"", "next"} {
+					for _, names := range [][]string{nil, {"1"}} {
+						for _, member := range []taskgraph.FailureAttempt{{}, {Excused: true}, {LeftHead: true}} {
+							member.Receipt, member.Decision, member.Selected, member.Failed = receipt, decision, next, names
+							add(stands, member, round)
+						}
+					}
+				}
+			}
+		}
+		if !yield(group) {
+			return
+		}
+	}
+}
+
 func fill(v reflect.Value, draw func(n int) int) {
 	switch v.Kind() {
 	case reflect.Bool:
@@ -159,8 +257,20 @@ func fill(v reflect.Value, draw func(n int) int) {
 		for i := range v.Len() {
 			fill(v.Index(i), draw)
 		}
+	case reflect.Map:
+		v.Set(reflect.MakeMap(v.Type()))
+		for range draw(6) {
+			key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+			fill(key, draw)
+			fill(value, draw)
+			v.SetMapIndex(key, value)
+		}
 	case reflect.Struct:
 		for i := range v.NumField() {
+			if v.Type().Field(i).Name == "Decision" {
+				v.Field(i).SetString([]string{"", "pass", "fail", "waiting"}[draw(4)])
+				continue
+			}
 			fill(v.Field(i), draw)
 		}
 	}
@@ -184,6 +294,48 @@ func drawnIssues(yield func([]taskgraph.Issue) bool) {
 	}
 }
 
+func drawnReturns(yield func([]taskgraph.Issue) bool) {
+	draw := rand.New(rand.NewPCG(6532, 2)).IntN
+	for range 100 {
+		group := make([]taskgraph.Issue, 1000)
+		for i := range group {
+			issue := taskgraph.Issue{
+				Runnable: true, Admitted: true, Selected: true, TeamRun: "ours",
+				Slots: []taskgraph.Slot{
+					{Key: "a", TeamRun: "ours", Attempt: "a"},
+					{Key: "b", TeamRun: "ours", Attempt: "b", LaunchReady: true},
+				},
+				SelectedWork: []taskgraph.TaskSettlement{{Finished: true}},
+			}
+			fill(reflect.ValueOf(&issue.FailureRounds).Elem(), draw)
+			fill(reflect.ValueOf(&issue.FailureAttempts).Elem(), draw)
+			fill(reflect.ValueOf(&issue.CIFailures).Elem(), draw)
+			for _, slot := range issue.Slots {
+				result := issue.FailureAttempts[slot.Attempt]
+				result.Current, result.Delivered, result.ReturnHeld, result.InputsChanged = true, false, false, false
+				result.Receipt = cmp.Or(result.Receipt, slot.Attempt)
+				issue.FailureAttempts[slot.Attempt] = result
+			}
+			group[i] = issue
+		}
+		if !yield(group) {
+			return
+		}
+	}
+}
+
+func each(sources ...iter.Seq[[]taskgraph.Issue]) iter.Seq[[]taskgraph.Issue] {
+	return func(yield func([]taskgraph.Issue) bool) {
+		for _, source := range sources {
+			for group := range source {
+				if !yield(group) {
+					return
+				}
+			}
+		}
+	}
+}
+
 func requireLean(tb testing.TB) {
 	tb.Helper()
 	if leanlink.Available {
@@ -196,11 +348,14 @@ func requireLean(tb testing.TB) {
 }
 
 // Decide and its Lean copy give the same actions in the same order for the issues of smallIssues,
-// which hold each slot over the values that Decide tells apart, and for drawn issues with up to five
-// slots and selected tasks. Each planted change of Decide makes the two differ.
+// which hold each slot over the values that Decide tells apart, for those of returnIssues, which hold one
+// result that may go back over its own facts and those of a round that names it, and for drawn issues with
+// up to five of each list. Each planted change of Decide makes the two differ.
 func TestDecideAgreesWithLean(t *testing.T) {
 	requireLean(t)
-	for name, issues := range map[string]iter.Seq[[]taskgraph.Issue]{"small": smallIssues, "drawn": drawnIssues} {
+	for name, issues := range map[string]iter.Seq[[]taskgraph.Issue]{
+		"small": each(smallIssues, returnIssues), "drawn": each(drawnIssues, drawnReturns),
+	} {
 		compared, seen, err := firstDifference(taskgraph.Decide, issues)
 		if err != nil {
 			t.Fatal(err)
@@ -228,9 +383,18 @@ func TestDecideAgreesWithLean(t *testing.T) {
 			}
 			return actions
 		}},
+		{"a return is a launch", func(issue taskgraph.Issue) []taskgraph.Action {
+			actions := taskgraph.Decide(issue)
+			for i := range actions {
+				if actions[i].Kind == taskgraph.Return {
+					actions[i].Kind, actions[i].Retry = taskgraph.Launch, nil
+				}
+			}
+			return actions
+		}},
 	} {
 		t.Run(planted.name, func(t *testing.T) {
-			compared, _, err := firstDifference(planted.decide, smallIssues)
+			compared, _, err := firstDifference(planted.decide, each(returnIssues, smallIssues))
 			if err == nil {
 				t.Fatalf("the planted change agrees with the copy on all %d small issues", compared)
 			}

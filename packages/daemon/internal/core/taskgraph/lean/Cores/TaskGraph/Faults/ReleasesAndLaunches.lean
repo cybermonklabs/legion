@@ -17,7 +17,8 @@ theorem breaks_oneActionEach : ¬ OneActionEach faulty := fun h =>
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [⟨.release, "a", "1"⟩] ∧ faulty issue = [⟨.release, "a", "1"⟩, ⟨.launch, "a", "1"⟩] := by
+    Decide issue = [⟨.release, "a", "1", none⟩] ∧
+      faulty issue = [⟨.release, "a", "1", none⟩, ⟨.launch, "a", "1", none⟩] := by
   decide
 
 end TaskGraph.Faults.ReleasesAndLaunches

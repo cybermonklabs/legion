@@ -15,17 +15,28 @@ MODULES = {
     "Cores.TaskGraph.Faults.ClosesUnfinished": [
         "Cores.TaskGraph.Faults.Loop",
     ],
+    "Cores.TaskGraph.Faults.ClosesWhileReturning": [
+        "Cores.TaskGraph.Faults.Return",
+    ],
     "Cores.TaskGraph.Faults.ClosesWithNoResult": [
         "Cores.TaskGraph.Faults.Loop",
     ],
     "Cores.TaskGraph.Faults.DropsAttempt": [
         "Cores.TaskGraph.Faults.Loop",
     ],
+    "Cores.TaskGraph.Faults.HoldsCIReturn": [
+        "Cores.TaskGraph.Faults.Return",
+        "Cores.TaskGraph.Proofs",
+    ],
     "Cores.TaskGraph.Faults.KeepsWhileStopped": [
         "Cores.TaskGraph.Props",
     ],
     "Cores.TaskGraph.Faults.LaunchesCancelled": [
         "Cores.TaskGraph.Faults.Loop",
+    ],
+    "Cores.TaskGraph.Faults.LaunchesFailedWork": [
+        "Cores.TaskGraph.Faults.Return",
+        "Cores.TaskGraph.Proofs",
     ],
     "Cores.TaskGraph.Faults.LaunchesOneAtATime": [
         "Cores.TaskGraph.Faults.Loop",
@@ -57,6 +68,12 @@ MODULES = {
     "Cores.TaskGraph.Faults.ReleasesUnadmitted": [
         "Cores.TaskGraph.Faults.Loop",
     ],
+    "Cores.TaskGraph.Faults.Return": [
+        "Cores.TaskGraph.Faults.Loop",
+    ],
+    "Cores.TaskGraph.Faults.ReturnsWhileWaiting": [
+        "Cores.TaskGraph.Faults.Loop",
+    ],
     "Cores.TaskGraph.Faults.SelectsDefaultLast": [
         "Cores.TaskGraph.Faults.Loop",
     ],
@@ -82,10 +99,13 @@ ENTRIES = {
         "modules": [
             "Cores.TaskGraph.Faults.ClosesOnlyAlone",
             "Cores.TaskGraph.Faults.ClosesUnfinished",
+            "Cores.TaskGraph.Faults.ClosesWhileReturning",
             "Cores.TaskGraph.Faults.ClosesWithNoResult",
             "Cores.TaskGraph.Faults.DropsAttempt",
+            "Cores.TaskGraph.Faults.HoldsCIReturn",
             "Cores.TaskGraph.Faults.KeepsWhileStopped",
             "Cores.TaskGraph.Faults.LaunchesCancelled",
+            "Cores.TaskGraph.Faults.LaunchesFailedWork",
             "Cores.TaskGraph.Faults.LaunchesOneAtATime",
             "Cores.TaskGraph.Faults.LaunchesRetroWorker",
             "Cores.TaskGraph.Faults.LaunchesUnadmitted",
@@ -95,6 +115,7 @@ ENTRIES = {
             "Cores.TaskGraph.Faults.ReleasesAndLaunches",
             "Cores.TaskGraph.Faults.ReleasesRetroWorker",
             "Cores.TaskGraph.Faults.ReleasesUnadmitted",
+            "Cores.TaskGraph.Faults.ReturnsWhileWaiting",
             "Cores.TaskGraph.Faults.SelectsDefaultLast",
             "Cores.TaskGraph.Faults.TakesAnotherTeams",
             "Cores.TaskGraph.Proofs",

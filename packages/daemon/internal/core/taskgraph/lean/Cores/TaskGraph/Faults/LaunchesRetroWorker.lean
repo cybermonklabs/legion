@@ -19,7 +19,7 @@ theorem breaks_launchNeedsTheIssue : ¬ LaunchNeedsTheIssue faulty := fun h =>
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [] ∧ faulty issue = [⟨.launch, "a", "1"⟩] := by
+    Decide issue = [] ∧ faulty issue = [⟨.launch, "a", "1", none⟩] := by
   decide
 
 end TaskGraph.Faults.LaunchesRetroWorker

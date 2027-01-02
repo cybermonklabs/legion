@@ -12,7 +12,7 @@ def issue : Issue :=
   { running with selectedWork := [{ finished := true }, {}] }
 
 theorem breaks_closeOnlyWhenSettled : ¬ CloseOnlyWhenSettled faulty := fun h =>
-  absurd (h issue (by decide)) (by decide)
+  absurd (h issue (by decide)).2.2.1 (by decide)
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :

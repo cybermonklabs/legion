@@ -16,7 +16,7 @@ theorem breaks_defaultSelectedAlone : ¬ DefaultSelectedAlone faulty := fun h =>
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [selectDefault] ∧ faulty issue = [⟨.launch, "a", ""⟩] := by
+    Decide issue = [selectDefault] ∧ faulty issue = [⟨.launch, "a", "", none⟩] := by
   decide
 
 end TaskGraph.Faults.SelectsDefaultLast

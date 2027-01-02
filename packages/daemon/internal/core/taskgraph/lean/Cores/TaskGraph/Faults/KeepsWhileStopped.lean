@@ -16,7 +16,7 @@ theorem breaks_silenceHasReasons : ¬ SilenceHasReasons faulty := by
 
 /-- The control: what the copy and the fault do with the same issue. -/
 theorem valid :
-    Decide issue = [⟨.release, "a", "1"⟩] ∧ faulty issue = [] := by
+    Decide issue = [⟨.release, "a", "1", none⟩] ∧ faulty issue = [] := by
   decide
 
 end TaskGraph.Faults.KeepsWhileStopped
