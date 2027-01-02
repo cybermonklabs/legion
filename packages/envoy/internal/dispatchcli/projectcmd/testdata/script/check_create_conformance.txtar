@@ -13,10 +13,10 @@ stdout 'before_merge'
 dispatch-exit 2 check create --issue DSP-1 --servez x
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 check craete
+dispatch-exit 2 chekc create
 ! stdout .
 stderr 'Did you mean this\?'
-stderr 'create'
+stderr 'check'
 dispatch-exit 2 check create --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Count the rows.' --negative-control /dev/stdin
 ! stdout .
 stderr '--negative-control-file -'
