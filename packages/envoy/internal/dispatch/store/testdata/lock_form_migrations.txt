@@ -77,6 +77,8 @@
 20270101190416_merge_bot_marks_first_group_at.up.sql
 20270101190417_pull_request_heads_readiness_history_incomplete.up.sql
 20270101222820_search_tables_closed.up.sql
+20270101230000_request_keys_closed.up.sql
+20270101230001_request_key_steps_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
 20270101231442_asks_attached.up.sql
