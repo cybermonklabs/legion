@@ -125,18 +125,6 @@ func (s *testSupervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (s *testSupervisor) KeyHolders(thumbprint string) []claim.Token {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var holders []claim.Token
-	for token, m := range s.machines {
-		if m.ProcessKey() == thumbprint {
-			holders = append(holders, token)
-		}
-	}
-	return holders
-}
-
 func (s *testSupervisor) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
 	m, ok := s.Machine(token)
 	if !ok {

@@ -114,7 +114,7 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	var req PlanRegisterRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", provenGrant(r, &req.GrantID)},
+		field{"grantId", req.GrantID},
 		field{"issue", req.Issue},
 		field{"artifactId", req.ArtifactID},
 	) {
