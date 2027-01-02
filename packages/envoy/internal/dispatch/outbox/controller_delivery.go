@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -209,11 +210,24 @@ func publishAutomaticCopy(ctx context.Context, deps Deps, holder, subject string
 			PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, bus.Keep, func() time.Time) (bus.StoredAck, error)
 		}); ok {
 			_, err := fenced.PublishAutomaticEnvelopeUntil(locked, holder, subject, item, messageID, bus.Keep{}, deps.holdDeadline)
-			answer <- err
+			answer <- lostAsUnavailable(err)
 			return
 		}
 		_, err := publisher.PublishAutomaticEnvelope(locked, holder, subject, item, messageID, bus.Keep{})
-		answer <- err
+		answer <- lostAsUnavailable(err)
 	}()
 	return answer
+}
+
+// lostAsUnavailable gives an automatic copy's answer the window's form of a lost connection. The
+// copy is a stored write under a delivery permit (bus.Client.PublishAutomaticEnvelopeUntil): a
+// connection lost under it answers with the loss of its request (bus.ErrRequestLostWithConnection),
+// where the window's send of a copy answers bus.ErrUnavailable. It is the same fault, whichever path
+// the copy took, and the batch answers both alike: it releases the event for the resend on the next
+// connection, with no attempt counted (sendChains, settleEvent).
+func lostAsUnavailable(err error) error {
+	if !errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", bus.ErrUnavailable, err)
 }
