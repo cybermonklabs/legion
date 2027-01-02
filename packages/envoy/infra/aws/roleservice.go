@@ -22,8 +22,6 @@ const (
 	roleServiceExecution = "-execution-role"
 )
 
-// roleServiceHealth holds a new task back until it is ready. After that it asks only whether the
-// process runs, because a restart does not bring a lost message server back.
 const roleServiceHealth = `u=http://127.0.0.1:9040; if [ -e /tmp/has-served ]; then curl -sf "$u/healthz"; else curl -sf "$u/readyz" && touch /tmp/has-served; fi || exit 1`
 
 // RoleServiceArgs names the hub that the role service signs in to, and the cluster and the network it runs in.
