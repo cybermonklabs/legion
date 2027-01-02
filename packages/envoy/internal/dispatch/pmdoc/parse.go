@@ -639,16 +639,18 @@ func ReadBackBlock(block *Node) BlockReadBack {
 
 func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
-	markdown, err := renderSpanless(alone)
+	back, err = readSpanless(alone)
+	return alone, back, renderedNesting(block, err)
+}
+
+func readSpanless(doc *Node) (*Node, error) {
+	markdown, err := renderSpanless(doc)
 	if err != nil {
-		return alone, nil, err
+		return nil, err
 	}
 	countBlockWork(len(markdown))
 	countBlockWork(len(markdown))
-	if back, err = ParseRendering(markdown); err != nil {
-		return alone, nil, renderedNesting(block, err)
-	}
-	return alone, back, nil
+	return ParseRendering(markdown)
 }
 
 func blockReadAlone(block, alone, back *Node) *Node {

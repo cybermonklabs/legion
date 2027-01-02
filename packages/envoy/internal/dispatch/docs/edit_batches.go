@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -28,7 +29,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	start.rendered = rendered
 	prevalidated, err := s.prevalidateOperations(ctx, artifactID, start, ops, *precondition, working)
 	if err != nil {
-		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
+		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read, codec: s.codec}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
@@ -103,7 +104,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, precondition: precondition, working: working}
+	write := batchWrite{ops: ops, precondition: precondition, working: working, codec: s.codec}
 	if HasTableAnchorMutation(ops) {
 		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
@@ -165,6 +166,8 @@ type batchWrite struct {
 	working      stillWorking
 	asRead       *pmdoc.Node
 	edited       pmdoc.ValidDocument
+	codec        doctext.Codec
+	text         *codecText
 }
 
 func (w *batchWrite) runGuarded(ctx context.Context, start *batchTree) (stamped []stampedAsk, unguarded []model.EditBlockPrecondition, err error) {
@@ -196,18 +199,23 @@ func (w *batchWrite) options() liveWriteOptions {
 	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead}
 }
 
-func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
-	if w.reading.Known() {
-		return w.reading.Size(written.markdown)
-	}
-	if w.batch.kept == nil {
+func (w *batchWrite) measure(written renderedTree, markdown string) (pmdoc.DocumentSize, error) {
+	switch {
+	case w.reading.Known() && markdown == written.markdown:
+		return w.reading.Size(markdown), nil
+	case w.text != nil:
+		reading, err := w.text.reading(markdown)
+		return reading.size, err
+	case markdown != written.markdown:
+		return measuredByGo(markdown)
+	case w.batch.kept == nil:
 		w.batch.kept = &pmdoc.WrittenReadBack{}
 	}
-	return pmdoc.MeasureRendering(written.tree, written.markdown, w.batch.kept)
+	return pmdoc.MeasureRendering(written.tree, markdown, w.batch.kept), nil
 }
 
 func (w *batchWrite) readChanges(before *pmdoc.RenderedDocument, written renderedTree) pmdoc.TextReading {
-	if before == nil || written.runs == nil {
+	if before == nil || written.runs == nil || w.text != nil {
 		return pmdoc.TextReading{}
 	}
 	after := &pmdoc.RenderedDocument{Tree: written.tree, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout}
@@ -225,7 +233,13 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, written rend
 			before, _ = pmdoc.WithoutImageLinks(before)
 		}
 	}
-	verdict, err := pmdoc.RefuseMisreadStored(before, previous, written.tree, written.markdown, w.batch.kept)
+	var verdict pmdoc.StoredVerdict
+	var err error
+	if w.text != nil {
+		verdict, err = pmdoc.RefuseMisreadStoredBy(w.text, before, previous, written.tree, written.markdown)
+	} else {
+		verdict, err = pmdoc.RefuseMisreadStored(before, previous, written.tree, written.markdown, w.batch.kept)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +359,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	write := batchWrite{ops: ops, removal: removal, working: working}
+	write := batchWrite{ops: ops, removal: removal, working: working, codec: s.codec}
 	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)

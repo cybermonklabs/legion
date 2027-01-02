@@ -257,7 +257,7 @@ func (s *splice) write(ctx context.Context, codec Codec) (*pmdoc.RenderedDocumen
 		}
 	}
 	for _, writing := range writings {
-		if writing.Refused != nil && !readsOtherwise(writing.Refused) {
+		if writing.Refused != nil && !ReadsOtherwise(writing.Refused) {
 			return nil, writing.Refused
 		}
 		s.unsure = s.unsure || !writing.Same

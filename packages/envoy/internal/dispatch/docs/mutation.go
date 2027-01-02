@@ -423,7 +423,7 @@ type writtenOperation struct {
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
-	excused, err := judgeWrittenTree(g, before, written, judge)
+	excused, err := judgeWrittenTree(ctx, g, before, written, judge)
 	if err != nil {
 		return nil, err
 	}
@@ -433,14 +433,15 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 	return excused, nil
 }
 
-func judgeWrittenTree(g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
+func judgeWrittenTree(ctx context.Context, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	judged := judge != nil && !g.unchanged
 	if judge != nil {
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
+		judge.text = storedTextOf(ctx, judge.codec)
 		judge.reading = judge.readChanges(before, written)
-		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
+		g.measured = func(markdown string) (pmdoc.DocumentSize, error) { return judge.measure(written, markdown) }
 	}
 	if err := refuseGrowth(g); err != nil {
 		return nil, err
@@ -565,7 +566,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if renderErr != nil {
 				return joinedSchemaError(renderErr, func() error { return outside })
 			}
-			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid}
+			judge := batchWrite{ops: retry.ops, batch: retry.batch, valid: retry.valid, codec: s.codec}
 			if _, checkErr := s.refuseWrittenTree(ctx, tx, artifactID, growth{
 				before: beforeMarkdown, after: markdown, unchanged: beforeMarkdown == markdown,
 				anchors:     anchorWatch{before: prior},

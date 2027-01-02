@@ -201,7 +201,7 @@ func eachWritten(blocks []*pmdoc.Node, written Writing) ([]pmdoc.Stretch, error)
 	misfit := func() ([]pmdoc.Stretch, error) {
 		return nil, fmt.Errorf("%w: a text of %d bytes with starts at %v does not fit its %d blocks", ErrRequest, len(written.Markdown), written.Starts, len(blocks))
 	}
-	if len(written.Starts) != len(blocks) || written.Refused != nil && !readsOtherwise(written.Refused) {
+	if len(written.Starts) != len(blocks) || written.Refused != nil && !ReadsOtherwise(written.Refused) {
 		return misfit()
 	}
 	markdown := strings.TrimSuffix(written.Markdown, "\n")
@@ -242,7 +242,8 @@ func moved(offset pmdoc.BlockOffset, by int) pmdoc.BlockOffset {
 	return offset
 }
 
-func readsOtherwise(refused error) bool {
+// ReadsOtherwise reports whether refused, of a Writing, stands beside a text.
+func ReadsOtherwise(refused error) bool {
 	return errors.Is(refused, pmdoc.ErrMisreadRendering) || errors.Is(refused, pmdoc.ErrRenderingRefused)
 }
 

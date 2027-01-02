@@ -134,12 +134,12 @@ func (w *batchWrite) answerForTest(current pmdoc.ValidDocument, before *pmdoc.Re
 	}
 	if !w.valid.Node().EqualWithBlockIDs(doc) {
 		previous := renderedTree{tree: current.Node(), markdown: before.Markdown}
-		if answered.excused, err = judgeWrittenTree(growthOf(previous, answered.written, nil), before, answered.written, w); err != nil {
+		if answered.excused, err = judgeWrittenTree(context.Background(), growthOf(previous, answered.written, nil), before, answered.written, w); err != nil {
 			return answeredForTest{}, invalidBlockPointerOp(err)
 		}
 	}
-	answered.counts = w.measure(answered.written)
-	return answered, nil
+	answered.counts, err = w.measure(answered.written, answered.written.markdown)
+	return answered, err
 }
 
 func (a answeredForTest) describe(doc *pmdoc.Node) (EditAnswerForTest, error) {
