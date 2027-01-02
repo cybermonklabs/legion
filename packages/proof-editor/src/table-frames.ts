@@ -317,22 +317,30 @@ class TableFrames {
     });
   }
 
-  measure(frame: TableFrameView): void {
+  measure(frames: Iterable<TableFrameView>, laidOut: boolean): void {
     const view = this.protection.view;
     if (view === undefined || view.isDestroyed) return;
-    const { scrollBox } = frame;
-    const overflows =
-      !view.editable && scrollBox.clientWidth > 0 && scrollBox.scrollWidth > scrollBox.clientWidth;
-    if (overflows && this.label !== undefined) {
-      scrollBox.tabIndex = 0;
-      scrollBox.setAttribute("role", "region");
-      scrollBox.setAttribute("aria-label", this.label);
-    } else {
-      scrollBox.removeAttribute("tabindex");
-      scrollBox.removeAttribute("role");
-      scrollBox.removeAttribute("aria-label");
+    const { editable } = view;
+    const read = laidOut || !editable;
+    const sides = Array.from(frames, (frame) => {
+      const box = frame.scrollBox;
+      return [frame, read && box.clientWidth > 0 && box.scrollWidth > box.clientWidth] as const;
+    });
+    const menus = editable && insertMenusOf(view);
+    for (const [frame, overflows] of sides) {
+      const box = frame.scrollBox;
+      if (editable) box.removeAttribute("tabindex");
+      if (read && overflows && this.label !== undefined) {
+        if (!editable) box.tabIndex = 0;
+        box.setAttribute("role", "region");
+        box.setAttribute("aria-label", this.label);
+      } else if (read) {
+        box.removeAttribute("tabindex");
+        box.removeAttribute("role");
+        box.removeAttribute("aria-label");
+      }
+      keepTableMenuRoom(frame.dom, menus);
     }
-    keepTableMenuRoom(frame.dom, view.editable && insertMenusOf(view));
   }
 
   revealTouched(view: EditorView, work: LocalWork): boolean {
@@ -428,7 +436,7 @@ class TableFrames {
               const frame = this.measured.get(target);
               if (frame !== undefined) changed.add(frame);
             }
-            for (const frame of changed) this.measure(frame);
+            this.measure(changed, true);
           });
     for (const frame of this.mounted) {
       this.sizes?.observe(frame.scrollBox);
@@ -710,7 +718,7 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
         const off = frames.observe(view);
         let editable = view.editable;
         let menus = insertMenusOf(view);
-        for (const frame of frames.mounted) frames.measure(frame);
+        frames.measure(frames.mounted, false);
         return {
           destroy: off,
           update() {
@@ -725,7 +733,7 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
             if (editable === view.editable && menus === insertMenusOf(view)) return;
             editable = view.editable;
             menus = insertMenusOf(view);
-            for (const frame of frames.mounted) frames.measure(frame);
+            frames.measure(frames.mounted, false);
             frames.changed();
           },
         };

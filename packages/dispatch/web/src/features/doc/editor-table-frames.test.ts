@@ -4,7 +4,9 @@ import { AllSelection, CellSelection, TextSelection, Y } from "@legion/proof-edi
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
+import { layOutScrollBox } from "../../__tests__/scroll-box";
 import { markdownTableModelsBuilt } from "../../components/markdown-table-model";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { createDoc, createEditor } from "./editor";
 import {
   EditorTableControls,
@@ -200,6 +202,76 @@ test("a writable table's scroll box takes no focus from the editor", async () =>
     expect(box?.hasAttribute("tabindex")).toBe(false);
   } finally {
     await cleanUp();
+  }
+});
+
+function watchSizes() {
+  const win = document.defaultView as Window & { ResizeObserver: typeof ResizeObserver };
+  const originals = [globalThis.ResizeObserver, win.ResizeObserver] as const;
+  const observers = new Set<Sizes>();
+  class Sizes {
+    readonly targets = new Set<Element>();
+    readonly callback: ResizeObserverCallback;
+    constructor(callback: ResizeObserverCallback) {
+      this.callback = callback;
+      observers.add(this);
+    }
+    observe(target: Element): void {
+      this.targets.add(target);
+    }
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+    disconnect(): void {
+      observers.delete(this);
+    }
+  }
+  const stub = Sizes as unknown as typeof ResizeObserver;
+  globalThis.ResizeObserver = stub;
+  win.ResizeObserver = stub;
+  return {
+    resize(target: Element): void {
+      act(() => {
+        for (const observer of observers) {
+          if (!observer.targets.has(target)) continue;
+          const entry = { target } as ResizeObserverEntry;
+          observer.callback([entry], observer as unknown as ResizeObserver);
+        }
+      });
+    },
+    restore(): void {
+      [globalThis.ResizeObserver, win.ResizeObserver] = originals;
+    },
+  };
+}
+
+test("a writable table that scrolls sideways names its scroll box and adds no Tab stop", async () => {
+  const sizes = watchSizes();
+  const { cleanUp, editor, frames } = await mountTables(TABLE);
+  try {
+    const box = frames[0]?.querySelector<HTMLElement>("[data-markdown-table-scroll]");
+    if (box == null) throw new Error("Expected the table's scroll box");
+    const { view } = editor;
+    expect(view.editable).toBe(true);
+    const size = { client: 300, scroll: 900 };
+    layOutScrollBox(box, size);
+    sizes.resize(box);
+    expect(box.getAttribute("role")).toBe("region");
+    expect(box.getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+    expect(box.hasAttribute("tabindex")).toBe(false);
+    const editable = (value: boolean) => act(() => view.setProps({ editable: () => value }));
+    editable(false);
+    expect(box.getAttribute("tabindex")).toBe("0");
+    editable(true);
+    expect(box.hasAttribute("tabindex")).toBe(false);
+    expect(box.getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+    size.scroll = 300;
+    sizes.resize(box);
+    expect(box.hasAttribute("role")).toBe(false);
+    expect(box.hasAttribute("aria-label")).toBe(false);
+  } finally {
+    await cleanUp();
+    sizes.restore();
   }
 });
 
