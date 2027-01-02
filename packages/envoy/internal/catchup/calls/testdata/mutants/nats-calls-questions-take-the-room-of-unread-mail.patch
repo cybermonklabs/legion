@@ -3,22 +3,13 @@
 # must fail: TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -192,7 +192,7 @@
- 		}
- 		m.here = append(m.here, leadingHere(read)...)
- 		for _, each := range read {
--			finished, butForQuestions, err := each.finished(m.settings.Clock.Now().UnixMilli())
-+			finished, _, err := each.finished(m.settings.Clock.Now().UnixMilli())
- 			if err != nil {
- 				return nil, 0, err
- 			}
-@@ -200,9 +200,6 @@
+@@ -245,9 +245,6 @@
  				continue
  			}
- 			picked = append(picked, each)
--			if butForQuestions {
--				onlyAsked[each.Session] = true
+ 			open = append(open, each)
+-			if each.onlyAsked {
+-				onlyAsked++
 -			}
  		}
  	}
- 	for i := len(picked) - 1; len(picked) > replacedMax; i-- {
+ 	left = uint64(len(names))

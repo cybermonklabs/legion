@@ -1,4 +1,4 @@
-import type { TextRewrite, TextWording } from "../../api/types";
+import type { TextRewrite, TextWording } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 
 export function originalWording(

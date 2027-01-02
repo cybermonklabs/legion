@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -56,11 +59,16 @@ func (r *liveWaitRig) runsTurn(turn string) { r.says(shimwire.LauncherAgent{Turn
 func (r *liveWaitRig) compacts(turn string) {
 	r.says(shimwire.LauncherAgent{Turn: turn, Compacting: true})
 }
+
+func (r *liveWaitRig) asksNothing(turn string) {
+	r.says(shimwire.LauncherAgent{Turn: turn, Unasked: true})
+}
+
 func (r *liveWaitRig) rests() { r.says(shimwire.LauncherAgent{}) }
 
 func (r *liveWaitRig) ends(number uint64, end shimwire.LauncherTurnEnd) {
 	r.t.Helper()
-	end.Number, end.Reason, end.At = number, launcherwire.EndReasonCompleted, r.now
+	end.Number, end.Reason, end.At = number, cmp.Or(end.Reason, launcherwire.EndReasonCompleted), r.now
 	if err := r.runs.TurnEnded(r.ctx, r.second.Claim, "pod-1", shimwire.LauncherTurnEnded{ID: end.Turn,
 		Generation: r.second.ProcessGeneration, Session: r.board.proof.Session, End: end}); err != nil {
 		r.t.Fatalf("save the end of %s: %v", end.Turn, err)
@@ -101,6 +109,31 @@ func TestTheStartOfATurnEndsTheWaitThatAnEarlierTurnDeclared(t *testing.T) {
 			r.declared()
 			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Compaction: true})
 			r.rests()
+		}},
+		"a turn that has asked the model nothing runs": {do: func(r *liveWaitRig) {
+			r.declared()
+			r.asksNothing("turn-2")
+		}},
+		"a turn that asked the model nothing has ended": {do: func(r *liveWaitRig) {
+			r.declared()
+			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Unasked: true})
+			r.rests()
+		}},
+		"a person stopped a turn that had asked the model nothing": {want: interrupted, do: func(r *liveWaitRig) {
+			r.declared()
+			r.asksNothing("turn-2")
+			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Reason: launcherwire.EndReasonStopped})
+			r.rests()
+		}},
+		"the next turn asks the model after its start": {want: interrupted, do: func(r *liveWaitRig) {
+			r.declared()
+			r.asksNothing("turn-2")
+			r.runsTurn("turn-2")
+		}},
+		"the next turn runs after one that asked nothing": {want: interrupted, do: func(r *liveWaitRig) {
+			r.declared()
+			r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Unasked: true})
+			r.runsTurn("turn-3")
 		}},
 		"the next turn runs": {want: interrupted, do: func(r *liveWaitRig) {
 			r.declared()
@@ -146,6 +179,56 @@ func TestTheStartOfATurnEndsTheWaitThatAnEarlierTurnDeclared(t *testing.T) {
 				t.Errorf("the agent got %d messages, the first %q, want none", len(r.sent), r.sent[0].Text)
 			}
 		})
+	}
+}
+
+// A person looks at a waiting agent with /context, which Claude Code answers itself. The agent hears nothing of it, so its
+// wait stands, and the daemon wakes it when the time comes.
+func TestACommandThatAsksTheModelNothingLeavesTheAgentItsWakeUp(t *testing.T) {
+	t.Parallel()
+	r := newLiveWaitRig(t)
+	r.declared()
+	r.passes(1)
+	r.asksNothing("turn-2")
+	r.passes(3)
+	r.wantEnded("while the command runs")
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Unasked: true})
+	r.rests()
+	r.passes(3)
+	r.wantEnded("after the command")
+	r.now = r.now.Add(2 * time.Hour)
+	r.passes(12)
+	r.wantEnded("after the time", report.WaitEndDeadline)
+	if len(r.sent) != 1 || r.sent[0].IdempotencyKey != "legion-task-wait/"+deadWaitID {
+		t.Errorf("the agent got the messages %+v, want the one that the time of its wait came", r.sent)
+	}
+}
+
+func TestAWaitOutlastsACompactionAndACommandAndEndsOnceAtTheFirstRequestToTheModel(t *testing.T) {
+	t.Parallel()
+	r := newLiveWaitRig(t)
+	r.declared()
+	r.compacts("turn-2")
+	r.passes(2)
+	r.ends(2, shimwire.LauncherTurnEnd{Turn: "turn-2", Compaction: true})
+	r.asksNothing("turn-3")
+	r.passes(2)
+	r.ends(3, shimwire.LauncherTurnEnd{Turn: "turn-3", Unasked: true})
+	r.rests()
+	r.passes(2)
+	r.asksNothing("turn-4")
+	r.passes(2)
+	r.wantEnded("before the first request to the model")
+	r.runsTurn("turn-4")
+	r.passes(3)
+	r.wantEnded("at the first request to the model", report.WaitEndInterrupted)
+	r.ends(4, shimwire.LauncherTurnEnd{Turn: "turn-4"})
+	r.rests()
+	r.now = r.now.Add(2 * time.Hour)
+	r.passes(12)
+	r.wantEnded("after that turn and after the time of the wait", report.WaitEndInterrupted)
+	if len(r.sent) != 0 {
+		t.Errorf("the agent got the messages %+v, want none for a wait that its own work ended", r.sent)
 	}
 }
 
@@ -274,15 +357,17 @@ func TestAWaitOnTheTaskOfAnotherIssueEndsAsWell(t *testing.T) {
 	})
 }
 
-func TestTheAgentHearsOnceThatTheTimeOfItsWaitCameWhileTheDaemonWasDown(t *testing.T) {
+func TestAWaitThatExpiresWhileTheDaemonIsDownIsReconciledForItsCurrentHolder(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		before  int
 		refuses int
+		exits   bool
 	}{
 		"the daemon knew the wait":            {before: 1},
 		"the wait came while it was down":     {},
 		"Dispatch does not take the end once": {before: 1, refuses: 1},
+		"the holder exits after the deadline": {before: 1, exits: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -292,12 +377,38 @@ func TestTheAgentHearsOnceThatTheTimeOfItsWaitCameWhileTheDaemonWasDown(t *testi
 			if len(r.sent) != 0 {
 				t.Fatalf("the agent got %d messages before the time of its wait, want none", len(r.sent))
 			}
-			r.restarts()
-			r.rests()
+			starts := r.starts()
 			r.now = r.now.Add(2 * time.Hour)
+			if c.exits {
+				r.clock.advance(2 * time.Hour)
+				r.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				if err := r.m.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *r.second.ProcessLocator, Kind: runtime.Gone, At: r.clock.Now(),
+				}}); err != nil {
+					t.Fatalf("observe process exit after the deadline: %v", err)
+				}
+				if ended := r.persisted().ProcessEndedAt(); !ended.After(r.snapshot.People.Waits[0].TaskWait.WakeAt) {
+					t.Fatalf("process end = %v, want it after the wait's deadline", ended)
+				}
+			}
+			r.restarts()
+			if !c.exits {
+				r.rests()
+			}
 			r.board.refuses = c.refuses
 			r.passes(12)
+			if c.exits {
+				if got := r.latest(); got.Launch != 3 || r.starts() != starts+1 || len(r.sent) != 0 ||
+					!slices.Equal(r.board.ended, []report.WaitEndReason{report.WaitEndDeadline}) {
+					t.Fatalf("after recovery and repeated reads, launch = %d, new starts = %d, notices = %d, wait ends = %v; want launch 3 once, no notice, and a deadline end",
+						got.Launch, r.starts()-starts, len(r.sent), r.board.ended)
+				}
+				return
+			}
 			r.wantEnded("after the time", report.WaitEndDeadline)
+			if got := r.starts(); got != starts {
+				t.Fatalf("the live holder's wait expiration caused %d extra starts", got-starts)
+			}
 			if len(r.sent) != 1+c.refuses {
 				t.Fatalf("the agent was sent %d messages, want %d", len(r.sent), 1+c.refuses)
 			}

@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -18,7 +18,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
-import { DeclineIcon, dsGhostControl } from "../../components/design-controls";
+import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -107,7 +107,7 @@ import {
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
-import { HeldFoot, ReplySent, useReplySent } from "./held-foot";
+import { HeldFoot, HeldFootBox, ReplySent, useReplySent } from "./held-foot";
 import { useQuestionHeading } from "./question-heading";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
@@ -721,7 +721,7 @@ export function AskBody({
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div
-          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${CLEARANCE_FOR_28}`}
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
@@ -756,7 +756,14 @@ export function AskBody({
                 type="submit"
                 wordsMark={marks?.pageChrome}
               >
-                {ASK_APPROVAL_WORDS.send_changes}
+                {inFoot ? (
+                  <>
+                    {ASK_APPROVAL_WORDS.send_changes_short}
+                    <span className="max-md:sr-only">{ASK_APPROVAL_WORDS.send_changes_rest}</span>
+                  </>
+                ) : (
+                  ASK_APPROVAL_WORDS.send_changes
+                )}
               </RefusableButton>
               <AskMenuButton look="card" menu={menu} menuOnly />
             </>
@@ -764,11 +771,13 @@ export function AskBody({
             <>
               <RefusableButton
                 busy={
-                  questionBackOut
-                    ? ASK_APPROVAL_WORDS.replying
-                    : uploading
-                      ? ASK_APPROVAL_WORDS.reply
-                      : undefined
+                  inFoot
+                    ? questionBackOut || uploading || undefined
+                    : questionBackOut
+                      ? ASK_APPROVAL_WORDS.replying
+                      : uploading
+                        ? ASK_APPROVAL_WORDS.reply
+                        : undefined
                 }
                 held={refusing}
                 look="card-secondary"
@@ -778,7 +787,16 @@ export function AskBody({
                 refusalShownBy={reasonId.askBack}
                 wordsMark={marks?.pageChrome}
               >
-                {ASK_APPROVAL_WORDS.reply}
+                {inFoot ? (
+                  <>
+                    <ReplyIcon className="hidden max-md:block" />
+                    <span className="max-md:sr-only">
+                      {questionBackOut ? ASK_APPROVAL_WORDS.replying : ASK_APPROVAL_WORDS.reply}
+                    </span>
+                  </>
+                ) : (
+                  ASK_APPROVAL_WORDS.reply
+                )}
               </RefusableButton>
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
@@ -1126,15 +1144,17 @@ export function AskBody({
       )}
     </form>
   );
+  const footThread = inFoot ? thread : undefined;
   const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
-      {answerForm}
+    <HeldFoot held={holdsFoot} key="answer" replySent={replySent}>
+      {footThread}
+      <HeldFootBox>{answerForm}</HeldFootBox>
     </HeldFoot>
   ) : (
     answerForm
   );
   const threadBlock =
-    thread === undefined ? null : (
+    thread === undefined || footThread !== undefined ? null : (
       <div
         className={`${outline ? "mt-1" : "mt-3"} [&:not(:has(:not(:empty)))]:hidden`}
         data-ask-answer-thread=""

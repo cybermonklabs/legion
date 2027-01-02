@@ -3,8 +3,6 @@
 package calls
 
 import (
-	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
@@ -35,10 +33,7 @@ func TestAReplacedSessionWakes(t *testing.T) {
 	s.starts(session)
 	number := s.isReplaced(replaced, session, behind)
 	since := s.lastEntry(replaced).Handover.Since
-	s.changeRecord(replaced, func(record *stores.Session) {
-		record.Unfinished = nil
-		record.GivenAgain = json.RawMessage(fmt.Sprintf(`{"mailbox_id":%q,"next":1,"to":2,"since":1,"given_at":77}`, mailIdentity))
-	})
+	s.changeRecord(replaced, func(record *stores.Session) { record.Unfinished = nil })
 	arrived := s.holds(replaced, nil).Seq
 	request := startOn(s.base(replaced))
 	stopsAt := func(subject string, gap, look bool) {
@@ -61,7 +56,6 @@ func TestAReplacedSessionWakes(t *testing.T) {
 	require.Equal(t, told, s.gapIDs(replaced), "the gap stands once")
 	s.hearsWentTo(replaced, replaced, session)
 	require.Equal(t, since, s.wayGaps(replaced)[0].Since)
-	require.Nil(t, s.record(replaced).GivenAgain)
 	require.Equal(t, []string{behind}, s.record(replaced).Unfinished)
 	require.Equal(t, replaced, s.leadsTo(behind))
 	require.Nil(t, s.replacedBy(replaced).ClosedAt)
@@ -71,6 +65,22 @@ func TestAReplacedSessionWakes(t *testing.T) {
 	s.fanoutPasses(s.lastNumber())
 	require.Equal(t, map[string][]uint64{replaced: {arrived}}, seqsOf(s.mail(replaced, nil)))
 	require.Empty(t, seqsOf(s.mail(session, nil)))
+}
+
+func TestAMarkThatComesWhileASessionWakesEndsWithItsList(t *testing.T) {
+	s := startHandovers(t)
+	const replaced, session = "ses_s", "ses_e"
+	s.starts(session)
+	s.isReplaced(replaced, session)
+	s.othersHave(replaced, s.holds(replaced, nil))
+	s.fanoutPasses(s.lastNumber())
+	request := startOn(s.base(replaced))
+	s.isStopped(s.stopsAt(recordsBucket+"list."+replaced, 0), replaced, request)
+	require.Equal(t, "marked", s.givesAgain(oneWish, session, replaced).Status)
+	require.NotNil(t, s.record(replaced).GivenAgain)
+	s.runs(replaced)
+	s.ask(replaced, native.SessionListStatusStored, request)
+	require.Nil(t, s.record(replaced).GivenAgain, "it reads its own mail again")
 }
 
 func TestAHeartbeatOverAHandoverTakesNoNameOut(t *testing.T) {

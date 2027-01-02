@@ -126,13 +126,9 @@ const mainBuildIntentFrom = `from merge_bot_build_journal i
 
 const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + allStagingMembersConfirmed
 
-const replayableBuildResultSQL = `(coalesce(payload->>'Result', '') not in ('passed','failed')
-	or payload->'bound' is not distinct from 'true'::jsonb)`
-
 const acceptedMainBuildResult = `join lateral (
 	select r.id,r.job,r.payload from merge_bot_build_journal r
 	where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result'
-		and ` + replayableBuildResultSQL + `
 	order by r.id limit 1
 ) r on r.id>i.id and r.job='' and r.payload->>'Result' in ('passed','failed')
 	and r.payload->>'main_commit'=i.payload->>'main_commit' and r.payload->>'main_base'=i.payload->>'main_base'
@@ -195,7 +191,7 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	var result string
 	var resultID int64
 	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+` order by id limit 1`,
+		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`,
 		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
 		return mergebot.Cause{}, err
 	}

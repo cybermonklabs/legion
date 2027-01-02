@@ -94,7 +94,7 @@ func (call IssueWriteCall) canUndoAcceptanceClose(ctx context.Context, q Queryer
 }
 
 func (rule ParentStatusRule) childReopenNeedsController(writer IssueWriter, issue model.Issue, ancestors []string) bool {
-	if !rule.On() || issue.Parent == nil || writer.Actor == ParentStatusRuleActor || writer.Credential.IsPerson() {
+	if !rule.On() || issue.Parent == nil || writer.Actor.SameAs(ParentStatusRuleActor) || writer.Credential.IsPerson() {
 		return false
 	}
 	return rule.Holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {

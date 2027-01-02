@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func completeUpkeepSwitch(t *testing.T, db *store.Store, documents *docs.Service) {
@@ -41,11 +43,33 @@ func completeUpkeepSwitch(t *testing.T, db *store.Store, documents *docs.Service
 	}
 }
 
+func completeUpkeepRemoval(t *testing.T, db *store.Store, documents *docs.Service) {
+	t.Helper()
+	completeUpkeepSwitch(t, db, documents)
+	retireOlderUpkeep(t, db)
+}
+
+func retireOlderUpkeep(t *testing.T, db *store.Store) {
+	t.Helper()
+	var retired error
+	testwait.Until(t, "the older search upkeep to be removed", func() (error, bool) {
+		_, retired = db.RetireSearchUpkeep(t.Context())
+		return retired, !errors.Is(retired, store.ErrUpkeepRetirementDeferred) && !errors.Is(retired, store.ErrIndexRetirementDeferred)
+	})
+	if retired != nil {
+		t.Fatalf("remove the older search upkeep: %v", retired)
+	}
+	if standing, err := store.RetiredUpkeepStanding(t.Context(), db.Pool); err != nil || len(standing) != 0 {
+		t.Fatalf("after the removal %q of the older search upkeep stand: %v", standing, err)
+	}
+}
+
 type upkeepSource struct {
 	name     string
 	open     func(*testing.T) *store.Store
 	complete func(*testing.T, *store.Store, *docs.Service)
 	lacks    []int
+	upgrade  func(*testing.T, *store.Store)
 }
 
 func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
@@ -116,6 +140,8 @@ func upkeepSources() []upkeepSource {
 		}},
 		{name: "contraction/before", open: openWithout(contraction), lacks: contraction},
 		{name: "contraction/after", open: openCurrent, complete: completeUpkeepSwitch},
+		{name: "removal/before", open: openCurrent, complete: completeUpkeepSwitch, upgrade: retireOlderUpkeep},
+		{name: "removal/after", open: openCurrent, complete: completeUpkeepRemoval},
 	}
 }
 
@@ -139,6 +165,9 @@ func (s upkeepSource) migrateCopy(t *testing.T, restored *store.Store) {
 	}
 	if applied := recordedOf(t, restored, s.lacks); !slices.Equal(applied, s.lacks) {
 		t.Fatalf("the migrated copy records %v, want the migrations %v that its source lacks", applied, s.lacks)
+	}
+	if s.upgrade != nil {
+		s.upgrade(t, restored)
 	}
 }
 
@@ -195,6 +224,18 @@ func requireWaitingTextsStored(t *testing.T, db *store.Store, issue, issueText s
 	}
 }
 
+func requireOlderTextsWaiting(t *testing.T, db *store.Store, issue, issueText string) {
+	t.Helper()
+	var texts []string
+	if err := db.Pool.QueryRow(t.Context(), `select array_agg(text_snapshot order by kind)
+		from embeddings where embedded_hash is distinct from content_hash`).Scan(&texts); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{waitingWindowText, issueText}; !slices.Equal(texts, want) {
+		t.Errorf("the texts that wait in the older upkeep are %q, want those of %s and %s: %q", texts, waitingWindow, issue, want)
+	}
+}
+
 func TestARestoredDumpServesTheSameReads(t *testing.T) {
 	t.Parallel()
 	for _, dumped := range upkeepSources() {
@@ -219,7 +260,7 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 			}
 			restored := restoreDumpOf(t, source)
 			dumped.migrateCopy(t, restored)
-			read := func(db *store.Store) ([]string, []searchmodel.SearchCoverage, []string) {
+			read := func(db *store.Store) ([]string, searchmodel.SearchCoverage, []string) {
 				t.Helper()
 				reader := &store.Store{Pool: storetest.Traced(t, db.Pool, nil, map[string]string{
 					"search_path": "public, pg_catalog", "enable_indexscan": "off", "enable_bitmapscan": "off",
@@ -237,23 +278,15 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 				if result.Degraded != "" {
 					t.Fatalf("restored search degraded: %q", result.Degraded)
 				}
-				var coverage []searchmodel.SearchCoverage
-				for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-					response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-					if response.Code != http.StatusOK {
-						t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
-					}
-					coverage = append(coverage, apitest.DecodeBody[searchmodel.SearchCoverage](t, response))
-				}
-				return ranked, coverage, queuedItems(t, db)
+				return ranked, apitest.SearchCoverageResponse(t, handler), queuedItems(t, db)
 			}
 			wantRank, wantCoverage, wantQueue := read(source)
 			gotRank, gotCoverage, gotQueue := read(restored)
 			if !slices.Equal(wantRank, []string{first.Key, second.Key}) || !slices.Equal(gotRank, wantRank) {
 				t.Errorf("ranked ids before dump %v, after restore %v; want [%s %s] in both", wantRank, gotRank, first.Key, second.Key)
 			}
-			if !reflect.DeepEqual(gotCoverage, wantCoverage) || wantCoverage[0].Kinds.Issue.OldestLackingSeconds == nil ||
-				wantCoverage[0].Kinds.DocumentBlock.OldestLackingSeconds == nil {
+			if !reflect.DeepEqual(gotCoverage, wantCoverage) || wantCoverage.Kinds.Issue.OldestLackingSeconds == nil ||
+				wantCoverage.Kinds.DocumentBlock.OldestLackingSeconds == nil {
 				t.Errorf("restored coverage differs: before %+v, after %+v", wantCoverage, gotCoverage)
 			}
 			waiting := []string{"document_block/" + waitingWindow, "issue/" + pending.Key}
@@ -319,8 +352,15 @@ func TestADumpFromBeforeTheSwitchPreparationKeepsItsTextsAndVectors(t *testing.T
 			if err := restored.Migrate(t.Context()); err != nil {
 				t.Fatalf("migrate the restored copy: %v", err)
 			}
-			apitest.ProcessAllPending(t, restored, &apitest.FakeEmbedder{})
-			requireWaitingTextsStored(t, restored, waiting, renamed)
+			if activated {
+				apitest.ProcessAllPending(t, restored, &apitest.FakeEmbedder{})
+				requireWaitingTextsStored(t, restored, waiting, renamed)
+			} else {
+				if _, err := restored.RetireSearchUpkeep(t.Context()); !errors.Is(err, store.ErrOlderUpkeepOwed) {
+					t.Errorf("the removal on a restored database whose older upkeep owes a window: %v, want %v", err, store.ErrOlderUpkeepOwed)
+				}
+				requireOlderTextsWaiting(t, restored, waiting, renamed)
+			}
 			if got := vectors(restored); len(want) != 2 || !slices.Equal(got, want) {
 				t.Errorf("the restored vectors are %.200q, want the source's %.200q", got, want)
 			}

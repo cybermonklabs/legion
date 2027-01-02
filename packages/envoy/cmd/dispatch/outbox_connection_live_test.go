@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -220,7 +221,10 @@ func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustes
 	serving := make(chan struct{})
 	close(serving)
 	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared,
-		database: database, broker: broker, met: metrics.New(), serving: serving}
+		database: database, broker: broker, met: metrics.New(), serving: serving, listenerHub: &pglisten.Hub{}}
+	startup.wakes.outboxEvents = startup.listenerHub.Wake(events.EventsChannel)
+	startup.configureLogWaker()
+	runInBackground(t, "the process's read of the event log", startup.logWaker.Run)
 	startup.startOutbox(startup.openOutboxPools())
 	t.Cleanup(func() {
 		cancel()

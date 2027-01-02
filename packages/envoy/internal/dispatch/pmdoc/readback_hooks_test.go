@@ -135,7 +135,7 @@ func TestTheChangedBlocksDecideOnlyUnderTheSchemaTheDocumentWasReadWith(t *testi
 	edited.Children[1].Children = []*Node{{Type: "text", Text: "Changed."}}
 	after, _ := readWhole(t, "after", edited)
 	read := func() bool {
-		return before.ReadChanges(edited, after.Markdown, after.Layout, before.RunsTo(edited)).Known()
+		return before.ReadChanges(edited, after.Markdown, after.Layout, before.RunsTo(edited), nil).Known()
 	}
 	if !read() {
 		t.Fatal("the changed block does not decide under the schema the document was read with")

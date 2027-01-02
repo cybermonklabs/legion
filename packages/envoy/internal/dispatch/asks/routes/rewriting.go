@@ -39,6 +39,7 @@ type rewriteAddress struct {
 	route                string
 	malformedID, missing func(id string) *apicode.Refused
 	tooLong              func(characters int) *apicode.Refused
+	unread               apicode.Code
 }
 
 var rewriteOfAsk = rewriteAddress{
@@ -46,6 +47,7 @@ var rewriteOfAsk = rewriteAddress{
 	tooLong: func(characters int) *apicode.Refused {
 		return apiform.CapExceeded("instructions", characters, MaxInstructions)
 	},
+	unread: apicode.InvalidInput,
 }
 
 func replacedRewrite(route string) rewriteAddress {
@@ -59,6 +61,7 @@ func replacedRewrite(route string) rewriteAddress {
 			return apicode.Refuse(apicode.RewriteInstructionsTooLong, "%s", message.NewPrinter(language.English).Sprintf(
 				"a Rewrite's instructions hold at most %d characters, and these hold %d", MaxInstructions, characters))
 		},
+		unread: apicode.InvalidJSON,
 	}
 }
 
@@ -176,8 +179,7 @@ func (h *Routes) requireProjectOf(ctx context.Context, viewer model.Viewer, id s
 func (h *Routes) refuseBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, contracts.JSONRequestMaxBytes+1))
 	if err != nil {
-		h.Kit.LogUnread(r, "the body of a plain rewrite", apicode.InvalidJSON, err)
-		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
+		return h.Kit.UnreadableBody(r, err)
 	}
 	if len(body) > contracts.JSONRequestMaxBytes {
 		return apicode.Refuse(apicode.RequestTooLarge, "request body exceeds %d bytes", contracts.JSONRequestMaxBytes)
@@ -230,16 +232,16 @@ func quotedNames(names []string) string {
 
 func (at rewriteAddress) instructions(method string, input AskRewriteInput, body []byte, undeclared []string) (string, error) {
 	if len(undeclared) > 0 {
-		return "", apicode.Refuse(apicode.InvalidJSON, "%s %s takes instructions alone, and this body also holds %s",
+		return "", apicode.Refuse(at.unread, "%s %s takes instructions alone, and this body also holds %s",
 			method, strings.TrimPrefix(at.route, "/api/v2"), quotedNames(undeclared))
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
-		return "", apicode.Refuse(apicode.InvalidJSON, "the body is JSON null: a Rewrite with no instructions sends no body or {}")
+		return "", apicode.Refuse(at.unread, "the body is JSON null: a Rewrite with no instructions sends no body or {}")
 	}
 	if input.Instructions == "" {
 		var members map[string]*string
 		if json.Unmarshal(body, &members) == nil && slices.Contains(slices.Collect(maps.Values(members)), nil) {
-			return "", apicode.Refuse(apicode.InvalidJSON,
+			return "", apicode.Refuse(at.unread,
 				"instructions are null: a Rewrite's instructions are a string, and a Rewrite with none sends no body or {}")
 		}
 	}
@@ -260,7 +262,7 @@ func (h *Routes) ReadRewrite(w http.ResponseWriter, r *http.Request, selector *s
 		return
 	}
 	if selector != nil && !streams {
-		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidQuery,
+		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidInput,
 			"at selects the run whose draft is streamed, and is read only with Accept: %s", draftstream.MediaType))
 		return
 	}
