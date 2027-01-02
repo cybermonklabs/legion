@@ -132,7 +132,6 @@ type call struct {
 	at       int64
 	failed   bool
 	cut      bool
-	loaded   bool
 
 	kind      string
 	command   string
@@ -494,8 +493,7 @@ func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		loaded := f.log.loaded(l.came)
-		c = &call{id: u.ToolCallID, first: l.number, loaded: loaded, cut: !begins && !loaded}
+		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && !f.log.loaded(l.came)}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown, c.said = l.number, l.number
@@ -544,9 +542,6 @@ func (f *fold) end(c *call, l line) {
 		f.placed++
 	}
 	c.shown, c.endedAt = l.number, l.came
-	if c.loaded && c.first == l.number {
-		c.endedAt = 0
-	}
 }
 
 func (c *call) describe(u update) bool {
@@ -730,7 +725,7 @@ func (f *fold) addKid(id string, at int64) *subagent {
 
 func (f *fold) subagentUpdate(l line) {
 	u := l.update
-	kid := f.addKid(u.SessionID, l.came)
+	kid := f.addKid(u.SessionID, l.at)
 	kid.own = true
 	kid.name(u.Title, u.Description)
 	var state struct {
@@ -741,11 +736,11 @@ func (f *fold) subagentUpdate(l line) {
 	switch state.State {
 	case "":
 	case "running":
-		kid.set("running", l.came)
+		kid.set("running", l.at)
 	case "idle":
-		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.came)
+		kid.set(map[string]string{"end_turn": "completed", "cancelled": "incomplete"}[state.StopReason], l.at)
 	default:
-		kid.set("pending", l.came)
+		kid.set("pending", l.at)
 	}
 	f.subagents(l.number)
 }
@@ -779,11 +774,11 @@ func (f *fold) taskProgress(l line, output toolOutput) {
 		if task.ID == "" || kid == nil && task.Agent == "" || kid != nil && kid.own {
 			continue
 		}
-		kid = f.addKid(task.ID, l.came)
+		kid = f.addKid(task.ID, l.at)
 		kid.name(task.Description, task.Agent)
 		state := map[string]string{"pending": "pending", "queued": "pending", "running": "running", "completed": "completed", "failed": "failed"}[task.Status]
 		if state = cmp.Or(state, "incomplete"); state != kid.state {
-			kid.set(state, l.came)
+			kid.set(state, l.at)
 		}
 		changed = true
 	}
