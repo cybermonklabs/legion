@@ -218,7 +218,7 @@ func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
 	policy := inputsOf(t, children, "dispatch-task-mint-role-tokens")
 	require.Equal(t, children["dispatch-task"].RPC.GetPropertyDependencies()["taskRoleArn"].GetUrns(),
 		children["dispatch-task-mint-role-tokens"].RPC.GetPropertyDependencies()["role"].GetUrns())
-	require.Contains(t, policy["policy"], `"sts:IdentityTokenAudience":["fixture-nats-login"]`)
+	require.Contains(t, policy["policy"], `"sts:IdentityTokenAudience": ["fixture-nats-login"]`)
 	requireWaitsFor(t, children, "dispatch-task", "dispatch-task-mint-role-tokens")
 
 	dir := t.TempDir()
