@@ -235,7 +235,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 	sessionTupleNode(t, database, "session", "circle-source")
 	withoutTriggers(t, ctx, database,
 		`insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
-			values('session','circle-source','aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
+			values('session','circle-source','invented_aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
 	var seq int64
 	if err := database.Pool.QueryRow(ctx, `select seq from graph_tuples where from_id='circle-source'`).Scan(&seq); err != nil {
 		t.Fatal(err)

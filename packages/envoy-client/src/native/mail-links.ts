@@ -16,6 +16,7 @@ import type { SessionMail, SessionMailWire } from "./mail-options";
 import { type OtherPath, OtherPathError } from "./mail-path";
 import { SignInRequests } from "./mail-sign-in";
 import type { NativeMail, NativeMailOptions } from "./native-mail";
+import { OwnSends } from "./own-sends";
 import { type FittedPresence, fittingPresence } from "./presence";
 import type { SessionUnder } from "./session-rights";
 
@@ -40,6 +41,7 @@ interface Current {
   readonly unfollow: (() => void) | undefined;
   readonly refresh: SignedIn["refresh"];
   readonly otherPath: SignedIn["otherPath"];
+  readonly ownSends: SignedIn["ownSends"];
 }
 
 type Mail = Pick<
@@ -55,6 +57,7 @@ export class MailLinks implements SessionMailWire {
   readonly #dial: MailDial;
   readonly #signIns: SignInRequests;
   readonly #stream: MailAgentStream;
+  readonly #sends: OwnSends;
   readonly #stood = new Set<() => void>();
   #mail: Mail | undefined;
   #current: Current | undefined;
@@ -75,15 +78,26 @@ export class MailLinks implements SessionMailWire {
     this.#dial = new MailDial(clock, random);
     this.#stream = new MailAgentStream(
       options.session,
-      () => this.#current?.link,
+      () => this.#mailLink,
       (error) => this.#warn("the host failed on an order to the live view", error)
     );
+    this.#sends = new OwnSends({
+      session: options.session,
+      presence: this.#presence,
+      clock,
+      log: this.#log,
+      isAllowed: () => this.#current?.ownSends?.() === true,
+    });
     this.#signIns = new SignInRequests(
       clock,
       random,
       (signal) => this.#refresh(signal),
       (error) => this.#warn("the session could not sign in again", error)
     );
+  }
+
+  get sends(): SessionMail["sends"] {
+    return this.#sends;
   }
 
   start(mail: Mail): void {
@@ -94,14 +108,18 @@ export class MailLinks implements SessionMailWire {
 
   capabilities = (): readonly string[] => this.#capabilities;
 
+  get #mailLink(): MailLink | undefined {
+    return this.#mail && this.#current?.link;
+  }
+
   send: SessionMailWire["send"] = (request, answer) =>
-    this.#current?.link?.send(request, answer) ?? (() => {});
+    this.#mailLink?.send(request, answer) ?? (() => {});
 
   ask: SessionMailWire["ask"] = (request, answer, malformed) =>
-    this.#current?.link?.ask(request, answer, malformed) ?? (() => {});
+    this.#mailLink?.ask(request, answer, malformed) ?? (() => {});
 
   beat: SessionMailWire["beat"] = (end, answer, mail) =>
-    this.#current?.link?.beat(end, answer, mail) ?? (() => {});
+    this.#mailLink?.beat(end, answer, mail) ?? (() => {});
 
   signInAgain = (done: () => void): void => this.#signIns.ask(done);
 
@@ -110,13 +128,25 @@ export class MailLinks implements SessionMailWire {
   onOrder: SessionMail["onOrder"] = (take) => this.#stream.onOrder(take);
 
   close = (): void => {
+    const closed = this.#sends.close();
+    if (this.#sends.isEmpty) {
+      this.#end();
+      return;
+    }
+    this.#mail = undefined;
+    this.#current?.link?.endMail();
+    void closed.then(() => this.#end());
+  };
+
+  #end(): void {
+    if (this.#isOver) return;
     this.#isOver = true;
     this.#signIns.close();
     this.#dial.close();
     const left = this.#current;
     this.#current = undefined;
     if (left !== undefined) this.#leave(left);
-  };
+  }
 
   #leave({ connection, link, unfollow }: Pick<Current, "connection" | "link" | "unfollow">): void {
     try {
@@ -174,6 +204,7 @@ export class MailLinks implements SessionMailWire {
   #rightsEnd(link: MailLink | undefined): void {
     if (link !== undefined) {
       this.#rightsEnded = true;
+      this.#sends.disconnected();
       this.#mail?.rightsEnd();
     }
     void this.#connect();
@@ -217,6 +248,7 @@ export class MailLinks implements SessionMailWire {
   async #waitForPath(error: OtherPathError): Promise<void> {
     const { path } = error;
     if (path.kind === "old") {
+      this.#sends.giveUp();
       this.close();
       this.#mail?.oldPath?.();
       return;
@@ -241,7 +273,7 @@ export class MailLinks implements SessionMailWire {
   }
 
   #take(signedIn: SignedIn): void {
-    const { connection, rights, follow, refresh, otherPath } = signedIn;
+    const { connection, rights, ownSends, follow, refresh, otherPath } = signedIn;
     const path = this.#otherPath(otherPath);
     if (path !== undefined) throw new OtherPathError(path);
     if (connection.isClosed())
@@ -274,10 +306,13 @@ export class MailLinks implements SessionMailWire {
       rights,
     };
     const since = this.#clock.now();
-    current = { connection, link, under, since, unfollow, refresh, otherPath };
+    current = { connection, link, under, since, unfollow, refresh, otherPath, ownSends };
     void connection.closed().then(() => {
       if (!isCurrent()) return;
-      if (link !== undefined) this.#mail?.down();
+      if (link !== undefined) {
+        this.#sends.disconnected();
+        this.#mail?.down();
+      }
       void this.#connect(true);
     });
     const before = this.#current;
@@ -288,8 +323,11 @@ export class MailLinks implements SessionMailWire {
     this.#isDown = false;
     this.#unknownTold.clear();
     this.#dial.accepted();
+    if (this.#mail === undefined) link?.endMail();
     this.#stream.listen();
     this.#tellMail(before, current);
+    if (link === undefined) this.#sends.noRights();
+    else if (isCurrent()) this.#sends.connected(link);
     if (before !== undefined) this.#leave(before);
     if (!isKept) this.#leave(current);
     for (const stands of this.#stood) stands();
@@ -319,7 +357,7 @@ export class MailLinks implements SessionMailWire {
     isCurrent: () => boolean
   ): MailLink {
     const { session, process } = this.#options;
-    return new MailLink({
+    const link = new MailLink({
       connection,
       rights,
       session,
@@ -334,10 +372,12 @@ export class MailLinks implements SessionMailWire {
         if (!isCurrent()) return;
         this.#isDown = false;
         this.#up(this.#current?.under);
+        if (!this.#rightsEnded) this.#sends.connected(link);
       },
       down: () => {
         if (!isCurrent()) return;
         this.#isDown = true;
+        this.#sends.disconnected();
         this.#mail?.down();
         this.#closeOnOtherPath();
       },
@@ -347,7 +387,11 @@ export class MailLinks implements SessionMailWire {
       live: (event) => {
         if (isCurrent()) this.#mail?.live?.(event);
       },
+      refused: (subject) => {
+        if (isCurrent()) this.#sends.refusedAt(subject);
+      },
       warn: (text) => this.#log("warn", text),
     });
+    return link;
   }
 }

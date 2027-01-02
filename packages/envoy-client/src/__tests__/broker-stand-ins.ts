@@ -89,7 +89,7 @@ export function brokerStandIns(prefix: string) {
           authorization: request.headers.get("Authorization") ?? "",
           proof: request.headers.get("DPoP") ?? "",
         });
-        return Response.json([]);
+        return Response.json({ items: [], total: 0 });
       },
     });
     servers.push(server);

@@ -171,16 +171,16 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	r.dispatch.start()
 
 	root := r.createIssue(rigP, "The tmux pane proof's Legion root", "")
-	r.call(http.MethodPatch, "/api/v1/issues/"+root, true, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+	r.call(http.MethodPatch, "/api/v2/issues/"+root, true, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
 	var child struct {
 		Key    string `json:"key"`
 		Status string `json:"status"`
 	}
-	r.call(http.MethodPost, "/api/v1/issues", false, map[string]any{
-		"project": rigP, "title": "The child the architect releases", "parent": root, "actor": rigSetupActor,
+	r.call(http.MethodPost, "/api/v2/issues", false, map[string]any{
+		"project": rigP, "title": "The child the architect releases", "parent": root, "actor": rigSetupActor, "force": true,
 	}, http.StatusCreated, &child)
 	if child.Status != "triage" {
-		r.call(http.MethodPatch, "/api/v1/issues/"+child.Key, true, map[string]any{"status": "triage"}, http.StatusOK, nil)
+		r.call(http.MethodPatch, "/api/v2/issues/"+child.Key, true, map[string]any{"status": "triage"}, http.StatusOK, nil)
 	}
 	other := r.createIssue(rigP, "The tmux pane proof's second pane's issue", "")
 	childStatus := func() string {

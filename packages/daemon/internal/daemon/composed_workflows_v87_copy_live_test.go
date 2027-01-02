@@ -301,6 +301,9 @@ func startV87CopyDispatch(t *testing.T, out earlyV87Databases, role string) *scr
 	nats := os.Getenv(liveNATSURLEnv)
 	board := newScratchDispatch(t, root, filepath.Join(filepath.Dir(driver), "bin", "dispatch"), out.dispatch, t.TempDir())
 	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
+	if role == "PREPLAN" {
+		board.index = "/api/v1"
+	}
 	if _, err := testnatsstream.Provision([]string{nats}, testnatsstream.Settings{Environment: environLookup(board.env)}); err != nil {
 		t.Fatalf("provision the copy's Dispatch bus: %v", err)
 	}
@@ -455,19 +458,14 @@ func importV87CopyDocuments(t *testing.T, out earlyV87Databases, copied []v87Cop
 	defer board.stop()
 	for id, newest := range latest {
 		var read struct {
-			ID       string `json:"id"`
-			Versions []struct {
-				Number int `json:"number"`
-			} `json:"versions"`
-			Approval *struct {
+			ID            string `json:"id"`
+			LatestVersion int    `json:"latest_version"`
+			Approval      *struct {
 				State string `json:"state"`
 			} `json:"approval"`
 		}
-		dispatchCall(t, board.base, http.MethodGet, "/api/v1/artifacts/"+id, nil, &read)
-		served := 0
-		for _, version := range read.Versions {
-			served = max(served, version.Number)
-		}
+		dispatchCall(t, board.base, http.MethodGet, "/api/v2/artifacts/"+id, nil, &read)
+		served := read.LatestVersion
 		if read.ID != id || served != newest {
 			t.Fatalf("the latest earlier Dispatch serves a copied document at version %d, want its id and the dump's version %d", served, newest)
 		}

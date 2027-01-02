@@ -261,8 +261,9 @@ func CommentHistoryRowsAtCut(cut string) string {
 // transaction's start. Columns no write changes after the insert are the row's (id, issue_key,
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
-// replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id,
-// broadcast_position, moved, answer_target and note).
+// replies_to_block and no edit changes, 20261125133328, direct_session_id, broadcast_id,
+// broadcast_position, moved, answer_target and note, and check_in_id and check_in_due_at, which a
+// check-in report's insert writes, 20270102085125).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -321,7 +322,9 @@ func commentsShadow(cut string) string {
 		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
 		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
 		c.recipient_project, c.recipient_person, c.recipient_decided,
-		c.note as note
+		c.note as note,
+		c.check_in_id as check_in_id,
+		c.check_in_due_at as check_in_due_at
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r

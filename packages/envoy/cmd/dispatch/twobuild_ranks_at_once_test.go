@@ -25,6 +25,8 @@ type listOfBothBuilds struct {
 	hold   func(ctx context.Context, tx pgx.Tx, moved, last string) error
 }
 
+const firstWriteOfEachServer = 2
+
 func readRankedRows(t *testing.T, ctx context.Context, database *store.Store, list listOfBothBuilds) map[string]rankedRow {
 	t.Helper()
 	read, err := database.Pool.Query(ctx, list.rows)
@@ -110,7 +112,7 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 			answers := make([]<-chan httpAnswer, len(writes))
 			for i, write := range writes {
 				answers[i] = write.send()
-				storetest.WaitForLockWaiters(t, holder, i+1)
+				storetest.WaitForLockWaiters(t, holder, min(i+1, firstWriteOfEachServer))
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)

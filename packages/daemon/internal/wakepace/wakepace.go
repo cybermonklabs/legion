@@ -57,3 +57,9 @@ func (l *Limiter) Reserve(now time.Time) time.Time {
 	l.tat = l.tat.Add(l.interval)
 	return release
 }
+
+func (l *Limiter) resume(now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.tat = now.Add(time.Duration(l.burst-1) * l.interval)
+}

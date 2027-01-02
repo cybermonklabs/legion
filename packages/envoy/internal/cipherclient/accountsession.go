@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -182,6 +182,12 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 			return releaseAnswer{}, fmt.Errorf("the broker holds the request for an approver, and cancelling it failed: %w", cancelErr)
 		}
 		return releaseAnswer{}, errors.New("the broker held the request for an approver, so it was cancelled")
+	case answer.State == "denied":
+		denied := &RequestDeniedError{State: s.cfg.Broker.Words(answer.State)}
+		if answer.Detail != nil {
+			denied.Detail = s.cfg.Broker.Words(*answer.Detail)
+		}
+		return releaseAnswer{}, denied
 	default:
 		detail := ""
 		if answer.Detail != nil {
@@ -190,6 +196,21 @@ func (s *AccountSession) requestAndRelease(ctx context.Context, name string, loc
 		return releaseAnswer{}, fmt.Errorf("the request is %s%s", s.cfg.Broker.Words(answer.State), detail)
 	}
 	return s.release(ctx, session, *answer.GrantID)
+}
+
+// RequestDeniedError is the broker's denial of a request: its policy refused a name the request
+// asked for, and asking for that name again will not help. State and Detail are the broker's words
+// as the client prints them; Detail, the secret and the rule that refused it, is "" where the broker
+// named none.
+type RequestDeniedError struct {
+	State, Detail string
+}
+
+func (e *RequestDeniedError) Error() string {
+	if e.Detail == "" {
+		return "the request is " + e.State
+	}
+	return "the request is " + e.State + ": " + e.Detail
 }
 
 func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, error) {
@@ -245,7 +266,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 		return nil, err
 	}
 	identity := accountIdentity{account: s.cfg.Account, audience: audience, iamURL: s.cfg.IAMCredentialsURL, http: s.http, access: s.access}
-	key, err := proof.NewKey()
+	key, err := sessionproof.NewKey()
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +287,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 }
 
 func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.PrivateKey, credential string, fields map[string]string) (*accountSession, error) {
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	thumbprint, err := sessionproof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +297,7 @@ func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.Privat
 		return nil, err
 	}
 	raw, err := s.call(ctx, http.MethodPost, "/v1/enrollments", body, func(method, target string) (string, error) {
-		return proof.SignLauncher(launcher, credential, method, target, s.now())
+		return sessionproof.SignLauncher(launcher, credential, method, target, s.now())
 	})
 	if err != nil {
 		return nil, fmt.Errorf("enroll the session: %w", err)
@@ -417,7 +438,7 @@ func (s *AccountSession) release(ctx context.Context, session *accountSession, i
 
 func (s *AccountSession) sessionCall(ctx context.Context, session *accountSession, method, path string, body []byte) ([]byte, error) {
 	return s.call(ctx, method, path, body, func(method, target string) (string, error) {
-		return proof.Sign(session.key, session.enrollment, method, target, s.now())
+		return sessionproof.Sign(session.key, session.enrollment, method, target, s.now())
 	})
 }
 
@@ -469,6 +490,22 @@ func Unanswered(err error) bool {
 		err = request.Err
 	}
 	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// Denied reports a request the broker's policy refused: a request it denied, or a name its policy
+// does not serve to the caller (PROFILE_REFUSED, SERVED_ONLY_AS_PROFILES). The same request gets the
+// same answer until the policy changes. A refused session, a request held for an approver, an
+// outage and UNKNOWN_SECRET are none: the broker also answers UNKNOWN_SECRET for a name it could not
+// reread from its store.
+func Denied(err error) bool {
+	var refusal *SessionRefusal
+	switch {
+	case errors.As(err, new(*RequestDeniedError)):
+		return true
+	case errors.As(err, &refusal):
+		return refusal.Code == "PROFILE_REFUSED" || refusal.Code == "SERVED_ONLY_AS_PROFILES"
+	}
+	return false
 }
 
 func notLive(err error) bool {
