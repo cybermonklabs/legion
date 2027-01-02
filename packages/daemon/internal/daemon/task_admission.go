@@ -30,27 +30,17 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if _, err := w.catchUpListedOwnWrites(ctx, listed); err != nil {
 		return err
 	}
-	// The refill mirrors the full listing even when admission cannot read an issue's row.
-	bootListing := listed
-	reads := map[string]dispatch.Issue{}
-	listed, err = w.readListedMoves(ctx, "boot", listed, reads, w.wakeIssueReconcile)
-	if err != nil {
-		return fmt.Errorf("read the rows of the issues the boot's listing moves: %w", err)
-	}
-	if err := w.reconcileReadTaskAdmission(ctx, listed, reads, true, bootListing, w.wakeIssueReconcile); err != nil {
+	if err := w.reconcileReadTaskAdmission(ctx, listed, nil, true, nil); err != nil {
 		return err
 	}
-	if err := w.noteReadLinksOwed(ctx, reads); err != nil {
-		return err
-	}
-	if err := w.noteListedLinksOwed(ctx, bootListing); err != nil {
+	if err := w.noteListedLinksOwed(ctx, listed); err != nil {
 		return err
 	}
 	return w.readRankOrder(ctx)
 }
 
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary,
-	reads map[string]dispatch.Issue, boot bool, bootListing []dispatch.IssueSummary, owe func(string),
+	reads map[string]dispatch.Issue, boot bool, owe func(string),
 ) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
@@ -340,12 +330,12 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
 		if boot {
-			refilled, err := w.takeDispatchRefill(ctx, tx, bootListing)
+			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
 			if err != nil {
 				return err
 			}
 			if refilled {
-				mirrored = bootListing
+				mirrored = listed
 			}
 		}
 		typedOnlyIfAsked := blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {

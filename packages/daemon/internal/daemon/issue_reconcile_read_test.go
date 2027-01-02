@@ -193,7 +193,7 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
-	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot, listed, nil)
+	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot, nil)
 }
 
 func (r *issueReconcileRig) receiveWithTaskWorker(t *testing.T, event intake.DispatchIssue) {

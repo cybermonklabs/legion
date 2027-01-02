@@ -74,10 +74,10 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	if at < 0 {
 		return dispatch.Issue{}, &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue " + key}
 	}
-	summary := d.listed[at]
-	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
-		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
-		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
+	row := d.listed[at].Issue()
+	row.Project = "CAPTURE"
+	row.Links, row.LinksKnown = slices.Clone(d.links[key]), true
+	return row, nil
 }
 
 func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
@@ -1361,5 +1361,9 @@ func TestTheListingAdmitsANewRootWithALinkToItsRenamedRepository(t *testing.T) {
 	if got := readIssue(t, w.pool, key); got == nil || got.GitHubRepo != newRepo || got.LastDispatchSeq != latest.Seq {
 		t.Fatalf("boot left %s at %+v, want a root on %s at revision %d with its link", key, got, newRepo, latest.Seq)
 	}
+	assertLinkDebt(t, rig, key, 0, latest.Seq)
+	linkedAll(t, rig, key, "boot admission before the link read")
+	w.payLinkDebt(t.Context(), true)
 	linked(t, rig, key, "boot admission with a known repository rename", linkedPull{Repo: newRepo, Number: 8})
+	assertLinkDebt(t, rig, key, latest.Seq, latest.Seq)
 }

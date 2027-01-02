@@ -75,7 +75,8 @@ func (w *workflowRuntime) owesIssueReconcile() bool {
 func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legionclock.Clock, now func() time.Time) {
 	retry := w.reads().retry
 	var work, linkWork retrying
-	if w.taskIssues != nil {
+	linkReads := w.taskIssues != nil && w.linkDebtWake != nil
+	if linkReads {
 		w.payLinkDebt(ctx, true)
 	}
 	reconcile := func() {
@@ -87,7 +88,7 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 	for ctx.Err() == nil {
 		at := now()
 		work.stand(w.owesIssueReconcile() || w.taskIssues != nil && w.taskIssues.owesRetry(), at, retry)
-		linkWork.stand(w.taskIssues != nil, at, retry)
+		linkWork.stand(linkReads, at, retry)
 		due := work.due
 		if due.IsZero() || !linkWork.due.IsZero() && linkWork.due.Before(due) {
 			due = linkWork.due
@@ -293,7 +294,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			}
 			issues = read
 		}
-		if err := w.reconcileReadTaskAdmission(ctx, issues, reads, false, complete, owe); err != nil {
+		if err := w.reconcileReadTaskAdmission(ctx, issues, reads, false, owe); err != nil {
 			w.log.Warn("could not reconcile current admission work", "cause", cause, "error", err)
 			return failed()
 		}
@@ -513,7 +514,9 @@ func (w *workflowRuntime) readListedMoves(ctx context.Context, cause string, iss
 			break
 		}
 		reads[key] = issue
-		rows[key] = summaryOf(issue)
+		if issue.LastSeq > moves[key] {
+			rows[key] = summaryOf(issue)
+		}
 	}
 	read := make([]dispatch.IssueSummary, 0, len(issues))
 	for _, summary := range issues {

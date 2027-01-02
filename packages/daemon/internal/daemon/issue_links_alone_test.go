@@ -695,10 +695,12 @@ func TestAIssueListingWaitsForItsIssueDetail(t *testing.T) {
 func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
 	rig := newIssueReconcileRig(t)
 	rig.useTaskIssueWorker(t)
-	key := reconcileRunning
-	event := rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) { issue.Status = "todo" })
+	unrecordedRoot(t, rig)
+	const key = reconcileUnrecorded
+	rig.client.move(t, key, "status", func(issue *dispatch.IssueSummary) { issue.Status = "todo" })
+	event := rig.client.linkPullRequest(t, key, aloneLinkURL)
 	rig.client.mu.Lock()
-	rig.client.rowErrs = map[string]error{key: errors.New("Dispatch could not return the listed issue")}
+	rig.client.rowErrs = map[string]error{key: &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue " + key}}
 	rig.client.mu.Unlock()
 	seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: rig.w.dispatchProject, Seq: event.Seq - 1, Status: record.Carry("in_progress")}); err != nil {
@@ -711,8 +713,8 @@ func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
 	if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 		t.Fatalf("the boot's listing: %v", err)
 	}
-	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq != event.Seq-1 {
-		t.Fatalf("the unread issue advanced through admission: %+v", got)
+	if got := readIssue(t, rig.w.pool, key); got == nil || got.LastDispatchSeq != event.Seq || got.Status != "todo" {
+		t.Fatalf("boot did not admit the root at the listed todo revision %d: %+v", event.Seq, got)
 	}
 	if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var refilled bool
@@ -736,6 +738,18 @@ func TestABootRefillKeepsAnIssueWhoseLinkReadFails(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	assertLinkDebt(t, rig, key, 0, event.Seq)
+	if pass := rig.w.payLinkDebt(t.Context(), true); pass.missing != 1 {
+		t.Fatalf("the link reader did not encounter the missing detail: %+v", pass)
+	}
+	assertLinkDebt(t, rig, key, 0, event.Seq)
+	linkedAll(t, rig, key, "the failed detail read after boot admission")
+	rig.client.mu.Lock()
+	delete(rig.client.rowErrs, key)
+	rig.client.mu.Unlock()
+	rig.w.payLinkDebt(t.Context(), true)
+	assertLinkDebt(t, rig, key, event.Seq, event.Seq)
+	linked(t, rig, key, "the link read's retry after boot admission", linkedPull{Repo: "acme/widgets", Number: 8})
 }
 
 type afterIssueRecords struct {
