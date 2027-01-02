@@ -65,7 +65,6 @@ type Reconcile struct {
 	buildCommit     string
 	warnedRuns      map[warnedProductionRun]struct{}
 	log             *slog.Logger
-	readsEveryWord  bool
 	jobConsumer     *jobConsumerRemoval
 }
 
@@ -200,12 +199,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
-	defer func() {
-		if err := r.reconcileRepositoryIdentities(ctx); err != nil {
-			slog.Error("dispatch delivery: resolve stored repository identities", "error", err)
-			githubreads.NoteFailuref(ctx, "resolve stored repository identities: %w", err)
-		}
-	}()
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
@@ -458,16 +451,9 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
-		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
-	}
-	wordsErr := r.reconcileObservedItemClaims(ctx, now)
-	if wordsErr != nil {
-		wordsErr = fmt.Errorf("read observed pull request words: %w", wordsErr)
-	}
 	stale, err := StalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
 	if err != nil {
-		return errors.Join(wordsErr, err)
+		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
 		var err error
@@ -493,9 +479,9 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return nil
 	}
 	if err := boundedFanOut(ctx, reconcilePartialConcurrency, stale, refresh); err != nil {
-		return errors.Join(wordsErr, fmt.Errorf("rate-limited re-reading pull request heads: %w", err))
+		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
 	}
-	return wordsErr
+	return nil
 }
 
 const attributionBackfillCalls = 120

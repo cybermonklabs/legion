@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -91,7 +90,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeProjectInBody,
 		Refusals: issueFieldRefusals(core.MarkdownWriteRefusals(
-			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, IssueRefInvalidRefusal, documentkit.TransactionPastBoundRefusal,
+			dependencyLoopRefusal, dependencyTreesRefusal, GraphMovedRefusal, IssueRefInvalidRefusal,
 			ParentStatusConflictRefusal, core.DocumentServiceDownRefusal, core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},

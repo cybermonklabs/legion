@@ -120,9 +120,6 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 		s.h.Exec(verdictSeedInputs+statement, s.bulk, s.reference, repo, bulkRunIDs)
 	}
 	s.h.ReadGitHub(s.bulk...)
-	if err := s.h.Store.SettleItemClaimMarks(t.Context(), ""); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, n := range s.bulk {
 		setVerdictApproval(s.h, n, fmt.Sprintf("%040x", n), s.approvedAt.Add(time.Duration(n-s.reference)*time.Microsecond))
@@ -326,13 +323,6 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			}
 			fields[key] = at.Add(-*shift).UTC().Format(time.RFC3339Nano)
 		}
-		matchClaims := func() {
-			t.Helper()
-			if keys, _ := row["item_claim_issue_keys"].([]any); !slices.Equal(keys, []any{"ACME-" + n}) {
-				t.Fatalf("verdict seed: %s pull request #%d is claimed by %v, want its linked issue alone", table, number, row["item_claim_issue_keys"])
-			}
-			delete(row, "item_claim_issue_keys")
-		}
 		if row["number"] != nil {
 			match(row, "number", json.Number(n))
 			match(row, "repo", mergewindowtest.Repo)
@@ -347,15 +337,8 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			match(row, "url", url)
 			match(row, "title", "feat: pull request "+n)
 			match(row, "pull_request_id", json.Number(strconv.FormatInt(mergewindowtest.PullRequestID(number), 10)))
-			matchClaims()
 			moveTime(row, "checked_at")
 			moveTime(row, "facts_at")
-		case "public.pull_request_items":
-			matchClaims()
-			readTime(row, "first_unread_at")
-		case "public.pull_request_item_heads":
-			match(row, "head_sha", head)
-			match(row, "head_ref", "b"+n)
 		case "public.issue_external_links":
 			match(row, "issue_key", "ACME-"+n)
 			match(row, "url", url)
