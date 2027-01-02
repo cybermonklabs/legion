@@ -178,6 +178,9 @@ func (s *session) compact(e core.Compact) error {
 }
 
 func (s *session) compactWithOptions(e core.Compact, options compactionOptions) error {
+	if err := s.lease.unmark(s.ctx()); err != nil {
+		return err
+	}
 	c := &compaction{e: e, options: options, order: s.def.CompactionOrder(event.Method(e.Method)), head: s.newWindowHead(),
 		attempts: []event.Attempt{}}
 	if options.requestSeq == 0 {
@@ -185,9 +188,6 @@ func (s *session) compactWithOptions(e core.Compact, options compactionOptions) 
 		if err != nil || !admitted {
 			return err
 		}
-	}
-	if err := s.lease.unmark(s.ctx()); err != nil {
-		return err
 	}
 	at := s.compactionSize()
 	sizing := s.imageEstimate()
