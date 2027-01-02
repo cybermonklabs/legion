@@ -11,7 +11,7 @@ const stepFileNotListed = "its name is not on the list of files that may go to t
 var stepFilesForLog = []string{
 	afterHourFile, "after-ready.json", "arrivals.json", attributionPassesFile,
 	backgroundBaseFile, backgroundBeforeFile, backgroundDrainFile, backgroundEndFile, backgroundHeldFile, backgroundStartFile, busStreamFile,
-	"census-*.md", "cgroup-readings.jsonl.gz", ciLaneFile, connectionMemoryStatesFile, copyRecordFile, "decisions-step.json",
+	"census-*.md", "cgroup-readings.jsonl.gz", ciLaneFile, ciRecordsFile, connectionMemoryStatesFile, copyRecordFile, "decisions-step.json",
 	disturbedPodsFileName, effectsFaultsFile, fixedCalculationFile, fleetFile, shapeGraphsWarmFile,
 	"hub-store-readings.jsonl.gz", hubStoreFile, imagesFileName, judgeInputFile,
 	judgedMixFile, keptLinesFile, keptLinesGzFile, keptPeriodsFile, keywordPartsAfterFile, keywordPartsBeforeFile, layoutFileName, meaningGraphsNoteFile, "meta.json",
