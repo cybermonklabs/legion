@@ -4,7 +4,7 @@
 - Faults 4 and 5: census control_case rows already exist (a_report, a_wait). No patch and no new rows. Both subtests run and pass: evidence/4-5-control_case.txt.
 - Fault 3: 3.patch changes agentrun/journal NewRun to zero Retry.Failures only. Row on TestNewTriesKeepTheirCountAndTheirLongerWaitsAcrossRestartsAndAnAbsentDaemon.
 - Fault 6: 6.patch makes agentrun's runner start the program once more after it ended by itself. Row on TestEndOfTheProgramEndsTheRunner (census treatment test), not on the list's T1, which runs no runner code.
-- Fault 7: the new test TestASpentWorkerLaunchBudgetEndsTheWorkerExhaustedAndObligesItsArchitect (packages/daemon/internal/daemon/spent_worker_budget_test.go) is on branch infra-3570/tests-11, not on main; its rows replay once that branch joins this map's branch. 7.patch makes the workflow give no worker-died notice when the worker's launch budget is spent (workflow/engine_claim_failure.go). It applies at this map's base and at main 1203e4f1f0f; the test passes without it and fails with it at the notice-rows assertion at both.
+- Fault 7: the new missing test (packages/daemon/internal/daemon/spent_worker_budget_test.go) and its patch are in ../missing-tests/. Its census name is faults/v-engine-session-machine/7.patch.
 - TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess also fails under 1.patch, but in its harness step ("state = ready, want launching"), so it has no row.
 - Finding on the census row "none / removed; successor reversed": the successor
   TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControllerOnce
