@@ -1430,6 +1430,7 @@ So the check first copies the dump into a directory that only it can write to, h
 It reads the list of the copy, and refuses an object that no migration of the build makes.
 A user without special rights then restores the definitions alone, without a row, into a database of their own.
 They must be exactly those that the build's migrations make for the versions that the dump holds.
+An index of `claims` that the daemon builds while it serves (`Store.BuildClaimIndexes`) may be in the dump too, with exactly the daemon's definition.
 The functions come first and are compared before a table is made, because PostgreSQL works out the constant part of a generated column while it makes the table.
 Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
 It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.
