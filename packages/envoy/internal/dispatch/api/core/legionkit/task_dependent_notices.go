@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +159,7 @@ func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workf
 		keys[i] = core.TaskTesterUntracedPrefix + failure.Attempt.Report.ID
 	}
 	var sent []string
-	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct send_key), '{}') from comment_deliveries where send_key = any($1)`, keys).Scan(&sent); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
 		return nil, err
 	}
 	if len(sent) == len(keys) {
@@ -277,8 +276,8 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		emitted = append(emitted, event)
 		if notice.sourceID == 0 {
 			if err := queue.Queue(func(batch *store.WriteBatch) error {
-				var waits []string
-				attempts.QueueSend(batch, taskNoticeSend(comment, notice), &waits)
+				var intents []string
+				conversationkit.QueueLatestEventDeliveryIntent(batch, taskNoticeIntent(comment, notice), &intents)
 				return nil
 			}); err != nil {
 				return nil, err
@@ -292,22 +291,28 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if notice.sourceID == 0 {
 			continue
 		}
-		if err := attempts.OpenSend(ctx, tx, taskNoticeSend(planned[index].comment, notice), &notice.sourceID, notice.sourceSeq); err != nil {
+		comment := planned[index].comment
+		if _, _, err := conversationkit.InsertDeliveryIntentTx(ctx, tx, taskNoticeIntent(comment, notice), &notice.sourceID, notice.sourceSeq, createdAt); err != nil {
 			return nil, err
 		}
 	}
 	return core.AppendedEvents(emitted...), nil
 }
 
-func taskNoticeSend(comment model.Comment, notice TaskNoticeMessage) attempts.Send {
-	mention := comment.Mentions[0]
+func taskNoticeIntent(comment model.Comment, notice TaskNoticeMessage) conversationkit.DeliveryIntentInsert {
+	mode := "aside"
+	if notice.sourceID != 0 {
+		mode = "btw"
+	}
+	target := "session:" + notice.Session
 	key := notice.DedupeID
 	if key == "" {
-		key = model.CommentMentionIdempotencyKey(comment.ID, mention.Target, mention.Delivery, 1)
+		key = model.CommentMentionIdempotencyKey(comment.ID, target, mode, 1)
 	}
-	return attempts.Send{
-		Key:        attempts.Key{PostID: comment.ID, Target: mention.Target, Number: 1},
-		EventOwner: conversationkit.CommentEventOwnerKey(comment), DedupeID: key,
+	return conversationkit.DeliveryIntentInsert{
+		PostKind: model.IntentPostComment, PostID: comment.ID, Target: target, Attempt: 1,
+		EventOwner: conversationkit.CommentEventOwnerKey(comment), Addressee: notice.Session,
+		Reason: model.IntentReasonMention, Delivery: mode, DedupeID: key,
 	}
 }
 

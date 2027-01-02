@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch keeps an attempt to deliver a post and its place in the queue in two tables again, `comment_deliveries` and `delivery_intents`. It also marks again in `event_recipients_written` that a write recorded whom its event goes to. This takes back the change that put them in one row. Nothing that a person or an agent sees changes.
+  The migrations `20270102102200` to `20270102102400` stay under their names, without a statement. These ones ran in production and keep their text: `20270102101900_attempt_in_one_row_ready`, `20270102102000_attempt_in_one_row_functions`, `20270102102010_attempt_in_one_row`. A database that ran their first text goes on with this release as it is, and sends each post that waits once. Each file says what such a database keeps.
+  An operator does nothing. The rollback floor stays the same.
+time: 2027-01-02T14:34:58Z
+custom:
+  Issue: INFRA-10517

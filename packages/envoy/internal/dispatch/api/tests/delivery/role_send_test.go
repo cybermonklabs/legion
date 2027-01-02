@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -283,17 +282,19 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
-		name, target, state string
-		sends               int
+		name, target, addressee, state string
+		sends                          int
 	}{
-		{"a finding addressed to a role", "role:" + servedRole, model.IntentRefused, 0},
-		{"a finding addressed to a session", "session:" + joiner.Token, model.IntentSent, 1},
+		{"a finding addressed to a role", "role:" + servedRole, servedRole, model.IntentRefused, 0},
+		{"the check passes", "role:" + servedRole, joiner.Token, model.IntentSent, 1},
+		{"the role lookup finds no holder", "role:unheld", joiner.Token, model.IntentFailed, 0},
+		{"a finding addressed to a session", "session:" + joiner.Token, joiner.Token, model.IntentSent, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(listened.SendsOf("For the role."))
 			post := testserver.SeedKeptAttempt(t, relay, f.Database, f.Issue.Key, listenerwire.DispatchPostMessage, row.target).Post
-			if _, err := f.Database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2 where post_id = $1`,
-				post.ID, finding); err != nil {
+			if _, err := f.Database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2, addressee = $3 where post_id = $1`,
+				post.ID, finding, row.addressee); err != nil {
 				t.Fatalf("make the message for %s the finding: %v", row.target, err)
 			}
 			if _, err := f.Database.Pool.Exec(t.Context(), `update comments set author = '{"kind":"system","id":"dispatch-task-workflow"}' where id = $1`, post.ID); err != nil {
@@ -615,8 +616,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				t.Fatalf("begin the record of the copy's end: %v", err)
 			}
 			defer tx.Rollback(context.Background())
-			if err := attempts.KeptCopyEnded(t.Context(), tx, attempts.KeptCopy{
-				EnvelopeID: envelope, Role: servedRole, PostID: post.ID,
+			if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, store.KeptDeliveryExpiry{
+				EnvelopeID: envelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID,
 			}, false); err != nil {
 				t.Fatalf("record the end of the copy %s: %v", envelope, err)
 			}
@@ -816,11 +817,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					}
 					rig.reads.set(row.secondRead)
 					requireRelayed(t, rig.server, post.ID)
-					key := "publish." + model.CommentMentionIdempotencyKey(post.ID, "role:"+servedRole, "steer", 1)
-					if kind == listenerwire.DispatchPostMessage {
-						key = "publish." + model.MessageIdempotencyKey(post.ID, "steer")
-					}
-					requireKeys(t, rig.sender.requests(), post, key, key)
+					requireKeys(t, rig.sender.requests(), post, "publish.kept-"+post.ID, "publish.kept-"+post.ID)
 					if state := attemptOfPost(t, rig.database, post, 1).state; state != model.DeliveryStateSent {
 						t.Errorf("after its second try the attempt is %s, want it sent", state)
 					}

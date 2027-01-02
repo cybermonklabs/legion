@@ -502,9 +502,9 @@ func TestAWriteOfSeveralMovesNamesOnlyTheNodesItLeavesElsewhere(t *testing.T) {
 	}
 }
 
-// A stored link delivered_to gives its comment a later revision and can be deleted, and who follows a comment's thread gives
-// it none. A reader can hold a revision that only such a link gave, or one from before it, and it still names the comment as
-// it stands.
+// The store keeps each delivery of a comment and each follower of its thread as a tuple out of it, and deletes those of the
+// deliveries. A reader can hold a revision that only such a tuple gave, or one from before such a tuple, and it still names
+// the comment as it stands.
 func TestAMoveTakesARevisionThatADeliveryGaveUntilTheCommentChanges(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)

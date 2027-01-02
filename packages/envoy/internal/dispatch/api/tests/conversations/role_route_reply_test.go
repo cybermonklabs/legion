@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -708,8 +709,12 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 		if session != addressed {
 			t.Errorf("after the reply the message's attempt names %q, want %s", session, addressed)
 		}
-		if got, want := apitest.ReachedBy(t, rig.Database, mine.ID), []string{"session " + addressed}; !slices.Equal(got, want) {
-			t.Errorf("the message reached %q, want %q", got, want)
+		reached, err := graphstore.History(t.Context(), rig.Database.Pool, graphstore.KindComment, mine.ID, graphstore.TupleDeliveredTo)
+		if err != nil {
+			t.Fatalf("read where the message was delivered: %v", err)
+		}
+		if len(reached) != 1 || reached[0].ToKind != graphstore.KindSession || reached[0].ToID != addressed {
+			t.Errorf("the message's delivered_to edges are %+v, want one to the session %s", reached, addressed)
 		}
 		requireReplyReceipts(t, rig.Database, mine.ID, reply.ID, replyReceipt{
 			state: model.DeliveryStateSent, sessionID: addressed, actor: "user:alice", inReplyCommit: true,
@@ -807,7 +812,7 @@ func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *tes
 			refusal["error"] = "No migration tool on this host."
 			f.Write(t, http.MethodPost, reply, refusal, apitest.AnswersSession)
 			f.PublishOutbox(t)
-			f.SettleAnswers(t)
+			f.CatchUpAnswers(t)
 			failed := f.List(t, apitest.AnswersSession, "")
 			if slices.ContainsFunc(failed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == id }) {
 				t.Fatalf("%s's list after its error callback holds the %s %s, want it gone with its failed attempt", apitest.AnswersSession, post, id)
@@ -828,7 +833,7 @@ func TestASuccessorsReplyAfterAFailureIsNamedInTheFailedSessionsAfterRead(t *tes
 				sent,
 			)
 			f.PublishOutbox(t)
-			f.SettleAnswers(t)
+			f.CatchUpAnswers(t)
 			changes := f.ChangesAfter(t, apitest.AnswersSession, failed.Cursor)
 			if len(changes.Changed) != 1 || changes.Changed[0].Kind != model.SessionAnswerKindComment || changes.Changed[0].ID != id || len(changes.Removed) != 0 {
 				t.Fatalf("%s's after read past its error callback names %+v changed and %+v removed, want only the %s %s",

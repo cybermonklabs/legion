@@ -33,28 +33,22 @@ func PostAgentMessageKeyed(t *testing.T, handler http.Handler, sessionID string,
 
 func CommitKeyedDelivery(t *testing.T, database *store.Store, messageID, delivery string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	var claimed time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
 		values ($1, 1, $2, '', 'pending', now(), '{"kind":"user","id":"alice"}')
-	`, messageID, delivery); err != nil {
+		returning claimed_at
+	`, messageID, delivery).Scan(&claimed); err != nil {
 		t.Fatalf("commit the first attempt of %s: %v", messageID, err)
 	}
-	QueueStrandedMessage(t, database, messageID, 0)
-}
-
-// QueueStrandedMessage gives attempt 1 of a message to s1 the row of the queue that its sender wrote with it. The relay
-// takes it once wait has passed.
-func QueueStrandedMessage(t *testing.T, database *store.Store, messageID string, wait time.Duration) {
-	t.Helper()
-	if queued, err := database.Pool.Exec(context.Background(), `
+	if _, err := database.Pool.Exec(context.Background(), `
 		insert into delivery_intents (
-			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, next_attempt_at
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at
 		)
-		select $1, message_id, 'session:s1', attempt, 's1', $2, delivery, message_id::text || ':' || delivery, claimed_at,
-		       case when $4::float8 > 0 then now() + make_interval(secs => $4::float8) end
-		from message_deliveries where message_id = $3 and attempt = 1
-	`, model.IntentPostMessage, model.IntentReasonDirect, messageID, wait.Seconds()); err != nil || queued.RowsAffected() != 1 {
-		t.Fatalf("queue the attempt of %s: %v %v", messageID, queued, err)
+		values ($1, $2, 'session:s1', 1, 's1', $3, $4, $5, $6)
+	`, model.IntentPostMessage, messageID, model.IntentReasonDirect, delivery,
+		messageID+":"+delivery, claimed); err != nil {
+		t.Fatalf("commit the delivery intent of %s: %v", messageID, err)
 	}
 }
 

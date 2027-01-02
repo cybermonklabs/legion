@@ -658,6 +658,7 @@ test("the direct posts of a window are those with an attempt in it, without thei
   expect(queries).toHaveLength(1);
   expect(await readDirectPosts(connect, window, false)).toHaveLength(1);
   expect(queries[1]).toContain("from messages");
+  expect(queries[1]).toContain("i.post_kind in ('message', 'broadcast')");
 });
 
 test("the words of a post with many spaces are read at once", () => {

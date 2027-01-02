@@ -72,9 +72,8 @@ var entries = map[string]entry{
 		why: "one fixed word, or nothing",
 	},
 	"dispatch_delivery_settled": {
-		sends: []string{"{Notice(attempt.Wait())}", "queued.id::text", "md5(public.delivery_attempt_wait_key(new.post_id, new.target, new.attempt))"},
-		form:  randomID + `|[0-9a-f]{32}`,
-		why:   "the random id of one delivery intent, or one hash over a comment's random id, the number of an attempt and its addressee",
+		sends: []string{"{intent.ID}"}, form: randomID,
+		why: "a random id, of one delivery intent",
 	},
 	"dispatch_duty_holds": {
 		sends: []string{"split_part(name, ':', 1)"}, form: `[a-z-]+`,

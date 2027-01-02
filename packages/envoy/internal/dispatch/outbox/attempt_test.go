@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -245,9 +246,9 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
-// A row written more than a minute after its event was published would be listed by the addressee's
-// full read and never by its after read. So a former holder's late record adds none to an event that
-// another holder has published, whether it reached every destination or was held back.
+// A row written after the catch-up pass passed its event would be listed by the addressee's full read
+// and never by its after read. So a former holder's late record adds none to an event that another
+// holder has published, whether it reached every destination or was held back.
 func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -429,11 +430,17 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 		},
 		outcome: outcome{id: event.ID, state: published, reached: []string{roleTopic, subject}, whileHeld: []string{subject}},
 	}
-	if holds, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || holds {
+	sent.outcome.recipients = deps.roleTries(sent)
+	reached := deliveredGraph([]*batchEvent{sent}, &graphReads{}, time.Now())
+	if holds, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, reached); err != nil || holds {
 		t.Fatalf("record the mixed evidence after the take was lost: holds=%t, err=%v", holds, err)
 	}
 	row := readEventRow(t, database, event.ID)
 	if row.publishedAt != nil || !slices.Equal(row.destinations, []string{roleTopic}) {
 		t.Errorf("mixed evidence records %+v, want the role destination alone and the event open", row)
+	}
+	deliveries := history(t, database, graphstore.KindComment, "reply", graphstore.TupleDeliveredTo)
+	if len(deliveries) != 1 || deliveries[0].ToKind != graphstore.KindRole || deliveries[0].ToID != "reviewer" {
+		t.Errorf("mixed evidence has deliveries %+v, want the role alone and no session delivery", deliveries)
 	}
 }

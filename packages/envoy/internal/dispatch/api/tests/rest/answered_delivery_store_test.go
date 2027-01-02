@@ -5,7 +5,6 @@ package rest_test
 import (
 	"context"
 	"net/http"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -69,8 +68,13 @@ func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T)
 			t.Errorf("the store holds a node of %s: %t (err %v), want one from the answer on", session, held, err)
 		}
 	}
-	if got, want := apitest.ReachedBy(t, database, comment.ID), []string{"session " + mentioned}; !slices.Equal(got, want) {
-		t.Errorf("the mentioned comment reached %q, want %q, the session that answered it", got, want)
+	delivered, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, comment.ID,
+		[]string{graphstore.TupleDeliveredTo})
+	if err != nil {
+		t.Fatalf("read what the mentioned comment was delivered to: %v", err)
+	}
+	if len(delivered) != 1 || delivered[0].ToKind != graphstore.KindSession || delivered[0].ToID != mentioned {
+		t.Errorf("the comment states %+v as delivered, want one delivered_to the session that answered it", delivered)
 	}
 	answer := apitest.DecodeBody[model.Comment](t, reply).ID
 	authored, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindComment, answer, []string{graphstore.TupleAuthoredBy})

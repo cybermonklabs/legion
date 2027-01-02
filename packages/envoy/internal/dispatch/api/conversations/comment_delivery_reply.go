@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -143,7 +142,7 @@ func replacedErrorRefusal(code apicode.Code, reported *string) error {
 	return core.Errorf(code, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
 }
 
-const AnsweredAttemptSelect = `select ` + attempts.Columns + `
+const AnsweredAttemptSelect = `select ` + inboxsql.CommentDeliveryColumns + `
 	from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3`
 
 // ErrAttemptMissing answers an attempt that the comment does not have, and one that the caller may not learn of (ShowsAttempt).
@@ -162,7 +161,7 @@ func AnsweredAttempt(ctx context.Context, q core.Queryer, statement, commentID, 
 	if !core.FitsIntegerColumn(number) {
 		return model.CommentDelivery{}, ErrAttemptMissing
 	}
-	attempt, err := attempts.Scan(q.QueryRow(ctx, statement, commentID, target, number))
+	attempt, err := conversationkit.ScanCommentDelivery(q.QueryRow(ctx, statement, commentID, target, number))
 	if core.Unaddressed(err) {
 		return model.CommentDelivery{}, ErrAttemptMissing
 	}
@@ -274,12 +273,17 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	pinnedKept := false
 	if kept.Takes(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID) {
-		pinned, ok, err := attempts.PinKeptCopy(r.Context(), tx, attemptKey(attempt), actor.ID)
-		if err != nil {
+		pinned, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
+			update comment_deliveries set session_id = $4
+			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, attempt.Target, input.Attempt, actor.ID,
+		))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if ok {
+		if err == nil {
 			attempt, pinnedKept = pinned, true
 		}
 	}
@@ -381,7 +385,18 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
-		updated, err := attempts.AnswerError(r.Context(), tx, attemptKey(attempt), actor, session, *input.Error)
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		updated, err := conversationkit.ScanCommentDelivery(tx.QueryRow(r.Context(), `
+			update comment_deliveries
+			set state = 'failed', error = $4, error_author = $5, session_id = nullif($6, '')
+			where comment_id = $1 and target = $2 and attempt = $3
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor, session,
+		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -452,7 +467,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	receipted := followsUp == nil && replyOwesReceipt(attempt.State, pinnedKept)
 	if followsUp == nil {
-		if err := attempts.Answer(r.Context(), tx, attemptKey(attempt), reply.ID, session, receipted); err != nil {
+		if _, err := tx.Exec(r.Context(), `
+			update comment_deliveries set reply_id = $4, state = 'sent', error = null, session_id = nullif($5, ''),
+			    claimed_at = case when $6 then null else claimed_at end
+			where comment_id = $1 and target = $2 and attempt = $3
+		`, comment.ID, attempt.Target, input.Attempt, reply.ID, session, receipted); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -481,6 +500,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answered := answeredDelivery{session: session, was: attempt.State, itemKind: graphstore.KindComment, itemID: comment.ID}
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
 	if err := writes.Queue(func(b *store.WriteBatch) error {
@@ -509,7 +529,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if followsUp != nil {
 			return nil
 		}
-		if err := queueAnsweredSession(b, session, actor, event.CreatedAt, event.ID); err != nil {
+		if err := queueAnsweredDelivery(b, answered, actor, event.CreatedAt, event.ID); err != nil {
 			return err
 		}
 		if !receipted {
@@ -622,7 +642,11 @@ func recordCommentCommandOutcome(
 	if outcome == nil {
 		return nil
 	}
-	return attempts.CommandOutcome(ctx, tx, attemptKey(attempt), *outcome)
+	_, err := tx.Exec(ctx, `
+		update comment_deliveries set command_outcome = $4, command_outcome_at = now()
+		where comment_id = $1 and target = $2 and attempt = $3 and command_outcome is null
+	`, attempt.CommentID, attempt.Target, attempt.Attempt, *outcome)
+	return err
 }
 
 func replyReceiptActor(requestedBy *model.Actor, author model.Actor) model.Actor {
@@ -648,17 +672,34 @@ func (s *Server) queueReplyReceipt(
 	if err := s.Deps.Events.QueueAppend(b, receipt, appended); err != nil {
 		return err
 	}
-	attempts.QueueReceipt(b, attemptKey(attempt))
+	queueIntentReceipt(b, attempt)
 	return nil
 }
 
-func queueAnsweredSession(b *store.WriteBatch, session string, actor model.Actor, at time.Time, event int64) error {
-	session = strings.TrimSpace(session)
+type answeredDelivery struct {
+	session  string
+	was      string
+	itemKind string
+	itemID   string
+}
+
+func queueAnsweredDelivery(
+	b *store.WriteBatch, answered answeredDelivery, actor model.Actor, at time.Time, event int64,
+) error {
+	session := strings.TrimSpace(answered.session)
 	if session == "" {
 		return nil
 	}
 	if err := graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
 		return fmt.Errorf("record the session the answered attempt reached: %w", err)
 	}
+	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
+		return nil
+	}
+	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.LinkDeliveredTo,
+		ToKind: graphstore.KindSession, ToID: session,
+		At: at, Who: actor, SourceEvent: event, Asserted: true,
+	}})
 	return nil
 }

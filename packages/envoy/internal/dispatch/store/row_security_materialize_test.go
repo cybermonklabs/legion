@@ -117,6 +117,8 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	}
 }
 
+const readyForOneRowFile = "20270102101900_attempt_in_one_row_ready.up.sql"
+
 const stampFilesInAPart = 60
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
