@@ -35,6 +35,8 @@ import (
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
+//   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which follows the block index's tick on
+//     its goroutine and its caller.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
@@ -145,7 +147,7 @@ import (
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 140 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -161,7 +163,7 @@ import (
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 51
+const LeasePoolSize = 50
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

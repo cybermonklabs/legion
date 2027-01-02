@@ -56,7 +56,7 @@ func TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn(t *testing.
 	}
 	for _, line := range incomplete {
 		if strings.HasPrefix(line, "artifact ") || strings.HasPrefix(line, "comment ") {
-			t.Errorf("ProjectComplete names %q, want nothing of a row past the bound", line)
+			t.Errorf("ProjectIncomplete names %q, want nothing of a row past the bound", line)
 		}
 	}
 }

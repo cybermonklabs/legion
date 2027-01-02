@@ -5,6 +5,7 @@
 ["TestANodeAtALaterReleasesStateIsPresent"]	300
 ["TestAProjectFindingAloneRefusesTheStoreCensus"]	300
 ["TestARowWhoseNodeIsGoneIsNamed"]	300
+["TestAStaleCommentBatchDoesNotRestoreARemovedComment"]	300
 ["TestAStatusPatchAndACommentOfOneSessionCommitAtOnce"]	300
 ["TestATransactionThatTakesTheLockSharedAndThenExclusiveTakesItExclusiveFirst"]	300
 ["TestAnIssueCommentWithNoAnchorIsCountedAmongTheRows"]	300
@@ -33,6 +34,11 @@
 ["TestTheCensusRefusesAskRowsThatNameNoNode"]	300
 ["TestTheCensusResolvesADocumentsMoveToItsLens"]	300
 ["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
+["TestTheCommentBatchLeavesTheCallersBatch"]	300
+["TestTheCommentPassCausesACommentByTheEventThatStoredIt"]	300
+["TestTheCommentPassSkipsACommentBetweenARefusedPartyAndWritesTheRest"]	300
+["TestTheCommentPassStatesWhatAuthoredStatesOfEveryCommentAuthor"]	300
+["TestTheCommentPassesEventReadsProbeTheirIndexes"]	300
 ["TestTheProjectCensusCountsADocumentPastTheBoundAsAClassOfItsOwn"]	300
 ["TestTheProjectCensusNamesAFileBetweenARefusedPartyMissing"]	300
 ["TestTheProjectCensusNamesALiveNodeWhoseRowIsGone"]	300

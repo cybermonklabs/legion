@@ -83,12 +83,13 @@ func provedSessionOwner(actor string) string {
 }
 
 // commentWriters are the comments the store holds, each as the actor that wrote it: every comments
-// row the store holds (refs.CommentInTheStore). It is who wrote a comment, as commentWriterPeople
-// and recordedSessions read it.
+// row the store holds (refs.CommentInTheStore) but a moved post's whose node the comment pass has
+// not stated yet (movedClass). It is who wrote a comment, as commentWriterPeople and
+// recordedSessions read it.
 var commentWriters = `
 	select c.author as actor
 	from comments c` + refs.CommentStoreJoins + `
-	where ` + refs.CommentInTheStore
+	where ` + refs.CommentInTheStore + ` and not ` + movedClass
 
 // commentWriterPeople is each person a comment the store holds names as its writer
 // (commentWriters), one row for each such comment and person. It reads each comment's actor
@@ -291,20 +292,19 @@ var storedOwners = `
 // recordedSessions are the sessions a row of the store names or an event of the log has named,
 // each once. They are every write R14 records a session from: a
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
-// session a delivery reached - a comment mention's and a targeted message's attempt alike,
-// whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached), and a fallback copy an older build's outbox published on a session's
-// agent subject in either form or on Dispatch's form of its copy (subjectnames.AgentSessionSQL); an
-// ask a session opened, every session that follows an ask now, and every session an
-// ask.follower_added event ever named (asks.Follow), so a follower added and removed before the
-// store existed is held to a node as well. A node is history and never goes, so a session that once
-// followed still owes it. So does every session a thread.follower_added or thread.follower_removed
-// event named: a leave is a link of the thread's first comment to the session too, and can be its
-// first. The same holds of a session that asked: every session an ask.opened event
-// named as the ask's author is read too, so a session that asked still owes its node whatever
-// becomes of the ask's row, and the log keeps addressing it. And every session that wrote a
-// decision, a reading or an ask the store
-// names an author of (storedAuthors).
+// session an attempt reached - a comment mention's and a direct post's alike, a moved post's among
+// them, whose message's attempts are its comment's - whether the outbox's record states it
+// (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached), and a
+// fallback copy an older build's outbox published on a session's agent subject in either form or on
+// Dispatch's form of its copy (subjectnames.AgentSessionSQL); an ask a session opened, every session that follows an ask
+// now, and every session an ask.follower_added event ever named (asks.Follow), so a follower added
+// and removed before the store existed is held to a node as well. A node is history and never goes,
+// so a session that once followed still owes it. So does every session a thread.follower_added or
+// thread.follower_removed event named: a leave is a link of the thread's first comment to the session
+// too, and can be its first. The same holds of a session that asked: every
+// session an ask.opened event named as the ask's author is read too, so a session that asked still
+// owes its node whatever becomes of the ask's row, and the log keeps addressing it. And every
+// session that wrote a decision, a reading or an ask the store names an author of (storedAuthors).
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
@@ -339,9 +339,6 @@ var recordedSessions = `
 		select d.session_id from comment_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select d.session_id from message_deliveries d
-		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
-		union all
 		select ` + subjectnames.AgentSessionSQL("f.destination") + `
 		from comment_fallback_copies f
 		where f.published
@@ -363,8 +360,8 @@ var recordedSessions = `
 	where id is not null and id <> ''`
 
 // addressedRoles are the roles a row of the store addresses now or an event of the log has ever
-// addressed (R19), each once: the row side of the role kind and of the page kind. The rows are a
-// comment mention's target, a message's target and an issue's route as they stand now. The events
+// addressed (R19), each once: the row side of the role kind and of the page kind. The rows are an
+// attempt's target, a moved post's among them, and an issue's route as they stand now. The events
 // are the route every issue event recorded the issue under, the target every message event
 // recorded, the target of each mention a comment's create or edit event named, and each role an
 // answer's text named (an ask.answered event's named_targets). A node is history and never goes,
@@ -383,8 +380,6 @@ const addressedRoles = `
 	select distinct name from (
 		select substring(d.target from 6) as name
 		from comment_deliveries d where d.target like 'role:%'
-		union all
-		select substring(m.target from 6) from messages m where m.target like 'role:%'
 		union all
 		select substring(i.route from 6) from issues i where i.route like 'role:%'
 		union all

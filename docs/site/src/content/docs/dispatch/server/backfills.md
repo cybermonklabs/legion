@@ -103,7 +103,7 @@ Nothing measures the load of the fill there, and apart from the fill's own check
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 A step that writes the same number of rows in three passes over its table one after another does not stop the fill, but the log names it (`it may never end`): a person has to look at it.
 
-`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than a third of the batch's duration, so a `duty` above 0.75 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
 The meaning vector fill has a duty and a rate of its own, and neither fill knows of the other.
@@ -111,6 +111,7 @@ So with both running at their defaults, they can spend up to half of the time in
 Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
 Run one at a time where the database has little room.
 A batch gives way to the migrations.
+The migration runner gets its lock only while the job sleeps between two batches, which is why the job always sleeps for that third.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
@@ -164,6 +165,25 @@ Every tick with a proven safe horizon reads its events, also with no other build
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
 Use a cursor only from the same marking rule, because another rule proves only its own work.
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
+
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It gives each comment that names no node its node (`graphcensus.WriteOwedCommentNodes`), since the copy of the messages and the bridge of an older build's messages make only the comment's row.
+It finds those comments through an index of them alone (`comments_naming_no_node`), writes at most four batches of 200 a tick, and comes again after two seconds while it left one.
+It also reads one batch of 200 direct posts a tick from a cursor, and gives each whose node has no parties its parties.
+The tick also marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
+Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that wrote anything logs `dispatch: moved posts` with `comment_nodes`, the comments it gave a node or parties, and `windows_owed`, the copied posts it marked.
+The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
+It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
+They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
+A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
+A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
+A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
+A deployment with no embedder never empties the queue, so its old posts wait until it has one.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### The recipients' catch-up pass
 

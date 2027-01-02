@@ -135,24 +135,7 @@ func writeBlockNodes(t *testing.T, database *store.Store, document preStoreDocum
 
 func writeCommentNodes(t *testing.T, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var ids []string
-		if err := tx.QueryRow(ctx, `select array_agg(id::text) from comments where node_kind is null`).Scan(&ids); err != nil {
-			return err
-		}
-		if err := refs.LockCommentOwners(ctx, tx, ids); err != nil {
-			return err
-		}
-		comments, err := refs.CommentsNamingNoNode(ctx, tx, ids, make([]int64, len(ids)))
-		if err != nil {
-			return err
-		}
-		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			comments.Queue(b)
-			return nil
-		})
-	}); err != nil {
+	if _, _, err := WriteOwedCommentNodes(context.Background(), database, 0); err != nil {
 		t.Fatalf("write the nodes of the comments that name none: %v", err)
 	}
 }

@@ -61,7 +61,7 @@ func (r roundTripRoute) Target(c threadCorpus) string {
 }
 
 var (
-	commentGuardStages = []apitest.ReadStage{{"server.ownerlessRefusal"}, {"server.answerMessageIDAsMissing"}}
+	commentGuardStages = []apitest.ReadStage{{"server.directPostOwner"}}
 )
 
 var (
@@ -69,7 +69,7 @@ var (
 	lastDetailsStage       = slices.Concat(apitest.AskDetailsStage, apitest.ReadStage{apitest.CommitRead})
 	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement", "sightArtifactNowStatement"}
 	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
+	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQuery", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
 	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
@@ -102,7 +102,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, apitest.InboxRoute, "project=RDOC", inboxStages()},
 	{http.MethodGet, apitest.V1CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
 	{http.MethodGet, apitest.V2CommentRoute, "", slices.Concat(commentGuardStages, []apitest.ReadStage{readCommentStage, apitest.ReadReplySides})},
-	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), apitest.ReadReplySides, {apitest.CommitRead}})},
+	{http.MethodGet, apitest.V2CommentRoute, "include=blocks", slices.Concat(commentGuardStages, []apitest.ReadStage{{apitest.BeginSnapshot}, readCommentStage, slices.Concat(apitest.ReadReplySides, readCommentBlocksStage), {apitest.CommitRead}})},
 }
 
 func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
@@ -169,6 +169,8 @@ func (m readMeasurement) Counts() readCounts {
 	return readCounts{[4]int{m.executing, m.preparing, m.describing, m.other}, m.statements}
 }
 
+const directPostOwnerMarker = "coalesce(reply_to, id)::text\n\t\tfrom comments where id = $1"
+
 func measureRead(t *testing.T, names map[string]string, descriptions map[string]bool, read apitest.SentRead) readMeasurement {
 	t.Helper()
 	var result readMeasurement
@@ -184,6 +186,9 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 	name := func(sql string) string {
 		if known := names[sql]; known != "" {
 			return known
+		}
+		if strings.Contains(sql, directPostOwnerMarker) {
+			return "server.directPostOwner"
 		}
 		compact := strings.Join(strings.Fields(sql), " ")
 		compact = compact[:min(len(compact), 160)]

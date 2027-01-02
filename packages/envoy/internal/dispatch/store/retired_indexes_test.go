@@ -84,7 +84,7 @@ func requireOnlyPerKindGraphs(t *testing.T, store *Store, before map[string]embe
 
 var unreadIndexes = []string{"public.check_states_unpublished", "public.check_state_sets_unpublished", "public.document_blocks_naming_no_node", "public.block_refs_naming_no_node"}
 
-var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}, unreadIndexes...)
+var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order", "public.comments_artifact_id", "public.user_threads_login_thread_project"}, unreadIndexes...)
 
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
@@ -128,6 +128,7 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
 		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
+		"public.comments_artifact_created", "public.user_threads_login_thread_part",
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)

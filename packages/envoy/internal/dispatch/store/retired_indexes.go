@@ -82,6 +82,22 @@ var retiredIndexes = []retiredIndex{{
 	definition:            `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C")`,
 	build:                 `(rank, created_at, key collate "C")`,
 }, {
+	schema:                "public",
+	table:                 "comments",
+	name:                  "comments_artifact_id",
+	replacement:           "comments_artifact_created",
+	replacementDefinition: "CREATE INDEX %I ON public.comments USING btree (artifact_id, created_at, id) WHERE (artifact_id IS NOT NULL)",
+	definition:            "CREATE INDEX %I ON public.comments USING btree (artifact_id) WHERE (artifact_id IS NOT NULL)",
+	build:                 "(artifact_id) where artifact_id is not null",
+}, {
+	schema:                "public",
+	table:                 "user_threads",
+	name:                  "user_threads_login_thread_project",
+	replacement:           "user_threads_login_thread_part",
+	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key, read_through)",
+	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, thread_id) INCLUDE (project_key)",
+	build:                 "(login, thread_id) include (project_key)",
+}, {
 	schema:     "public",
 	table:      "check_states",
 	name:       "check_states_unpublished",

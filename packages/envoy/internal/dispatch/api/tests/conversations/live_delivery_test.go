@@ -286,7 +286,7 @@ func TestAnAcceptanceIsTimedBeforeItsPostCommitObserver(t *testing.T) {
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the message: %d %s", accepted.Code, accepted.Body.String())
 	}
-	testserver.RequireCommitBeforeObservation(t, database, delivery, observed, committed, "message.accepted")
+	testserver.RequireCommitBeforeObservation(t, database, delivery, observed, committed, "comment.accepted")
 	before := len(apitest.AcceptedEvents(t, database, message.ID))
 	refused := apitest.AcceptDelivery(t, handler, message.ID, 1, "s1")
 	if refused.Code != http.StatusConflict || len(apitest.AcceptedEvents(t, database, message.ID)) != before {

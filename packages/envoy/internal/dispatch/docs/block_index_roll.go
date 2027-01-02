@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -73,13 +71,6 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		return false, fmt.Errorf("read the event log's safe horizon: %w", err)
 	}
 	safe, safeAt := horizon.ProvenEvent()
-	live, err := processes.Live(ctx, s.store.Pool)
-	if err != nil {
-		return false, err
-	}
-	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
-		return process.Commit != s.buildCommit
-	})
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, err

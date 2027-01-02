@@ -1872,10 +1872,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 140 | 50 |
 
-All 51 lease callers run in `worker`.
+All 50 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
@@ -2129,7 +2129,7 @@ This version does none of the work that they finish, and reads what that work wr
    - a server whose roles include `worker` stores, for each document version without it, where each plan task's run began, and then logs `dispatch: no stored document version owes its task run starts`;
    - its `envoy-dispatch backfill-graph-store`, which you run once every server runs that release, gives each item of an older release its node in the reference graph.
 
-   Run the command again until it exits `0`, or until another run leaves its `skipped=` and `remaining=` counts as they were: the store refuses a row that names an empty party or one that holds white space.
+   Run the command again until it exits `0`, or until another run leaves its `skipped=` and `remaining=` counts as they were: the store refuses a row that names an empty party or one that holds white space, and the command skips a link whose block is gone.
 
    The work is done once the command has ended so, each server answers `/readyz` with `200`, `/healthz` names the commit of the release that serves as `fleet_commit`, and this query answers `0`:
 

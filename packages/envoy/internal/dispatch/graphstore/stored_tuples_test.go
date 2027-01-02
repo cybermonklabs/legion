@@ -102,6 +102,15 @@ func TestANewTupleHoldsItsWriterWhereItsEventAloneDoesNotAnswerForIt(t *testing.
 			_, err = tx.Exec(ctx, "with "+arms+" select 1", params...)
 			return err
 		}, AttributeState},
+		{"a fill of its project", func(ctx context.Context, tx pgx.Tx, node Node) error {
+			scope := Scope{Kind: node.Type.Kind(), ID: node.ID, Project: node.Project}
+			node.Project = ""
+			if err := Write(ctx, tx, []Node{node}, nil); err != nil {
+				return err
+			}
+			_, err := FillScopes(ctx, tx, []Scope{scope})
+			return err
+		}, AttributeProject},
 		{"a move that keeps its cause", func(ctx context.Context, tx pgx.Tx, node Node) error {
 			project := node.Project
 			node.Project = ""
