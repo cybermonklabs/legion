@@ -18,21 +18,23 @@ import (
 )
 
 type settlementLimits struct {
-	deadline time.Duration
-	hold     time.Duration
-	finish   time.Duration
-	write    time.Duration
-	perBlock time.Duration
-	nextTry  time.Duration
+	deadline  time.Duration
+	hold      time.Duration
+	finish    time.Duration
+	write     time.Duration
+	perBlock  time.Duration
+	nextTry   time.Duration
+	unsettled time.Duration
 }
 
 var defaultSettlementLimits = settlementLimits{
-	deadline: time.Minute,
-	hold:     5 * time.Second,
-	finish:   30 * time.Second,
-	write:    30 * time.Second,
-	perBlock: 900 * time.Microsecond,
-	nextTry:  time.Minute,
+	deadline:  time.Minute,
+	hold:      5 * time.Second,
+	finish:    30 * time.Second,
+	write:     30 * time.Second,
+	perBlock:  900 * time.Microsecond,
+	nextTry:   time.Minute,
+	unsettled: time.Minute,
 }
 
 const (
@@ -235,7 +237,7 @@ func (st *settlement) wasStopped(outcome settleOutcome) bool {
 }
 
 func (st *settlement) overtakenLocked() bool {
-	return st.state.roomGeneration != st.generation && !(st.stops > 0 && st.state.onlyEditsSinceLocked(st.generation))
+	return st.state.roomGeneration != st.generation && !(st.owed && st.state.onlyEditsSinceLocked(st.generation))
 }
 
 func (s *Service) scheduleSettleAfter(room string, prepareLocked func(state *roomState)) {
@@ -249,20 +251,51 @@ func (s *Service) scheduleSettleAfter(room string, prepareLocked func(state *roo
 }
 
 func (s *Service) settlePauseLocked(room string, state *roomState) time.Duration {
-	if state.settleNext.IsZero() || state.settling > 0 || s.settleLines.waits(room) {
+	now := s.clock.Now()
+	if state.unsettledSince.IsZero() {
+		state.unsettledSince = now
+	}
+	if state.settling > 0 || s.settleLines.waits(room) {
 		return s.settle
 	}
-	return 0
+	if !state.settleNext.IsZero() {
+		return 0
+	}
+	return min(s.settle, max(0, s.latestSettleLocked(state).Sub(now)))
+}
+
+func (s *Service) latestSettleLocked(state *roomState) time.Time {
+	return state.unsettledSince.Add(max(s.settlementLimits.unsettled, s.settle))
+}
+
+func (s *Service) owesTryLocked(state *roomState) bool {
+	return !state.settleNext.IsZero() || !state.unsettledSince.IsZero() && !s.clock.Now().Before(s.latestSettleLocked(state))
 }
 
 func (s *Service) pauseOwedTryLocked(state *roomState) {
-	if next := s.clock.Now().Add(s.settle); !state.settleNext.IsZero() && state.settleNext.Before(next) {
+	if next := s.clock.Now().Add(s.settle); s.owesTryLocked(state) && state.settleNext.Before(next) {
 		state.settleNext = next
 	}
 }
 
-func (state *roomState) startsLocked(generation uint64) bool {
-	return state.roomGeneration == generation || !state.settleNext.IsZero() && state.onlyEditsSinceLocked(generation)
+func (s *Service) startsLocked(state *roomState, generation uint64) bool {
+	return state.roomGeneration == generation || s.owesTryLocked(state) && state.onlyEditsSinceLocked(generation)
+}
+
+func (st *settlement) takeUnsettled() {
+	st.state.mu.Lock()
+	defer st.state.mu.Unlock()
+	if st.unsettledSince.IsZero() {
+		st.unsettledSince = st.state.unsettledSince
+	}
+	st.state.unsettledSince = time.Time{}
+}
+
+func (st *settlement) endTryLocked() {
+	if !st.unsettledSince.IsZero() {
+		st.state.unsettledSince = st.unsettledSince
+	}
+	st.service.pauseOwedTryLocked(st.state)
 }
 
 func (state *roomState) raiseByEditLocked(generation uint64) {
@@ -294,6 +327,7 @@ func (st *settlement) mayTry(ctx context.Context) (settleStep, settleOutcome) {
 	if !st.mayGoEarly() && next.After(st.service.clock.Now()) {
 		return settleDone, settleOutcome{next: settleLater}
 	}
+	st.owed = st.owed || st.stops > 0
 	st.limit.allow(st.stops, 0)
 	return settleOn, settleOutcome{}
 }
