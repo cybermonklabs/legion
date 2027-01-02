@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -372,7 +372,7 @@
+@@ -377,7 +377,7 @@
      busyCall == "",
      not(stale(cmd)),
      records.get(cmd.call) == "none",

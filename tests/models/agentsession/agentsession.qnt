@@ -1596,15 +1596,16 @@ module agentsession {
       .then(clientSend("u1"))
       .then(gwCommit("u1"))
       .then(startTurn("d1"))
-      .then(replyWith("d1", Set("c1")))
+      .then(replyWith("d1", Set("c1", "c2")))
       .then(sendRun("d1", "c1"))
       .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
       .then(machineLost)
       .then(pause("d1"))
       .then(acquire("d2"))
-      .then(sendRun("d2", "c1"))
-      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
-      .expect(P::physicalLive.size() == 2)
+      .then(sendRun("d2", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(P::physicalLive == Set({ call: "c1", inc: 1, generation: 1, instance: 1 },
+        { call: "c2", inc: 3, generation: 1, instance: 1 }) and Agrees)
 
   run toolStartRecordsReaperTest =
     init
@@ -2679,7 +2680,7 @@ module agentsession {
     queuedRunWithReservedTicket
       .then(exRunCrash({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }, Set()))
       .expect(P::lastReserve.get(1) == 2 and not(oStartedIn("c2")) and P::currentInc == 2 and
-        P::closedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and
+        P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 }) and P::callAttemptOpen("c2") and
         countIn(log, r => r.kind == "launch_reserved" and r.call == "c2") == 1 and Agrees)
 
   run runRefusesRevokedReceiptTest =
@@ -2787,6 +2788,41 @@ module agentsession {
       .then(tryComplete("d2"))
       .then(completeStop("d2", 1))
       .expect(not(P::stopPending) and P::stopCompletedAfterFence and P::NoLiveProcessAtStopComplete and Agrees)
+
+  run unresolvedAttemptAfterMachineLossRefusesNewRunTest =
+    queuedRunBeforeReservation
+      .then(exRunCrash({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }, Set()))
+      .then(machineLost)
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .expect(P::currentInc == 3 and P::records.get("c1") == "none" and P::fenceOk(2) and not(P::stopPending) and Agrees)
+      .then(exRunOpensOnly({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(not(oStartedIn("c1")) and not(oFinished("c1")) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 1 and
+        log[log.length() - 1].kind == "launch_reserved" and log[log.length() - 1].call == "" and
+        P::callAttemptOpen("c1") and P::reaperAlive.get(3) and Agrees)
+      .then(settleLostRun("d2", "c1"))
+      .expect(oStatuses("c1") == Set("may_have_run") and P::callAttemptOpen("c1") and not(P::stopPending) and Agrees)
+      .then(replyWith("d2", Set()))
+      .expect(oTurnEnded(1) and P::callAttemptOpen("c1") and Agrees)
+
+  run abortedAttemptAllowsRunInNewIncarnationTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(reserveLaunch("c1"))
+      .then(claimLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .then(abortLaunch({ call: "c1", inc: 1, generation: 1, instance: 1 }))
+      .expect(P::closedLaunch.contains({ call: "c1", inc: 1, generation: 1, instance: 1 }) and not(P::hasPhysical("c1")) and Agrees)
+      .then(exCrashWith(false, Set()))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(P::currentInc == 2 and oStartedIn("c1") and P::physicalLive.contains({ call: "c1", inc: 2, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "launch_reserved" and r.call == "c1") == 2 and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the

@@ -283,8 +283,16 @@ module protocol_state {
   // into. Reserving an identical admission again is a duplicate: the same receipt, no new right.
   def launchOpen(t: Process): bool = claimedLaunch.contains(t) and not(closedLaunch.contains(t))
 
+  // A call that forked has a tracked child. Its inside right can still be unresolved for another
+  // reservation, while the drain already knows which process it must cover.
+  def callChildTracked(t: Process): bool =
+    if (t.call == "") false else trackedProcess(t, t.call)
+
+  def outsideLaunchOpen(t: Process): bool =
+    launchOpen(t) and not(callChildTracked(t))
+
   def openRights(i: int, n: int): Set[Process] =
-    claimedLaunch.filter(t => t.inc == i and t.instance == n and not(closedLaunch.contains(t)))
+    claimedLaunch.filter(t => t.inc == i and t.instance == n and outsideLaunchOpen(t))
 
   def sealedAdmission(i: int): bool = stopPending and retired.contains(i)
 
@@ -295,7 +303,7 @@ module protocol_state {
   def watermarkOf(i: int): int = max(lastStart.get(i), lastReserve.get(i))
 
   def openRightsIn(i: int): Set[Process] =
-    claimedLaunch.filter(t => t.inc == i and not(closedLaunch.contains(t)))
+    claimedLaunch.filter(t => t.inc == i and outsideLaunchOpen(t))
 
   // The discharge of one incarnation, read against a given evidence and closure state, so that
   // the transition which completes it can settle in the same step.
@@ -313,9 +321,11 @@ module protocol_state {
   def dischargedAfter(i: int, rd: Set[ReaperReport], ca: Set[CgroupReport], cl: Set[Process], live: Set[Process], pd: Set[Death]): bool = all {
     watermarkOf(i) > 0,
     generationsOf(i).forall(g => genCoveredIn(g, rd, ca)),
-    // Every reservation, not only the consumed ones: an open reservation can still be consumed
-    // and forked, so a settlement over it would cover a generation that has yet to start.
-    reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))) == Set(),
+    // An unresolved reservation blocks discharge until the log can account for its fork.
+    // An inside right that became a tracked child is discharged by its generation's evidence.
+    reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))).forall(t =>
+      claimedLaunch.contains(t) and callChildTracked(t) and
+        genCoveredIn({ inc: t.inc, generation: t.generation, instance: t.instance }, rd, ca)),
     not(live.exists(p => p.inc == i)),
     // A death is an operating system event, not evidence. While one of this incarnation's
     // instances is unanswered the discharge needs a later durable positive observation of that

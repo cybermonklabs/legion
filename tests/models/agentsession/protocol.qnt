@@ -361,7 +361,7 @@ module protocol {
   val attachedWhileStarting = CALLS.exists(c => records.get(c) == "starting" and reconciledAt.get(c) > startEpoch.get(c))
 
   // A consumed fork right whose outcome nobody has proved yet: the state the drain must wait on.
-  val launchRightOpen = claimedLaunch.exists(t => not(closedLaunch.contains(t)))
+  val launchRightOpen = claimedLaunch.exists(t => outsideLaunchOpen(t))
 
   // A challenge the log minted, which every accepted drained observation names.
   val drainChallenged = drainIssued != Set()

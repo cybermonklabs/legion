@@ -343,10 +343,15 @@ module protocol_executor {
   def reservableCall(c: str): bool =
     planned(c) and not(cancelled(turnOf(c))) and not(startedIn(c)) and not(finished(c))
 
+  // P1026 checks all incarnations for an unresolved attempt of this call.
+  def callAttemptOpen(c: str): bool =
+    reservedLaunch.exists(t => t.call == c and not(closedLaunch.contains(t)))
+
   // The receipt survives its first consume. Only a reserved right that is still open can fork.
   def runTicketAvailable(c: str): bool =
     val tkt = runTicket(c)
-    not(claimedLaunch.contains(tkt)) and not(closedLaunch.contains(tkt))
+    not(claimedLaunch.contains(tkt)) and not(closedLaunch.contains(tkt)) and
+      (reservedLaunch.contains(tkt) or not(callAttemptOpen(c)))
 
   def runTicketUnreserved(c: str): bool =
     not(reservedLaunch.contains(runTicket(c)))
@@ -389,7 +394,8 @@ module protocol_executor {
     physicalLive' = physicalLive.union(Set(runTicket(cmd.call))),
     reservedLaunch' = reservedLaunch.union(Set(runTicket(cmd.call))),
     claimedLaunch' = claimedLaunch.union(Set(runTicket(cmd.call))),
-    closedLaunch' = closedLaunch.union(Set(runTicket(cmd.call))),
+    // A tracked child can remain at its gate without resolving the consumed attempt.
+    closedLaunch' = closedLaunch,
     dupLaunch' = if (runTicketUnreserved(cmd.call)) dupLaunch else dupLaunch.union(Set(runTicket(cmd.call))),
     // Its consume is a launch, which a Stop forbids as `claimLaunch` does.
     badLaunch' = (badLaunch or stopPending), badDrain' = badDrain, drainIssued' = drainIssued,
@@ -437,7 +443,7 @@ module protocol_executor {
       not(reservedLaunch.contains(tkt)),
       // A call admission comes from a Run of a call the log planned; a reaper or helper launch
       // plans no call.
-      c != "" implies (reservableCall(c) and records.get(c) == "none"),
+      c != "" implies (reservableCall(c) and records.get(c) == "none" and not(callAttemptOpen(c))),
       // The reservation records the reaper's generation before any handoff. An empty-call
       // reservation in a live generation uses the same generation and instance.
       val opens = c == "" and not(reaperAlive.get(currentInc))
@@ -526,7 +532,7 @@ module protocol_executor {
   // cannot prove this leaves the right open.
   action abortLaunch(t: Process): bool = all {
     launchOpen(t),
-    not(physicalLive.contains(t)),
+    not(physicalLive.contains(t)), not(callChildTracked(t)),
     val cl = closedLaunch.union(Set(t))
     // An abort that closes the last open right is itself a final discharge, so it carries the
     // aggregate in the same transition.

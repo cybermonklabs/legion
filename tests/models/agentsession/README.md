@@ -83,6 +83,10 @@ refused replay of an answer with another cutoff, and one launch and one settleme
 An exact retry returns the original receipt without adding a log row or advancing `lastReserve`.
 The designated launcher can still consume the receipt's right if it is open and unspent.
 `exRun` and `exRunCrash` take that right without writing another `launch_reserved`.
+The log returns `ErrAttemptOpen` (`P1026`) for a fresh attempt while a previous ticket for the
+same call remains unresolved, even across executor incarnations. A pre-start crash leaves the
+ticket unresolved, and `machineLost` can erase its local record. The driver may settle the
+missing call as `may_have_run` while the ticket remains unresolved.
 
 A crash loses records, not children. `exCrash` and `exRunCrash` drop the start records their
 `dropped` set names and leave the forked processes alive, because a crashed executor kills nothing.
