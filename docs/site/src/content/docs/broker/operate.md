@@ -2751,7 +2751,7 @@ The file names each of these deployment values, and no other field: the broker r
 | `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
 | `publication_bucket` | The Cloud Storage bucket of the protected publication's retained results, which every roster row names. |
 | `shared_layout_repository` | The one repository, as `owner/name`, whose retained results use the shared layout; GitHub's names are compared without regard to case. |
-| `shared_launcher_actor_id` | Optional. The positive numerical GitHub account ID of the shared launcher: the one account whose creation of a run's progress branch in `shared_layout_repository` the broker admits as a shared launch. Without it the broker admits no shared launch. Name only an account that no one but the launcher can push as. |
+| `shared_launcher_actor_id` | Optional. The positive numerical GitHub account ID of the shared launcher: the one account whose creation of a run's progress branch in `shared_layout_repository` the broker admits as a shared launch. Without it the broker admits no shared launch; `0` or `null` is the same as leaving it out. Name only an account that no one but the launcher can push as. |
 | `installers` | The people who may admit an installation: one or more objects, each `{"operator": "<email>"}`, the person's email in lower case, as they sign in and as `BROKER_POD_OPERATORS` names them (such as `operator@example.com`), each named once. |
 
 For example:
@@ -2794,8 +2794,9 @@ The broker then reads, per admission:
 - the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path;
 - for a shared launch alone, the caller's run attempt that the request names, `GET /repos/{owner}/{repo}/actions/runs/{creation_run_id}/attempts/{creation_run_attempt}`: its `id` and `run_attempt` must be the request's, its `repository.id` and `head_repository.id` the request's repository ID, its `workflow_id` the caller workflow's ID, its `event` `push`, its `head_branch` the progress branch and its `head_sha` the pushed commit. The installer chooses the run after the push; the broker reads every fact of it. The run's actor is not compared: the activity's actor is the launcher's one account;
 - for a shared launch alone, after the run, the ref's activity again, as above, with its own installation token, so that it lists every push GitHub recorded before it created the run. It must still hold the branch creation, with the same account, and it must place the run at that creation alone: GitHub created the run (its `created_at`) no earlier than the creation's `timestamp` and no later than the ref's next activity, and no other push of the same commit to the ref, earlier or later, could hold it. So the run of an earlier push of the commit, from before the branch was deleted and created again, or of a later creation at the same commit, is refused, and so is a run created in the second of the oldest activity the pages hold when GitHub links older activity still.
+- for a shared launch, the activity read after the run must be one history of the ref, newest first: each row's `before` is the `after` of the row below it, and no two rows share a second, since GitHub gives no order within a second. A `next` link whose cursor the broker cannot read still counts as older activity.
 
-That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow, and two more, up to nine, when the broker first reads the rate limit (below). A shared launch adds two token requests, the run read and one to three activity pages, nine to thirteen, up to fifteen.
+That is five to seven GitHub requests per admission: the two token requests, one to three activity pages, the caller file and the workflow, and two more, up to nine, when the broker first reads the rate limit (below). A shared launch adds two token requests, the run read and one to three activity pages, nine to thirteen, up to fifteen. These counts are for the usual path: a token request that GitHub answers `401` is sent once more.
 The token requests are signed with the App's key, not the installation token, so they do not spend the installation's allowance.
 The three to five reads, five to nine for a shared launch, spend it, and each takes a lease of the durable budget, as a roster read does (below): it spends the installation allowance (`remaining`) under the same reserve floor of 5,000 calls and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`).
 So, by the budget's count, the 5,000 calls of the reserve floor stay for the installation's other users whatever ordinary grades do: admissions, rosters and forwards.
@@ -2812,7 +2813,7 @@ The store admits at most one operation of a run at a time: it locks the run's bi
 A replay has every fact of the stored operation, and comes from the same session, or from another session that acts for the same operator; the stored admission keeps the actor of the first.
 An equal or earlier push is `403 install_unverified`.
 A shared launch's operation is its branch creation, keyed `shared_launch:<activity ID>`: the same creation with another run attempt is refused.
-After a `503`, or an answer that never arrived, the installer sends the same request again, from any session that acts for the same operator, without a new push: the broker reads GitHub again, and a `503` that a GitHub read or the budget gave stored nothing, while a first try that was stored is answered with its admission.
+After a `503`, or an answer that never arrived, the installer sends the same request again, from any session that acts for the same operator, without a new push: the broker reads GitHub again, and a `503` that a GitHub read or the budget gave stored nothing, while a first try that was stored is answered with its admission once GitHub's facts verify again. So a retry after the branch creation has left the newest 300 events of the ref is refused.
 
 **Who may admit, and what binds.** Only a session that acts for a configured installer may admit. The installer's `experiment.py ci <id> --ordinary` is the approval of the operation.
 
@@ -2824,7 +2825,7 @@ After a `503`, or an answer that never arrived, the installer sends the same req
 - A dedicated launch's `maker_request_id` and `maker_run_id` are also the installer's statement, and the broker checks neither: the maker request ID is only the operation's key.
 - A shared launch carries no maker field. What binds it is the account GitHub names for the branch creation, which must be `shared_launcher_actor_id`, and the caller's run of that push, `creation_run_id` and `creation_run_attempt`. The admission records the account as `launcher_actor_id`, and the roster and every read ignore a stored shared launch whose account the file does not name now. GitHub names the account that pushed: when the launcher pushes with a key or token that others also hold, their branch creation names the same account, so name an account only the launcher can push as.
 - A dedicated launch in `shared_layout_repository` is refused, and the roster and every read ignore one stored there, so no launch there binds without the launcher's account. A migration there is admitted from the installer's request as anywhere else, and the store does not require a shared launch of its run before it.
-- A broker of a release that admits no shared launch fails every read that meets a stored one, the roster of every run included. Before such a broker serves the database, delete the `shared_launch` rows of `ordinary_grade_installs`.
+- A broker of a release that admits no shared launch fails every read that meets a stored one, the roster of every run included. Before such a broker serves the database, remove each stored shared launch as **Rolling back past shared launches** below says.
 - The first admission of a run binds its run UUID to the repository ID and ref, and no other run can then bind that repository and ref (`unique (repository_id, ref)` on `ordinary_grade_install_bindings`).
 - A later push admitted as a new operation of the same run replaces the current admission.
 
@@ -2846,6 +2847,22 @@ commit;
 ```
 
 The writer's journal keeps the grades it imported for that run. After the delete, the broker answers `403 install_unverified` for the old admissions, and the right run can be admitted.
+
+**Rolling back past shared launches.** First remove `shared_launcher_actor_id` from the deployment file of every replica and restart each one, so that no replica stores another shared launch. Then remove each shared launch and the records that refer to it in one transaction, in the same order of foreign keys:
+
+```sql
+begin;
+create temporary table shared_admissions on commit drop as
+    select admission_id from ordinary_grade_installs where mode = 'shared_launch';
+delete from ordinary_grade_install_retirements where admission_id in (select admission_id from shared_admissions);
+delete from ordinary_grade_producers where admission_id in (select admission_id from shared_admissions);
+delete from ordinary_grade_imports where admission_id in (select admission_id from shared_admissions);
+delete from ordinary_grade_observations where admission_id in (select admission_id from shared_admissions);
+delete from ordinary_grade_installs where admission_id in (select admission_id from shared_admissions);
+commit;
+```
+
+The bindings of those runs stay, and the writer's journal keeps the grades it imported for them.
 
 **Roster.** `GET /v1/linux/ordinary/installs` lists each current admission in scope with an observation ticket.
 An admission is current while it is the latest of its run and not retired.

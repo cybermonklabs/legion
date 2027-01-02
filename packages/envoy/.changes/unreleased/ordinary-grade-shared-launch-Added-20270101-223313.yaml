@@ -1,11 +1,12 @@
 kind: Added
 body: |-
   The broker can admit a shared launch of an ordinary Linux grade (`mode` `shared_launch`), which it refused before. It admits one only when GitHub shows each fact: the creation of the experiment's progress branch `refs/heads/runs/<experiment_id>/progress` in `shared_layout_repository`, at the run's `start`, by the account that the new optional `shared_launcher_actor_id` names, and the caller's run attempt that the request names in `creation_run_id` and `creation_run_attempt`, a push run of the caller workflow on that branch at that commit. The ref's activity, read again after the run, must place the run at that branch creation alone, by the run's `created_at`, so the run of an earlier or later push of the same commit is refused. A fact GitHub does not show is `403 install_unverified`; a read that fails is `503`, and the installer sends the same request again without a new push.
+  That activity must be one history of the ref with no two rows in one second, and a `next` link whose cursor the broker cannot read counts as older activity.
   Without `shared_launcher_actor_id` the broker admits no shared launch and reads nothing from GitHub for one. No deployment sets it yet.
   The admission records the account as `launcher_actor_id`, and no read uses a stored shared launch whose account the configuration does not name now. Its retire request names its creation commit.
   A dedicated launch in `shared_layout_repository` is refused, and no read uses one stored there.
-  A replay of a stored admission from another session that acts for the same operator, as after a lost answer, is answered with the stored admission and its first actor; before, it was refused.
-  Migration `0088` lets `ordinary_grade_installs` store a shared launch as a `branch_creation`. Once one is stored, a broker of the release before it fails every read that meets it, its roster included, so delete the `shared_launch` rows before a rollback to that release.
+  A replay of a stored admission from another session that acts for the same operator, as after a lost answer, is answered with the stored admission and its first actor once GitHub's facts verify again; before, it was refused.
+  Migration `0088` lets `ordinary_grade_installs` store a shared launch as a `branch_creation`. Once one is stored, a broker of the release before it fails every read that meets it, its roster included, so before a rollback to that release remove `shared_launcher_actor_id` and delete each `shared_launch` row with the rows that refer to it, as the operator guide says.
 time: 2027-01-01T22:33:13Z
 custom:
   Issue: ordinary-grade-shared-launch

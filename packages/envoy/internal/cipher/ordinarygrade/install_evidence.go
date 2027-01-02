@@ -215,17 +215,20 @@ func validRun(run InstallRun, req InstallRequest, caller InstallCaller) bool {
 // (Forward.placeRun), a push holds a run of the commit it produced that GitHub created no earlier
 // than the push and no later than the ref's next activity. So a run of an earlier push of the same
 // commit, or of a later one after the branch was deleted and created again, is not placed, and
-// neither is a run that an older push GitHub did not list could hold. Rows out of time order, or a
-// time that does not parse, place nothing.
+// neither is a run that an older push GitHub did not list could hold. The rows must be one history
+// of the ref, newest first: each row's before is the after of the row below it, and each row is
+// strictly older than the row above it, since GitHub gives no order within a second. Rows that are
+// not, or a time that does not parse, place nothing.
 func placedRun(event InstallEvent, head string, created time.Time) bool {
 	if !forwardTime(created) {
 		return false
 	}
 	var end time.Time
+	var before string
 	placed := false
-	for _, push := range event.Activity {
+	for i, push := range event.Activity {
 		at := push.At()
-		if !forwardTime(at) || !end.IsZero() && at.After(end) {
+		if !forwardTime(at) || i > 0 && (!at.Before(end) || push.After != before) {
 			return false
 		}
 		if push.After == head && !created.Before(at) && (end.IsZero() || !created.After(end)) {
@@ -234,7 +237,7 @@ func placedRun(event InstallEvent, head string, created time.Time) bool {
 			}
 			placed = true
 		}
-		end = at
+		end, before = at, push.Before
 	}
 	return placed && (!event.More || created.After(end))
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
@@ -175,15 +176,13 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 			return ordinarygrade.InstallEvent{}, err
 		}
 		var rows []struct {
-			ID        int64  `json:"id"`
-			Ref       string `json:"ref"`
-			Before    string `json:"before"`
-			After     string `json:"after"`
-			Type      string `json:"activity_type"`
-			Timestamp string `json:"timestamp"`
-			Actor     *struct {
-				ID int64 `json:"id"`
-			} `json:"actor"`
+			ID        int64          `json:"id"`
+			Ref       string         `json:"ref"`
+			Before    string         `json:"before"`
+			After     string         `json:"after"`
+			Type      string         `json:"activity_type"`
+			Timestamp string         `json:"timestamp"`
+			Actor     jsontext.Value `json:"actor"`
 		}
 		if jsonv2.Unmarshal(answer.body, &rows) != nil {
 			return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("decode GitHub's activity", nil)
@@ -199,10 +198,18 @@ func (s ordinaryGradeSources) ReadInstallEvent(ctx context.Context, req ordinary
 			event := ordinarygrade.InstallEvent{
 				Ref: row.Ref, Type: row.Type,
 				Push:     ordinarygrade.InstallPush{EventID: row.ID, Before: row.Before, After: row.After, Timestamp: row.Timestamp},
-				Activity: activity, More: next != "",
+				Activity: activity, More: ordinaryGradeLinksNext(answer.header),
 			}
-			if row.Actor != nil {
-				event.ActorID = row.Actor.ID
+			if req.Mode == ordinarygrade.InstallSharedLaunch && len(row.Actor) > 0 {
+				var actor *struct {
+					ID int64 `json:"id"`
+				}
+				if jsonv2.Unmarshal(row.Actor, &actor) != nil {
+					return ordinarygrade.InstallEvent{}, ordinarygrade.UnknownEvidence("decode GitHub's activity actor", nil)
+				}
+				if actor != nil {
+					event.ActorID = actor.ID
+				}
 			}
 			return event, nil
 		}
@@ -230,6 +237,19 @@ func ordinaryGradeNextCursor(header http.Header) string {
 		}
 	}
 	return ""
+}
+
+// ordinaryGradeLinksNext reports whether the answer has a rel="next" link, whether or not
+// ordinaryGradeNextCursor can read a cursor from it.
+func ordinaryGradeLinksNext(header http.Header) bool {
+	for _, value := range header.Values("Link") {
+		for link := range strings.SplitSeq(value, ",") {
+			if _, params, ok := strings.Cut(strings.TrimSpace(link), ";"); ok && strings.Contains(params, `rel="next"`) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ReadInstallCaller reads the caller file at the pushed revision and the ID of the workflow at
