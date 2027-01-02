@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { MilestoneRead, TimelineTask } from "@legion/contracts/dispatch-api-v2";
 
 import { HOUR, wallClock } from "../plan-filter/gantt-time";
+import { asksForReader } from "./milestone-asks";
 import { forecasts } from "./timeline-arithmetic";
 import { hoursFromNow, TIMELINE_NOW as NOW, timelineRun, timelineTask } from "./timeline-fixture";
 import {
@@ -209,4 +210,60 @@ test("a milestone's sign is a task's: done when it is marked done or every task 
     started: "under_way",
     waiting: "not_started",
   });
+});
+
+test("a milestone lists the questions it waits for in their order with the number left out, and the reader's are its open ones asked of the reader while it is still to deliver", () => {
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 60 }),
+    timelineTask("b", { done_at: hoursFromNow(-1), runs: [timelineRun("implement", -3, -1)] }),
+  ];
+  const ask = (id: string, state: "answered" | "open" | "resolved", recipient: string | null) => ({
+    id,
+    issue_key: "CORE-9",
+    recipient,
+    state,
+    title: `Question ${id}`,
+  });
+  const details = [
+    ask("q1", "open", "lead@example.test"),
+    ask("q2", "open", "lead@example.test"),
+    ask("q3", "answered", "lead@example.test"),
+    ask("q4", "open", "other@example.test"),
+    ask("q5", "resolved", "lead@example.test"),
+    ask("q9", "open", "lead@example.test"),
+  ];
+  const waits = {
+    asks: ["q2", "q1", "q3", "q4", "q5"],
+    issues: [],
+    milestones: [],
+    omitted_asks: 2,
+    omitted_issues: 0,
+  };
+  const items = itemsOf(tasks, [
+    milestone("open", 0, ["a"], { ask_details: details, waits_for: waits }),
+    milestone("done", 1, ["b"], { ask_details: details, waits_for: waits }),
+    milestone("none", 2, []),
+  ]);
+  const byId = (id: string) => {
+    const item = items.find((one) => one.milestone.id === id);
+    if (item === undefined) throw new Error(`no milestone ${id}`);
+    return item;
+  };
+  const open = byId("open");
+  expect(open.asks.map((one) => [one.id, one.state])).toEqual([
+    ["q2", "open"],
+    ["q1", "open"],
+    ["q3", "answered"],
+    ["q4", "open"],
+    ["q5", "resolved"],
+  ]);
+  expect(open.asksMore).toBe(2);
+  const mine = (id: string, reader: string | undefined) =>
+    asksForReader(byId(id).milestone, byId(id).standing, reader).map((one) => one.id);
+  expect(mine("open", "lead@example.test")).toEqual(["q2", "q1"]);
+  expect(mine("open", "other@example.test")).toEqual(["q4"]);
+  expect(mine("open", undefined)).toEqual([]);
+  expect(mine("done", "lead@example.test")).toEqual([]);
+  expect(byId("none").asks).toEqual([]);
+  expect(byId("none").asksMore).toBe(0);
 });

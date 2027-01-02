@@ -300,7 +300,13 @@ test("a milestone's opened details name the milestones and issues it waits for, 
       omitted_issues: 1,
       order: 1,
       tasks: ["b"],
-      waits_for: { issues: ["OTHER-9"], milestones: [], omitted_issues: 2 },
+      waits_for: {
+        asks: [],
+        issues: ["OTHER-9"],
+        milestones: [],
+        omitted_asks: 0,
+        omitted_issues: 2,
+      },
     }),
   ]);
   try {
@@ -540,6 +546,106 @@ test("on a closed issue, an opened milestone offers no due-day box and still say
     expect(
       view.container.querySelector("[data-timeline-milestone-details]")?.textContent
     ).toContain("Due day set by ");
+  } finally {
+    view.unmount();
+  }
+});
+
+const READER = "lead@example.test";
+
+function askOf(id: string, state: "answered" | "open" | "resolved", recipient: string | null) {
+  return { id, issue_key: "CORE-9", recipient, state, title: `Question ${id}` };
+}
+
+function askWaits(asks: readonly string[], omitted = 0) {
+  return { asks: [...asks], issues: [], milestones: [], omitted_asks: omitted, omitted_issues: 0 };
+}
+
+function asReader(client: QueryClient): void {
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER });
+}
+
+test("an open question a milestone waits for, asked of the reader, puts needs you before its date words, and a press opens the question and leaves the row as it was; an answered one, one asked of another person, a closed one, or a done milestone shows none", async () => {
+  const user = userEvent.setup();
+  const view = renderWith(
+    timelineRead(TASKS),
+    [
+      milestone({
+        ask_details: [askOf("q1", "open", READER), askOf("q2", "open", READER)],
+        id: "m1",
+        tasks: ["b"],
+        waits_for: askWaits(["q1", "q2"]),
+      }),
+      milestone({
+        ask_details: [
+          askOf("q3", "answered", READER),
+          askOf("q4", "open", "other@example.test"),
+          askOf("q5", "resolved", READER),
+        ],
+        id: "m2",
+        order: 1,
+        tasks: ["c"],
+        waits_for: askWaits(["q3", "q4", "q5"]),
+      }),
+      milestone({
+        ask_details: [askOf("q6", "open", READER)],
+        done_at: iso(-1),
+        id: "m3",
+        order: 2,
+        waits_for: askWaits(["q6"]),
+      }),
+    ],
+    asReader
+  );
+  const row = (id: string) =>
+    view.container.querySelector<HTMLElement>(`[data-timeline-task="milestone:${id}"]`);
+  try {
+    const facts = row("m1")?.querySelector("[data-timeline-milestone-facts]");
+    expect(facts?.textContent).toBe("needs you and 1 more · No due day. No estimate.");
+    const link = view.getByRole("link", { name: "Open the question: Question q1" });
+    expect(link.getAttribute("href")).toBe("/issues/CORE-9/asks/q1");
+    expect(link.textContent).toBe("needs you");
+    expect(link.getAttribute("data-timeline-milestone-needs-you")).toBe("q1");
+    expect(row("m2")?.querySelector("[data-timeline-milestone-needs-you]")).toBeNull();
+    expect(row("m3")?.querySelector("[data-timeline-milestone-needs-you]")).toBeNull();
+    const expanded = row("m1")?.getAttribute("aria-expanded");
+    await user.click(link);
+    expect(row("m1")?.getAttribute("aria-expanded")).toBe(expanded);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an opened milestone lists the questions it waits for, each opening the question, with whether it is answered, and how many are left out", async () => {
+  const user = userEvent.setup();
+  const view = renderWith(
+    timelineRead(TASKS),
+    [
+      milestone({
+        ask_details: [
+          askOf("q3", "answered", READER),
+          askOf("q4", "open", "other@example.test"),
+          askOf("q5", "resolved", null),
+        ],
+        tasks: ["b"],
+        waits_for: askWaits(["q4", "q3", "q5"], 2),
+      }),
+    ],
+    asReader
+  );
+  try {
+    await openMilestone(view, user);
+    const list = view.container.querySelector("[data-timeline-milestone-asks]");
+    expect(
+      [...(list?.querySelectorAll("[data-timeline-milestone-ask]") ?? [])].map(
+        (one) => one.textContent
+      )
+    ).toEqual(["Question q4 · not answered", "Question q3 · answered", "Question q5 · closed"]);
+    expect(list?.textContent).toStartWith("Questions:");
+    expect(list?.textContent).toEndWith("and 2 more");
+    expect(view.getByRole("link", { name: "Question q4" }).getAttribute("href")).toBe(
+      "/issues/CORE-9/asks/q4"
+    );
   } finally {
     view.unmount();
   }

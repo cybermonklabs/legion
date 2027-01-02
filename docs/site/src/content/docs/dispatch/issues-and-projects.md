@@ -770,7 +770,9 @@ such as **Due 8 Jan. Expected 6 Jan.**, **Expected 9 Jan, first said 6 Jan.**, o
 **Late: due 5 Jan.** is red once the due day has passed or when the estimate comes after it, and **Expected 1 Jan, not done.** is red once that day has passed.
 A diamond marks the due day; a filled bar spans its tasks' work so far, an outline runs on to the estimate, and the part after the due day is red.
 The first milestone that is under way is open. Press a milestone to open or close it:
-it gives how many of its tasks finished, their hours, the day they point to, what it waits for, who set its estimate and due day, and its issues.
+it gives how many of its tasks finished, their hours, the day they point to, what it waits for, who set its estimate and due day, its issues,
+and the questions it waits for, each with whether it is answered; an answered or closed question no longer holds it.
+While a milestone is still to deliver and waits for an open question asked of you, its words start with **needs you**, which opens the question.
 On an open issue, whoever may set the issue's due date can set or clear a milestone's due day there, under **Due day**.
 An arrow runs from a milestone to one that waits for it, unless the waiting one has started or tasks wait in both directions.
 With milestones, the finish is the latest estimate of those not done; where one of them has none, the line says **No finish date: 1 milestone has no estimate.**

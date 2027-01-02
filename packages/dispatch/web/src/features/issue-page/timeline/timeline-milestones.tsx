@@ -6,9 +6,11 @@ import { pageMarkBg, pageTimelineLate } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
 import { statusText } from "../../project/board-model";
 import { actorLabelText } from "../../refs/AgentName";
+import { buildIssuePath } from "../../refs/page-routes";
 import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
+import { asksForReader, type MilestoneAsk, NeedsYouLink, useReader } from "./milestone-asks";
 import { MilestoneDueControl } from "./milestone-due-control";
 import type { MilestoneStanding } from "./milestone-standing";
 import { childIssueHref, type Frame, RINGS, type RowParts, share } from "./TimelineRows";
@@ -93,11 +95,22 @@ export function milestoneWords(item: MilestoneItem, frame: Frame): string {
 
 const TONES = { failed: "whitespace-nowrap text-page-failed", quiet: "text-page-quiet" } as const;
 
+function askPath(ask: MilestoneAsk): string {
+  return buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" });
+}
+
 function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   const state = item.standing.state;
   const ink = state.kind === "finished" || (state.kind === "done" && state.daysLate > 0);
+  const asks = asksForReader(item.milestone, item.standing, useReader());
   return (
     <span className={`${FACTS} ${ink ? INK : ""}`} data-timeline-milestone-facts="" {...pageChrome}>
+      {asks.length === 0 ? null : (
+        <>
+          <NeedsYouLink asks={asks} to={askPath} />
+          {" · "}
+        </>
+      )}
       {milestonePieces(item, frame).map((piece) =>
         piece.tone === undefined ? (
           piece.text
@@ -129,6 +142,21 @@ function Member({ frame, member }: { frame: Frame; member: MilestoneMember }) {
       )}
       <span {...authorText}>{` ${member.title}`}</span>
       {` · ${closed === undefined ? statusText(member.status) : TIMELINE_WORDS.milestone_member_closed(frame.day(closed))}`}
+    </span>
+  );
+}
+
+function Question({ ask }: { ask: MilestoneAsk }) {
+  return (
+    <span className="block" data-timeline-milestone-ask={ask.id}>
+      <Link
+        className={`rounded-xs underline-offset-2 hover:underline ${focusVisibleRing}`}
+        tabIndex={-1}
+        to={askPath(ask)}
+      >
+        {ask.title}
+      </Link>
+      {` · ${TIMELINE_WORDS.milestone_ask_state[ask.state]}`}
     </span>
   );
 }
@@ -178,6 +206,17 @@ function Details({ frame, item }: { frame: Frame; item: MilestoneItem }) {
       {milestone.due_date_by === null || setAt === undefined ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_set_by(actorLabelText(milestone.due_date_by), frame.day(setAt))}
+        </span>
+      )}
+      {item.asks.length === 0 ? null : (
+        <span className="block" data-timeline-milestone-asks="">
+          {TIMELINE_WORDS.milestone_asks}
+          {item.asks.map((ask) => (
+            <Question ask={ask} key={ask.id} />
+          ))}
+          {item.asksMore > 0 ? (
+            <span className="block">{TIMELINE_WORDS.milestone_asks_more(item.asksMore)}</span>
+          ) : null}
         </span>
       )}
       {item.members.length === 0 ? null : (

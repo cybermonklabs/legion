@@ -5,6 +5,7 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { WallClock } from "../plan-filter/gantt-time";
+import { type MilestoneAsk, waitedAsks } from "./milestone-asks";
 import { type MilestoneStanding, milestoneStanding } from "./milestone-standing";
 import {
   instant,
@@ -32,6 +33,8 @@ export interface MilestoneEstimate {
 export type MilestoneMember = MilestoneRead["issue_details"][number];
 
 export interface MilestoneItem {
+  readonly asks: readonly MilestoneAsk[];
+  readonly asksMore: number;
   readonly estimate: MilestoneEstimate | undefined;
   readonly key: string;
   readonly members: readonly MilestoneMember[];
@@ -98,6 +101,7 @@ function waitsOf(milestone: MilestoneRead) {
     issues: waits?.issues ?? [],
     milestones: waits?.milestones ?? [],
     more: waits?.omitted_issues ?? 0,
+    moreAsks: waits?.omitted_asks ?? 0,
   };
 }
 
@@ -167,6 +171,8 @@ export function milestoneItems(
       const found = new Set(standing.found.map((task) => task.key));
       const read: Partial<MilestoneRead> = milestone;
       return {
+        asks: waitedAsks(milestone),
+        asksMore: waitsOf(milestone).moreAsks,
         estimate: milestoneEstimate(milestone),
         key: milestoneRowKey(milestone.id),
         members: read.issue_details ?? [],
