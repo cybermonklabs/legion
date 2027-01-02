@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -18,15 +19,41 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+type preparedPullCheckInput struct {
+	Repository string            `json:"repository" required:"true"`
+	Branch     string            `json:"branch" required:"true"`
+	Number     *int              `json:"number,omitempty" nullable:"false" min:"1"`
+	Head       *string           `json:"head,omitempty" nullable:"false"`
+	Task       string            `json:"task" required:"true"`
+	Generation int64             `json:"generation" required:"true" min:"1"`
+	Attempt    *int              `json:"attempt" required:"true" nullable:"false" min:"0"`
+	Inputs     map[string]string `json:"inputs" required:"true" nullable:"false"`
+}
+
+type preparedPullCheckResult struct {
+	Reason                     string        `json:"reason"`
+	Pull                       *preparedPull `json:"pull,omitempty"`
+	PreparedPlacementSupported bool          `json:"prepared_placement_supported,omitempty"`
+}
+
+type preparedPull struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Branch     string `json:"branch"`
+	Head       string `json:"head"`
+	BaseRef    string `json:"base_ref"`
+}
 
 type preparedPullBasis struct {
 	plan       *workflowstore.Plan
@@ -36,11 +63,36 @@ type preparedPullBasis struct {
 }
 
 type preparedPullObservation struct {
-	earlierwork.PreparedPull
+	preparedPull
 	updatedAt time.Time
 }
 
-func validatePreparedPullCheck(input earlierwork.PreparedPullCheckInput, members map[string]json.RawMessage) error {
+func (s *Server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
+	writer, err := s.RequestWriter(r, nil)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	ctx, issue := r.Context(), r.PathValue("key")
+	if access.HidesIssue(ctx, issue) {
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
+		return
+	}
+	input := core.V2Body[preparedPullCheckInput](r)
+	decoded, _ := core.DecodedV2(r)
+	if err := input.validate(decoded.Members); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer, err := s.readPreparedPullCheck(ctx, writer, issue, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (input preparedPullCheckInput) validate(members map[string]json.RawMessage) error {
 	if _, _, err := refs.SplitGitHubRepo(input.Repository); err != nil || strings.HasSuffix(strings.ToLower(input.Repository), ".git") {
 		return core.Errorf(apicode.RunReportInput, "repository must name owner/repo")
 	}
@@ -76,13 +128,13 @@ func preparedPullCommit(sha string) bool {
 	return commitid.Valid(sha) && !commitid.Zero(sha)
 }
 
-func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWriter, issue string, input earlierwork.PreparedPullCheckInput) (earlierwork.PreparedPullCheckResult, error) {
-	answer := func(reason string) (earlierwork.PreparedPullCheckResult, error) {
-		return earlierwork.PreparedPullCheckResult{Reason: reason}, nil
+func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWriter, issue string, input preparedPullCheckInput) (preparedPullCheckResult, error) {
+	answer := func(reason string) (preparedPullCheckResult, error) {
+		return preparedPullCheckResult{Reason: reason}, nil
 	}
 	before, reason, err := s.preparedPullBasis(ctx, writer, issue, input, nil)
 	if err != nil {
-		return earlierwork.PreparedPullCheckResult{}, err
+		return preparedPullCheckResult{}, err
 	}
 	if reason != "" {
 		return answer(reason)
@@ -130,7 +182,7 @@ func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWri
 	if reason == "pull_unavailable" {
 		return answer(reason)
 	}
-	if reason != "" || current.PreparedPull != observed.PreparedPull || !current.updatedAt.Equal(observed.updatedAt) {
+	if reason != "" || current.preparedPull != observed.preparedPull || !current.updatedAt.Equal(observed.updatedAt) {
 		return answer("pull_changed")
 	}
 	evidence, reason := s.readPreparedPullEvidence(ctx, current)
@@ -139,7 +191,7 @@ func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWri
 	}
 	after, reason, err := s.preparedPullBasis(ctx, writer, issue, input, &evidence)
 	if err != nil {
-		return earlierwork.PreparedPullCheckResult{}, err
+		return preparedPullCheckResult{}, err
 	}
 	if reason != "" || before.repository != after.repository || !reflect.DeepEqual(before.plan, after.plan) {
 		return answer("plan_changed")
@@ -150,10 +202,10 @@ func (s *Server) readPreparedPullCheck(ctx context.Context, writer core.IssueWri
 	if !after.ownsPull {
 		return answer("pull_not_owned")
 	}
-	return earlierwork.PreparedPullCheckResult{Reason: "prepared", Pull: &current.PreparedPull, PreparedPlacementSupported: true}, nil
+	return preparedPullCheckResult{Reason: "prepared", Pull: &current.preparedPull, PreparedPlacementSupported: true}, nil
 }
 
-func (s *Server) preparedPullBasis(ctx context.Context, writer core.IssueWriter, issue string, input earlierwork.PreparedPullCheckInput, evidence *delivery.PullRequestHead) (basis preparedPullBasis, reason string, err error) {
+func (s *Server) preparedPullBasis(ctx context.Context, writer core.IssueWriter, issue string, input preparedPullCheckInput, evidence *delivery.PullRequestHead) (basis preparedPullBasis, reason string, err error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return basis, "", err
@@ -294,7 +346,7 @@ func readPreparedOpenPull(ctx context.Context, client *githubapp.Client, owner, 
 				return true, nil
 			}
 			pull = preparedPullObservation{
-				PreparedPull: earlierwork.PreparedPull{Repository: repository, Number: candidate.Number, Branch: branch, Head: candidate.Head.SHA, BaseRef: candidate.Base.Ref},
+				preparedPull: preparedPull{Repository: repository, Number: candidate.Number, Branch: branch, Head: candidate.Head.SHA, BaseRef: candidate.Base.Ref},
 				updatedAt:    candidate.UpdatedAt,
 			}
 		}

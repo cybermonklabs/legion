@@ -3,7 +3,6 @@ package issues
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -45,7 +44,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read fails the request, so a run that is not in runs is a run that Dispatch does not hold or that the caller may not see. " +
 			"runs holds the runs of every task and every generation, those of a task that no plan names too, in the order in which they were " +
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
-			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + earlierwork.StepMembersText +
+			"say where it belongs. " + incompleteRunText + "Of each run, " + runAttemptText + stepMembersText +
 			". plan_document is the plan's {artifact_id, version} in force when the run started, or null if no plan was in force or it has no " +
 			"document; without a start it is the newest plan of that generation. " + hiddenRunText +
 			"tasks holds the tasks of the issue's newest plan, in the plan's order, whether a step of them ran or not, and [] with no plan: " +

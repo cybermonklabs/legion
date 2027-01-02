@@ -4,22 +4,28 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+
 	"errors"
 	"fmt"
+
 	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -147,8 +153,6 @@ type taskAnswerWithEvents struct {
 	Events []model.Event
 }
 
-var errTaskIssueMissing = core.Errorf(apicode.IssueNotFound, "issue not found")
-
 var errTaskTeamIssue = core.Errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
 
 type taskTeam struct {
@@ -156,66 +160,50 @@ type taskTeam struct {
 	absentWhenLocked bool
 }
 
-// taskChange is one change of an issue's tasks: who makes it, the locks it takes before those of the
-// issue, and what it writes. A person makes it only where personAllowed is set.
-type taskChange struct {
-	issue, task   string
-	team          *taskTeam
-	personAllowed bool
-	writer        func(context.Context) (core.IssueWriter, error)
-	lock          func(context.Context, pgx.Tx, core.IssueWriter, string) error
-	run           func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)
-}
-
 func (s *Server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, run)
+	s.mutateTaskGraph(w, r, personAllowed, nil, run)
 }
 
-func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	answer, err := s.changeTask(r.Context(), taskChange{
-		issue: r.PathValue("key"), task: r.PathValue("task"), team: team, personAllowed: personAllowed, run: run,
-		writer: func(ctx context.Context) (core.IssueWriter, error) { return s.RequestWriter(r.WithContext(ctx), nil) },
-	})
+func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, lock, run)
+}
+
+func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.mutateTeamTask(w, r, team, personAllowed, lock, run)
+	}) {
+		return
+	}
+	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-// changeTask makes change under one block schema, and answers what its run answered.
-func (s *Server) changeTask(ctx context.Context, change taskChange) (any, error) {
-	if change.team == nil {
-		change.team = &taskTeam{}
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && !(personAllowed && writer.Credential.IsPerson()) {
+		s.WriteHandlerError(w, r, legionkit.ErrReportDaemon)
+		return
 	}
-	return core.InWriteSchema(ctx, s.Server, func(ctx context.Context) (any, error) { return s.changeTaskInSchema(ctx, change) })
-}
-
-func (s *Server) changeTaskInSchema(ctx context.Context, change taskChange) (any, error) {
-	writer, err := change.writer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && !(change.personAllowed && writer.Credential.IsPerson()) {
-		return nil, legionkit.ErrReportDaemon
-	}
-	key, team := change.issue, change.team
+	ctx, key := r.Context(), r.PathValue("key")
 	if access.HidesIssue(ctx, key) {
-		return nil, errTaskIssueMissing
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
+		return
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	defer tx.Rollback(ctx)
 	owners := legionkit.TaskTakeOwners(key, team.issue)
 	if team.issue != "" && team.issue != key {
 		if !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
-			return nil, errTaskTeamIssue
+			s.WriteHandlerError(w, r, errTaskTeamIssue)
+			return
 		}
 		project, _, err := core.IssueProject(ctx, tx, team.issue)
 		if err != nil {
-			return nil, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		if team.absentWhenLocked = project == ""; team.absentWhenLocked {
 			owners = legionkit.TaskTakeOwners(key, "")
@@ -223,34 +211,41 @@ func (s *Server) changeTaskInSchema(ctx context.Context, change taskChange) (any
 	}
 	project, _, err := core.IssueProject(ctx, tx, key)
 	if err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	if project == "" {
-		return nil, errTaskIssueMissing
+		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
+		return
 	}
-	if change.lock != nil {
-		if err := change.lock(ctx, tx, writer, project); err != nil {
-			return nil, err
+	if lock != nil {
+		if err := lock(ctx, tx, writer, project); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	err = core.TaskSourceScope(ctx, tx, writer, key)
 	if err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = errTaskIssueMissing
+		err = core.Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	if err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
-	taskKey := change.task
-	answer, changed, err := change.run(ctx, tx, writer, workflow, taskKey)
+	taskKey := r.PathValue("task")
+	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
 	if err != nil {
-		return nil, legionkit.TaskWriteError(err)
+		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
+		return
 	}
 	var appending []model.Event
 	if withEvents, ok := answer.(taskAnswerWithEvents); ok {
@@ -263,7 +258,8 @@ func (s *Server) changeTaskInSchema(ctx context.Context, change taskChange) (any
 		}
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(key).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: changedTask}))
 		if err != nil {
-			return nil, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		appending = append(appending, event)
 		if returned, ok := answer.(taskReturnGrant); ok {
@@ -272,13 +268,15 @@ func (s *Server) changeTaskInSchema(ctx context.Context, change taskChange) (any
 					(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt, return_digest, event_id, return_readiness_revision)
 					values ($1, $2, $3, $4, $5, 0, $7, $8, $9, $6)`, key, returned.requestID, returned.Task,
 					returned.TeamRun, writer.CallerProject.Key(), returned.revision, returned.Attempt, returned.digest, event.ID); err != nil {
-					return nil, err
+					s.WriteHandlerError(w, r, err)
+					return
 				}
 			}
 			noticeCtx := legionkit.TaskDependencyContext(ctx, writer.CallerProject)
 			notices, err := legionkit.AppendTaskDependentNotices(noticeCtx, tx, s.Deps.Events, key, legionkit.TaskWorkflowActor.After(writer.Actor), returned.noticeBasis)
 			if err != nil {
-				return nil, err
+				s.WriteHandlerError(w, r, err)
+				return
 			}
 			appending = append(appending, notices...)
 		}
@@ -287,22 +285,26 @@ func (s *Server) changeTaskInSchema(ctx context.Context, change taskChange) (any
 		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(team.issue).Event(writer.Actor), writer.Actor,
 			report.TaskChanged{Task: workflowstore.PlanningTaskKey}))
 		if err != nil {
-			return nil, err
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		appending = append(appending, event)
 		answer = take.TaskGrant
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	switch result := answer.(type) {
 	case taskReturnRefusal:
 		code, ok := apicode.ByName(result.Code)
 		if !ok {
-			return nil, fmt.Errorf("unknown task return refusal code %q", result.Code)
+			s.WriteHandlerError(w, r, fmt.Errorf("unknown task return refusal code %q", result.Code))
+			return
 		}
-		return nil, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
-			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope}
+		s.WriteHandlerError(w, r, &apicode.Refused{Code: code, Message: result.Reason, Input: result.Input,
+			StatusOverride: result.Status, RetryAfter: result.RetryAfter, Scope: result.Scope})
+		return
 	case taskReturnGrant:
 		if !changed {
 			events.ObserveCommittedID(ctx, result.eventID)
@@ -310,7 +312,7 @@ func (s *Server) changeTaskInSchema(ctx context.Context, change taskChange) (any
 		answer = result.TaskGrant
 	}
 	s.Publish(ctx, appending...)
-	return answer, nil
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +320,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 	returning := core.V2Query[taskTakeQuery](r).Return
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
 	team := taskTeam{issue: input.TeamIssue}
-	s.mutateTeamTask(w, r, &team, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTeamTask(w, r, &team, false, nil, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
 		if input.TeamRun, err = core.RunReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err

@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -22,7 +22,7 @@ import (
 // Activation records the deployment owner's proof that earlier processes have stopped or been
 // fenced. A missing or expired registration cannot supply that proof. Once activation commits,
 // the registry refuses incompatible starts even if every cross-issue need is later removed.
-const qualifiedNeedReaderFloor = earlierwork.QualifiedNeedReaderFloor
+const qualifiedNeedReaderFloor = plans.QualifiedNeedReaderFloor
 
 func QualifiedNeedFleetSharesGraph(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var shares bool

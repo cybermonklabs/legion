@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"related items (outcome found, none or not_made with the reason in missing), how it searched, the three items "+
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
 			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+
-			"itself through its parent, or whose check would read the issues under more than 1,024 top issues, is 409 ISSUE_CYCLE. "+earlierwork.DependencyConflictText+"A priority of 0 needs the p0 scope or the project's "+
+			"itself through its parent, or whose check would read the issues under more than 1,024 top issues, is 409 ISSUE_CYCLE. "+plans.DependencyConflictText+"A priority of 0 needs the p0 scope or the project's "+
 			"registered controller on its own broker credential; Dispatch binds a controller for P0 only when its "+
 			"project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. "+
 			"A create that names priority 0 without either authority is 403 OAUTH_SCOPE_REQUIRED naming p0, under "+

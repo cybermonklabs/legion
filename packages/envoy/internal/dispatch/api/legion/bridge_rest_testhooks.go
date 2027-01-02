@@ -5,7 +5,6 @@ package legion
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -17,7 +16,7 @@ func NewPreparedPullBasisForTest(f PreparedPullBasisFieldsForTest) *preparedPull
 }
 
 func NewPreparedPullObservationForTest(f PreparedPullObservationFieldsForTest) *preparedPullObservation {
-	return &preparedPullObservation{PreparedPull: f.PreparedPull}
+	return &preparedPullObservation{preparedPull: f.PreparedPull}
 }
 
 var PreparedPullBasisConflictsWithRecordedForTest = preparedPullBasis.conflictsWithRecorded
@@ -26,16 +25,16 @@ type PreparedPullBasisFieldsForTest struct {
 	Heads []delivery.AttributedHead
 }
 
-type PreparedPullCheckInputForTest = earlierwork.PreparedPullCheckInput
+type PreparedPullCheckInputForTest = preparedPullCheckInput
 
-var PreparedPullCheckInputValidateForTest = validatePreparedPullCheck
+var PreparedPullCheckInputValidateForTest = preparedPullCheckInput.validate
 
 type PreparedPullObservationFieldsForTest struct {
-	PreparedPull earlierwork.PreparedPull
+	PreparedPull preparedPull
 }
 
-func PreparedPullObservationPreparedPullForTest(v *preparedPullObservation) earlierwork.PreparedPull {
-	return v.PreparedPull
+func PreparedPullObservationPreparedPullForTest(v *preparedPullObservation) preparedPull {
+	return v.preparedPull
 }
 
 func PreparedPullObservationUpdatedAtForTest(v *preparedPullObservation) time.Time {

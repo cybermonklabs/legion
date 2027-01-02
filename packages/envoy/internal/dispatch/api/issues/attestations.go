@@ -85,9 +85,8 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		}
 		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
 	}
-	tx, project, err := s.beginRecordWrite(r.Context(), key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
+	tx, project, ok := s.beginRecordWrite(w, r, key)
+	if !ok {
 		return
 	}
 	defer tx.Rollback(r.Context())

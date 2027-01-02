@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `PUT /api/v2/issues/{key}/plans/{id}`, the write of an issue's plan, refuses a body it cannot read in
+  another way. Such a body is now 400 `INVALID_INPUT`, where it was 400 `INVALID_JSON`. A member that the
+  body gives twice, and a text that holds U+0000 or a byte that is not UTF-8, are refused the same way. A
+  member whose name has other letter case than the API document gives is ignored. No answer to a request
+  that the Legion daemon or the `dispatch` command sends changes, and the address under `/api/v1` answers
+  as before.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10569

@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,7 +34,7 @@ import (
 // authorizeStoredPlanEdit answers the kept answer of a text edit sent again only to a writer that may still
 // make that edit. It records no session, because the edit was made before.
 func (s *Server) authorizeStoredPlanEdit(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
-	input := core.PlanRecordInput(request.Body.(earlierwork.PlanRecordInput))
+	input := core.PlanRecordInput(request.Body.(plans.PlanRecordInput))
 	if input.PreviousVersion == nil {
 		return stored, nil
 	}

@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -31,8 +30,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
+
+const stepRecordText = "attempt its place from 1 among the issue's runs of the same task, step and kind that the caller sees, " + stepMembersText
+
+const stepMembersText = "rating and " +
+	"rating_reason a retro's alone, experiment and variant the experiment a draw put the issue in and the " +
+	"variant it drew there, start_commit, end_commit and fix_check the commits the run's task's head was at " +
+	"when it started and when it ended and the block id of the CI check a fix run fixes, and repo and " +
+	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
+	"where the run holds none"
+
 const hiddenRunText = "A run that an agent of a private project recorded is left out for a caller who cannot see that " +
 	"project, and attempt counts the runs that are left. "
+
+const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+	"carrying the record as this route answers it, but for attempt, which each read of the event counts for its own " +
+	"reader, and changed, the fields that write set; a write that sets no field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
+	"moves the issue's sequence. It is quiet and notifies nobody."
 
 var (
 	ParentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
@@ -74,9 +90,17 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	stepInputInvalidRefusal = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
-	stepWriterRefusal       = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
+	stepInputInvalidRefusal   = apicode.Refusal{Condition: apicode.StepInputInvalid, Code: apicode.StepInput}
+	stepOfAnotherIssueRefusal = apicode.Refusal{Condition: apicode.StepOfAnotherIssue, Code: apicode.StepOtherIssue}
+	stepWriterRefusal         = apicode.Refusal{Condition: apicode.StepWriterNotTheDaemon, Code: apicode.StepWriter}
 )
+
+func stepWriteRefusals() []apicode.Refusal {
+	return []apicode.Refusal{
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		stepOfAnotherIssueRefusal, stepWriterRefusal,
+	}
+}
 
 func attestationWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
@@ -748,6 +772,21 @@ func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
 }
 
+func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	body := core.V2Body[stepWriteInput](r)
+	s.putIssueStepFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+		held := body
+		held.StepRun = stepHeld(body.StepRun, stored)
+		if body.StartOrdinal != nil {
+			held.StartOrdinal = stored.StartOrdinal
+		}
+		return apiform.ChangesNothing(body, held, apiform.NoSetterRecorded, "")
+	})
+}
+
 func stepHeld(sent report.StepRun, stored workflowstore.StepRead) report.StepRun {
 	held := sent
 	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
@@ -808,7 +847,18 @@ func heldText(member *string, value string) *string {
 	return &value
 }
 
-func ratingHeld(sent earlierwork.StepRatingInput, stored workflowstore.StepRead) earlierwork.StepRatingInput {
+func (s *Server) putIssueStepRatingV2(w http.ResponseWriter, r *http.Request) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	body := core.V2Body[stepRatingInput](r)
+	body.RatingReason = core.LineFeedsOf(body.RatingReason)
+	s.putIssueStepRatingFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+		return apiform.ChangesNothing(body, ratingHeld(body, stored), apiform.NoSetterRecorded, "")
+	})
+}
+
+func ratingHeld(sent stepRatingInput, stored workflowstore.StepRead) stepRatingInput {
 	held := sent
 	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Rating, held.RatingReason = nil, nil
@@ -819,7 +869,17 @@ func ratingHeld(sent earlierwork.StepRatingInput, stored workflowstore.StepRead)
 	return held
 }
 
-func experimentHeld(sent earlierwork.StepExperimentInput, stored workflowstore.StepRead) earlierwork.StepExperimentInput {
+func (s *Server) putIssueStepExperimentV2(w http.ResponseWriter, r *http.Request) {
+	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	body := core.V2Body[stepExperimentInput](r)
+	s.putIssueStepExperimentFrom(w, r, body, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+		return apiform.ChangesNothing(body, experimentHeld(body, stored), apiform.NoSetterRecorded, "")
+	})
+}
+
+func experimentHeld(sent stepExperimentInput, stored workflowstore.StepRead) stepExperimentInput {
 	held := sent
 	held.StepRun = stepHeld(sent.StepRun, stored)
 	held.Experiment, held.Variant = nil, nil
@@ -829,7 +889,7 @@ func experimentHeld(sent earlierwork.StepExperimentInput, stored workflowstore.S
 	return held
 }
 
-func commitsHeld(sent earlierwork.StepCommitsInput, stored workflowstore.StepRead) earlierwork.StepCommitsInput {
+func commitsHeld(sent stepCommitsInput, stored workflowstore.StepRead) stepCommitsInput {
 	held := sent
 	held.StepIdentity = identityHeld(sent.StepIdentity, stored)
 	held.StartCommit = heldText(sent.StartCommit, stored.StartCommit)

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -47,7 +47,7 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH locks "+
 		"the issues under the issue’s top parent together before any owner lock. Creation under a parent and each "+
 		"status-change unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
-		"inputs to each descendant’s issue.updated event. "+earlierwork.DependencyConflictText+childReopenRuleText+
+		"inputs to each descendant’s issue.updated event. "+plans.DependencyConflictText+childReopenRuleText+
 		acceptanceUndoRuleText+ChildStatusRightsText+legionLabelRightsText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+

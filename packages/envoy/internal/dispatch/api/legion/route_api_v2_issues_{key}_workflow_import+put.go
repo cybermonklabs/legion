@@ -3,6 +3,8 @@ package legion
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -12,12 +14,100 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, FullMembersOnly: true,
+		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
+		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		NoCommand: "program-only:workflow-import",
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal,
+			legionkit.RunReportConflictRefusal, issues.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
+			core.ProjectNotCoveredRefusal)...),
+	}
+})
+
+func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
+	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
+	var dependencies issuekit.PlanDependencies
+	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
+	if len(input.Plan.Tasks) != 0 {
+		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			dependencies = issuekit.PlanDependencies{}
+			if !writer.ProvesProjectDaemon(project) {
+				return nil
+			}
+			imported, err := workflowstore.HasTaskImport(ctx, tx, r.PathValue("key"))
+			if err != nil || imported {
+				return err
+			}
+			dependencies, err = issuekit.Of(s.Server).LockPlanDependencies(ctx, tx, issuekit.PlanLock{
+				Caller: writer.CallerProject, Plan: workflowstore.ImportedPlan(r.PathValue("key"), input.Plan),
+			})
+			return err
+		}
+	}
+	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+		if !writer.ProvesProjectDaemon(workflow.Project) {
+			return nil, false, legionkit.ErrReportDaemon
+		}
+		var err error
+		if input.ID, err = core.RunReportUUID("import_id", input.ID); err != nil {
+			return nil, false, err
+		}
+		if input.Plan.ID != "" {
+			if input.Plan.ID, err = core.RunReportUUID("plan.id", input.Plan.ID); err != nil {
+				return nil, false, err
+			}
+		}
+		for i := range input.Attempts {
+			attempt := &input.Attempts[i]
+			if attempt.ID, err = core.RunReportUUID("attempt.id", attempt.ID); err != nil {
+				return nil, false, err
+			}
+			if attempt.TeamRun, err = core.RunReportUUID("attempt.team_run", attempt.TeamRun); err != nil {
+				return nil, false, err
+			}
+		}
+		answer, changed, err := workflow.Import(ctx, tx, input, writer.Actor, s.Clock().Now())
+		if errors.Is(err, workflowstore.ErrPlanInput) {
+			return nil, false, core.Errorf(apicode.PlanInput, "%s", err)
+		}
+		if err != nil || !changed {
+			return answer, changed, err
+		}
+		if lock != nil {
+			if dependencies.Trees == nil {
+				return nil, false, fmt.Errorf("the workflow import of %s writes a plan, and its write holds no issue tree", workflow.Issue)
+			}
+			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.CallerProject, workflow, dependencies); err != nil {
+				return nil, false, err
+			}
+		}
+		var declared []model.Event
+		if input.PersonWait != nil {
+			if declared, err = s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
+				return nil, false, err
+			}
+		}
+		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
+		return taskAnswerWithEvents{answer: answer, Events: append(declared, notices...)}, true, err
+	})
+}
 
 func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, workflow *workflowstore.TaskWorkflow, dependencies issuekit.PlanDependencies) error {
 	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)

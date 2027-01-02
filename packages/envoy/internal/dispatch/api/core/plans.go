@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/dispatchops/plans"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,7 +17,7 @@ import (
 )
 
 // PlanRecordInput is the body of a plan write, with what the gate and the handlers read of it.
-type PlanRecordInput earlierwork.PlanRecordInput
+type PlanRecordInput plans.PlanRecordInput
 
 func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
@@ -47,7 +47,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		var input PlanRecordInput
 		if route.Decoded() {
-			input = PlanRecordInput(V2Body[earlierwork.PlanRecordInput](r))
+			input = PlanRecordInput(V2Body[plans.PlanRecordInput](r))
 		} else {
 			if refusal := JsonContentTypeRefusal(r); refusal != nil {
 				s.WriteHandlerError(w, r, refusal)
