@@ -5,11 +5,7 @@ import { join, resolve } from "node:path"
 import { SESSION_HEARTBEAT_MS, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
-import {
-  createEnvoyClient,
-  type SetRoleInput,
-  type SetRoleResult,
-} from "@legion/envoy-client/transport"
+import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"

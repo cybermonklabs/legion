@@ -8,7 +8,7 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
-import { settledWithin } from "@legion/envoy-client/registration-lane";
+import { settledWithin } from "@legion/envoy-client/settled-within";
 import { customData } from "@legion/pi-shared/custom-entry";
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import type { HostSessionFiles, SessionContext } from "@legion/pi-shared/pi-types";

@@ -30,6 +30,7 @@ import {
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
 import { recordLost } from "@legion/envoy-client/host/session-mail-news"
+import type { LedgerState } from "@legion/envoy-client/host/relay-records"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
@@ -37,7 +38,6 @@ import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 import type { HostFileRecords } from "./host-file-records"
 import {
   type ReplayStateFile,
-  type ReplayStateWriter,
   readKeptReplayState,
   replayStateFile,
 } from "./replay-state"
@@ -477,68 +477,53 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-export type RestoredFollows = ReplayStateFile & Partial<Pick<SavedFollows, "lastAskAt">>
-
-export function claudeRecordReplay(view: RecordView): RestoredFollows {
-  const { state = { topics: [] }, position = { follows: {} }, lastAskAt } = savedFollows(view)
-  return { ledger: [], state, consumer: position, lastAskAt }
+export interface RestoredFollows extends Pick<SavedFollows, "state" | "lastAskAt"> {
+  readonly since?: Readonly<Record<string, number>> | undefined
 }
 
-export interface RecordStateWriter extends ReplayStateWriter {
-  readonly claimRemoval: FollowWriter["claim"]
+export function claudeRecordFollows(view: RecordView): RestoredFollows {
+  const { state, position, lastAskAt } = savedFollows(view)
+  return { state, lastAskAt, since: position?.follows }
 }
 
-export function claudeRecordStateWriter(
+export interface SessionFollowWriter extends Pick<FollowWriter, "takeChanges"> {
+  save(list: Pick<LedgerState, "topics" | "asked">): Promise<unknown>
+  knownTopics(): readonly string[]
+  state(): Pick<RestoredFollows, "state">
+  idle(): Promise<void>
+  areFollowsSaved(): boolean
+}
+
+export function claudeRecordFollowWriter(
   runtime: ClaudeRecordRuntime,
-  restored: ReplayStateFile,
+  restored: LedgerState | undefined,
   earlier: Promise<void> = Promise.resolve(),
-): RecordStateWriter {
-  let newest = restored.consumer
-  let saved = JSON.stringify(newest)
+): SessionFollowWriter {
   let writing = earlier
-  const write = <T>(step: () => Promise<T>): Promise<T> => {
-    const run = writing.then(step)
-    writing = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
-  }
   const follows = createFollowWriter({
-    binding: runtime.binding,
     now: runtime.now,
-    inOrder: write,
-    saved: async (known) => known ?? restored.state,
+    inOrder(step) {
+      const run = writing.then(step)
+      writing = run.then(
+        () => undefined,
+        () => undefined,
+      )
+      return run
+    },
+    saved: async (known) => known ?? restored,
     current: async () => savedFollows(await runtime.read()),
     append: (lines) =>
       runtime.append(
         lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
       ),
-    appendIf: runtime.appendIf,
   })
-  const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
-    snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }
+  const newest = (): LedgerState | undefined => follows.newest() ?? restored
   return {
-    ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
+    save: (list) => follows.save({ ...newest(), ...list }),
     takeChanges: follows.takeChanges,
-    claimRemoval: follows.claim,
-    consumer(snapshot) {
-      newest = snapshot
-      return write(async () => {
-        const position = withOwnTimes(newest)
-        const text = JSON.stringify(position)
-        if (position === undefined || text === saved) return
-        await runtime.append([runtime.record("relay-position", relayPosition(position))])
-        saved = text
-      })
-    },
+    knownTopics: () => (follows.known() ?? restored)?.topics ?? [],
+    state: () => ({ state: newest() }),
     idle: () => writing,
-    state: () => ({
-      ledger: [],
-      state: follows.newest() ?? restored.state,
-      consumer: withOwnTimes(newest),
-    }),
-    knownTopics: () => (follows.known() ?? restored.state)?.topics ?? [],
     areFollowsSaved: follows.isSaved,
   }
 }

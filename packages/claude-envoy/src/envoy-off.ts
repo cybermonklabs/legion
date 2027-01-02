@@ -4,7 +4,7 @@ import {
   followRefusal,
   unsubscribeAnswer,
 } from "@legion/envoy-client/host/follow-answers"
-import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
+import { type EnvoyClient, expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -15,16 +15,20 @@ export function inboundOffChannelSession(options: {
   readonly identity: SessionIdentity
   readonly stateDirectory: string
   readonly why: string
+  readonly client: Pick<EnvoyClient, "getInterest" | "getRole">
   readonly stopping: () => boolean
 }): ChannelSession {
-  const { identity, stateDirectory, why } = options
+  const { identity, stateDirectory, why, client } = options
   let shutDown = false
   let held: { readonly role: string; readonly sessionID: string } | undefined
   const stopping = (): boolean => shutDown || options.stopping()
   const refusal = (tool: FollowTool): string | undefined =>
     followRefusal(tool, { stopping: stopping(), off: why })
+  const refuseRoles = async (): Promise<never> => {
+    throw new Error(`this session holds no role at Envoy: ${why}`)
+  }
   return {
-    delivery: { enqueue: async () => false, inbox: () => [] },
+    delivery: { inbox: () => [] },
     ensureRegistered: async () => undefined,
     topics: () => [],
     role: () => "not known",
@@ -55,6 +59,12 @@ export function inboundOffChannelSession(options: {
     },
     whileClaiming: (_role, claim) => claim(),
     stopping,
+    registry: () => ({
+      getRole: (role) => client.getRole(role),
+      getInterest: (sessionID) => client.getInterest(sessionID),
+      setRole: refuseRoles,
+      unsubscribe: refuseRoles,
+    }),
     shutdown: async () => {
       shutDown = true
     },

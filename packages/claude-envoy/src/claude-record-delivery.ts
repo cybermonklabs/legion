@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
-import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
@@ -11,8 +10,8 @@ import {
   senderLabel,
   type WholeBody,
 } from "@legion/envoy-client/delivery"
-import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http"
+import { envoyNoticeText } from "@legion/envoy-client/envoy-notice"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import {
@@ -76,7 +75,7 @@ import {
 } from "@legion/envoy-client/host/records"
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
-import { settledWithin } from "@legion/envoy-client/registration-lane"
+import { settledWithin } from "@legion/envoy-client/settled-within"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   handledAttemptKey,
@@ -966,7 +965,6 @@ export interface ClaudeRecordDeliveryOptions {
     client?: DispatchClientOptions,
   ) => Promise<void>
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
-  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly bridgeQueue?: boolean | undefined
   readonly unreadPersonMessages?: ((timeoutMs: number) => Promise<readonly string[]>) | undefined
   readonly stderr: (line: string) => void
@@ -977,14 +975,21 @@ export interface ClaudeRecordDeliveryOptions {
   readonly endsOnNative?: (identity: HandledIdentity) => Promise<void> | undefined
 }
 
-type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
-type DeliveryLifetime = Parameters<ChannelDeliveryPath["enqueue"]>[1]
+interface DeliveryMessage {
+  readonly subject: string
+  readonly raw: string
+  readonly owed?: HandledIdentity
+}
+
+interface DeliveryLifetime {
+  isOpen(): boolean
+  isWanted?(): Promise<boolean>
+  started(): void
+  replyOnClose(reply: () => Promise<"done" | "nak">): void
+}
 
 export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
-  enqueue(
-    message: DeliveryMessage & { readonly owed?: HandledIdentity },
-    lifetime: DeliveryLifetime,
-  ): Promise<boolean>
+  enqueue(message: DeliveryMessage, lifetime: DeliveryLifetime): Promise<boolean>
   showOwed(): Promise<void>
   savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
   newestOf(withdrawn: readonly DispatchDelivery[]): Promise<readonly string[]>
@@ -1054,24 +1059,23 @@ export function createClaudeRecordDelivery(
   }
 
   const delivery: ClaudeRecordDelivery = {
-    enqueue({ subject, raw, frame, late, deliveryKey, owed }, lifetime) {
+    enqueue({ subject, raw, owed }, lifetime) {
       const runtime = input.runtime()
       if (runtime === undefined) {
         return Promise.reject(new Error("this session's delivery records are not open"))
       }
       const recipient = runtime.binding.sessionId
       const render = (body?: WholeBody): RenderInboundResult =>
-        renderInbound(raw, recipient, subject, body, { late: late === true })
+        renderInbound(raw, recipient, subject, body)
       const rendered = render()
-      const identity = owed ?? frameIdentity(recipient, rendered, frame)
+      const identity = owed ?? frameIdentity(recipient, rendered)
       const saved = Promise.withResolvers<true>()
       let isAnswered = owed !== undefined
       let isNoted = false
       let isGivenBack = false
       const target = rendered.delivery
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
-      const isLateQuestion = late === true && target?.mode === "btw"
-      const by = cameBy(rendered, frame, identity.sessionId)
+      const by = cameBy(rendered)
       const isOpen = (): boolean => {
         if (isAnswered) return true
         return isNoted ? !isGivenBack && input.stopping?.() !== true : lifetime.isOpen()
@@ -1279,13 +1283,6 @@ export function createClaudeRecordDelivery(
           return { kind: "turn", turn: { kind: "stopped", work } }
         }
         if (target === undefined || rendered.rejectedDelivery !== undefined) return { kind: "card" }
-        if (isLateQuestion) {
-          if ((await atDispatch(target))?.delivery.reply_id == null) return { kind: "card" }
-          const answer = runtime.answered(target)
-          const outcome = { kind: "answered-side-question", shown: true, answer } as const
-          const work = () => settledWork(Promise.resolve(outcome))
-          return { kind: "turn", turn: { kind: "stopped", work } }
-        }
         if (target.mode !== "btw" && (await runtime.findRepeat(identity)) !== undefined) {
           return { kind: "handled" }
         }
@@ -1331,7 +1328,6 @@ export function createClaudeRecordDelivery(
             start,
             guard,
             stopped: entry?.stopped.promise ?? new Promise(() => undefined),
-            ...(frame === undefined ? {} : { frame }),
           })
         } catch (error) {
           if (!(error instanceof StopUnreadError)) throw error
@@ -1410,11 +1406,10 @@ export function createClaudeRecordDelivery(
           start()
           if (isHeld) return undefined
           if (entry !== undefined) entry.isHandedCard = !isBridged
-          input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
-            return await input.notifier.notification(notification, deliveryKey)
+            return await input.notifier.notification(notification)
           }
-          const queued = input.notifier.card(notification, deliveryKey)
+          const queued = input.notifier.card(notification)
           admit()
           return await queued
         })
@@ -1558,7 +1553,7 @@ export function createClaudeRecordDelivery(
       const ahead = isFree ? preparing.then(prepare) : undefined
       if (ahead !== undefined) preparing = ahead.catch(() => undefined)
 
-      if (target !== undefined && !isLateQuestion && input.router() !== undefined) {
+      if (target !== undefined && input.router() !== undefined) {
         const isMovedReplyStored = async (result: DeliveryReplyArgs): Promise<boolean> => {
           try {
             await input.reply(target, result, recipient)
@@ -1886,7 +1881,7 @@ export function createClaudeRecordDelivery(
       await show({ content, ...(identity === undefined ? { session } : { identity }) })
     },
 
-    async status(content, context, _gap) {
+    async status(content, context) {
       if (input.stopping?.() === true) return
       const eventId = typeof context === "string" ? context : undefined
       const line = typeof context === "object" ? context : undefined
@@ -1943,7 +1938,7 @@ export interface ClaudeRecordLifetime {
   readonly recordsEnd: AbortController
   readonly closeRecords: () => Promise<unknown>
   readonly endRecords: (
-    works: { readonly closing: readonly unknown[]; readonly saves: readonly unknown[] },
+    works: { readonly saves: readonly unknown[] },
     limits: { readonly settleBy: number; readonly savedBy: number; readonly answersBy: number },
   ) => Promise<void>
 }
@@ -1968,14 +1963,14 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
     ])
   }
   const endRecords: ClaudeRecordLifetime["endRecords"] = async (
-    { closing: relays, saves },
+    { saves },
     { settleBy, savedBy, answersBy },
   ) => {
     recordsEnd.abort()
     for (const active of recordRuntimes) active.endRowWaits()
     const closing = Math.min(RECORDS_CLOSE_MS, (savedBy - Date.now()) / 2)
     await settledWithin(
-      Promise.allSettled([...relays, ...Array.from(recordRuntimes, (active) => active.idle())]),
+      Promise.allSettled(Array.from(recordRuntimes, (active) => active.idle())),
       Math.max(0, settleBy - closing - Date.now()),
     )
     await settledWithin(
@@ -2044,49 +2039,4 @@ export function claudeRecordTurnState(
 
 function settledWork<Outcome>(effect: Promise<Outcome>): DeliveryWork<Outcome> {
   return { admitted: Promise.resolve(), effect }
-}
-
-export async function recordClaudeGap(
-  runtime: ClaudeRecordRuntime,
-  notifier: ChannelNotifier,
-  notice: ConsumerGapNotice,
-  gapId: string,
-  check: () => void,
-): Promise<void> {
-  if ((await runtime.read()).gaps.has(gapId)) return
-  const text = gapNoticeText(notice)
-  const identity = noticeIdentity(runtime.binding, `gap:${gapId}`, notice.message)
-  const outcome = await runtime.deliver({
-    identity,
-    effect: () => {
-      const admitted = Promise.withResolvers<void>()
-      const effect = (async (): Promise<ConfirmedOutcome> => {
-        const content = await runtime.card(identity, text)
-        check()
-        const written =
-          notifier.card === undefined
-            ? notifier.notification({ content, identity })
-            : notifier.card({ content, identity })
-        if (notifier.card !== undefined) admitted.resolve()
-        const outcome = await written
-        admitted.resolve()
-        requireNotWithdrawn(outcome)
-        if (typeof outcome === "object" && "settlement" in outcome) {
-          const end = await runtime.carriedEnd(identity, outcome.settlement, check)
-          if (end !== "taken") throw new Error("no request carried the gap's notice")
-        } else runtime.carried(identity)
-        return {
-          kind: "conversation",
-          shown: true,
-          effect: await runtime.row(identity, check),
-        }
-      })()
-      effect.catch(admitted.reject)
-      return { admitted: admitted.promise, effect }
-    },
-  }).effect
-  if (outcome.kind !== "conversation") throw new Error("the gap's notice has no conversation row")
-  await runtime.append([
-    runtime.record("gap", { gapId, effect: outcome.effect, detail: notice.message }),
-  ])
 }

@@ -1,5 +1,4 @@
 import { deliverSubject } from "../src/consumer-delivery";
-import type { DeliveryAnswer } from "../src/transport";
 
 export const TEST_STREAM_ID = "stream-1";
 

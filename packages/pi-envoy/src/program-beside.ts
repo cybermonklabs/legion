@@ -131,7 +131,6 @@ export function registryBeside(program: ProgramBeside, session: () => string): S
       dir: "",
       topics: [],
     }),
-    unregisterSession: async () => undefined,
   };
 }
 

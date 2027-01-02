@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
-import { EnvoyApiError, type SubscribeInput } from "@legion/envoy-client/transport"
+import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"

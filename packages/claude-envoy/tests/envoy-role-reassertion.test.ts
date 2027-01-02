@@ -2,12 +2,7 @@ import { afterEach, expect, jest, test } from "bun:test"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import {
-  EnvoyApiError,
-  EnvoyUnreachedError,
-  type Interest,
-  type SubscribeResult,
-} from "@legion/envoy-client/transport"
+import { EnvoyApiError, EnvoyUnreachedError, type Interest } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type {

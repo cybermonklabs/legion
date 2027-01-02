@@ -1,6 +1,5 @@
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
-import type { PathServers } from "../../src/envoy-settings";
 import type { NativePathCapabilities } from "../../src/host/transport-path";
 import type { NatsToken } from "../../src/nats-credential";
 import { rightsTo, SESSION } from "./hub-bench";

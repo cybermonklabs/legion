@@ -37,7 +37,6 @@ import {
   prepareCodexHookNews,
   writeCodexObservedWait,
 } from "../src/legion/codex-phase-news"
-import { attachCodexEnvoyRole, codexRoleAttachment } from "../src/legion/codex-role-binding"
 import { ROLE_CLAIM_RETRY_MS } from "../src/legion-role-claim"
 import {
   bootToken,

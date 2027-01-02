@@ -4,16 +4,13 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
-import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
-import type { ChannelSession } from "./envoy-channel-server"
 import { paneReminderLog } from "./legion-phase-hook"
-import { claimLegionRole, ROLE_CLAIM_RETRY_MS, ROLE_CLAIM_WAIT_MS } from "./legion-role-claim"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
 
@@ -147,19 +144,11 @@ export function startLegionClaim(deps: {
   readonly pane: LegionPane
   readonly sessionID: string
   readonly daemon: LegionDaemonClient
-  readonly client: Pick<EnvoyClient, "setRole">
-  readonly clientInstanceID: string
-  readonly session: Pick<
-    ChannelSession,
-    "ensureRegistered" | "rememberRole" | "whileClaiming" | "onRoleRegained"
-  >
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly stop: () => void
   readonly onFirstTurn: (claim: () => void) => void
   readonly replayTaskReports?: (sessionID: string, signal: AbortSignal) => void
-  readonly roleWaitMs?: number
-  readonly roleRetryMs?: number
   readonly env?: NodeJS.ProcessEnv
   readonly pollMs?: number
   readonly delay?: Delay
@@ -195,25 +184,12 @@ export function startLegionClaim(deps: {
       setCapability: (registered) => {
         capability = registered
       },
-      claimRole: async (role, replaces, retryState) => {
-        await claimLegionRole({
-          ...deps,
-          role,
-          replaces,
-          retryState,
-          waitMs: deps.roleWaitMs ?? ROLE_CLAIM_WAIT_MS,
-          retryMs: deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS,
-        })
+      claimRole: async (role) => {
+        deps.log(`this plugin claims no role at Envoy, so ${role} is for envoy-agent to claim`)
       },
       onFirstTurn: deps.onFirstTurn,
       firstTurnBoundMs: claimFirstTurnBoundMs(env, paneReminderLog(deps.log)),
-      onRoleRegained: (listener) => {
-        deps.session.onRoleRegained(async (role, reason) => {
-          await listener(role, reason)
-          if (!deps.signal.aborted && role === capability?.claimToken) {
-            deps.replayTaskReports?.(sessionID, deps.signal)
-          }
-        })
+      onRoleRegained: () => {
         if (!deps.signal.aborted) deps.replayTaskReports?.(sessionID, deps.signal)
       },
       log: deps.log,

@@ -14,7 +14,6 @@ import {
 import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
-import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { COMMAND_WAITING_MS, modelPicked } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"

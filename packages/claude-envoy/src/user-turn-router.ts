@@ -1,5 +1,4 @@
 import { comparableLines } from "@legion/contracts"
-import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -25,7 +24,6 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
-  type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
@@ -264,7 +262,6 @@ export interface RecordedTurnInput {
   readonly start: () => void
   readonly guard: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">
   readonly stopped: Promise<"withdrawn" | "not-known">
-  readonly frame?: UserTurnAcceptFrame & Pick<ConsumerFrame, "late" | "scopeSubject">
 }
 
 export interface PreparedRecordedTurn {
@@ -294,7 +291,6 @@ export interface UnrecordedTurnRouter extends Pick<UserTurnRouter, "observe" | "
     rendered: RenderInboundResult,
     checkRecipient: () => void,
     startHandoff: () => void,
-    frame?: UserTurnAcceptFrame,
     guardWrite?: GuardPersonWrite,
   ): Promise<PreparedUserTurn | undefined>
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
@@ -465,14 +461,12 @@ export function createModUserTurnRouter<Effort>(
     rendered: RenderInboundResult,
     actorId: string,
     checkRecipient: () => void,
-    frame: UserTurnAcceptFrame | undefined,
   ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
     waitingPost(rendered) ??
     (await acceptUserTurn({
       actorId,
       checkRecipient,
       dispatch: options.dispatch,
-      frame,
       handle: state.handle,
       handled: state.handled,
       rendered,
@@ -727,7 +721,7 @@ export function createModUserTurnRouter<Effort>(
       const key = handledAttemptKey(delivery.id, delivery.attempt)
       return state.handled(key) && state.waiting(key) === undefined ? undefined : delivery
     },
-    async prepare(rendered, checkRecipient, startHandoff, frame, guardWrite) {
+    async prepare(rendered, checkRecipient, startHandoff, guardWrite) {
       const acceptingSessionId = options.sessionId()
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
@@ -750,7 +744,7 @@ export function createModUserTurnRouter<Effort>(
         }
       }
       const comesAgain = waitingPost(rendered) !== undefined
-      const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
+      const accept = await accepted(rendered, acceptingSessionId, checkRecipient)
       if (accept === undefined) return undefined
       if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept

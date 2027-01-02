@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto"
 import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import type { EnvoyPresence } from "@legion/contracts/envoy-native"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
-import type { PathServers } from "@legion/envoy-client/envoy-settings"
 import { type LoggableError, messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
 import type { NativeBuild } from "@legion/envoy-client/host/native-build"
@@ -19,7 +18,6 @@ import type {
   StoppedMessage,
 } from "@legion/envoy-client/host/session-mail-host"
 import {
-  answeredByListener,
   changeOfNames,
   stepOfWishes,
   unlistedWishes,
@@ -29,7 +27,6 @@ import type { SessionRegistry } from "@legion/envoy-client/host/session-registry
 import type {
   NativeRemovalHost,
   NativeSession,
-  RelayStart,
   Replacement,
   SessionTransportSetup,
   TopicChange,
@@ -41,7 +38,6 @@ import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
 import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { tellUnmarkedWithdrawn, withdrawnNatively } from "@legion/pi-shared/stop-told"
-import type { ReopenConnection } from "./channel-connection"
 import type { ChannelConnection } from "./channel-topics"
 import { type ClaudeRecordRuntime, WITHDRAWAL_SAVE_MS } from "./claude-record-delivery"
 import { type ClaudeSessionWay, openClaudeSessionWay } from "./claude-session-way"
@@ -49,32 +45,19 @@ import type { StopQueueMark } from "./claude-stop"
 import { nativeStreamConnection } from "./native-stream"
 import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 
-export interface NativeRelay {
-  readonly connection: ChannelConnection
-  readonly reopen: ReopenConnection
-  readonly stop: () => void
-}
-
 export interface NativeSessionOptions extends NativeBuild {
-  readonly servers: PathServers
+  readonly servers: NatsServers
   readonly signIn: (
     session: string,
     tokens: NatsTokenFunctions | undefined,
     servers: NatsServers,
   ) => ReturnType<SessionTransportSetup["signIn"]>
-  readonly dialRelay: (session: string, given: RelayStart) => Promise<NativeRelay>
   readonly useStream: (connection: ChannelConnection) => void
   readonly harness: MailHarness
   readonly recordOf?: (session: string) => Promise<OpenRecord | undefined>
   readonly startsNew?: (previous: string, next: string) => Promise<boolean>
   readonly deliveryModes: () => DeliveryModes
   readonly clock: NativeClock
-}
-
-export interface NativeRelayLink extends NativeRelay {
-  readonly sessionId: string
-  readonly given: RelayStart
-  connection: ChannelConnection
 }
 
 export interface NativeChannelHost {
@@ -92,8 +75,6 @@ export interface NativeChannelHost {
   readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
   readonly left: (session: string) => Promise<readonly string[]>
-  readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
-  readonly closeRelay: (link: NativeRelayLink) => Promise<void>
   readonly began: NativeRegistryOptions["began"]
   readonly ended: (topics: readonly string[]) => void
   readonly knownTopics: () => readonly string[]
@@ -146,18 +127,13 @@ export interface NativeChannel {
   isOpen(session: string): boolean
   open(runtime: ClaudeRecordRuntime): void
   stands(): boolean
-  wasNative(session: string): boolean
   wasUnnamed(person: Pick<PersonIdentity, "id" | "attempt">): boolean
   untilEnded(identity: HandledIdentity): Promise<void> | undefined
   registry(): SessionRegistry | undefined
   noPathYet(): LoggableError
-  relay(): NativeRelayLink | undefined
-  relayIsUp(connection: ChannelConnection, isUp: boolean): void
-  relayReopened(connection: ChannelConnection): void
   changed(topics: readonly string[], kind: "follow" | "unfollow"): void
   waiting(): { savedIn(topics: readonly string[]): void }
   register(topics: () => readonly string[]): Promise<void>
-  answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
   namesLeft(session: string): Promise<void>
@@ -174,7 +150,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const { native, log } = host
   const { clock } = native
   const toldIn = createToldSilences()
-  const nativeSessions = new Set<string>()
   const unnamedStops = new Set<string>()
   const closing = new Map<string, Promise<void>>()
   const unsent = new Map<string, FollowChange>()
@@ -188,7 +163,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   }
   let way: ClaudeSessionWay | undefined
   let mail: NativeMail | undefined
-  let relay: NativeRelayLink | undefined
   let replaced: LeftWay | undefined
   let stop: NativeStop | undefined
 
@@ -254,7 +228,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       view: runtime.read,
       directory: host.directory,
       listener: host.listener,
-      wasNative: (other) => nativeSessions.has(other),
       clock,
       began(topics, times) {
         const came = topics.filter((topic) => !isWaiting(topic, "unfollow"))
@@ -280,7 +253,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       },
     }
     mail = opening
-    nativeSessions.add(sessionId)
     void takeSaved(opening).catch(failed("the session's list of topics was not read"))
     native.useStream(nativeStreamConnection(sessionId, transport))
     host.tellUntold()
@@ -295,35 +267,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       replaced.push(left)
     }
     return replaced
-  }
-
-  const startRelay = async (current: ClaudeSessionWay, given: RelayStart) => {
-    const { runtime, sessionId } = current
-    const link: NativeRelayLink = {
-      ...(await native.dialRelay(sessionId, given)),
-      sessionId,
-      given,
-    }
-    const close = async (): Promise<void> => {
-      if (relay === link) relay = undefined
-      await host.closeRelay(link)
-    }
-    try {
-      given.signal.throwIfAborted()
-      if (way !== current) throw new Error("the session changed before its relay opened")
-      if (mail?.way === current) {
-        await takeSaved(mail)
-        mail = undefined
-      }
-      nativeSessions.delete(sessionId)
-      relay = link
-      await host.openRelay(runtime, link)
-    } catch (error) {
-      await close()
-      throw error
-    }
-    host.pathMoved()
-    return { close }
   }
 
   return {
@@ -342,7 +285,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           durableRecords: true,
           confirmsDurableWrites: runtime.records.capability === "confirmed",
           removalRequestsAndReports: native.removalRequestsAndReports,
-          listenerSocket: false,
           takesBackQueued: true,
         },
         servers: native.servers,
@@ -364,7 +306,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           if (mail?.way === current) mail.registry.roleAnswered(role, isHeld)
         },
         awaitsRole: host.awaitsRole,
-        startRelay: (given) => startRelay(current, given),
       })
       way = current
       void current.transport.named.then(namingOf(sessionId).resolve)
@@ -372,22 +313,11 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (before !== undefined) void current.transport.takenOver.then(before.left)
     },
     stands: () => standing() !== undefined,
-    wasNative: (session) => nativeSessions.has(session),
     wasUnnamed: ({ id, attempt }) => unnamedStops.has(handledAttemptKey(id, attempt)),
     untilEnded: (identity) => way?.transport.untilEnded(identity),
     registry: () => standing()?.registry,
     noPathYet: () => noPathYet(way?.transport.status()),
-    relay: () => relay,
-    relayIsUp(connection, isUp) {
-      if (relay?.connection === connection) relay.given.connection(isUp)
-    },
-    relayReopened(connection) {
-      if (relay === undefined) return
-      relay.connection = connection
-      relay.given.connection(true)
-    },
     changed(topics, kind) {
-      if (relay !== undefined) return
       const changes = standing() === undefined ? unsent : unsaved
       for (const topic of topics) {
         if (!topic.startsWith(ROLE_TOPIC_PREFIX)) changes.set(topic, { topic, kind })
@@ -420,17 +350,6 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         unsaved,
         marked.filter(({ topic, kind }) => kind === "follow" && followed.includes(topic)),
       )
-    },
-    answeredByListener(topics) {
-      if (relay === undefined || way === undefined) return
-      const { runtime } = way
-      unsent.clear()
-      unsaved.clear()
-      void (async () => {
-        const answered = answeredByListener(await runtime.read(), topics)
-        if (answered === undefined) return
-        await runtime.append([runtime.record("native-session", answered)])
-      })().catch(failed("the listener's answer to a follow was not saved"))
     },
     async saveFollows(runtime) {
       if (unsaved.size === 0) return
@@ -555,7 +474,6 @@ export function noPathRegistry(
     getRole,
     getInterest: refuse,
     setRole: refuse,
-    unregisterSession: refuse,
     unsubscribe: refuse,
   }
 }

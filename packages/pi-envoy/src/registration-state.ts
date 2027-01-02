@@ -8,18 +8,14 @@ import {
   expandSubscriptionTopics,
   listenerRoleKey,
   newClientInstanceID,
-  type RoleClaimRetryState,
   roleHeldBy,
   type SetRoleInput,
-  type SubscribeInput,
-  type SubscribeResult,
   UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger, type Hold } from "./hand-back-ledger";
 import { createListenerReads, type InterestRead, type RoleHolderRead } from "./listener-reads";
 import type { RoleTopicFollows } from "./role-topics";
-import type { SessionInbound } from "./session-inbound";
 import {
   createQueue,
   type RunningTask,
@@ -27,8 +23,6 @@ import {
   stepWasRefused,
   type TaskQueue,
 } from "./task-queue";
-
-export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
 
 export type RoleClaimOutcome =
   | { readonly claimed: true; readonly warnings: readonly string[] }
@@ -49,15 +43,8 @@ function logClaimWarnings(
   }
 }
 
-export interface DialLimit {
-  readonly deadlineAt: number;
-  readonly stopped: () => boolean;
-  readonly redialed?: () => void;
-}
-
 export interface RegistrationStateDeps {
   readonly client: () => SessionRegistry;
-  readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   readonly sessionOpen: (id: string) => boolean;
   readonly mayContinue: (id: string) => boolean;
   readonly visit: () => RegistrationVisit;
@@ -70,12 +57,7 @@ export interface RegistrationStateDeps {
     readonly sessionID: string;
     readonly clientInstanceID: string;
   }) => void;
-  readonly dial: (limit?: DialLimit) => Promise<SessionInbound>;
-  readonly connect: (dial: () => Promise<SessionInbound>) => Promise<SessionInbound>;
-  readonly subscribeTopic: (
-    topic: string,
-    connect: () => Promise<SessionInbound>
-  ) => Promise<boolean>;
+  readonly subscribeTopic: (topic: string) => boolean;
   readonly closeSubjects: (sessionID: string, subjects: readonly string[]) => void;
   readonly roleTopics: RoleTopicFollows;
 }
@@ -92,7 +74,6 @@ export interface LeftHold {
   readonly role: string;
   readonly sessionID: string;
   readonly leftBy: string | undefined;
-  readonly unanswered: boolean;
 }
 
 interface RoleReassertion {
@@ -104,8 +85,6 @@ interface RoleReassertion {
 export interface TaskHandle {
   readonly actFor: (id: string) => void;
   readonly check: () => void;
-
-  readonly register: (input: RegistrationInput) => Promise<SubscribeResult>;
 
   readonly markEstablished: (id: string) => void;
   readonly forgetOtherAgentSessions: (host: string) => readonly string[];
@@ -122,8 +101,6 @@ export interface TaskHandle {
       readonly soft?: boolean;
       readonly keepsHeldRole?: boolean;
       readonly previousSessionID?: string;
-      readonly retryUnansweredConditionally?: boolean;
-      readonly retryState?: RoleClaimRetryState;
     }
   ) => Promise<RoleClaimOutcome>;
   readonly reassertRole: (role: string, afterOutage: boolean) => Promise<RoleReassertion>;
@@ -132,10 +109,9 @@ export interface TaskHandle {
   readonly readRoleHolder: (role: string) => Promise<RoleHolderRead>;
   readonly readInterest: (sessionID: string) => Promise<InterestRead>;
 
-  readonly connect: () => Promise<SessionInbound>;
   readonly onStartReleased: (watcher: () => void) => void;
   readonly releaseStart: () => boolean;
-  readonly subscribe: (topic: string) => Promise<boolean>;
+  readonly subscribe: (topic: string) => boolean;
 }
 
 interface TaskRefusal {
@@ -147,14 +123,11 @@ export interface RegistrationState {
   readonly passes: TaskQueue<TaskHandle, TaskRefusal>;
   readonly roleMoves: TaskQueue<TaskHandle, TaskRefusal>;
 
-  readonly refreshRegistration: (input: RegistrationInput) => Promise<SubscribeResult>;
   readonly registering: <Answer>(
-    registered: Pick<RegistrationInput, "sessionID" | "topics">,
+    registered: { readonly sessionID: string; readonly topics: readonly string[] },
     send: () => Promise<Answer>
   ) => Promise<Answer>;
   readonly registrationFresherThan: (sessionID: string, ms: number) => boolean;
-  readonly deregister: (sessionID: string, timeoutMs?: number) => Promise<void>;
-  readonly handBackAllHolds: (log: RegistrationStateLog) => Promise<void>;
   readonly clearRefusal: (sessionID: string) => void;
   readonly endUnwantedRole: (
     host: string,
@@ -259,8 +232,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return result;
     });
   };
-  const refreshRegistration = (input: RegistrationInput): Promise<SubscribeResult> =>
-    registering(input, () => deps.subscribe({ ...input, clientInstanceID }));
 
   const moveHold = async (
     hold: Hold,
@@ -278,7 +249,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
   const createHandle = (
     givenUp: AbortSignal,
-    deadlineAt: number,
     stopped: () => boolean
   ): RunningTask<TaskHandle, TaskRefusal> => {
     const live = (): boolean => !givenUp.aborted;
@@ -321,16 +291,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return bound;
     };
 
-    const sendClaim = (
-      claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
-    ): Promise<RoleClaimAnswer> => {
+    const sendClaim = (claim: SetRoleInput): Promise<RoleClaimAnswer> => {
       const sent = claimEnded.then(async () => {
-        const { role, sessionID } = claim;
         guard();
-        await holds.settleUnanswered(role, sessionID);
-        guard();
-        return await holds.claim({ topic: ROLE_TOPIC_PREFIX + role, id: sessionID }, () =>
-          deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp })
+        return await holds.claim(
+          { topic: ROLE_TOPIC_PREFIX + claim.role, id: claim.sessionID },
+          () => deps.client().setRole(claim)
         );
       });
       const ended = (): void => undefined;
@@ -399,8 +365,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         readonly soft?: boolean;
         readonly keepsHeldRole?: boolean;
         readonly previousSessionID?: string;
-        readonly retryUnansweredConditionally?: boolean;
-        readonly retryState?: RoleClaimRetryState;
       } = {}
     ): Promise<RoleClaimOutcome> => {
       const id = actingFor();
@@ -415,8 +379,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           role,
           soft: options.soft,
           previousSessionID: options.previousSessionID,
-          retryUnansweredConditionally: options.retryUnansweredConditionally,
-          retryState: options.retryState,
         }).catch((error: unknown) => {
           const isUnsent = stepWasRefused(error) || error instanceof EnvoyUnreachedError;
           if (!live() && !isUnsent) holds.recordEndedHold(topic, id);
@@ -507,14 +469,13 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       role,
       sessionID,
       leftBy,
-      unanswered,
     }: LeftHold): Promise<boolean> => {
       const id = actingFor();
       const isLeft = (other: string | undefined): boolean =>
         other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
       if (isLeft(heldRole())) return true;
       const topic = ROLE_TOPIC_PREFIX + role;
-      if (leftBy === clientInstanceID && !unanswered) {
+      if (leftBy === clientInstanceID) {
         return holds.owed(topic, sessionID) === undefined;
       }
       guard();
@@ -522,14 +483,13 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       try {
         if (leftBy === undefined) {
           if (sessionID !== id) return true;
-          if (await holds.settleUnanswered(role, sessionID)) return true;
           const read = await listenerReads.readRoleHolder(role);
           if (!read.known) return false;
           if (read.holder !== id) return true;
           const result = await sendClaim({ sessionID: id, role, soft: true });
           if (!result.claimed) return result.holder !== id;
         }
-        await holds.handBack({ topic, id: sessionID }, leftBy);
+        await holds.handBack({ topic, id: sessionID });
         return true;
       } catch (error) {
         guard();
@@ -595,37 +555,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       startReleased?.();
       return startReleased !== undefined;
     };
-    const dial = async (): Promise<SessionInbound> => {
-      guard();
-      const dialled = await deps.dial({
-        deadlineAt,
-        stopped: () => !acting(),
-        redialed: releaseStart,
-      });
-      if (!acting()) {
-        await dialled.close().catch(() => {});
-        refuse(
-          live()
-            ? `the task acting for session ${bound} opened its ${dialled.name} for a session that is no longer the open one; the connection it opened was closed`
-            : `the task that opened the ${dialled.name} was abandoned at its deadline while it was being opened; the connection it opened was closed`
-        );
-      }
-      return dialled;
-    };
-
-    const connect = async (): Promise<SessionInbound> => {
-      guard();
-      const connected = await deps.connect(dial);
-      if (!acting()) {
-        refuse(
-          live()
-            ? `the task acting for session ${bound} took its ${connected.name} for a session that is no longer the open one`
-            : `the task that took the ${connected.name} was abandoned at its deadline while the connection was made`
-        );
-      }
-      return connected;
-    };
-
     const handle: TaskHandle = {
       actFor: (id) => {
         if (bound !== undefined) {
@@ -637,10 +566,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         boundVisit = deps.visit();
       },
       check: guard,
-      register: (input) => {
-        guard();
-        return refreshRegistration(input);
-      },
       markEstablished: (id) => {
         guard();
         establishedSession = id;
@@ -688,16 +613,13 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
       },
       ...listenerReads,
-      connect,
       onStartReleased: (watcher) => {
         startReleased = watcher;
       },
       releaseStart,
-      subscribe: async (topic) => {
+      subscribe: (topic) => {
         guard();
-        const opened = await deps.subscribeTopic(topic, connect);
-        guard();
-        return opened;
+        return deps.subscribeTopic(topic);
       },
     };
 
@@ -706,28 +628,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
   return {
     clientInstanceID,
-    passes: createQueue(deps.deadlineMs, (givenUp, deadlineAt) =>
-      createHandle(givenUp, deadlineAt, () => false)
-    ),
-    roleMoves: createQueue(deps.deadlineMs, (givenUp, deadlineAt) =>
-      createHandle(givenUp, deadlineAt, deps.stopping)
-    ),
+    passes: createQueue(deps.deadlineMs, (givenUp) => createHandle(givenUp, () => false)),
+    roleMoves: createQueue(deps.deadlineMs, (givenUp) => createHandle(givenUp, deps.stopping)),
 
-    refreshRegistration,
     registering,
     registrationFresherThan: (sessionID, ms) =>
       registeredFor === sessionID && Date.now() - registeredAt < ms,
-    deregister: async (sessionID, timeoutMs) => {
-      await deps.client().unregisterSession({
-        sessionID,
-        clientInstanceID,
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      });
-    },
-    handBackAllHolds: (log) =>
-      holds.handBackAll(claimed?.id === "" ? undefined : claimed, claimEnded, (message, context) =>
-        log.warn(message, context)
-      ),
     clearRefusal: (sessionID) => {
       refusedRoles.delete(sessionID);
     },

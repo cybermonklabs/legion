@@ -1,4 +1,3 @@
-import { type LedgerState, LedgerStateSchema } from "@legion/envoy-client/delivery-ledger";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   type LegacyTakeoverInput,
@@ -20,6 +19,7 @@ import {
   type RecordView,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records";
+import { type LedgerState, LedgerStateSchema } from "@legion/envoy-client/host/relay-records";
 import {
   relayPosition,
   savedFollows,

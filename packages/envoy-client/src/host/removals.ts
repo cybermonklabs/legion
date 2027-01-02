@@ -10,7 +10,6 @@ import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from 
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { rfc3339MillisIfSet } from "../rfc3339";
-import { isInboxOrRoleTopic } from "../stream-topics";
 import { expandSubscriptionTopics } from "../transport";
 import { endedTopics, type FollowedTopics, noLongerFollowed } from "./followed-topics";
 import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
@@ -99,11 +98,9 @@ export interface TopicTurns {
   isLeftSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   ownAskAt(topic: string, leftAt: number): number | undefined;
-  expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
   leftToWaiting(): readonly string[];
-  returned(row: readonly string[]): readonly string[];
 }
 
 export interface Removals {
@@ -198,7 +195,6 @@ interface SessionTurns {
   readonly wishes: Map<string, TopicWish>;
   readonly waiting: Set<AskedFollow>;
   readonly removing: Set<AskedRemoval>;
-  readonly lateCallsUntil: Map<string, number>;
 }
 
 export function createTopicTurns(now: () => number = Date.now): TopicTurns {
@@ -210,7 +206,6 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       wishes: new Map(),
       waiting: new Set(),
       removing: new Set(),
-      lateCallsUntil: new Map(),
     };
     sessions.set(sessionID, turns);
     return turns;
@@ -245,15 +240,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       askedAt < follow.at - FOLLOW_CLOCK_ALLOWANCE_MS ||
       (!names.has(interest) && follow.names.includes(interest));
   };
-  const isFollowedSince = (topic: string, asked: number): boolean =>
-    Math.max(wishFor(topic).followed, ...waitingFor(topic).map((follow) => follow.turn)) > asked;
   const removeAt = (
     topics: readonly string[],
     asked: number,
     spares: Spares,
     session = open
   ): void => {
-    const { wishes, lateCallsUntil } = session;
+    const { wishes } = session;
     for (const interest of new Set(topics.map(interestOf))) {
       const { followed, removed } = wishFor(interest, session);
       for (const follow of waitingFor(interest, session)) {
@@ -265,7 +258,6 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       }
       if (removed > asked) continue;
       wishes.set(interest, { followed, removed: asked, leftAt: turn });
-      if (now() >= (lateCallsUntil.get(interest) ?? 0)) lateCallsUntil.delete(interest);
     }
   };
   const remove = (topics: readonly string[]): number => {
@@ -394,25 +386,10 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       const { followedAt, asks, isTakenOver } = wishFor(topic);
       return isTakenOver === true ? undefined : (asks?.find((at) => at >= leftAt) ?? followedAt);
     },
-    expectLateCall(sessionID, topics) {
-      const { lateCallsUntil } = turnsOf(sessionID);
-      for (const topic of topics) lateCallsUntil.set(interestOf(topic), now() + CALL_MAX_MS);
-    },
     awaited: () => [...open.waiting].flatMap(({ topics }) => topics).filter(isAwaited),
     isAwaited,
     leftToWaiting: () =>
       [...open.waiting].flatMap((follow) => keptBy(follow)).map(([topic]) => topic),
-    returned(row) {
-      const { lateCallsUntil } = open;
-      const left = new Set<string>();
-      for (const [interest, until] of lateCallsUntil) {
-        if (now() < until) continue;
-        lateCallsUntil.delete(interest);
-        const { removed } = wishFor(interest);
-        if (removed > 0 && !isFollowedSince(interest, removed)) left.add(interest);
-      }
-      return row.filter((topic) => left.has(interestOf(topic)) && !isInboxOrRoleTopic(topic));
-    },
   };
 }
 
@@ -714,7 +691,6 @@ export function createRemovals(
       host.followed.endedBy(named).filter((topic) => !isNewer(topic)),
       { named, askedAt }
     );
-    const isFollowedSince = (topic: string): boolean => host.turns.isFollowedAgain(topic, turn);
     let ended: readonly string[] = [];
     let claimed: Removal;
     try {

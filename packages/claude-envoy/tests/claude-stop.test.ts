@@ -16,7 +16,6 @@ import type {
   ModWithdrawal,
 } from "../hooks/mod-protocol"
 import { createClaudeStop, type StopQueueMark } from "../src/claude-stop"
-import { createChannelDelivery } from "../src/envoy-channel-server"
 import { createInboxNotifier } from "../src/legion-inbox"
 import { type ModStopEvent, type ModStopSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"

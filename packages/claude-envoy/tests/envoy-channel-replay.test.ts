@@ -3,26 +3,20 @@ import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import {
-  createEnvoyClient,
-  type Interest,
-  type SubscribeResult,
-} from "@legion/envoy-client/transport"
+import { createEnvoyClient, type Interest } from "@legion/envoy-client/transport"
 import { turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type { ModCallArguments } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
-import { claudeRecordReplay } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import {
   type ChannelNotification,
   type ChannelSession,
-  claudeSessionNotifier,
   executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { modSession } from "../src/mod-session"
-import { type ReplayStateFile, replayStateFile, writeReplayState } from "../src/replay-state"
+import { type ReplayStateFile, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import * as sessionState from "../src/session-state"
 import {

@@ -55,7 +55,7 @@ import {
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
 import { createClaudeAgentStream } from "../src/agent-stream-claude"
-import { createChannelDelivery, terminalNotifier } from "../src/envoy-channel-server"
+import { terminalNotifier } from "../src/envoy-channel-server"
 import { type ModLink, startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { commandPrintedNothing, commandStillRunning } from "../src/recorded-user-turns"

@@ -11,7 +11,7 @@ import {
   createListenerModel,
   type ListenerModel,
 } from "@legion/envoy-client/test/listener-model"
-import { readReplayState, replayStateFile } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import { FakeNotifier, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
 import {

@@ -51,7 +51,6 @@ import {
   type ChannelSession,
   type ChannelSessionOptions,
   CLAUDE_ENVOY_USER_AGENT,
-  createChannelDelivery,
   postDispatchReply,
   sessionCapabilities,
   startChannelSession,
@@ -59,7 +58,7 @@ import {
 } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
-import { readReplayState, replayStateFile } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import {
   roleStateFile,
   SessionIdentity,

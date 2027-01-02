@@ -1,9 +1,4 @@
-import type { PathServers } from "@legion/envoy-client/envoy-settings"
-import type {
-  NativePath,
-  RelayStart,
-  TokenPathRequest,
-} from "@legion/envoy-client/host/session-transport"
+import type { NativePath, TokenPathRequest } from "@legion/envoy-client/host/session-transport"
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"

@@ -22,7 +22,6 @@ export async function sessionDispatchClient(
   const settings = await sessionDispatchSettings(file, process.env, {
     cwd,
     session,
-    namesPath: true,
     brokerFirst: prefer.brokerFirst,
   });
   const config = activeDispatchSettings(settings.dispatch);

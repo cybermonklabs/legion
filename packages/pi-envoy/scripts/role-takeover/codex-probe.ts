@@ -58,24 +58,11 @@ async function main(): Promise<never> {
   if ("off" in envoy.inbound) {
     return usage(`the plugin's settings take no inbound messages there: ${envoy.inbound.off}`);
   }
-  if (!("natsCredential" in envoy.inbound)) {
-    return usage(
-      `the plugin's settings take inbound messages through the listener's relay socket there (${envoy.inbound.relaySetting} is listener), and natsprobe probes NATS`
-    );
-  }
-  const kind = envoy.inbound.natsCredential.kind;
-  const said =
-    kind === "broker"
-      ? "the session's broker token"
-      : kind === "seed"
-        ? "an nkey seed"
-        : "no credential (neither NATS_AUTH in its environment nor natsAuth in its envoy.json names one)";
   process.stdout.write(
-    `codex-probe: the plugin's settings present ${said} in its server's environment\n`
+    "codex-probe: the plugin's settings present the session's broker token in its server's environment\n"
   );
-  if (kind === "seed") return usage("an nkey seed is no credential natsprobe presents");
 
-  const probe = Bun.spawnSync(kind === "broker" ? command : [...command, "--no-credential"], {
+  const probe = Bun.spawnSync(command, {
     env: { ...env, AGENT_SECRETS_SESSION: session },
     stdout: "inherit",
     stderr: "inherit",

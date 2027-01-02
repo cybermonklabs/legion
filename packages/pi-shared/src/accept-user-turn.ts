@@ -1,6 +1,5 @@
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
-import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
   type DispatchDelivery,
   isUserTurnCandidate,
@@ -55,11 +54,6 @@ export interface AcceptedUserTurnDelivery {
   readonly turn: AcceptedUserTurn;
 }
 
-export type UserTurnAcceptFrame = Pick<
-  ConsumerFrame,
-  "storedAt" | "receivedAtMonotonicMs" | "claimFirstHandling"
->;
-
 export interface RetainedUserTurnRequest {
   readonly key: string;
   readonly proof?: string | undefined;
@@ -81,7 +75,6 @@ export interface UserTurnAcceptance {
 
 export interface UserTurnAcceptOptions {
   readonly rendered: RenderInboundResult;
-  readonly frame?: UserTurnAcceptFrame | undefined;
   readonly handled: (key: string) => boolean;
   readonly handle: (key: string, delivery: DispatchDelivery) => void | Promise<void>;
   readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>;
@@ -131,19 +124,6 @@ function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {
   );
 }
 
-function acceptanceTiming(
-  frame: UserTurnAcceptFrame | undefined
-): RetainedUserTurnRequest["timing"] {
-  const elapsedMs =
-    frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
-  return frame !== undefined &&
-    elapsedMs !== undefined &&
-    Number.isFinite(elapsedMs) &&
-    elapsedMs >= 0
-    ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
-    : undefined;
-}
-
 function isWithdrawn(accepted: unknown): boolean {
   return (
     typeof accepted === "object" &&
@@ -164,10 +144,10 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
  * accepted; `"withdrawn"` when a Stop of this session withdrew the attempt first, which Dispatch
  * says by refusing the take, or in the attempt that it accepted all the same, so the session
  * dropped the post and shows it neither as a turn nor as a card;
- * and undefined for any other refusal or failure, after which the frame arrives as a card. A
+ * and undefined for any other refusal or failure, after which the message arrives as a card. A
  * retained request is forgotten only when Dispatch's answer proves that it gives this session no
  * turn, which is so too where an earlier accept took the attempt. No route proves that for the
- * delivery that made the request alone: a take sent for an earlier delivery of the frame can be
+ * delivery that made the request alone: a take sent for an earlier delivery of the message can be
  * stored though its answer was lost.
  */
 export async function acceptUserTurn(
@@ -188,9 +168,7 @@ export async function acceptUserTurn(
         ? undefined
         : () => {
             requestIsNew = true;
-            const timing = acceptanceTiming(options.frame);
-            const proof = options.frame?.claimFirstHandling?.();
-            return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
+            return { key: crypto.randomUUID() };
           }
     );
   }
@@ -213,13 +191,8 @@ export async function acceptUserTurn(
       return undefined;
     }
     options.checkRecipient();
-    const timing = request === undefined ? acceptanceTiming(options.frame) : request.timing;
     const firstHandling =
-      request === undefined
-        ? options.frame?.claimFirstHandling?.()
-        : request.proof === undefined
-          ? undefined
-          : { token: request.proof, key: request.key };
+      request?.proof === undefined ? undefined : { token: request.proof, key: request.key };
     const take = {
       actor: { id: options.actorId, kind: "session" as const },
       ...(firstHandling === undefined ? {} : { firstHandling }),
@@ -229,7 +202,7 @@ export async function acceptUserTurn(
       delivery.attempt,
       take,
       options.checkRecipient,
-      timing,
+      request?.timing,
       request?.key,
     ] as const;
     let accepted: unknown;

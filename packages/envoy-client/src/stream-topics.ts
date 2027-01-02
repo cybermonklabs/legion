@@ -21,57 +21,8 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
   "team",
 ] as const;
 
-export function registrySubscriptionTopics(registered: readonly string[] | undefined): {
-  topics: string[];
-  shortKeys: Map<string, string> | undefined;
-} {
-  const topics: string[] = [];
-  let shortKeys: Map<string, string> | undefined;
-  for (const key of registered ?? []) {
-    if (key.startsWith("notifications.")) {
-      topics.push(key);
-      continue;
-    }
-    const canonical = normalizeSubscriptionTopic(key);
-    if (canonical !== key) {
-      shortKeys ??= new Map();
-      shortKeys.set(canonical, key);
-    }
-  }
-  return { topics, shortKeys };
-}
-
-export function namedShortRegistryRemovals(
-  named: readonly string[] | undefined,
-  removed: readonly string[],
-  observed: ReadonlyMap<string, string> | undefined
-): ReadonlyMap<string, string> | undefined {
-  if (named === undefined || observed === undefined) return undefined;
-  let exact: Map<string, string> | undefined;
-  for (const topic of named) {
-    const key = observed.get(topic);
-    if (key === undefined || isInboxOrRoleTopic(topic) || removed.includes(topic)) {
-      continue;
-    }
-    exact ??= new Map();
-    exact.set(topic, key);
-  }
-  return exact;
-}
-
 export function isInboxOrRoleTopic(topic: string): boolean {
   return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
-}
-
-export function shortKeysForRetry(
-  pending: readonly string[] | undefined,
-  observed: ReadonlyMap<string, string> | undefined
-): readonly string[] {
-  if (pending === undefined || observed === undefined) return [];
-  return pending.filter((key) => {
-    const full = normalizeSubscriptionTopic(key);
-    return !isInboxOrRoleTopic(full) && observed.get(full) === key;
-  });
 }
 
 const PRIVATE_STREAM_SUBJECTS = [
@@ -147,19 +98,6 @@ export function refusingEmptyTopics(topics: readonly string[]): {
   const named = topics.filter((topic) => topic !== "");
   const refusals = named.length === topics.length ? [] : ['Envoy refused the empty topic ""'];
   return { named, refusals };
-}
-
-export function warningsForNamedTopics(
-  answer: Pick<Interest, "session_id" | "warnings">,
-  named: readonly string[]
-): string[] {
-  const canonical = new Set(named.map(normalizeSubscriptionTopic));
-  return (answer.warnings ?? []).filter((warning) => {
-    const space = warning.indexOf(" ");
-    if (space <= 0) return true;
-    const topic = warning.slice(0, space);
-    return canonical.has(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
-  });
 }
 
 export function replayFollowedSubjects(

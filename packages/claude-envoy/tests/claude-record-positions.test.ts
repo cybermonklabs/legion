@@ -7,7 +7,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { type ClaudeRecordRuntime, createClaudeRecordRuntime } from "../src/claude-record-delivery"
-import { claudeRecordReplay, claudeRecordStateWriter } from "../src/claude-record-takeover"
 
 const temporary = temporaryDirectories("claude-record-positions-")
 const sessionId = "33333333-3333-4333-8333-333333333333"

@@ -187,10 +187,6 @@ export function refusedWords({ topic, reason, instead }: SessionNews["refused"][
   return `This session does not follow ${topic}: ${because}.${instead === undefined ? "" : ` Follow ${instead} instead.`}`;
 }
 
-export function keptBackWords(topic: string): string {
-  return `This session does not follow ${topic}: Envoy's old path does not bring a topic that reaches messages addressed to another session, to a role or to Envoy itself.`;
-}
-
 export function leavesOutWords({ topic, what }: SessionTopicGap): string {
   return `${topic} is followed. It does not bring ${what.map((word) => said(NOT_BROUGHT, word)).join(", or ")}.`;
 }

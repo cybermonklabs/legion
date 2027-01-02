@@ -15,7 +15,6 @@ import {
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
   moveOwedCards,
-  recordClaudeGap,
 } from "../src/claude-record-delivery"
 import type {
   ChannelNotification,

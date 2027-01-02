@@ -1,14 +1,13 @@
+import { dedupeKeyNamesItsEvent } from "@legion/contracts";
+import type { DedupeIdentity } from "@legion/envoy-client/delivery";
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import {
   type ConsumerDeliverySnapshot,
   ConsumerDeliverySnapshotSchema,
-} from "@legion/envoy-client/consumer-delivery";
-import {
-  type LedgerIdentity,
+  type LedgerEntry,
   type LedgerState,
   LedgerStateSchema,
-} from "@legion/envoy-client/delivery-ledger";
-import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
-import { UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage";
+} from "@legion/envoy-client/host/relay-records";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import { storedFacts, stringField } from "@legion/pi-shared/read-once";
@@ -45,6 +44,17 @@ export function newestReplayState(entries: readonly unknown[]): LedgerState | un
     if (parsed.success) return parsed.data;
   }
   return undefined;
+}
+
+type LedgerIdentity = Pick<LedgerEntry, "event_id" | "dedupe_key">;
+
+export function ledgerIdentity(frame: DedupeIdentity): LedgerIdentity {
+  return {
+    ...(frame.event_id === undefined || frame.event_id === "" ? {} : { event_id: frame.event_id }),
+    ...(frame.dedupe_key === undefined || !dedupeKeyNamesItsEvent(frame)
+      ? {}
+      : { dedupe_key: frame.dedupe_key }),
+  };
 }
 
 export function writtenCardIdentity(message: unknown): LedgerIdentity | undefined {
@@ -88,6 +98,8 @@ const UNREACHED_SHAPE_PREFIX =
   "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works; ";
 const UNREACHED_SHAPE_SUFFIX =
   "; what the stream stored meanwhile arrives once a registration is accepted.";
+const UNREACHED_RETRY_TEXT =
+  "the session registers again within 15 s until a registration is accepted";
 const UNREACHED_RETRY_ONCE_PREFIX = "retrying once in ";
 const UNREACHED_RETRY_ONCE_SUFFIX = " s, then every heartbeat";
 

@@ -5,8 +5,8 @@ import {
   renderInbound,
   renderWithWholeBody,
 } from "@legion/envoy-client/delivery"
-import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http"
+import { envoyNoticeText } from "@legion/envoy-client/envoy-notice"
 import { dispatchAnswer } from "@legion/envoy-client/host/dispatch-answer"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { DurableEffect } from "@legion/envoy-client/host/records"
@@ -106,7 +106,6 @@ export function createMailHarness(
         actorId: sessionId,
         checkRecipient: () => signal.throwIfAborted(),
         dispatch,
-        frame: undefined,
         handle: async () => undefined,
         handled: () => false,
         stoppedAt: () => undefined,

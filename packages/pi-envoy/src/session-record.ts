@@ -20,12 +20,6 @@ function entriesOf(journal: string): readonly unknown[] {
   });
 }
 
-export async function wasOnNative(manager: JournalManager): Promise<boolean> {
-  const { binding, store } = createEntryRecords({ appendEntry: readOnly }, manager);
-  const read = await store.read(binding);
-  return read.kind === "found" && wasNative(read.value);
-}
-
 export async function recordBeside(
   sessionFile: string | undefined,
   sessionId: string

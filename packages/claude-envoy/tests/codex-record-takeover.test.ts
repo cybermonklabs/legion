@@ -18,7 +18,7 @@ import {
   recordQueued,
 } from "../src/codex/codex-inbox"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { replayStateFile, writeReplayState } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import {
   recordTakenMessage,
   type TakenMessage,

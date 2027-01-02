@@ -1,6 +1,5 @@
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { RegistrationAnswer } from "@legion/envoy-client/host/session-registry";
@@ -12,7 +11,12 @@ import {
 } from "./ended-subagent-mail";
 import type { FollowSaves } from "./follow-saves";
 
-export type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
+export interface SubagentTopicFrame {
+  readonly data: string;
+  readonly subject: string;
+  readonly streamID: string;
+  readonly streamSeq: number;
+}
 
 type SubagentDirectRender = RenderInboundResult & {
   readonly subagentIdentity?: HandledIdentity;

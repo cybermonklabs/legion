@@ -31,7 +31,7 @@ export interface TaskQueue<Handle, Refusal> {
 
 export const createQueue = <Handle, Refusal>(
   deadlineMs: () => number,
-  buildHandle: (givenUp: AbortSignal, deadlineAt: number) => RunningTask<Handle, Refusal>
+  buildHandle: (givenUp: AbortSignal) => RunningTask<Handle, Refusal>
 ): TaskQueue<Handle, Refusal> => {
   let tail: Promise<unknown> = Promise.resolve();
   return {
@@ -44,7 +44,6 @@ export const createQueue = <Handle, Refusal>(
           new Promise<T | undefined>((resolve, reject) => {
             const givenUp = new AbortController();
             const taskDeadlineMs = deadlineMs();
-            const deadlineAt = performance.now() + taskDeadlineMs;
             const timer = setTimeout(() => {
               const abandoned = new AbandonedTaskError(
                 `a queued task did not settle within ${taskDeadlineMs}ms and was abandoned; the queue moved on`
@@ -52,7 +51,7 @@ export const createQueue = <Handle, Refusal>(
               givenUp.abort(abandoned);
               reject(abandoned);
             }, taskDeadlineMs);
-            const running = buildHandle(givenUp.signal, deadlineAt);
+            const running = buildHandle(givenUp.signal);
             void (async () => task(running.handle))().then(
               (value) => {
                 clearTimeout(timer);

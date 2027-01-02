@@ -103,28 +103,16 @@ export async function loadedSharedCodexGeneration(
   return (await sharedCodexThreadEnded(file, record.generation)) ? undefined : record.generation
 }
 
-export async function recordSharedCodexRegistration(
-  threadFile: string,
-  generation: string,
-  clientInstanceID: string,
-): Promise<void> {
-  await writeAtomicStateFile(registrationFile(threadFile, clientInstanceID), generation)
-}
-
 const ON_NATIVE = "native"
 
 const registrationFile = (threadFile: string, clientInstanceID: string): string =>
   `${threadFile}.${clientInstanceID}.registration`
 
-export async function noteSharedCodexNative(
+export async function recordSharedCodexRegistration(
   threadFile: string,
   clientInstanceID: string,
 ): Promise<void> {
   await writeAtomicStateFile(registrationFile(threadFile, clientInstanceID), ON_NATIVE)
-}
-
-export async function wasSharedCodexNative(registration: string): Promise<boolean> {
-  return (await readFile(registration, "utf8")) === ON_NATIVE
 }
 
 export async function publishSharedCodexRegistration(
@@ -149,7 +137,7 @@ export async function publishSharedCodexRegistration(
         return false
       await beforePublish?.()
       signal.throwIfAborted()
-      await recordSharedCodexRegistration(threadFile, generation, clientInstanceID)
+      await recordSharedCodexRegistration(threadFile, clientInstanceID)
       return true
     },
     signal,

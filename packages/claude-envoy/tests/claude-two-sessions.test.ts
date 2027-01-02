@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { startChannelSession } from "../src/envoy-channel-server"
-import { replayStateFile, writeReplayState } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
   FakeNats,

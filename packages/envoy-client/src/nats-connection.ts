@@ -231,10 +231,6 @@ export const NATS_DIAL_PLAN: NatsDialPlan = {
   budgetMs: 25_000,
 };
 
-export function natsDialBudget(leftMs: number, afterDialMs: number, plan: NatsDialPlan): number {
-  return Math.max(0, Math.min(plan.budgetMs, leftMs - afterDialMs));
-}
-
 export interface NatsDialClock {
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -260,9 +256,6 @@ export interface NatsDialHooks {
   readonly random?: () => number;
   readonly delay?: (ms: number) => Promise<unknown>;
 }
-
-export const NATS_DIAL_TOKEN_DROPPED =
-  "the hub refused the session's broker token twice, so the token was dropped and another trade started";
 
 export const NATS_MIN_REDIAL_BOUND_MS = 500;
 

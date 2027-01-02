@@ -7,7 +7,6 @@ import { deliveryIdentity } from "../src/channel-topics"
 import {
   type ChannelSession,
   type ChannelToolRuntime,
-  createChannelDelivery,
   executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"

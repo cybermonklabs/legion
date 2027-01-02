@@ -4,20 +4,17 @@ import type { RecordView } from "@legion/envoy-client/host/records";
 import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host";
 import {
   openSessionTransport,
-  type RelayStart,
   type SessionTransport,
   type SessionTransportSetup,
 } from "@legion/envoy-client/host/session-transport";
 
 export interface SessionWaySetup
-  extends Omit<SessionTransportSetup, "mail" | "save" | "startRelay" | "view"> {
+  extends Omit<SessionTransportSetup, "mail" | "save" | "view"> {
   readonly records: RecordRuntime;
   readonly held: HeldMessages;
   readonly openedView: RecordView;
   readonly startsFirst: boolean;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
-  readonly relayBegins: () => void;
-  readonly relayEnds: () => Promise<void>;
 }
 
 export interface SessionWay {
@@ -27,7 +24,6 @@ export interface SessionWay {
   readonly transport: SessionTransport;
   readonly unnamedStops: Set<string>;
   readonly started: Promise<void>;
-  readonly relay: RelayStart | undefined;
   readonly hasLeft: boolean;
   isReplaced: boolean;
   keepView(): void;
@@ -40,11 +36,8 @@ export function openSessionWay({
   openedView,
   startsFirst,
   recordOf,
-  relayBegins,
-  relayEnds,
   ...setup
 }: SessionWaySetup): SessionWay {
-  let relay: RelayStart | undefined;
   let lastView: Promise<RecordView> | undefined;
   const savedView = async (): Promise<RecordView> => {
     const saved = await recordOf(setup.sessionId);
@@ -64,18 +57,6 @@ export function openSessionWay({
       startsFirst,
       recordOf,
     }),
-    async startRelay(given) {
-      relay = given;
-      relayBegins();
-      return {
-        async close() {
-          relay = undefined;
-          await relayEnds();
-        },
-        sendFrame: () => false,
-        onOrder: () => undefined,
-      };
-    },
   });
   return {
     sessionID: setup.sessionId,
@@ -84,9 +65,6 @@ export function openSessionWay({
     transport,
     unnamedStops: new Set(),
     started: transport.start(),
-    get relay() {
-      return relay;
-    },
     get hasLeft() {
       return lastView !== undefined;
     },
@@ -105,21 +83,5 @@ export function openSessionWay({
         .catch(() => first);
       await lastView;
     },
-  };
-}
-
-export function relayLease(records: RecordRuntime): RecordRuntime {
-  const lease = new AbortController();
-  return {
-    ...records,
-    deliver: (request) =>
-      records.deliver({
-        ...request,
-        signal:
-          request.signal === undefined
-            ? lease.signal
-            : AbortSignal.any([lease.signal, request.signal]),
-      }),
-    close: () => lease.abort(new Error("the relay closed")),
   };
 }

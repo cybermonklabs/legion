@@ -25,7 +25,7 @@ import {
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { ModRequestNotSentError } from "../src/mod-link"
-import { replayStateFile, writeReplayState } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import {
   roleStateFile,
   SessionIdentity,

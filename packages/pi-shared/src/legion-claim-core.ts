@@ -2,7 +2,6 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
-import type { RoleClaimRetryState } from "@legion/envoy-client/transport";
 import {
   callReadyWithRetry,
   LegionDaemonApiError,
@@ -20,11 +19,7 @@ export interface LegionClaimHost {
   readonly registration: RegisterInput;
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
   readonly setCapability: (capability: ClaimCapability) => void;
-  readonly claimRole: (
-    role: string,
-    replaces: string | undefined,
-    retryState: RoleClaimRetryState
-  ) => Promise<void>;
+  readonly claimRole: (role: string, replaces: string | undefined) => Promise<void>;
   readonly onFirstTurn: (started: () => void) => void;
   readonly firstTurnBoundMs: number;
   readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
@@ -179,7 +174,7 @@ function claimRoleAtFirstTurn(
     void (async () => {
       try {
         await claimRoleAgainOnBusy(
-          (retryState) => host.claimRole(role, replaces, retryState),
+          () => host.claimRole(role, replaces),
           roleClaimWords(role),
           {
             log: host.log,
@@ -214,7 +209,7 @@ export function roleClaimWords(role: string): AgainOnBusyWords {
 }
 
 export async function claimRoleAgainOnBusy(
-  claim: (retryState: RoleClaimRetryState) => Promise<void>,
+  claim: () => Promise<void>,
   words: AgainOnBusyWords,
   options: {
     readonly log: (line: string, error: unknown) => void;
@@ -223,17 +218,15 @@ export async function claimRoleAgainOnBusy(
     readonly maxAttempts?: number | undefined;
   }
 ): Promise<void> {
-  const retryState: RoleClaimRetryState = { conditioned: false, legacy: false };
   let wait = options.firstDelayMs ?? ROLE_CLAIM_RETRY_FIRST_DELAY_MS;
   for (let attempt = 1; ; attempt++) {
     try {
-      await claim(retryState);
+      await claim();
       return;
     } catch (error) {
       const reason = claimAgainReason(error);
       if (reason === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
-      retryState.conditioned = !retryState.legacy;
       options.log(
         `${words.what} ${reason} at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
         error

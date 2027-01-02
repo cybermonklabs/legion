@@ -45,7 +45,7 @@ import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
 import { createClaudeRecordRuntime } from "./claude-record-delivery"
 import { personIdentity, takeOverClaudeRecords } from "./claude-record-takeover"
 import { withHostFileLock } from "./host-file-records"
-import { replayStateFile, writeReplayState } from "./replay-state"
+import { replayStateFile } from "./replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "./taken-messages"
 import { userTurnStateFile } from "./user-turn-state"
 

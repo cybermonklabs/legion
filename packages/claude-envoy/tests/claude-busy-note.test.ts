@@ -29,7 +29,6 @@ import {
   type ClaudeRecordRuntime,
   createClaudeRecordDelivery,
   createClaudeRecordRuntime,
-  recordClaudeGap,
 } from "../src/claude-record-delivery"
 import { personIdentity, takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"

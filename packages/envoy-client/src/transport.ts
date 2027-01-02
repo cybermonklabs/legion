@@ -15,7 +15,6 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
   roleClaimKey,
-  SESSION_LIVE_WINDOW_MS,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
@@ -549,11 +548,6 @@ export class EnvoyCredentialError extends EnvoyUnansweredError {
 
 export class EnvoyNoAnswerError extends Error {
   override readonly name = "EnvoyNoAnswerError";
-}
-
-export function mayHaveReachedListener(error: unknown): boolean {
-  if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
-  return error instanceof EnvoyUnansweredError;
 }
 
 export function lastAnswerOf(error: unknown): EnvoyApiError | undefined {

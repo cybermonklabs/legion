@@ -61,10 +61,6 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
-export function startedReceipt(address: CommandAddress, kind: "shell" | "slash"): CommandReceipt {
-  return { ...address, state: kind === "shell" ? "shell-launching" : "spent", host_records: true };
-}
-
 const lateReceipt = /* @__PURE__ */ lazySchema("lateReceipt", () =>
   markedReceipt.extend({
     state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
@@ -77,18 +73,3 @@ function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): strin
   return join(sessionDirectory(env, address.session_id), "late-command-receipts", name);
 }
 
-export function readLateCommandReceipt(env: NodeJS.ProcessEnv, want: CommandAddress) {
-  try {
-    const mark = lateReceipt.parse(JSON.parse(readFileSync(lateReceiptFile(env, want), "utf8")));
-    if (
-      mark.session_id === want.session_id &&
-      mark.message_id === want.message_id &&
-      mark.attempt === want.attempt
-    ) {
-      return mark;
-    }
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) throw error;
-  }
-  return undefined;
-}

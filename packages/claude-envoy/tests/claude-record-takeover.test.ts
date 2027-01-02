@@ -14,7 +14,6 @@ import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability } from "../src/claude-keeper"
 import {
-  claudeRecordReplay,
   personIdentity,
   type TakeoverRecords,
   takeOverClaudeRecords,

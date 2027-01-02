@@ -30,7 +30,7 @@ import {
   STOP_WITHDREW,
   type StoppedUserTurn,
 } from "@legion/pi-shared/stop-told";
-import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
+import type { CardDelivery, FrameClaim, UnwrittenFrames } from "./unwritten-frames";
 
 type Content = string | readonly ContentBlock[];
 
@@ -92,7 +92,7 @@ export interface MailHarnessHost {
 function lineClaim(
   ended: (effect: DurableEffect) => void,
   fail: (error: unknown) => void
-): TurnClaim {
+): FrameClaim {
   return {
     async settle(outcome) {
       if (outcome.kind === "conversation" && "effect" in outcome) ended(outcome.effect);
@@ -100,7 +100,6 @@ function lineClaim(
       return true;
     },
     release: () => fail(new Error("Oh My Pi gave the message back unwritten")),
-    reopen: () => undefined,
   };
 }
 
@@ -142,8 +141,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           identity,
           claim,
           delivery,
-          false,
-          { tag }
+          tag
         );
         if (sent === "closed") return;
         work.hand();
@@ -242,11 +240,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           sessionID: sessionId,
           identity,
           claim,
-          via: "typed",
           delivery,
-          mayBeRepeat: lines.length > 0,
           isCommand,
-          isNative: true,
         });
         const typed = host.typeInput(
           { messageId: id, body: [body, ...lines].join("\n"), mode },

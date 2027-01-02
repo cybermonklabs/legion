@@ -9,8 +9,6 @@ import {
   createEnvoyClient,
   EnvoyUnansweredError,
   type Interest,
-  LATE_ROLE_CLAIM_MS,
-  type SubscribeResult,
   UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"

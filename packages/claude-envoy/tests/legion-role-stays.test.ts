@@ -8,12 +8,7 @@ import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import pkg from "../package.json" with { type: "json" }
 import type { ChannelSession } from "../src/envoy-channel-server"
-import {
-  attachCodexEnvoyRole,
-  type CodexRoleAttachmentDeps,
-  codexRoleAttachment,
-  codexRoleBindingPath,
-} from "../src/legion/codex-role-binding"
+import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { startLegionClaim } from "../src/legion-claim"
 import { useScratchState, waitFor } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"

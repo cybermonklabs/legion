@@ -16,7 +16,7 @@ import {
   type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { replayStateFile, writeReplayState } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import {
   roleStateFile,
   SessionIdentity,

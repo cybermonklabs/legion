@@ -4,13 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import type { ModSession } from "../src/mod-session"
-import {
-  claudeDeliveryReceipt,
-  type DeliveryReceipt,
-  type DeliveryReceiptAnswer,
-  type TakenWithReceipt,
-  terminalNotifier,
-} from "../src/envoy-channel-server"
+import { terminalNotifier } from "../src/envoy-channel-server"
 
 const TEXT = "Dispatch message from alice: the migration is approved."
 const BLOCKS: readonly ModContentBlock[] = [{ text: TEXT, type: "text" }]

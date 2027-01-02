@@ -1,7 +1,6 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
-import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
@@ -26,7 +25,6 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
-  type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
 } from "./accept-user-turn";
@@ -69,28 +67,6 @@ export class StopUnreadError extends Error {
     super(`Dispatch did not say what became of this message: ${messageFor(cause)}`, { cause });
     this.refused = refusedForGood(cause);
   }
-}
-
-function causeKind(cause: Error): string {
-  return cause instanceof DispatchServiceError ? `${cause.status} ${cause.code}` : cause.name;
-}
-
-export function returnsLog(log: (line: string) => void): (sessionId: string, error: Error) => void {
-  const logged = new Set<string>();
-  return (sessionId, error) => {
-    const { cause } = error;
-    const [kind, why] =
-      cause instanceof Error
-        ? [causeKind(cause), `Dispatch did not answer: ${messageFor(cause)}`]
-        : [error.name, error.message];
-    const key = JSON.stringify([sessionId, kind]);
-    if (logged.has(key)) return;
-    logged.add(key);
-    log(
-      `a person's message of session ${sessionId} went back to the listener, since ${why}. ` +
-        "Later messages that go back for this cause get no line."
-    );
-  };
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
@@ -232,7 +208,6 @@ export interface StoppedUserTurn {
 }
 
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
-  readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
   readonly stoppedAt: () => number | undefined;
   readonly resumesTake?: () => Promise<boolean>;
 }
@@ -249,8 +224,7 @@ function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions)
   const { error } = refusal;
   return refusedForGood(error)
     ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
-    : options.frame?.late !== false ||
-        isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+    : true;
 }
 
 export async function acceptUnlessStopped(
@@ -399,12 +373,11 @@ export type UntoldWithdrawals = (() => Promise<void>) & { readonly untold: () =>
 
 function tellInTurn(
   host: UntoldWithdrawalsHost,
-  saved: readonly UntoldStop[],
   read: () => Promise<readonly UntoldStop[] | undefined>,
   noticeOf: (stop: UntoldStop, body: string, isRetried: boolean) => string
 ): UntoldWithdrawals {
   const ended = new Set<string>();
-  let open = saved;
+  let open: readonly UntoldStop[] = [];
   let running: Promise<void> | undefined;
   const tellAll = async (): Promise<void> => {
     const found = await read();
@@ -435,20 +408,6 @@ function tellInTurn(
 const withdrawalNotice = (host: UntoldWithdrawalsHost, body: string, isRetried: boolean): string =>
   isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED;
 
-export function untoldWithdrawals(
-  view: RecordView,
-  now: number,
-  host: UntoldWithdrawalsHost
-): UntoldWithdrawals {
-  const saved = savedStops(view, now, ({ isWithdrawn }) => isWithdrawn);
-  return tellInTurn(
-    host,
-    saved,
-    async () => saved,
-    (_stop, body, isRetried) => withdrawalNotice(host, body, isRetried)
-  );
-}
-
 export interface UntoldStopsHost extends UntoldWithdrawalsHost {
   readonly view: () => Promise<RecordView>;
   readonly now: () => number;
@@ -464,7 +423,7 @@ export function untoldStops(host: UntoldStopsHost): UntoldWithdrawals {
     const view = await host.view().catch(() => undefined);
     return view === undefined ? undefined : savedStops(view, host.now(), isUntold);
   };
-  return tellInTurn(host, [], read, ({ isWithdrawn }, body, isRetried) =>
+  return tellInTurn(host, read, ({ isWithdrawn }, body, isRetried) =>
     isWithdrawn ? withdrawalNotice(host, body, isRetried) : host.notKnown
   );
 }

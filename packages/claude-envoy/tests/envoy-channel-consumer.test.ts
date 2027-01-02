@@ -11,12 +11,7 @@ import {
   type InboundUnavailable,
 } from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import {
-  type DeliveryRequest,
-  EnvoyApiError,
-  type SubscribeInput,
-  type SubscribeResult,
-} from "@legion/envoy-client/transport"
+import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { errors } from "@nats-io/nats-core"
@@ -25,16 +20,14 @@ import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import {
   type ChannelNotifier,
   claudeNotifier,
-  claudeSessionNotifier,
   claudeTurnStopParts,
-  type FindDurableEvent,
   startChannelSession,
   terminalNotifier,
 } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
 import { type ModSession, modSession } from "../src/mod-session"
 import { takeWithdrawn } from "../src/recorded-user-turns"
-import { readReplayState, replayStateFile, writeReplayState } from "../src/replay-state"
+import { replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { claimSessionNotice, removeSessionNotice, sessionNoticeFile } from "../src/session-state"
 import {

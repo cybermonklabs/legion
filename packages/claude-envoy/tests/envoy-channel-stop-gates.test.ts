@@ -21,7 +21,6 @@ import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
   type ChannelNotifier,
-  DELIVERY_FAILED_LINE,
   executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"

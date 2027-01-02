@@ -465,3 +465,16 @@ async function markTaken(file: string, state: string, asked: object): Promise<vo
 function formsOf(topic: string): readonly string[] {
   return topicForms(normalizeSubscriptionTopic(topic));
 }
+
+export function releasedOnResume(
+  entry: readonly string[],
+  state: LedgerState | undefined,
+  followedNow: Iterable<string> = []
+): string[] {
+  if (state?.unfollowed === undefined) return [];
+  const unfollowed = new Set(state.unfollowed.map(normalizeSubscriptionTopic));
+  const followed = new Set([...state.topics, ...followedNow].flatMap(formsOf));
+  return [...new Set(rememberedTopics(entry).map(normalizeSubscriptionTopic))].filter(
+    (topic) => unfollowed.has(topic) && !followed.has(topic)
+  );
+}

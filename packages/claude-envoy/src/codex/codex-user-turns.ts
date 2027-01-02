@@ -113,7 +113,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const effect = await runtime.row(identity, check, work.signal)
       work.end({ kind: "conversation", effect })
     },
-    async prepareRecorded({ rendered, identity, view, check, start, frame }) {
+    async prepareRecorded({ rendered, identity, view, check, start }) {
       const runtime = options.records
       const acceptingSessionId = options.sessionId()
       const delivery = rendered.delivery
@@ -195,7 +195,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         actorId: acceptingSessionId,
         checkRecipient: checked,
         dispatch: options.dispatch,
-        frame,
         handled: () => (key !== undefined && view.attempts.has(key)) || showsAgain(view, delivery),
         handle: async () => {
           checked()
@@ -224,7 +223,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === "withdrawn") return withdrawn
       const { delivery: acceptedDelivery, turn } = accepted
       if (turn.body.startsWith("/")) return refusedCommand(turn.body)
-      const by = cameBy(rendered, frame, identity.sessionId)
+      const by = cameBy(rendered)
       const item: CodexInboxItem & { readonly dispatchMessageId: string } = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
