@@ -50,6 +50,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.Roles = set
 	boot.PoolSizes = collectPoolSizes(env, problems)
 	boot.ConnectionWaits = connectionWaits(env, problems)
+	boot.RequestShare = requestShare(env, problems)
 	var perProcess int
 	if err == nil {
 		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)

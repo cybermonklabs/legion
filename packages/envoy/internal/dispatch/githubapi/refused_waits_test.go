@@ -20,7 +20,7 @@ import (
 )
 
 func waitForConnection(ctx context.Context) error {
-	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), connwait.DefaultBounds)
+	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), connwait.DefaultBounds, connwait.NewPlaces(1), nil)
 	err := wait.Err()
 	wait.End(err == nil)
 	if err != nil {

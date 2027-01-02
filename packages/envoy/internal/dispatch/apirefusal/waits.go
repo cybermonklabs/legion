@@ -41,7 +41,7 @@ func WaitRefusalOf(r *http.Request, err error) (WaitRefusal, bool) {
 	begun := refused.Later
 	if r != nil {
 		timing := accesslog.TimingOf(r.Context())
-		begun = begun || timing.Connected() || timing.CalledOutside()
+		begun = begun || timing.Started() || timing.CalledOutside()
 	}
 	if begun {
 		refusal.Code, refusal.Message = apicode.DatabaseBusy, databaseBusyMessage

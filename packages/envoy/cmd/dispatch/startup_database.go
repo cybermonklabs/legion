@@ -43,9 +43,10 @@ func storeOpenOptions(boot bootConfig) []store.OpenOption {
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
-	opts := make([]store.OpenOption, 0, 5+len(extra))
+	opts := make([]store.OpenOption, 0, 6+len(extra))
 	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes),
-		store.WithConnectionWaits(cmp.Or(boot.ConnectionWaits, connwait.DefaultBounds)))
+		store.WithConnectionWaits(cmp.Or(boot.ConnectionWaits, connwait.DefaultBounds)),
+		store.WithRequestShare(cmp.Or(boot.RequestShare, store.DefaultRequestShare)))
 	opts = append(opts, boot.poolOptions()...)
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
