@@ -52,6 +52,10 @@ var (
 	// PrivateStoreBehind follows a switch that stands too.
 	PrivateStoreBehind = v2Only("PRIVATE_STORE_BEHIND", http.StatusConflict, "The project is private, but its session database has not confirmed yet that it is closed to others. It keeps trying. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether it has.")
 
+	// PrivateListAndStoreBehind is PrivateListBehind and PrivateStoreBehind at once. It is a code of its own because a
+	// repeat of a kept refusal can keep nothing of it but its code.
+	PrivateListAndStoreBehind = v2Only("PRIVATE_LIST_AND_STORE_BEHIND", http.StatusConflict, "The project is private, but neither Envoy's list of private projects nor the project's session database has confirmed it yet. Both keep trying. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether they have.")
+
 	RestrictedMemberUnavailable = v2Only("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
 )
 

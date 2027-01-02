@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
@@ -20,10 +22,22 @@ func (e *DaemonPersonNotListed) Error() string {
 	return "this project's Legion daemon signs in for a person who is neither the project's owner nor on its list"
 }
 
-// ReadDaemonPersonLeftOut answers the newest person for whom the Legion daemon of the private project key signed in, where
-// that person is neither its owner nor on its list, and "" where nobody is left out. The secrets broker gives the daemon
-// no new token while that person does not see the project.
-func ReadDaemonPersonLeftOut(ctx context.Context, tx pgx.Tx, key string) (string, error) {
+// AddDaemonPerson puts the newest person for whom the Legion daemon of the private project key signed in on its list,
+// where that person is neither its owner nor on that list: the secrets broker gives the daemon no new token while they do
+// not see the project. It adds consented alone, the person whom the caller agreed to add, and answers DaemonPersonNotListed
+// for anybody else. Where nobody is left out it changes nothing, and its event is the zero one.
+func AddDaemonPerson(ctx context.Context, tx pgx.Tx, broker *events.Broker, key, consented string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	person, err := readDaemonPersonLeftOut(ctx, tx, key)
+	if err != nil || person == "" {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if person != consented {
+		return model.ProjectAccess{}, model.Event{}, &DaemonPersonNotListed{Person: person}
+	}
+	return AddPrincipal(ctx, tx, broker, key, PrincipalPerson, person, by)
+}
+
+func readDaemonPersonLeftOut(ctx context.Context, tx pgx.Tx, key string) (string, error) {
 	var person string
 	err := store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `

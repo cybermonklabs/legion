@@ -13,8 +13,8 @@ type ProjectsDepsInput struct {
 	PrivacyStores            core.PrivacyStores
 	PrivateSwitch            []string
 	PrivateSwitchUnavailable bool
-	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
-	AwaitPrivateHeld         func(ctx context.Context, project string, until time.Time) (visibility string, err error)
+	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, revision int64, err error)
+	AwaitPrivateHeld         func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error)
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy

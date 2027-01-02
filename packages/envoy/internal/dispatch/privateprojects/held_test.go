@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -42,28 +43,30 @@ func TestASwitchIsAwaitedUntilTheSessionDatabaseHoldsIt(t *testing.T) {
 		ended := make(chan wait, 1)
 		until := time.Now().Add(limit)
 		go func() {
-			visibility, err := AwaitHeld(t.Context(), database.Pool, project, until)
-			ended <- wait{visibility, err}
+			visibility, revision, err := AwaitHeld(t.Context(), database.Pool, project, until)
+			ended <- wait{visibility, revision, err}
 		}()
 		return ended
 	}
 	const brief = 200 * time.Millisecond
-	notHeld := wait{"private", errNotHeld}
+	notHeld := wait{visibility: "private", err: errNotHeld}
 
 	exec(`insert into projects (key, name, default_assignee) select key, key, 'alice' from unnest('{BARE,OWNED,NOBODYS}'::text[]) key`)
-	_, err := access.TieSession(t.Context(), database.Pool, contracts.LegionDaemonSessionPrefix+"OWNED", "alice@example.com", access.ProofHeld)
-	require.NoError(t, err)
-	_, err = store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{Session: contracts.LegionDaemonSessionPrefix + "NOBODYS", Projects: []string{"NOBODYS"}, Broker: true})
+	require.NoError(t, pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := access.TieSessionIn(t.Context(), tx, contracts.LegionDaemonSessionPrefix+"OWNED", "alice@example.com", access.ProofHeld)
+		return err
+	}))
+	_, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{Session: contracts.LegionDaemonSessionPrefix + "NOBODYS", Projects: []string{"NOBODYS"}, Broker: true})
 	require.NoError(t, err)
 
-	switches("BARE", "private")
-	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait for a project with no daemon", awaitHeld("BARE", brief)))
+	bare := switches("BARE", "private")
+	require.Equal(t, listedPrivate.confirms(bare), testwait.Receive(t, "the wait for a project with no daemon", awaitHeld("BARE", brief)))
 	switches("NOBODYS", "private")
 	require.Equal(t, notHeld, testwait.Receive(t, "the wait for a project whose daemon signed in without a person", awaitHeld("NOBODYS", brief)))
 
 	first := switches("OWNED", "private")
 	acknowledges(SessionDatabases, "OWNED", "held", first)
-	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait for a switch that is acknowledged already", awaitHeld("OWNED", 0)))
+	require.Equal(t, listedPrivate.confirms(first), testwait.Receive(t, "the wait for a switch that is acknowledged already", awaitHeld("OWNED", 0)))
 	second := switches("OWNED", "public", "private")
 	acknowledges("archive", "OWNED", "held", second)
 	require.Equal(t, notHeld, testwait.Receive(t, "the wait with only the earlier switch and another store's acknowledgement", awaitHeld("OWNED", brief)))
@@ -73,7 +76,7 @@ func TestASwitchIsAwaitedUntilTheSessionDatabaseHoldsIt(t *testing.T) {
 	acknowledges(SessionDatabases, "OWNED", "held", second)
 	parkedAt(t, "the wait to go on with the acknowledgement of the switch before the newest", "privateprojects.AwaitHeld(", held)
 	acknowledges(SessionDatabases, "OWNED", "none", third)
-	require.Equal(t, listedPrivate, testwait.Receive(t, "the wait to end once the newest switch is acknowledged", held))
+	require.Equal(t, listedPrivate.confirms(third), testwait.Receive(t, "the wait to end once the newest switch is acknowledged", held))
 
 	switches("OWNED", "public", "private")
 	held = awaitHeld("OWNED", time.Minute)

@@ -22,14 +22,13 @@ import (
 type projectAccessInput struct {
 	Owner           *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
 	Visibility      *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it."`
-	AddDaemonPerson *string `json:"add_daemon_person,omitempty" description:"With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, and nobody who sees the private project already."`
+	AddDaemonPerson *string `json:"add_daemon_person,omitempty" description:"With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, nobody who sees the private project already, and nobody at all where the project is private already."`
 }
 
 type projectAccessRefusedBody struct {
-	Code                       string `json:"code"`
-	Error                      string `json:"error"`
-	Person                     string `json:"person,omitempty" description:"With DAEMON_PERSON_NOT_LISTED: the email of the person for whom the project's Legion daemon signs in, which add_daemon_person takes."`
-	SessionDatabaseUnconfirmed bool   `json:"session_database_unconfirmed,omitempty" description:"With PRIVATE_LIST_BEHIND: true where the project's session database has not confirmed the switch either."`
+	Code   string `json:"code"`
+	Error  string `json:"error"`
+	Person string `json:"person,omitempty" description:"With DAEMON_PERSON_NOT_LISTED: the email of the person for whom the project's Legion daemon signs in, which add_daemon_person takes."`
 }
 
 const sessionDatabaseWait = 20 * time.Second
@@ -115,40 +114,37 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 	answer, ok := s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
-		keep := func(written model.ProjectAccess, event model.Event, err error) error {
+		turned := false
+		if input.Visibility != nil {
+			written, event, err := access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)
 			if err != nil {
-				return err
+				return model.ProjectAccess{}, nil, err
+			}
+			answer = written
+			if turned = event.ID != 0; turned {
+				appended = append(appended, event)
+			}
+		}
+		if input.Owner != nil {
+			written, event, err := access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)
+			if err != nil {
+				return model.ProjectAccess{}, nil, err
 			}
 			answer = written
 			if event.ID != 0 {
 				appended = append(appended, event)
 			}
-			return nil
 		}
-		turnsPrivate := false
-		if input.Visibility != nil {
-			if err := keep(access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)); err != nil {
+		if turned && private {
+			written, event, err := access.AddDaemonPerson(ctx, tx, s.Deps.Events, key, addable, by)
+			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
-			turnsPrivate = private && len(appended) != 0
-		}
-		if input.Owner != nil {
-			if err := keep(access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)); err != nil {
-				return model.ProjectAccess{}, nil, err
+			if event.ID != 0 {
+				answer, appended = written, append(appended, event)
 			}
 		}
-		if !turnsPrivate {
-			return answer, appended, nil
-		}
-		person, err := access.ReadDaemonPersonLeftOut(ctx, tx, key)
-		if err != nil || person == "" {
-			return answer, appended, err
-		}
-		if person != addable {
-			return model.ProjectAccess{}, nil, &access.DaemonPersonNotListed{Person: person}
-		}
-		err = keep(access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by))
-		return answer, appended, err
+		return answer, appended, nil
 	})
 	if !ok {
 		return
@@ -169,14 +165,24 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) awaitPrivate(ctx context.Context, project string, heldUntil time.Time) (visibility string, unlisted, unheld error) {
 	listed, held := model.ProjectPrivate, model.ProjectPrivate
+	var listedSwitch, heldSwitch int64
+	awaitListed := func() { listed, listedSwitch, unlisted = s.Deps.AwaitPrivateListed(ctx, project) }
+	awaitHeld := func() { held, heldSwitch, unheld = s.Deps.AwaitPrivateHeld(ctx, project, heldUntil) }
 	var waits sync.WaitGroup
 	if s.Deps.AwaitPrivateListed != nil {
-		waits.Go(func() { listed, unlisted = s.Deps.AwaitPrivateListed(ctx, project) })
+		waits.Go(awaitListed)
 	}
 	if s.Deps.AwaitPrivateHeld != nil {
-		waits.Go(func() { held, unheld = s.Deps.AwaitPrivateHeld(ctx, project, heldUntil) })
+		waits.Go(awaitHeld)
 	}
 	waits.Wait()
+	for listedSwitch != 0 && heldSwitch != 0 && listedSwitch != heldSwitch {
+		if listedSwitch < heldSwitch {
+			awaitListed()
+		} else {
+			awaitHeld()
+		}
+	}
 	if listed == model.ProjectPublic || held == model.ProjectPublic {
 		return model.ProjectPublic, nil, nil
 	}
@@ -184,16 +190,14 @@ func (s *Server) awaitPrivate(ctx context.Context, project string, heldUntil tim
 }
 
 func writePrivateBehind(w http.ResponseWriter, r *http.Request, unlisted, unheld bool) {
-	if !unlisted {
-		core.WriteError(w, r, apicode.PrivateStoreBehind, "the project is private in Dispatch, but its session database has not confirmed yet that it is closed to others; "+
-			"it keeps trying, and the same request with a new Idempotency-Key waits again")
-		return
+	code, missing := apicode.PrivateListBehind, "Envoy's list of private projects does not hold it yet; Dispatch goes on adding it"
+	switch {
+	case unlisted && unheld:
+		code, missing = apicode.PrivateListAndStoreBehind, "neither Envoy's list of private projects nor its session database has confirmed it yet; both keep trying"
+	case unheld:
+		code, missing = apicode.PrivateStoreBehind, "its session database has not confirmed yet that it is closed to others; it keeps trying"
 	}
-	core.WriteBody(w, r, apicode.PrivateListBehind, 0, func(name string) any {
-		return projectAccessRefusedBody{Code: name, SessionDatabaseUnconfirmed: unheld,
-			Error: "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; " +
-				"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again"}
-	})
+	core.WriteError(w, r, code, "the project is private in Dispatch, but "+missing+", and the same request with a new Idempotency-Key waits again")
 }
 
 func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {

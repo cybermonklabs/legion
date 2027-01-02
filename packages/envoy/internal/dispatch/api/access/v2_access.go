@@ -15,6 +15,7 @@ var (
 	daemonPersonRefusal     = apicode.Refusal{Condition: apicode.DaemonPersonLeftOut, Code: apicode.DaemonPersonNotListed}
 	privateListRefusal      = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 	privateStoreRefusal     = apicode.Refusal{Condition: apicode.PrivateStorePending, Code: apicode.PrivateStoreBehind}
+	privateNeitherRefusal   = apicode.Refusal{Condition: apicode.PrivateListAndStorePending, Code: apicode.PrivateListAndStoreBehind}
 	restrictedMemberRefusal = apicode.Refusal{Condition: apicode.RestrictedMemberOff, Code: apicode.RestrictedMemberUnavailable}
 	approvalInFlightRefusal = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 	adminRequiredRefusal    = apicode.Refusal{Condition: apicode.AdminMissing, Code: apicode.AdminRequired}

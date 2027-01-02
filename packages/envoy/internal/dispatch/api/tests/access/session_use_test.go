@@ -31,7 +31,7 @@ func TestADaemonsSignInWithoutAPersonMakesASwitchWaitForTheSessionDatabase(t *te
 	caller := testserver.NewBrokerCaller(t)
 	held := func(want bool, when string) {
 		t.Helper()
-		if _, got, err := access.ReadPrivacyHeld(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, privateprojects.SessionDatabases); err != nil || got != want {
+		if _, _, got, err := access.ReadPrivacyHeld(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, privateprojects.SessionDatabases); err != nil || got != want {
 			t.Fatalf("%s the store holds the project closed: %t (%v), want %t", when, got, err, want)
 		}
 	}

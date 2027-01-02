@@ -42,18 +42,18 @@ func (state *startupState) cannotListPrivateProjects() bool {
 	return state.natsClient != nil && state.boot.NATSCredential.StaticUser()
 }
 
-func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {
+func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, revision int64, err error) {
 	if state.natsClient == nil {
-		return model.ProjectPrivate, nil
+		return model.ProjectPrivate, 0, nil
 	}
 	return state.privateProjects.AwaitListed(ctx, project)
 }
 
-func (state *startupState) awaitPrivateHeld() func(ctx context.Context, project string, until time.Time) (visibility string, err error) {
+func (state *startupState) awaitPrivateHeld() func(ctx context.Context, project string, until time.Time) (visibility string, revision int64, err error) {
 	if !state.boot.SwitchWaitsForSessionDatabases {
 		return nil
 	}
-	return func(ctx context.Context, project string, until time.Time) (string, error) {
+	return func(ctx context.Context, project string, until time.Time) (string, int64, error) {
 		return privateprojects.AwaitHeld(ctx, state.database.Pool, project, until)
 	}
 }

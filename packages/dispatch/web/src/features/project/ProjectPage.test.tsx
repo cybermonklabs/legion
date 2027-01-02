@@ -542,13 +542,12 @@ test.each([
   },
   {
     behind: "Envoy and the session database",
-    code: "PRIVATE_LIST_BEHIND",
+    code: "PRIVATE_LIST_AND_STORE_BEHIND",
     says: [envoyBehind, sessionDatabaseBehind],
-    unconfirmed: true,
   },
 ])(
   "Access says beside Private that $behind has not confirmed it, for as long as the project is private",
-  async ({ code, says, unconfirmed }) => {
+  async ({ code, says }) => {
     const sent: unknown[] = [];
     let record = coreAccess;
     const eventRead = Promise.withResolvers<void>();
@@ -558,10 +557,7 @@ test.each([
         sent.push(await request.json());
         record = { ...record, visibility: "private" };
         await eventRead.promise;
-        return Response.json(
-          { code, error: "not confirmed", session_database_unconfirmed: unconfirmed },
-          { status: 409 }
-        );
+        return Response.json({ code, error: "not confirmed" }, { status: 409 });
       })
     );
     const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
@@ -598,6 +594,54 @@ test.each([
       expect(said(await screen.findByRole("alert"))).toEqual([...says]);
       expect(visibility).toBeChecked();
       expect(sent).toEqual([{ visibility: "private" }, { visibility: "private" }]);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  {
+    answers: [undefined, {}, { person: "dora@example.com" }],
+    lost: "The first answer",
+    shows: () =>
+      screen.findByRole("dialog", {
+        name: "This project's Legion daemon signs in for dora@example.com.",
+      }),
+    underKeys: 2,
+  },
+  {
+    answers: [{}, {}],
+    lost: "Every name",
+    shows: () => screen.findByText("Make CORE private: not listed"),
+    underKeys: 2,
+  },
+])(
+  "$lost is lost, and the switch goes once more under a new key to learn for whom the daemon signs in",
+  async ({ answers, shows, underKeys }) => {
+    const keys: (string | null)[] = [];
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+      http.put("/api/v2/projects/CORE/access", ({ request }) => {
+        const answer = answers[keys.length];
+        keys.push(request.headers.get("Idempotency-Key"));
+        return answer === undefined
+          ? Response.error()
+          : Response.json(
+              { code: "DAEMON_PERSON_NOT_LISTED", error: "not listed", ...answer },
+              { status: 409 }
+            );
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("switch", { name: "Private project" }));
+      expect(await shows()).toBeInTheDocument();
+      expect(keys).toHaveLength(answers.length);
+      expect(new Set(keys).size).toBe(underKeys);
+      expect(keys.at(-1)).not.toBe(keys.at(-2) ?? null);
     } finally {
       page.restore();
     }

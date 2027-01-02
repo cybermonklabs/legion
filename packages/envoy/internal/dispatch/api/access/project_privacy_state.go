@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -34,10 +35,6 @@ var (
 	privacyRevisionRefusal = apicode.Refusal{Condition: apicode.PrivacyRevisionNotOpen, Code: apicode.PrivacyRevisionStale}
 )
 
-const latestPrivacyPreparation = `
-	select revision, state from project_privacy_preparations
-	where project_key = $1 order by revision desc limit 1`
-
 func (s *Server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -51,7 +48,7 @@ func (s *Server) getProjectPrivacyState(w http.ResponseWriter, r *http.Request) 
 			when prep.state = 'preparing' then 'preparing'
 			else 'public'
 		end, coalesce(prep.revision, 0)
-		from projects p left join (`+latestPrivacyPreparation+`) prep on true
+		from projects p left join (`+access.NewestSwitchSQL("$1")+`) prep on true
 		where p.key = $1`, answer.Project).Scan(&answer.State, &answer.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		core.WriteError(w, r, apicode.ProjectNotFound, "project not found")
@@ -82,7 +79,7 @@ func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	var recorded bool
 	err = tx.QueryRow(ctx, `
-		with current_preparation as (`+latestPrivacyPreparation+`),
+		with current_preparation as (`+access.NewestSwitchSQL("$1")+`),
 		       written as (
 		           insert into project_privacy_acks (project_key, revision, store, held, acked_at)
 		           select $1, revision, $3, $4, now() from current_preparation

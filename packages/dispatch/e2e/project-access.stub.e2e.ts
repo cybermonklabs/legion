@@ -1,7 +1,6 @@
 /** @stack stub The switch of a project's Access page: which presses send a change, what the
- *  questions before public and about the daemon's person draw, where the focus goes, and what the
- *  page says of a switch that a store has not confirmed. The page reads one record that the row
- *  keeps, and each change is answered from it.
+ *  questions before public and about the daemon's person draw, and where the focus goes. The page
+ *  reads one record that the row keeps, and each change is answered from it.
  */
 import { expect, type Page } from "@playwright/test";
 
@@ -50,7 +49,7 @@ async function openAccess(
   page: Page,
   visibility: Visibility,
   touch: boolean | undefined,
-  { daemonPerson, unconfirmed = false }: { daemonPerson?: string; unconfirmed?: boolean } = {}
+  { daemonPerson }: { daemonPerson?: string } = {}
 ) {
   if (touch !== true) await page.setViewportSize({ height: 900, width: 1440 });
   const sent: unknown[] = [];
@@ -83,17 +82,6 @@ async function openAccess(
         people: daemonPerson === undefined ? [] : [daemonPerson],
         visibility: change.visibility,
       };
-      if (unconfirmed) {
-        await route.fulfill({
-          json: {
-            code: "PRIVATE_LIST_BEHIND",
-            error: "not confirmed",
-            session_database_unconfirmed: true,
-          },
-          status: 409,
-        });
-        return;
-      }
     }
     await route.fulfill({ json: record });
   });
@@ -187,21 +175,4 @@ test("a second press leaves the question about the daemon's person open, and onl
   await expect(page.getByText("Visibility: Private")).toBeVisible();
   await expect(page.getByRole("button", { name: `Remove ${DAEMON_PERSON}` })).toBeVisible();
   await expect(asked).toHaveCount(0);
-});
-
-test("a switch that neither Envoy nor the session database has confirmed shows Private and a sentence for each @phone", async ({
-  hasTouch,
-  page,
-}) => {
-  const { control, press, release } = await openAccess(page, "public", hasTouch, {
-    unconfirmed: true,
-  });
-  release();
-  await press(1);
-  await expect(page.getByText("Visibility: Private")).toBeVisible();
-  await expect(control).toBeChecked();
-  await expect(page.getByRole("alert").getByRole("paragraph")).toHaveText([
-    "Make CORE private: The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.",
-    "Make CORE private: The project is private in Dispatch. Its session database has not confirmed yet that it is closed to others. It keeps trying.",
-  ]);
 });

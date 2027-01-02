@@ -1,7 +1,7 @@
 import type { ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 import { Button, Switch } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiError,
   apiErrorMessage,
@@ -33,8 +33,18 @@ import type { Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
-  | { kind: "visibility"; visibility: ProjectAccess["visibility"]; daemonPerson?: string }
+  | {
+      kind: "visibility";
+      visibility: ProjectAccess["visibility"];
+      daemonPerson?: string;
+      sentAgain?: true;
+    }
   | { kind: "add-person" | "remove-person" | "transfer"; email: string };
+
+interface AskedChange {
+  readonly change: AccessChange;
+  readonly question: Omit<ComponentProps<typeof ConfirmDialog>, "onCancel" | "onConfirm">;
+}
 
 interface RefusedChange {
   readonly error: Error;
@@ -154,17 +164,16 @@ const sessionDatabaseBehind =
 
 function stillBehind({ error }: RefusedChange): readonly string[] {
   if (!(error instanceof ApiError)) return [];
-  if (error.code === "PRIVATE_STORE_BEHIND") return [sessionDatabaseBehind];
-  if (error.code !== "PRIVATE_LIST_BEHIND") return [];
-  return error.body.session_database_unconfirmed === true
-    ? [envoyBehind, sessionDatabaseBehind]
-    : [envoyBehind];
-}
-
-function daemonPersonLeftOut(error: Error): string | undefined {
-  if (!(error instanceof ApiError) || error.code !== "DAEMON_PERSON_NOT_LISTED") return undefined;
-  const { person } = error.body;
-  return typeof person === "string" ? person : undefined;
+  switch (error.code) {
+    case "PRIVATE_LIST_BEHIND":
+      return [envoyBehind];
+    case "PRIVATE_STORE_BEHIND":
+      return [sessionDatabaseBehind];
+    case "PRIVATE_LIST_AND_STORE_BEHIND":
+      return [envoyBehind, sessionDatabaseBehind];
+    default:
+      return [];
+  }
 }
 
 function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
@@ -217,9 +226,7 @@ export function ProjectAccessPanel({
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
-  const [askingPublic, setAskingPublic] = useState(false);
-  const [daemonPerson, setDaemonPerson] = useState<string>();
-  const [newOwner, setNewOwner] = useState<string>();
+  const [asked, setAsked] = useState<AskedChange>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
   const [refused, setRefused] = useState<readonly RefusedChange[]>([]);
@@ -230,10 +237,29 @@ export function ProjectAccessPanel({
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => {
-      const leftOut = daemonPersonLeftOut(error);
-      if (leftOut !== undefined) {
-        setDaemonPerson(leftOut);
-        return;
+      if (
+        input.kind === "visibility" &&
+        error instanceof ApiError &&
+        error.code === "DAEMON_PERSON_NOT_LISTED"
+      ) {
+        const { person } = error.body;
+        if (typeof person === "string") {
+          setAsked({
+            change: { daemonPerson: person, kind: "visibility", visibility: "private" },
+            question: {
+              children: "Add them to the list and make the project private?",
+              confirmLabel: "Add and make private",
+              focusFirst: "cancel",
+              pressOutside: "stays",
+              title: `This project's Legion daemon signs in for ${person}.`,
+            },
+          });
+          return;
+        }
+        if (input.sentAgain !== true) {
+          change.mutate({ ...input, sentAgain: true });
+          return;
+        }
       }
       setRefused((current) => [...current, { error, input }]);
       if (stillBehind({ error, input }).length > 0) {
@@ -350,8 +376,19 @@ export function ProjectAccessPanel({
               checked={isPrivate}
               label="Private project"
               {...heldPress(busy, () => {
-                if (isPrivate) setAskingPublic(true);
-                else submit({ kind: "visibility", visibility: "private" });
+                if (!isPrivate) {
+                  submit({ kind: "visibility", visibility: "private" });
+                  return;
+                }
+                setAsked({
+                  change: { kind: "visibility", visibility: "public" },
+                  question: {
+                    children: "Everybody can then read it.",
+                    confirmLabel: "Make public",
+                    focusFirst: "cancel",
+                    title: `Make ${project} public?`,
+                  },
+                });
               })}
             />
           ) : null}
@@ -468,53 +505,30 @@ export function ProjectAccessPanel({
             label="Choose new owner"
             mode="single"
             onOpenChange={(next) => setOpenList(next && !busy ? "owner" : undefined)}
-            onPick={setNewOwner}
+            onPick={(email) =>
+              setAsked({
+                change: { kind: "transfer", email },
+                question: {
+                  children: `Give ownership of ${project} to ${email}?`,
+                  confirmLabel: "Transfer ownership",
+                  title: "Transfer ownership?",
+                },
+              })
+            }
             open={openList === "owner"}
             without={record.owner}
           />
         </section>
       ) : null}
-      {askingPublic && canEdit ? (
+      {asked === undefined || !canEdit ? null : (
         <ConfirmDialog
-          confirmLabel="Make public"
-          focusFirst="cancel"
-          onCancel={() => setAskingPublic(false)}
+          {...asked.question}
+          onCancel={() => setAsked(undefined)}
           onConfirm={() => {
-            submit({ kind: "visibility", visibility: "public" });
-            setAskingPublic(false);
+            submit(asked.change);
+            setAsked(undefined);
           }}
-          title={`Make ${project} public?`}
-        >
-          Everybody can then read it.
-        </ConfirmDialog>
-      ) : null}
-      {daemonPerson === undefined || !canEdit ? null : (
-        <ConfirmDialog
-          confirmLabel="Add and make private"
-          focusFirst="cancel"
-          onCancel={() => setDaemonPerson(undefined)}
-          onConfirm={() => {
-            submit({ daemonPerson, kind: "visibility", visibility: "private" });
-            setDaemonPerson(undefined);
-          }}
-          pressOutside="stays"
-          title={`This project's Legion daemon signs in for ${daemonPerson}.`}
-        >
-          Add them to the list and make the project private?
-        </ConfirmDialog>
-      )}
-      {newOwner === undefined || !canEdit ? null : (
-        <ConfirmDialog
-          confirmLabel="Transfer ownership"
-          onCancel={() => setNewOwner(undefined)}
-          onConfirm={() => {
-            submit({ kind: "transfer", email: newOwner });
-            setNewOwner(undefined);
-          }}
-          title="Transfer ownership?"
-        >
-          {`Give ownership of ${project} to ${newOwner}?`}
-        </ConfirmDialog>
+        />
       )}
     </div>
   );

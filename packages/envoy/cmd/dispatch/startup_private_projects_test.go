@@ -249,7 +249,6 @@ type pressAnswer struct {
 	httpAnswer
 	took       time.Duration
 	Visibility string `json:"visibility"`
-	Behind     bool   `json:"session_database_unconfirmed"`
 }
 
 func (p *dispatchProcess) press(key, visibility string) <-chan pressAnswer {
@@ -389,11 +388,9 @@ func TestASwitchToPrivateWaitsForASessionDatabaseThatNobodyMayConfirm(t *testing
 
 func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	t.Parallel()
-	switchTo := func(t *testing.T, process *dispatchProcess) (httpAnswer, time.Duration) {
+	switchTo := func(t *testing.T, process *dispatchProcess) httpAnswer {
 		t.Helper()
-		sent := time.Now()
-		answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartOwner))
-		return answer, time.Since(sent)
+		return process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartOwner))
 	}
 	t.Run("Dispatch runs without NATS", func(t *testing.T) {
 		t.Parallel()
@@ -401,7 +398,7 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 		restored.env = switchOfOne
 		process, first := restored.start(t, "")
 		first.require(t, process, http.StatusOK)
-		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
+		if answer := switchTo(t, process); answer.status != http.StatusOK {
 			t.Errorf("the switch answers %d %s, want 200", answer.status, answer.body)
 		}
 		process.requireReadsAsMissing(t, "ONE")
@@ -424,7 +421,7 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 	})
 	t.Run("NATS is silent", func(t *testing.T) {
 		t.Parallel()
-		restored := newRestoredStart(t)
+		restored := newRestoredStart(t, "HIDDEN")
 		restored.env = maps.Clone(switchOfOne)
 		restored.addSwitchable(t, true, "BOTH")
 		restored.listSessionDatabases(t)
@@ -432,13 +429,14 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 		process, first := restored.start(t, proxy.URL())
 		first.require(t, process, http.StatusOK)
 		proxy.Freeze()
-		neither := process.press("BOTH", model.ProjectPrivate)
-		answer, took := switchTo(t, process)
-		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_BEHIND" || took < 10*time.Second || strings.Contains(string(answer.body), "session_database") {
-			t.Errorf("the switch answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND after 10s, with no word of a session database", answer.status, answer.body, took)
+		unlisted := process.press("ONE", model.ProjectPrivate)
+		if answer := process.pressAsThePage(t, "BOTH"); answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_AND_STORE_BEHIND" || answer.took < 20*time.Second ||
+			!strings.Contains(string(answer.body), "send it under a new Idempotency-Key to read why") {
+			t.Errorf("the page's repeat of a switch that neither Envoy nor the session database confirms, for an owner who does not see every project, answers %d %s after %s, "+
+				"want the kept 409 PRIVATE_LIST_AND_STORE_BEHIND without its words after 20s", answer.status, answer.body, answer.took)
 		}
-		if answer := testwait.Receive(t, "the answer to the switch that neither confirms", neither); answer.code() != "PRIVATE_LIST_BEHIND" || !answer.Behind || answer.took < 20*time.Second {
-			t.Errorf("the switch that the session database has not confirmed either answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND with session_database_unconfirmed after 20s", answer.status, answer.body, answer.took)
+		if answer := testwait.Receive(t, "the answer to the switch that Envoy does not confirm", unlisted); answer.status != http.StatusConflict || answer.code() != "PRIVATE_LIST_BEHIND" || answer.took < 10*time.Second {
+			t.Errorf("the switch that Envoy does not confirm answers %d %s after %s, want 409 PRIVATE_LIST_BEHIND after 10s", answer.status, answer.body, answer.took)
 		}
 		process.requireReadsAsMissing(t, "ONE")
 		proxy.Restore()
@@ -451,7 +449,7 @@ func TestASwitchToPrivateIsAnsweredWithoutTheList(t *testing.T) {
 			_, err := bucket.Get("ONE")
 			return err == nil
 		})
-		if answer, _ := switchTo(t, process); answer.status != http.StatusOK {
+		if answer := switchTo(t, process); answer.status != http.StatusOK {
 			t.Errorf("the switch sent once more answers %d %s, want 200", answer.status, answer.body)
 		}
 	})

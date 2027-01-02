@@ -4128,6 +4128,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The role service keeps what it read of a project for 2 seconds (`projectAge` in `internal/rolestore/projects.go`), so a longer time there changes that wait too.
   Where `DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY` or `DISPATCH_PRIVACY_STORES` names the store `session-databases`, the answer also waits for that store to acknowledge the newest switch, 20 seconds at most, because a reader that is already connected to the project's session database keeps its access until that store ends the connection.
   It waits for no other listed store, and for none where the project's Legion daemon never signed in to Dispatch: no such project has a session database, so nothing would ever acknowledge it.
+  The list and the session database count only where both confirm the same switch: where somebody made the project public and private again in the meantime, the wait that confirmed the older switch runs again (`awaitPrivate`).
   When the bucket does not hold the key in time, or that store has not acknowledged it, the answer is an error and the project stays private in Dispatch: a failed wait never makes it public again.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.

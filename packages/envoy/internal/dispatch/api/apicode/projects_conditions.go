@@ -78,6 +78,8 @@ var (
 	PrivateListPending = Condition{"private project not on Envoy's list in time"}
 	// PrivateStorePending is a project made private whose session database has not confirmed it in time.
 	PrivateStorePending = Condition{"private project not confirmed by its session database in time"}
+	// PrivateListAndStorePending is a project made private that neither of the two has confirmed in time.
+	PrivateListAndStorePending = Condition{"private project confirmed by neither Envoy's list nor its session database in time"}
 	// RestrictedMemberOff is a person made a restricted member, refused in every release before
 	// E6b's.
 	RestrictedMemberOff = Condition{"restricted member not available"}
