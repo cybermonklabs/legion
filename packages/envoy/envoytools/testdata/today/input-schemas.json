@@ -13,9 +13,7 @@
           "description": "Topic patterns. See the topic guide."
         }
       },
-      "required": [
-        "topics"
-      ],
+      "required": ["topics"],
       "additionalProperties": false
     },
     "envoy_unsubscribe": {
@@ -63,20 +61,11 @@
         "urgency": {
           "description": "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed.",
           "type": "string",
-          "enum": [
-            "low",
-            "med",
-            "high",
-            "blocking"
-          ]
+          "enum": ["low", "med", "high", "blocking"]
         },
         "expects_reply": {
           "description": "Choose one JSON value: false (no reply wanted), \"optional\" (reply if useful, but nothing waits), \"required\" (the sender waits for an answer).",
-          "enum": [
-            false,
-            "optional",
-            "required"
-          ]
+          "enum": [false, "optional", "required"]
         },
         "expires_at": {
           "type": "integer",
@@ -88,10 +77,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "session_id",
-        "message"
-      ],
+      "required": ["session_id", "message"],
       "additionalProperties": false
     },
     "envoy_publish": {
@@ -113,20 +99,11 @@
         "urgency": {
           "description": "How soon the recipient should act: low, med, high or blocking. This does not change delivery order or speed.",
           "type": "string",
-          "enum": [
-            "low",
-            "med",
-            "high",
-            "blocking"
-          ]
+          "enum": ["low", "med", "high", "blocking"]
         },
         "expects_reply": {
           "description": "Choose one JSON value: false (no reply wanted), \"optional\" (reply if useful, but nothing waits), \"required\" (the sender waits for an answer).",
-          "enum": [
-            false,
-            "optional",
-            "required"
-          ]
+          "enum": [false, "optional", "required"]
         },
         "expires_at": {
           "type": "integer",
@@ -134,10 +111,7 @@
           "maximum": 9007199254740991
         }
       },
-      "required": [
-        "topic",
-        "message"
-      ],
+      "required": ["topic", "message"],
       "additionalProperties": false
     },
     "envoy_role_set": {
@@ -148,9 +122,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "role"
-      ],
+      "required": ["role"],
       "additionalProperties": false
     },
     "envoy_role_get": {
@@ -161,9 +133,7 @@
           "type": "string"
         }
       },
-      "required": [
-        "role"
-      ],
+      "required": ["role"],
       "additionalProperties": false
     },
     "envoy_whoami": {
@@ -209,10 +179,7 @@
           "description": "Message in Slack mrkdwn, up to 4000 characters."
         }
       },
-      "required": [
-        "channel",
-        "text"
-      ],
+      "required": ["channel", "text"],
       "additionalProperties": false
     }
   }
