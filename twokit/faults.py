@@ -24,7 +24,18 @@ faults = [
     ("asked-once-for-a-message-and-not-for-each-try", F + "handover.go", "for !h.mayPost(ctx, i.isOwn) {", "for tries == 1 && !h.mayPost(ctx, i.isOwn) {", F),
     ("another-build-to-envoy", F + "follow.go", "cmp.Or(buildversion.ConnectionBuild(), buildversion.String())", "cmp.Or(buildversion.String())", F),
     ("an-expired-record-is-an-outage", "presence/newer.go", "if slices.Contains(subjects, unread) {", "if unread != \"\" {", "presence"),
-    ("an-unread-record-is-passed-over", "presence/newer.go", "				return \"\", some[i], nil\n", "				continue\n", "presence"),
+    ("an-unread-record-is-passed-over", "presence/newer.go", "				return \"\", some[i], nil\n", "				_ = i\n				continue\n", "presence"),
+    ("the-token-to-a-server-that-another-one-names", F + "follow.go", "[]nats.Option{nats.IgnoreDiscoveredServers()}", "[]nats.Option{}", F),
+    ("the-token-of-another-account", F + "follow.go", "if in.Program != f.program {", "if false && in.Program != f.program {", F),
+    ("another-machines-ip-address", F + "follow.go", "(ip == nil || !ip.IsLoopback())", "ip == nil", "cmd/envoy-follow"),
+    ("the-same-trouble-each-time", F + "follow.go", "now.Sub(f.troubleAt) >= saidAgainAt", "now.Sub(f.troubleAt) >= 0", F),
+    ("one-of-two-gaps-counts-for-both", F + "host.go", "left.Add(-1) == 0", "left.Add(-1) >= 0", F),
+    ("a-message-for-the-record-is-handled", F + "host.go", "answer(nativeclient.Never)", "answer(nativeclient.Handled)", F),
+    ("a-message-given-again-is-put-off", F + "host.go", "m.Message.GivenAt != 0", "false", F),
+    ("two-minutes-for-an-answer", F + "handover.go", "answerWithin     = 5 * time.Minute", "answerWithin     = 2 * time.Minute", F),
+    ("a-gap-of-an-empty-topic", F + "handover.go", "if i.topic == \"\" {", "if false {", F),
+    ("a-topic-stays-refused-though-it-is-followed", F + "topics.go", "			delete(l.not, topic)\n", "			_ = topic\n", F),
+    ("the-end-overtakes-the-last-lines", "cmd/envoy-follow/lines.go", "for len(l.queue) > 0 {", "for false {", "cmd/envoy-follow"),
 ]
 env = dict(os.environ, GOWORK="off")
 missed = 0

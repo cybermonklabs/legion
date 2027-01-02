@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -97,7 +98,11 @@ func TestAProgramAloneHearsItsMailAndAnswersAtNative(t *testing.T) {
 	listens := func(sub *natsgo.Subscription) []string {
 		for {
 			m, err := sub.NextMsg(1)
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				continue
+			}
 			if err != nil {
+				require.ErrorIs(t, err, natsgo.ErrTimeout)
 				return got[sub]
 			}
 			got[sub] = append(got[sub], string(m.Data))

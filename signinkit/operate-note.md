@@ -11,3 +11,14 @@ INFRA-9351's spec v116, S1 (approved; its architect, 2 January 04:35Z), for the 
 - It has to hold in Admit too, not only in newSessionsPath (internal/cipher/sessionpath/store.go). Else Tell answers native with not_moved and Admit stores native.
 - V1's case in sessionpath/store_test.go, lines 603 to 614, says the opposite today and changes with it.
 - An actor that was moved back and whose row has lapsed gets legacy by the request "from":"none" first. It is moved only after its program has asked for a token again. Else program_too_old, and its id is used up.
+
+Reviewer's points on #22411 (message 9727d4b5ae749910db1be7e95a985559, 2 January 05:04Z), for the change that sets envoy-login's two settings. 2 and 3 are conditions for it:
+1. decideProgram drops `placed`: refuse with noAccount, as decideService does, where the layout has no account for programs.
+2. check() only counts AgentAccounts. The setting has to refuse an entry that it cannot read (wrong or empty Kind), and a project id likewise.
+3. envoy-login has to set Deps.Ended and Deps.Label, or the start has to refuse programs without them.
+4. The row "Google's other spelling of its issuer" runs on a stand-in verifier; the real one refuses that spelling before the name is made.
+INFRA-9351's S1 rule is the first implementer's, not mine (architect, 04:36Z).
+
+From INFRA-9351's implementer (2bed521aff2b543cb410b41a68a48762, 2 January 05:16Z), for the pull request of the two settings:
+- Deps.Ended is filled only where the cut is on (BROKER_NATS_SERVER_NAMES). With ENVOY_LOGIN_WITHOUT_CUT=true it stays nil, and natscallout.Start then refuses programs without naming a setting. The pull request refuses that combination itself, by the names of both settings.
+- They write when legion/INFRA-9351.login-judge-program has its first push and again when it is on main.
