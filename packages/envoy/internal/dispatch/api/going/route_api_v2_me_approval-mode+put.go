@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOwnForAPI,
 		Description: "Set the caller's approval mode for new command-bar conversations, ask or auto_review, and answer it. " +
 			"A run already started, and a later run of its conversation, keep the mode their conversation started with. " +
-			"Another mode is 400 RUN_MODE_UNKNOWN.",
+			"Another mode is 400 INVALID_INPUT.",
 		Handler:  (&Server{Server: s}).putGoingApprovalMode,
 		Resource: "approval-mode", Kind: core.KindSingletonForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingApprovalModeInput{}},
@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
-			{Condition: apicode.GoingRunModeUnknown, Code: apicode.RunModeUnknown},
+			core.ValueInvalidRefusal,
 		},
 	}
 })

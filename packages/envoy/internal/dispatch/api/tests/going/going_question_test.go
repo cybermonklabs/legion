@@ -633,6 +633,29 @@ func TestTheFirstLineTakesWordsUpToTheirLimit(t *testing.T) {
 	}
 }
 
+// TestTheFirstLineRefusesWordsAndAPageItDoesNotTake sends the first line blank words, and pages it
+// does not take: each is refused with the one code of its case, 400 INVALID_INPUT for a value it does
+// not take and 400 CAP_EXCEEDED for one longer than its bound.
+func TestTheFirstLineRefusesWordsAndAPageItDoesNotTake(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	for _, tc := range []struct {
+		name, words string
+		page        *apiMoveGoing.GoingContextInputForTest
+		code, told  string
+	}{
+		{"blank words", "   ", nil, "INVALID_INPUT", "words is required"},
+		{"a project that is no project key", "ferry times", &apiMoveGoing.GoingContextInputForTest{Project: "not a key"}, "INVALID_INPUT", "context.project"},
+		{"an issue that is no issue key", "ferry times", &apiMoveGoing.GoingContextInputForTest{Issue: "ferry"}, "INVALID_INPUT", "context.issue must be an issue key"},
+		{"a path past its bound", "ferry times", &apiMoveGoing.GoingContextInputForTest{Path: "/" + strings.Repeat("p", 2000)}, "CAP_EXCEEDED", "context.path is longer than 2000 characters"},
+	} {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: tc.words, Context: tc.page}, "")
+		if code, told := testserver.RefusalOf(t, res); res.Code != http.StatusBadRequest || code != tc.code || !strings.Contains(told, tc.told) {
+			t.Errorf("%s: the first line answered %d %s, want 400 %s saying %q", tc.name, res.Code, res.Body, tc.code, tc.told)
+		}
+	}
+}
+
 func TestTheFirstLineIsAskWhenAReadingOfTheWordsPanics(t *testing.T) {
 	t.Parallel()
 	for name, breaks := range map[string]func(questions map[string]agentloop.Question) bool{

@@ -56,7 +56,10 @@ func (s *Server) judgeHolder(
 	if err != nil {
 		return issuekit.Judgement{}, err
 	}
-	judged.Live, err = issuekit.Of(s.Server).FetchHolderLiveness(ctx, s.Database(), *holder, viewer)
+	err = core.GoingMutation(ctx).AskOutside(ctx, s.Database(), func() (err error) {
+		judged.Live, err = issuekit.Of(s.Server).FetchHolderLiveness(ctx, s.Database(), *holder, viewer)
+		return err
+	})
 	if err != nil {
 		return issuekit.Judgement{}, err
 	}

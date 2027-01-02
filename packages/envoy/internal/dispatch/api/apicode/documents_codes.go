@@ -63,9 +63,6 @@ var (
 
 	DocumentRetired    = both("DOCUMENT_RETIRED", http.StatusConflict, "The document was retired and takes no new text; its versions stay readable. Write a document of another name.")
 	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict, "The document's stored history cannot load, so Dispatch cannot read or open it. A rebuild discards every edit after the latest saved version where the stored updates give no document, and a person decides whether to do it.")
-	// DocumentVersionMoved refuses a block edit read on a version of the document that is no
-	// longer its last; it names the version the document stands at, which a fresh read answers.
-	DocumentVersionMoved = v2Only("DOCUMENT_VERSION_MOVED", http.StatusConflict, "The block edit names a version of the document other than the one its text stands at, or its text has not settled into a version yet, so nothing was written. The error names the version the document stands at when it has one; read the document again and edit that version.")
 )
 
 var (

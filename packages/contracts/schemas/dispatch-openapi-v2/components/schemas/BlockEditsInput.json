@@ -27,7 +27,7 @@
       "type": "array"
     },
     "version": {
-      "description": "The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 DOCUMENT_VERSION_MOVED.",
+      "description": "The version of the document the caller read: the version GET /api/v2/artifacts/{id}?include=text answers. A document that stands at another version is refused 409 PRECONDITION_FAILED.",
       "minimum": 1,
       "type": "integer"
     }

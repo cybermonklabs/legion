@@ -305,8 +305,7 @@ func undoWalkCases() []undoWalkCase {
 			return map[string]any{"components": map[string]any{"mode": "none", "reason": "process"}}
 		}),
 		walkFieldCase("advances", func(t *testing.T, w testserver.CommandWitness, _ string) map[string]any {
-			apitest.RequireCommandStatus(t, "make a priority", apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/priorities",
-				map[string]any{"id": "ferry-goal", "title": "Ferry goal"}, ""), http.StatusCreated)
+			apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": "ferry-goal", "title": "Ferry goal"}, "")
 			return map[string]any{"advances": []string{"ferry-goal"}}
 		}),
 		{name: "parent", operation: goingIssuePatch, seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {

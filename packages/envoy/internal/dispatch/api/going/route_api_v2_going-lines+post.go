@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:   core.RouteShape{Status: http.StatusOK, Response: goingLine{}},
 		Scope:   core.ScopeDeploymentForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal,
+			core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal,
 		},
 		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 	}

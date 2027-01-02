@@ -549,10 +549,11 @@ func (a *AgentListener) carryOutCall(
 		}
 	}
 	told := GoingAnswerMessage(code, answer)
+	_, editsBlocks := Of(a.S).GoingAPI.EditedDocument(call.Method, call.Path)
 	switch {
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		told = goingRowMovedWords
-	case code == apicode.DocumentVersionMoved:
+	case editsBlocks && code == apicode.PreconditionFailed:
 		told = goingDocumentMovedWords
 	}
 	if !named && answer.Status >= 500 {
