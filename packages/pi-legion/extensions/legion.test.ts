@@ -179,6 +179,9 @@ const natsStandInConnect = async (options: ConnectionOptions = {}): Promise<Nats
     drain: async () => undefined,
     isClosed: () => connection.closed,
     closed: () => shut.promise,
+    status: async function* () {
+      await shut.promise;
+    },
     flush: async () => undefined,
     publish: () => undefined,
     subscribe: (subject: string) => {
