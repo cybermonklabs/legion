@@ -60,6 +60,58 @@ func TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch(t *test
 			t.Fatalf("stop of %s changed the plan or its selected tasks: before %+v, after %+v", id, before, after)
 		}
 	}
+
+	t.Run("a Dispatch Backlog move holds the selected task before launch", func(t *testing.T) {
+		sameSelectedPlan := func(plan *dispatch.WorkflowPlan) bool {
+			return plan != nil && plan.ID == before.Plan.ID && plan.Generation == before.Plan.Generation &&
+				reflect.DeepEqual(plan.ArtifactID, before.Plan.ArtifactID) && reflect.DeepEqual(plan.Version, before.Plan.Version)
+		}
+		var move createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, &move)
+		if move.Key != r.key || move.LastSeq <= before.Revision {
+			t.Fatalf("the Dispatch Backlog move = %+v, want a new revision of %s after %d", move, r.key, before.Revision)
+		}
+		testwait.Eventually(t, "the committed Backlog stop to reach the daemon", func() bool {
+			issue := readIssue(t, r.st.Pool(), r.key)
+			return issue != nil && issue.DispatchStatus == "backlog" && issue.StoppedBy == r.key && issue.LastDispatchSeq >= move.LastSeq
+		})
+		approveTypedPlan(r)
+		stopped := view()
+		slot := typedPlanSlot(t, stopped, task)
+		if stopped.Status != "backlog" || stopped.Revision < move.LastSeq || !stopped.Approval.Approved ||
+			!sameSelectedPlan(stopped.Plan) || slot.Key != tasks[0].Key ||
+			slot.Attempt != "" || slot.LaunchReady || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != tasks[0].ReleaseID ||
+			slices.ContainsFunc(stopped.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.TaskKey == slot.Key }) {
+			t.Fatalf("the selected task at Dispatch revision %d is %+v (status %s, approval %+v), want unstarted and retained on the original approved plan: %+v",
+				stopped.Revision, slot, stopped.Status, stopped.Approval, stopped.Plan)
+		}
+		implementerLaunches := func() []fake.Call {
+			return slices.DeleteFunc(r.rt.Calls(), func(call fake.Call) bool {
+				return (call.Method != "Spawn" && call.Method != "Resume") || call.Spec.Issue != r.key || call.Spec.Role != claim.RoleImplementer
+			})
+		}
+		if launches := implementerLaunches(); len(launches) != 0 {
+			t.Fatalf("the selected task launched while Backlog held it: %+v", launches)
+		}
+
+		var resume createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "todo"}, http.StatusOK, &resume)
+		worker, start := takeTypedPlanTask(r, task)
+		after := view()
+		selected := typedPlanSlot(t, after, task)
+		attempt, found := taskAttemptOf(after, start.Run)
+		_, agent, named := worker.token.Cut()
+		confirmed := named && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == start.Launch && launch.Session == worker.session && launch.Agent == string(agent)
+		})
+		launches := implementerLaunches()
+		if resume.Key != r.key || resume.LastSeq <= move.LastSeq || after.Revision < resume.LastSeq ||
+			!sameSelectedPlan(after.Plan) || selected.Key != slot.Key || selected.Attempt != start.Run ||
+			!found || attempt.TaskKey != slot.Key || start.Launch != 1 || !confirmed || len(launches) != 1 || launches[0].Spec.Claim != worker.token {
+			t.Fatalf("after the person's Todo at revision %d, Dispatch names task %+v and attempt %+v, with brief %+v and launches %+v; want the original task %s to get one first launch",
+				resume.LastSeq, selected, attempt, start, launches, slot.Key)
+		}
+	})
 }
 
 func TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch(t *testing.T) {
