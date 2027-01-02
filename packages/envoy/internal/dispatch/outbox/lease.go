@@ -22,8 +22,8 @@ import (
 const (
 	publisherHold = "dispatch-outbox"
 	// intentsChannel is the channel that the insert trigger of delivery_intents notifies for an intent
-	// with no new event of its own, a Retry above all. It notifies nothing for the first intent of a
-	// post: the event of that post wakes the outbox, and its batch the intent pass (intentWake).
+	// that is not written in the commit of its event, such as each Retry's. It notifies nothing for one
+	// that is: that event wakes the outbox, and its batch the intent pass (intentWake).
 	intentsChannel = "dispatch_delivery_intents"
 	// natsLossGrace is how long the holder's NATS connection may stay down before the holder gives
 	// the hold up, so that a process whose NATS works can publish instead.

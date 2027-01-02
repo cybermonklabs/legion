@@ -829,8 +829,8 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 // NATS"): the intent pass that publish runs beside it is the whole of this hold's work, so this
 // loop holds the hold and waits for its end - the process stopping, the hold lost or found
 // another's, or the pass's fence refused - and publishes no event. It passes each wake that a new
-// event gives on to the pass, since no batch runs here to wake the pass for the event's intents, and
-// the insert of such an intent notifies nobody (intentsChannel).
+// event gives on to the pass, since no batch runs here to wake the pass for the intents written in
+// the event's commit, and the insert of such an intent notifies nobody (intentsChannel).
 func (o *Outbox) serveRelayOnly(ctx context.Context, hold *duty.Hold, passLost <-chan struct{}) holdEnd {
 	for {
 		o.runBeforeServeWait()

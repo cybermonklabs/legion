@@ -171,10 +171,11 @@ func TestAnOrdinaryWriteNotifiesNoLoopThatItsEventWakes(t *testing.T) {
 	}
 }
 
-// A row with no event of its own has nothing else that wakes its loop, so its write still notifies. An older server
-// writes such rows too.
+// A row with no event of its own commit has nothing else that wakes its loop, so its write still notifies: an event of an
+// earlier commit wakes nobody again. An older server writes such rows too.
 //
-// Fault: a trigger of 20270102071501 or 20270102071502 that notifies for no row.
+// Fault: a trigger of 20270102071501 or 20270102071502 that notifies for no row. An answer is stored with no attempt, so its
+// first Retry is attempt 1 under an old event: a trigger that is silent for each attempt 1 leaves it unannounced.
 func TestAWriteWithNoEventStillNotifiesItsLoop(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -196,9 +197,16 @@ func TestAWriteWithNoEventStillNotifiesItsLoop(t *testing.T) {
 		{"a design gate's change", change + `'design_gate', '17', now())`, issue.Key, "dispatch_merge_window", true},
 		{"a change of an issue's role holders", change + `'result', 'issue-role-holders', now())`, issue.Key, "dispatch_merge_window", true},
 		{"a result's change beside a design gate's", change + `'result', '18', now()), ($1, 'design_gate', '18', now())`, issue.Key, "dispatch_merge_window", true},
-		{"a first try with an event", intent + `1, event_id, event_owner, event_seq, 'session:s2', reason, delivery, connected_only, dedupe_id || '/s2'
+		{"a first try in the commit of its event", `with event as (
+				insert into events (issue_key, seq, type, actor, payload, notify)
+				select issue_key, max(seq) + 1, 'decision.kept', '{"kind":"system","id":"test"}'::jsonb, '{}'::jsonb, false from events
+				where 'issue:' || issue_key = (select event_owner from delivery_intents where post_id = $1) group by issue_key
+				returning id, seq) ` + intent + `1, event.id, event_owner, event.seq, 'session:s4', reason, delivery, connected_only, dedupe_id || '/s4'
+			from event, (select post_kind, post_id, 'session:s4' as target, event_owner, reason, delivery, connected_only, dedupe_id
+				from delivery_intents where post_id = $1) first`, comment.ID, "dispatch_delivery_intents", false},
+		{"the first Retry of an answer", intent + `1, event_id, event_owner, event_seq, 'session:s2', reason, delivery, connected_only, dedupe_id || '/s2'
 			from (select post_kind, post_id, 'session:s2' as target, event_id, event_owner, event_seq, reason, delivery, connected_only, dedupe_id
-				from delivery_intents where post_id = $1 and attempt = 1) first`, comment.ID, "dispatch_delivery_intents", false},
+				from delivery_intents where post_id = $1 and attempt = 1 and target = 'session:s1') first`, comment.ID, "dispatch_delivery_intents", true},
 		{"a retry", intent + `2, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id || '/2'
 			from delivery_intents where post_id = $1 and attempt = 1 and target = 'session:s1'`, comment.ID, "dispatch_delivery_intents", true},
 		{"a retry that finds its row", intent + `attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id
