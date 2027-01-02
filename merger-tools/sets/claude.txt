@@ -64,3 +64,7 @@
 //packages/claude-envoy:sleep_rule
 //packages/claude-envoy:typecheck
 //packages/claude-envoy:verify_build
+//packages/claude-envoy:bun_test_native_mail
+//packages/claude-envoy:bun_test_channel_link
+//packages/claude-envoy:retention_claude_acceptance
+//packages/claude-envoy:retention_codex_acceptance

@@ -146,3 +146,7 @@
 //packages/pi-envoy:typecheck
 --bazel
 //packages/pi-envoy:bun_test_harness
+--bazel
+//packages/pi-envoy:bun_test_home_cleanup_omp
+--bazel
+//packages/pi-envoy:bun_test_live_stop_host_omp

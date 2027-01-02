@@ -140,3 +140,11 @@
 //packages/claude-envoy:typecheck
 --bazel
 //packages/claude-envoy:verify_build
+--bazel
+//packages/claude-envoy:bun_test_native_mail
+--bazel
+//packages/claude-envoy:bun_test_channel_link
+--bazel
+//packages/claude-envoy:retention_claude_acceptance
+--bazel
+//packages/claude-envoy:retention_codex_acceptance
