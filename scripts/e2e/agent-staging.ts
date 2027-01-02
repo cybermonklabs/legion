@@ -1459,6 +1459,22 @@ function commandIn(words: unknown): string | undefined {
   const wrapped = words.length === 3 && /(^|\/)(ba|z)?sh$/.test(shell) && /^-l?c$/.test(flag);
   return wrapped ? script : words.join(" ");
 }
+<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
+=======
+function scriptCommandsIn(script: unknown): string | undefined {
+  if (typeof script !== "string") return;
+  const found = [
+    ...script.matchAll(/tools\.exec_command\(\s*\{[^\n]*?\bcmd"?\s*:\s*("(?:[^"\\\n]|\\.)*")/g),
+  ].flatMap(([, words]) => {
+    try {
+      return [JSON.parse(words) as string];
+    } catch {
+      return [];
+    }
+  });
+  return found.length > 0 ? found.join("\n") : undefined;
+}
+>>>>>>> e36598895be5
 function rolloutIn(text: string): Line[] {
   const tools = new Map<string, string>();
   return text.split("\n").flatMap((line, row): Line[] => {
@@ -1490,7 +1506,11 @@ function rolloutIn(text: string): Line[] {
       } catch {
         given = { arguments: item.arguments };
       }
+<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
     const command = commandIn(given.cmd ?? given.command);
+=======
+    const command = commandIn(given.cmd ?? given.command) ?? scriptCommandsIn(given.input);
+>>>>>>> e36598895be5
     const said = command === undefined ? given : { ...given, command };
     return [{ at, id, kind: "call", name, text: JSON.stringify(said) }];
   });
@@ -1847,6 +1867,16 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
       const agents = agentsIn(work, role);
+<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
+=======
+      const paths = agents.flatMap((key) => [
+        `-path './${key}/claude/projects/*.jsonl'`,
+        `-path './${key}/codex/sessions/*/rollout-*.jsonl'`,
+      ]);
+      const found = await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`);
+      const ofCodex = ([path]: [string, string]) => path.includes("/codex/sessions/");
+      const files = found.filter((each) => !ofCodex(each));
+>>>>>>> e36598895be5
       const { all, runs } = sessionsOf(work, agents);
       const found = await filesOf(pod, talksOf(agents, all));
       const ofCodex = ([path]: [string, string]) => path.includes("/codex/sessions/");
@@ -3007,6 +3037,7 @@ async function selfTest() {
     ["s5"]
   );
 
+<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
   const namesIn = (work: Workflow, slots: string[], ...claims: Claim[]) => [
     ...namedBy(slots, work, claims, "X-1").values(),
   ];
@@ -3045,6 +3076,8 @@ async function selfTest() {
   );
   rmSync(volume, { recursive: true });
 
+=======
+>>>>>>> e36598895be5
   const codexRows = [
     { type: "session_meta", payload: { id: "th" } },
     {
@@ -3105,6 +3138,20 @@ async function selfTest() {
     { at: 9.5, id: "row-9", kind: "answer", name: "", text: "done" },
     { at: 9.5, id: "row-10", kind: "answer", name: "", text: "API Error: 429 quota" },
   ]);
+<<<<<<< a41fe74f0507f8e1e2c7833fd7ecb3edd13d9178
+=======
+  const script = [
+    '// @exec: {"yield_time_ms":600000}',
+    'let r = await tools.exec_command({"cmd":"dispatch task start \\"X\\"","yield_time_ms":30000});',
+    'text(await tools.exec_command({cmd:"git push"}));',
+  ].join("\n");
+  const exec = { type: "custom_tool_call", name: "exec", call_id: "e1", input: script };
+  same(
+    "the commands in a script of Codex",
+    JSON.parse(rolloutIn(JSON.stringify({ type: "response_item", payload: exec }))[0].text).command,
+    'dispatch task start "X"\ngit push'
+  );
+>>>>>>> e36598895be5
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
     { at: 9.5, id: "3", kind: "answer", name: "", text: "I do." },
