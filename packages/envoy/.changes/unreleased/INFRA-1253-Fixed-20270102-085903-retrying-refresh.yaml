@@ -1,0 +1,5 @@
+kind: Fixed
+body: On the issue page, the Retry of the line that says the issue could not be refreshed reads Retrying… while the issue is read again.
+time: 2027-01-02T08:59:03Z
+custom:
+  Issue: INFRA-1253
