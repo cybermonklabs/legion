@@ -15,26 +15,26 @@ _SEND_TESTS = [
 _SEND_FAULTS = {
     "proxy-broken-request-sent-again": (
         "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
-        ["the request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown"],
+        ["TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_POST,_and_no_activation\tthe request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown"],
     ),
     "proxy-copy-under-another-credential": (
         "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
         [
-            "the request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown",
-            "the-real-value-of-the-next-policy",
+            "TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_gives_another_credential,_the_notification_lost\tthe request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown",
+            "TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_gives_another_credential,_the_notification_lost\tthe-real-value-of-the-next-policy",
         ],
     ),
     "proxy-lost-answer-refused": (
         "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
-        ["the request whose connection broke = 403 NO_NAME_BOUND, forwarded unknown"],
+        ["TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_refuses,_the_notification_lost\tthe request whose connection broke = 403 NO_NAME_BOUND, forwarded unknown"],
     ),
     "proxy-lost-request-refused-at-the-switch": (
         "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
-        ["the request whose connection broke = 503 POLICY_STALE, forwarded unknown"],
+        ["TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_admits_as_it_was,_the_notification_lost\tthe request whose connection broke = 503 POLICY_STALE, forwarded unknown"],
     ),
     "proxy-send-unchecked": (
         "TestAHeadThatCannotBeReadSendsNothing",
-        ["a request whose last check failed = 200 , forwarded true"],
+        ["TestAHeadThatCannotBeReadSendsNothing/the_database_does_not_answer\ta request whose last check failed = 200 , forwarded true"],
     ),
     "proxy-switch-ends-open-calls": (
         "TestARequestWaitingForItsConnectionFinishesAsItWasAuthorized/the_next_policy_refuses_it",
