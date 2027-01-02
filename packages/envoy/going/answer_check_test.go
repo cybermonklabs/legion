@@ -12,7 +12,7 @@ import (
 
 // TestNumberFormsGivesEachNumberAsItIsWritten: a decimal stays whole, a number joined to its unit
 // is its number, the commas between thousands go, and the words of a link are read. A key, an
-// id, the target of a link, a reference, a date and a time give no number.
+// id, the target of a link, references side by side, a date and a time give no number.
 func TestNumberFormsGivesEachNumberAsItIsWritten(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string][]string{
@@ -24,6 +24,8 @@ func TestNumberFormsGivesEachNumberAsItIsWritten(t *testing.T) {
 		"3 December, 2026-12-03 and 4 January 2027":            nil,
 		"0192e4f1-9a2b-7c3d-8e4f-5a6b7c8d9e0f at 4d97fbcf90a7": nil,
 		"2026-11-18T09:35:00Z and 18 November, 09:35 UTC":      nil,
+		"[1][2] and [3](1)":                                    {"3"},
+		"ses_01a2d1d8 and 4 runs":                              {"4"},
 	} {
 		if got := slices.Collect(going.NumberForms(text)); !slices.Equal(got, want) {
 			t.Errorf("NumberForms(%q) = %q, want %q", text, got, want)
