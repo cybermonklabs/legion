@@ -25,13 +25,8 @@ const (
 	searchkitPlace      = "internal/dispatch/api/search/searchkit."
 )
 
-const searchAskPastWording = "the past wording of an ask (asof.AsksWordingUnknownSQL) computes the ask's key inside the comparison"
-
 var searchRowKeysLeftOut = map[[2]string]string{
-	{"readBM25As", "artifacts"}:         "#22579 sends readBM25As as the tables' owner",
-	{"querySearchPage", "asks"}:         searchAskPastWording,
-	{"(*Server).RelatedSearch", "asks"}: searchAskPastWording,
-	{"(*Server).readIssueKey", "asks"}:  searchAskPastWording,
+	{"readBM25As", "artifacts"}: "#22579 sends readBM25As as the tables' owner",
 }
 
 func searchRowKeysServe(t *testing.T, handler http.Handler, ctx context.Context, request *http.Request) {
