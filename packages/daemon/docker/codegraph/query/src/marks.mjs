@@ -5,9 +5,11 @@
 // index rewritten or read from a stale copy, takes it back); the newest read time is kept; a failed read keeps the marks
 // and is retried after RETRY_MS. One process writes the file, so it needs no lock. The file, on the data root, keeps
 //   { "<chain key>": { "buckets": { "<bucket>": { "readAt": <ms>, "withdrawn": [<generation>...], "failedAt": <ms>? } },
+//                      "seen": { "<generation>": "<commit>" },
 //                      "commits": { "<generation>": "<commit>" } } }
-// where commits names the commit of each withdrawn generation that an index entry or an installed tree named: the
-// service builds those commits itself.
+// where seen names the commit of each generation that an index entry of the chain named, so a restart keeps it after
+// the index drops the entry; and commits names the commit of each withdrawn generation that an index entry, an
+// installed tree or a prefetched copy named: the service builds those commits itself.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -46,7 +48,6 @@ function load(file) {
 
 export function createMarks({ file, now = Date.now }) {
   const state = load(file);
-  const known = new Map(); // generation -> commit, from every index entry read (kept in memory only)
 
   function save() {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -58,6 +59,7 @@ export function createMarks({ file, now = Date.now }) {
   const chain = (key) => {
     state[key] ??= {};
     state[key].buckets ??= {};
+    state[key].seen ??= {};
     state[key].commits ??= {};
     return state[key];
   };
@@ -91,14 +93,16 @@ export function createMarks({ file, now = Date.now }) {
     };
     for (const entry of Array.isArray(index?.entries) ? index.entries : [])
       if (typeof entry?.generation === "string" && COMMIT.test(entry?.commit ?? ""))
-        known.set(entry.generation, entry.commit);
-    for (const g of withdrawn(key)) if (known.has(g)) c.commits[g] = known.get(g);
+        c.seen[entry.generation] = entry.commit;
+    for (const g of withdrawn(key)) if (Object.hasOwn(c.seen, g)) c.commits[g] = c.seen[g];
     save();
     return news;
   }
 
-  // A commit that a withdrawn generation named (an installed tree's): the service builds it itself.
+  // A commit that a withdrawn generation named (an installed tree's, or a prefetched copy's): the service builds it
+  // itself. Anything but a 40-hex commit ID is ignored.
   function noteCommit(key, generation, commit) {
+    if (typeof generation !== "string" || !COMMIT.test(commit ?? "")) return;
     chain(key).commits[generation] = commit;
     save();
   }

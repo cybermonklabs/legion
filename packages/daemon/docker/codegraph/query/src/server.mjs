@@ -594,7 +594,9 @@ export function createService(settings, deps = {}) {
     if (news.length) applyMarks(info);
   }
 
-  // A tree installed from a withdrawn generation stops answering at once, and a prefetched copy of one is removed.
+  // A tree installed from a withdrawn generation stops answering at once, and a prefetched copy of one is removed. The
+  // copy's commit (its directory's name) is recorded first as one the service builds itself: after a restart the index
+  // may no longer hold the withdrawn generation's entry, and the copy is then the only record of its commit.
   function applyMarks(info) {
     const key = chainOf(info);
     const id = info.repositoryId;
@@ -610,6 +612,7 @@ export function createService(settings, deps = {}) {
     for (const commit of copies) {
       const generation = readJson(path.join(dir, commit, "base.json"))?.generation;
       if (!gone.has(generation)) continue;
+      marks.noteCommit(key, generation, commit);
       fs.rmSync(path.join(dir, commit), { recursive: true, force: true });
       log({ event: "withdrawn", state: "copy-removed", repositoryId: id, commit, generation });
     }

@@ -128,3 +128,30 @@ test("the marks file keeps the marks, their commits and read times for a restart
   assert.equal(again.stale(KEY, BUCKETS), false);
   assert.deepEqual([...again.withdrawn(KEY)], ["g7"]);
 });
+
+test("a generation's commit, seen in an index entry, is kept by chain for a restarted process: a later withdrawal of that generation, with its entry gone, names the commit", () => {
+  const file = path.join(tmpdir("cgq-marks."), "marks.json");
+  const other = KEY.replace("1146927990", "1418087578");
+  const first = createMarks({ file, now: () => 5_000 });
+  first.record(KEY, "a", { entries: [{ generation: "g9", commit: C1 }] });
+  first.record(other, "a", { entries: [{ generation: "g10", commit: C2 }] });
+  assert.deepEqual([...first.commits(KEY)], [], "g9 is not withdrawn yet");
+  first.record(KEY, "b", { withdrawn: ["g10"], entries: [] });
+  assert.deepEqual(
+    [...first.commits(KEY)],
+    [],
+    "another chain's entry of the same generation names no commit of this chain"
+  );
+  const again = createMarks({ file, now: () => 6_000 });
+  assert.deepEqual(again.record(KEY, "b", { withdrawn: ["g9", "g10"], entries: [] }), [
+    { generation: "g9", field: "withdrawn" },
+  ]);
+  assert.deepEqual([...again.commits(KEY)], [C1], "the commit g9's entry named before the restart");
+});
+
+test("noteCommit keeps only a 40-hex commit ID", () => {
+  const marks = createMarks({ file: path.join(tmpdir("cgq-marks."), "marks.json") });
+  marks.noteCommit(KEY, "g1", "not-a-commit");
+  marks.noteCommit(KEY, "g2", C2);
+  assert.deepEqual([...marks.commits(KEY)], [C2]);
+});
