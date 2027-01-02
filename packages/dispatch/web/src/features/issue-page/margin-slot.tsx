@@ -20,6 +20,8 @@ export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-iden
 
 export const OPEN_UNSEEN_MS = 350;
 
+export const DETAILS_KEY = "Shift+M";
+
 export const DETAILS_CONTROL = `button[${DETAILS_ATTRIBUTE}]`;
 
 export interface MarginDrawer {

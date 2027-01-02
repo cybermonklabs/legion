@@ -2,7 +2,7 @@
  *  between them in the browser and opens and closes Details there */
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
-import { createIssue, createProject } from "./api";
+import { createComment, createIssue, createProject } from "./api";
 import { nextFrames } from "./frames";
 import {
   closeDetails,
@@ -196,5 +196,31 @@ test("at 1024 and 390 px Shift+M pressed before the empty conversation lands kee
     ).toBe(true);
     await expect(rowWords, `at ${width} px the caret went to Row words`).toHaveCount(0);
     await page.unroute(treeCode);
+  }
+});
+
+// SLOW(>=2s): a seeded issue with one post, loaded at two widths, and Details opened and closed from the post's row.
+test("at 1440 and 390 px Shift+M pressed on a focused row of the conversation opens Details, and a second Shift+M closes it", async ({
+  page,
+}) => {
+  await createProject({ key: "OPN", name: "Opener" });
+  const { key } = await createIssue({ project: "OPN", title: "An issue with one post" });
+  await createComment(key, { body: "A post whose row holds the focus." });
+  const row = page.locator('[data-tree-row^="comment/"]');
+  for (const width of [1440, 390] as const) {
+    await page.setViewportSize(viewportAt(width));
+    await gotoIssue(page, `/issues/${key}/conversation?conversation=tree`);
+    await expect(row, `at ${width} px the conversation draws no row for the post`).toHaveCount(1);
+    if (width >= 1280) await closeDetails(page);
+    await expect(drawer(page), `at ${width} px Details is not shut`).toBeHidden();
+    await row.focus();
+    await expect(row, `at ${width} px the post's row did not take the focus`).toBeFocused();
+    await page.keyboard.press("Shift+M");
+    await expect(
+      drawer(page),
+      `at ${width} px Shift+M on a focused row opened no Details`
+    ).toBeVisible();
+    await page.keyboard.press("Shift+M");
+    await expect(drawer(page), `at ${width} px a second Shift+M left Details open`).toBeHidden();
   }
 });

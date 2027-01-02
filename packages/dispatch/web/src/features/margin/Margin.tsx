@@ -31,6 +31,7 @@ import {
 } from "../../theme/shell-classes";
 import {
   DETAILS_ATTRIBUTE,
+  DETAILS_KEY,
   DOCKED_DRAWER_HEIGHT,
   DOCKED_DRAWER_QUERY,
   type MarginDrawer,
@@ -323,7 +324,7 @@ function DetailsDrawer({
           {
             effect: "moves the reader",
             id: "details.close",
-            keys: "Shift+M",
+            keys: DETAILS_KEY,
             label: "Open or close Details",
             run: () => setOpenNow.current(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,

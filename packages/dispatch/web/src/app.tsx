@@ -62,6 +62,7 @@ import { IconRail } from "./features/issue-page/IconRail";
 import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
 import { useMarginDrawerState } from "./features/issue-page/margin-drawer-state";
 import {
+  DETAILS_KEY,
   type MarginDrawer,
   MarginSlotProvider,
   pressOpens,
@@ -613,7 +614,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       ? {
           effect: "moves nothing",
           id: "toggle-margin",
-          keys: "Shift+M",
+          keys: DETAILS_KEY,
           label: "Toggle margin",
           run: () => {
             armBarFor(document.activeElement);
@@ -624,7 +625,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       : {
           effect: "moves the reader",
           id: "toggle-details",
-          keys: "Shift+M",
+          keys: DETAILS_KEY,
           label: "Open or close Details",
           run: () => detailsDrawer.setOpen(pressOpens(detailsDrawer), "reader"),
         },

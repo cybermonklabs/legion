@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { focusableIn } from "../../components/focus-place";
 import { appKeymap, type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
+import { DETAILS_KEY } from "../issue-page/margin-slot";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -12,10 +13,9 @@ import type { NodeActs } from "./useNodeActs";
 
 export const TREE_SCOPE = "tree";
 
-const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((letter) => [
-  letter,
-  `Shift+${letter.toUpperCase()}`,
-]);
+const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"]
+  .flatMap((letter) => [letter, `Shift+${letter.toUpperCase()}`])
+  .filter((keys) => keys !== DETAILS_KEY);
 
 export interface TreeKeys {
   readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;

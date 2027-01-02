@@ -413,7 +413,7 @@ test("tree-touch-answer-size: on a touch screen each option of the answer form i
 });
 
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
-test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but f, o, r and z, whose t and g each end a word and so complete no chord, leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
+test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but f, o, r and z and a capital P, whose t and g each end a word and so complete no chord, leaves the tab, the title, the pin and the tree as they were, while ? and the search key still reach the app", async ({
   page,
 }) => {
   const key = await newIssue("Letters that stay in the tree");
@@ -435,13 +435,17 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
+  const pin = page.getByRole("button", { exact: true, name: "Pin issue" });
+  await expect(pin, "the page draws no Pin issue").toHaveCount(1);
+  await page.keyboard.press("Shift+P");
   await page.keyboard.type(
-    "a quick lynx jumps by a damp wasp, which is a big cat, and we saved it"
+    "am, a quick lynx jumps by a damp wasp, which is a big cat, and we saved it"
   );
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   await expect(page.locator("[data-tree-row]:focus"), "the focus stays in the tree").toHaveCount(1);
   expect(await page.getByRole("heading", { level: 1 }).innerText(), "the title stands").toBe(title);
+  await expect(pin, "the capital P pinned the issue").toHaveCount(1);
   expect(
     await page.locator("[data-tree-editor], [data-tree-menu], [role=menu], [role=dialog]").count(),
     "no field, menu or dialog opened"
