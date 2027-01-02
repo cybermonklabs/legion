@@ -1607,6 +1607,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 			<-before.done
 			run.requestLeft, run.gained = before.requestLeft, run.gained || before.gained
 		}
+		time.Sleep(300 * time.Millisecond)
 		cause := m.relay(ctx, run)
 		if ended := run.endCause(ctx); ended != relayCancelUnknown {
 			cause = ended
