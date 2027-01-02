@@ -18,7 +18,7 @@ bun scripts/e2e/lib/github-standin.ts serve --repository OWNER/NAME --dir DIR \
 It makes the certificate authority too when one of its two files does not exist.
 It needs `openssl`.
 
-`serve` prints one JSON line with its two ports and the path of the bare repository once it listens, and ends on `SIGTERM`.
+`serve` prints one JSON line with its two ports, the path of the bare repository and the leak check's setting once it listens, and ends on `SIGTERM`.
 Port `0` takes a free port.
 It needs `git` 2.40 or later, with `git http-backend`.
 
@@ -48,6 +48,7 @@ A missing login gets `401` with `WWW-Authenticate` from git's routes, so that `g
 |---|---|
 |A token that `POST /app/installations/ID/access_tokens` gave|The App's bot, with the permissions the token asked for, for one hour|
 |A JSON web token whose `iss` is an App's ID|The App itself, for the routes that need one|
+|Any other token that begins with `ghs_`|Nobody: the answer is 401, also for a token that was given back|
 |Any other token|The person, `operator` by default (`--person`)|
 
 The two Apps are `legion-implement` (ID 1001) and `legion-review` (ID 1002) by default, so their logins are `legion-implement[bot]` and `legion-review[bot]`.
@@ -59,13 +60,29 @@ An App cannot approve its own pull request, as on GitHub.
 
 Each pushed commit gets one workflow run of `ci`, with one check run `ci`.
 It succeeds at once, or after `--check-seconds` seconds.
+Its log is one line with the result.
 A control route gives another result.
 
 ## Merges
 
 `gh pr merge`, and the REST and GraphQL merges, make a merge commit, a squash commit or rebased commits on the base branch.
-With `--hold-merge`, `main` has a ruleset: nobody but the person can push to it or merge into it, the merge state is `BLOCKED`, and a merge by an App gets `405`.
+With `--hold-merge`, `main` has a ruleset: an App can neither push to it nor merge into it, the merge state is `BLOCKED`, and a merge through the API gets `405`.
 The control route then merges as the person.
+
+## The leak check
+
+The daemon reads the shared leak check as a tarball of the repository that `leak_check` in `legion.yaml` names.
+The program serves one at each tag of `OWNER/leak-check`, where `OWNER` is the owner in `--repository`.
+It is a check that passes everything, so it shows that the install works, not that a leak is refused.
+Copy `leakCheck` from the line that `serve` prints:
+
+```yaml
+leak_check:
+  repository: OWNER/leak-check
+  manifest_sha256: DIGEST
+```
+
+The digest is for a worker image whose tag is `leak-check-v69` or later.
 
 ## Control routes
 
