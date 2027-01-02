@@ -49,7 +49,9 @@ func nameAnIssueBeforeItIsThere(t *testing.T, database *Store) {
 
 // TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers: the release before stamps a suggestion without the graph node that it
 // names, and leaves a row that came before its issue as it is when the issue comes. Its walk over such a table can have ended, so
-// nothing else would give that row its keys. A fill that stands at an earlier table pauses too, and goes on from there.
+// nothing else would give that row its keys. A fill that stands at an earlier table pauses too, and goes on from there. A server
+// that drops the message tables lifts a pause by its reason once they are gone, and it can be older than these rules, so the
+// pause keeps neither of the two reasons that it knows. Each other reason stays.
 func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 	t.Parallel()
 	before := joinedBefore(t)
@@ -58,10 +60,17 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 		begun, ended []string
 		again        []string
 		paused       bool
+		stop, stays  string
 	}{
 		{name: "the walks have ended", ended: judgedAnewHere, again: judgedAnewHere, paused: true},
 		{name: "the fill stands at a table before them", begun: []string{"comments"}, paused: true},
 		{name: "no fill has begun"},
+		{name: "the fill waits for the message tables", begun: []string{"comments"}, paused: true,
+			stop: "The key fill ran until 20270102060000_messages_left stopped it. It goes on by itself once the message tables are gone."},
+		{name: "an older server stopped the fill at a table that is gone", begun: []string{"comments"}, paused: true,
+			stop: `the key fill cannot run its step comments: SQLSTATE 42P01: relation "public.messages" does not exist`},
+		{name: "the fill refused its own write", begun: []string{"comments"}, paused: true,
+			stop: "the trigger planted wrote comments", stays: "the trigger planted wrote comments"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -71,6 +80,9 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 			setKeyFillSteps(t, database, test.begun, 9, test.ended)
 			changeRow(t, database, `update key_fills set next_block = 9 where started_at is not null`)
 			changeRow(t, database, unpauseKeyFill)
+			if test.stop != "" {
+				changeRow(t, database, `update key_fill_control set paused = true, stopped_because = $1`, test.stop)
+			}
 			migrateAbove(t, database, before, math.MaxInt)
 
 			if again := readNames(t, database.Pool, `select table_name from key_fills where started_at is not null and done_at is null and next_block = 0 order by table_name`); !slices.Equal(again, test.again) {
@@ -80,6 +92,7 @@ func TestTheKeyFillBeginsAgainWhereItsRowsFollowOthers(t *testing.T) {
 				t.Errorf("the steps %v go on where they stood, want %v", kept, test.begun)
 			}
 			requireKeyFillPaused(t, database, "after the migration", test.paused)
+			contentWant(t, database, `select coalesce(stopped_because, '') from key_fill_control`, test.stays)
 			if test.again == nil {
 				return
 			}

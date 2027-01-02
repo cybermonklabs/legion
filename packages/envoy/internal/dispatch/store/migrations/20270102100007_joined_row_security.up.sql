@@ -3883,7 +3883,9 @@ begin
   where started_at is not null and table_name in ('issue_facts', 'issue_filings', 'issue_sessions', 'issue_task_progress_rules', 'question_owner_revisions', 'write_suggestions');
   if exists (select from key_fills where started_at is not null and started_at is distinct from done_at)
     and exists (select from key_fills where done_at is null) then
-    update key_fill_control set paused = true;
+    update key_fill_control set paused = true, stopped_because = case
+      when stopped_because like 'The key fill ran until %_messages_left stopped it.%' or stopped_because ~ ': SQLSTATE 42(P01|703): ' then null
+      else stopped_because end;
   end if;
 end
 $$;
