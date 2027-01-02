@@ -69,6 +69,7 @@ go_test(
         "attendance_test.go",
         "export_hooks_test.go",
         "export_test.go",
+        "fanout_away_live_test.go",
         "gaps_cases_live_test.go",
         "gaps_live_test.go",
         "gaps_mail_live_test.go",
@@ -180,6 +181,7 @@ _LIVE_PARTS = {
         "TestListsFromABackup",
         "TestTheLogLacksTheNewestList",
     ],
+    "fanout_away": ["TestAListThatComesWhileFanoutIsAwayStopsNothing"],
     "gaps": ["TestEachLossIsToldOnce"],
     "gaps_mail": ["TestEachLossOfMailIsToldOnce"],
     "hangs": [
