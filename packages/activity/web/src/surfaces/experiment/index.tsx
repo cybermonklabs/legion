@@ -25,6 +25,7 @@ import {
   selectionParams,
   sessionCutCoverageSources,
 } from "../../../../shared/contract";
+import { sessionMembershipGapReason } from "../../../../shared/session-membership";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity, readActivityResponse, untilWarm } from "../../api";
 import {
@@ -562,8 +563,11 @@ export function ExperimentPage({
     ].includes(source)
   );
   const toolLimit = toolCoverage ? toolDayCutLimit : null;
+  // A 0 that the membership records do not prove is unknown, with the reason beside it.
+  const membershipReason = total.sessions === 0 ? sessionMembershipGapReason(receipt) : undefined;
   const confirmedSessions =
-    total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown")
+    membershipReason !== undefined ||
+    (total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown"))
       ? "Session count unknown"
       : sessionCoverage.length > 0
         ? `${count.format(total.sessions)} confirmed sessions`
@@ -614,6 +618,7 @@ export function ExperimentPage({
             detail={`${confirmedSessions}; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
             notes={[
               ...ages("sessions"),
+              ...why(membershipReason),
               ...unmeasured,
               ...why(total.workMsReason, work !== null),
               ...workCutoff,

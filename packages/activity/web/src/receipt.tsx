@@ -77,7 +77,7 @@ export function useNow(intervalMs: number) {
 }
 
 /** The data's age against the limit the server states for its generation. */
-function DataAge({ receipt }: { receipt: Receipt }) {
+export function DataAge({ receipt }: { receipt: Receipt }) {
   const age = dataAge(receipt, useNow(30_000));
   if (!age) return null;
   return age.old ? (

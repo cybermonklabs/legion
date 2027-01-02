@@ -39,6 +39,7 @@ import {
 import { TranscriptObservationError, transcriptCoverageDetails } from "../../sources";
 import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "../../sources/replica";
 import type { SurfaceDependencies } from "../../surface-modules";
+import { pullLinesRoutes } from "./pull-lines";
 import { TimelineRead } from "./read";
 import {
   readSessionSkills,
@@ -977,6 +978,7 @@ export function routes({
         }
       }, "timelineTranscript"),
     }),
+    ...pullLinesRoutes({ model }),
     ...(store
       ? [
           skillsRoute(model, store),

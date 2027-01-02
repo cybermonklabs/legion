@@ -416,7 +416,32 @@ test("the Experiment summary names the unknown host and does not report zero ses
   expect(markup).toContain("Session count unknown");
   expect(markup).toContain(detail);
   expect(markup).not.toContain("0 sessions");
-  expect(page(emptyPage)).not.toContain("Session count unknown");
+  // A 0 is shown only when a complete membership record proves it.
+  const proved: Experiment = {
+    ...emptyPage,
+    receipt: {
+      ...emptyPage.receipt,
+      coverage: [
+        ...emptyPage.receipt.coverage,
+        {
+          source: "experiment membership",
+          host: null,
+          through: window.to,
+          state: "complete",
+          detail: null,
+        },
+      ],
+    },
+  };
+  expect(page(proved)).not.toContain("Session count unknown");
+  expect(page(proved)).toContain("0 sessions");
+});
+
+test("the Experiment summary does not report zero sessions that no membership record proves", () => {
+  const unproved = page(emptyPage);
+  expect(unproved).toContain("Session count unknown");
+  expect(unproved).toContain("Activity could not verify which sessions belong to this selection.");
+  expect(unproved).not.toContain("0 sessions");
 });
 
 const chooserSelection: Selection = { scope: { kind: "all" }, window };

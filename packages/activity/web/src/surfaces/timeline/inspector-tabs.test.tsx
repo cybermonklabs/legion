@@ -2,6 +2,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BoundFunctions, queries } from "@testing-library/react";
+import { pullLinesPath } from "../../../../server/surfaces/timeline/pull-lines-contract";
 import type { Coverage, Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
 import type {
@@ -123,6 +124,31 @@ function renderInspector(
       ],
       { pages: markerPages, pageParams: [null, { cursor: "next", generation: receipt.generation }] }
     );
+  // The Summary tab's pull request lines read nothing here: these tests count other reads.
+  const pulls =
+    target.kind === "session"
+      ? { session: target.session.sessionId }
+      : target.kind === "group" && target.group.kind === "issue"
+        ? { issue: target.group.key }
+        : null;
+  if (pulls)
+    client.setQueryData([pullLinesPath, selection, { ...pulls, generation: receipt.generation }], {
+      pages: [
+        {
+          receipt,
+          observedAt: receipt.publishedAt,
+          target:
+            "issue" in pulls
+              ? { kind: "issue", issue: pulls.issue }
+              : { kind: "session", session: pulls.session, claims: [] },
+          rule: "The pull requests of this fixture.",
+          notes: [],
+          rows: [],
+          next: null,
+        },
+      ],
+      pageParams: [null],
+    });
   render(
     <QueryClientProvider client={client}>
       <Inspector

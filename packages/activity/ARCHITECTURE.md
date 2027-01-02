@@ -128,14 +128,6 @@ The same applies when the surface spends more than its budget (`surfaceStepBudge
 A changed or unidentified backend on ordinary refresh reads fails the refresh even when a surface handled that failure.
 Foreground steps prepare at the same time and read staged core data through `context.generation`.
 Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
-Overview prepares deployment placement from the Pulls credits for the same refresh.
-When both steps run, the writer keeps that placement only if it keeps the Pulls write.
-The stock deployment and credit reads support observations of the rows they returned, so they leave any saved merge checkpoint fixed.
-Each followed, visible repository keeps its recent delivery read position with its cached deliveries.
-When that cache is evicted, the repository starts from the current recent window and looks up missing credited pull requests by number.
-A whole-repository retry requires a missing credited delivery recorded with a reusable cache in the current Deploys publication.
-An older writer can replace that publication without updating the retry flag, so the next refresh ignores flags from earlier publications.
-Other repositories continue their recent reads from their own saved positions.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.

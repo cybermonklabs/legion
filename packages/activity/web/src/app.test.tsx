@@ -16,6 +16,7 @@ const { act, fireEvent, getConfig, render, waitFor, within } = await registerDom
 // Load the views after DOM registration so React can mount their portals.
 const { default: experiment } = await import("./surfaces/experiment");
 const { default: changeEffect } = await import("./surfaces/change-effect");
+const { default: overview } = await import("./surfaces/overview");
 
 function Probe({ selection, ask }: SurfaceProps) {
   return (
@@ -37,7 +38,15 @@ function Probe({ selection, ask }: SurfaceProps) {
 }
 
 const probe: SurfaceDescriptor = { path: "/probe", label: "Probe", order: 1, Component: Probe };
-const views = [probe, experiment, changeEffect];
+// The probe page with the Overview's own redirect rule.
+const redirecting: SurfaceDescriptor = {
+  ...probe,
+  path: "/redirecting",
+  label: "Redirecting",
+  order: 2,
+  redirect: overview.redirect,
+};
+const views = [probe, redirecting, experiment, changeEffect];
 mock.module("./routes", () => ({
   surfaces: views,
   resolveSurface: (path: string) =>
@@ -409,6 +418,36 @@ test("the Experiment role link keeps the shell's scope and rolling window in Tim
     ["experiment", "wren-one"],
     ["hours", "168"],
   ]);
+});
+
+// Fails if a view's redirect does not take an experiments selection to the Experiment page with
+// the same selection, or if the redirecting view still renders.
+test("an experiments selection on the Overview opens the Experiment page with the same selection", async () => {
+  const search = "?experiment=wren-one&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
+  history.replaceState(null, "", `/redirecting${search}`);
+  fetchSpy.mockResolvedValue(Response.json(experimentFixture()));
+  const page = renderShell();
+  await page.findByRole("region", { name: "Summary" });
+  expect(location.pathname).toBe("/experiment");
+  expect([...new URLSearchParams(location.search)].sort()).toEqual([
+    ["experiment", "wren-one"],
+    ["from", "2025-01-01T00:00:00.000Z"],
+    ["to", "2025-01-02T00:00:00.000Z"],
+  ]);
+  expect(page.queryByRole("heading", { name: "Probe" })).toBeNull();
+  fetchSpy.mockReset();
+});
+
+// Fails if the redirect also moves an issue selection off the page.
+test("an issue selection stays on the view that redirects only experiments", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/redirecting?root=DEMO-3&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z"
+  );
+  const page = renderShell();
+  await page.findByRole("heading", { name: "Probe" });
+  expect(location.pathname).toBe("/redirecting");
 });
 
 const revisionNotice = "The app was updated. Reload the page.";

@@ -328,6 +328,12 @@ export function App() {
   }
 
   const selection = address.selection;
+  const redirect = selection && surface?.redirect?.(selection);
+  useEffect(() => {
+    if (!redirect) return;
+    history.replaceState(null, "", pageHref(redirect, address, false));
+    setAddress(currentAddress());
+  }, [redirect, address]);
   const askOpen = asking?.open ?? false;
   useEffect(() => {
     if (!selection) return;
@@ -478,7 +484,7 @@ export function App() {
               </Button>
             </div>
           )}
-          {selection && View ? (
+          {redirect ? null : selection && View ? (
             <View
               selection={selection}
               setSelection={(next) =>

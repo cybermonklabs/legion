@@ -181,6 +181,13 @@ const server = Bun.serve({
           next: null,
         },
       });
+    if (pathname === "/api/timeline/pull-lines") {
+      const target = params.get("session");
+      const key = params.get("issue");
+      if (params.get("generation") !== generation || (target === null) === (key === null))
+        return invalid("Supply the generation and one issue or session.");
+      return Response.json(pullLinesResponse(receipt, target, key));
+    }
     const row = redrawn ?? issue;
     if (redrawn && pathname === "/api/timeline/roles" && nextRead(redrawRoles, redrawn) === 1)
       return Response.json(
@@ -363,6 +370,77 @@ function experimentResponse(
       },
     });
   return invalid("Unknown experiment fixture request.");
+}
+
+/** Pull request lines for TEST-1 and for the session that claimed it; none for other targets. */
+function pullLinesResponse(receipt: unknown, target: string | null, key: string | null) {
+  const own = target === null ? key === issue : target === sessionId;
+  const pull = (number: number) => `https://github.com/example/fixture/pull/${number}`;
+  const head = (sha: string, number: number) => ({
+    sha,
+    short: sha.slice(0, 8),
+    href: `${pull(number)}/commits/${sha}`,
+  });
+  const rows = own
+    ? [
+        {
+          repo: "example/fixture",
+          number: 41,
+          title: "Fail a fixture check",
+          titleReason: null,
+          href: pull(41),
+          issues: [issue],
+          state: "open",
+          stateReason: null,
+          head: head("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0", 41),
+          headReason: null,
+          checks: {
+            verdict: "failing",
+            failing: [{ name: "ci", outcome: "failure", href: `${pull(41)}/checks` }],
+            running: [],
+            since: "2026-01-02T01:00:00.000Z",
+            reason: null,
+          },
+          approval: {
+            verdict: "approved_older",
+            by: "fixture-reviewer",
+            at: "2026-01-01T23:00:00.000Z",
+            commit: "0f1e2d3c",
+            href: `${pull(41)}#review`,
+            reason: null,
+          },
+          queue: {
+            state: "no_record",
+            action: null,
+            detail: null,
+            since: null,
+            sinceReason: null,
+            recordedAt: null,
+            reason: "No merge queue record is saved for this pull request.",
+          },
+          reason: null,
+        },
+      ]
+    : [];
+  return {
+    receipt,
+    observedAt: generationEnd,
+    target:
+      target === null
+        ? { kind: "issue", issue: key }
+        : {
+            kind: "session",
+            session: target,
+            claims: own ? [{ issue, at: "2026-01-01T20:00:00.000Z" }] : [],
+          },
+    rule:
+      target === null
+        ? "Pull requests that Dispatch credits to this issue."
+        : "Pull requests that Dispatch credits to the issues this session claimed.",
+    notes: [],
+    rows,
+    next: null,
+  };
 }
 
 function invalid(message: string) {

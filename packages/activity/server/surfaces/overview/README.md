@@ -1,32 +1,61 @@
 # Overview
 
-Open `/` to review a selected set of issue trees, one project, all projects, or a set of experiments.
-Use **Edit checkpoint** to set when the lists start.
-The default is your last comment in the selected scope when the service has its record.
-A comment does not show what you read.
+Open `/` to see the stuck work of a selected set of issue trees, one project or all projects, under one row of counts.
 
 ## The page
 
-The page has two sections, one after the other, each shown whole.
-The state cards show what got done since the checkpoint, whether current production can be verified, the open pull requests grouped by their holds, the open issues with recorded activity, and the issues that should move.
-The issue rows come below them and answer where the time went.
+The page lists each open issue and pull request of the selection that no record moved for at least two hours before the read's time, and states that rule and the records that count as movement.
+A line says what the item waits on, when that wait started and from which record, its last movement, and who acts next, each with the reason when the records do not show it.
+The waits come from records only: a blocker or prerequisite, an open ask, a review, a missing claim, a claim whose session's transcript has no newer step, a failed check, a change request, an approval that is not in GitHub's merge queue, or the merge queue itself.
+An ask waits on the person it names, else on the issue's assignee, from the ask's `asked_of` record; a hand-back or a new recipient starts the wait again.
+GitHub's merge queue and auto-merge are read, a merge bot's queue is not.
+A claim holder whose transcript Activity did not read is named as such, never as a stopped agent, and the line says a newer step may be missing.
+The page gives no full count: it says which records it cannot show complete.
+The selection's issues come from the issue snapshots, so when the issue-snapshot receipt does not prove which issues belong to the selection (absent, partial, an issue with no snapshot, a missing ancestor link, or parents that loop), the count gives that reason, and a selection with nothing recorded reads as not known, never as 0.
+A failed refresh and old data are stated as plain lines above the list.
+A set of experiments opens the Experiment page with the same selection, which shows their session count, host records and data age.
+`/api/overview/stuck` serves the page.
+It takes the scope and window parameters of Timeline, `cursor` for a later page, `observedAt` for the latest receipt time and `generation` to require a read model generation.
+
+## The counts row
+
+One row above the list gives the selection's counts for the selected window: the issues in scope, the issues finished, the pull requests merged, the open pull requests, the merges running in production and the sessions linked to the issues.
+Each count says what it counts, and its gap stands beside it: a count whose claim is unknown reads "Not ready" with the claim's reason, and a partial count gives its number with the gap.
+Details open from the count, such as the issues finished.
+The row reads `/api/overview` and `/api/overview/checkin`, with the check-in's `since` at the window start; the sections below describe those routes.
+The stuck list does not wait for them.
+
+## The issue state at the cut
+
+One refresh prepares the Overview's data: the Dispatch issue records, and the issue snapshots and issue lives with their prerequisites.
+An issue's state at the cut has two sources.
+The first is its latest Dispatch record at or before the cut, received by the observation time.
+The second, for an issue with no such record, is its issue life in the store: its status, assignee and prerequisites are the last value of each of the life's histories at or before the cut, never the life's current value, and its title is the life's.
+An issue that has Dispatch records takes nothing from its life, so at a cut before its first record it has no state.
+A life has no receipt time, so each of its changes counts as received at its event time.
+An issue with no state at the cut is unknown.
+An issue whose creation record, or whose filing in its life, is after the cut, received by the observation time, is not yet created, and the page leaves it out.
+A prerequisite is a link in the issue's record at the cut whose blocker is open in its own record at the cut.
+Its date is the first record at or before the cut that holds the link since the issue last held no such link, so a later edit of the issue does not move it.
 
 ## The issue rows
 
+The page lists only the rows of issues done in the window, from the issues finished count; `/api/overview/checkin` returns every row.
 One row stands for each issue tree that moved since the checkpoint: each issue that reached done after it, and each issue that a pull request merged after it belongs to, which is the issue it was credited to when it merged, when that is known and in scope, else its first credited issue in scope.
 A row gives its key and title, its own merged pull requests and the newest merge time, its own open pull requests by reason, the agent time of its tree, and the titles of its merged pull requests, the newest first, folded after the third.
-Rows come most merged pull requests first, then most agent time, then newest merge, then key; the page shows ten and reads the rest behind "Show all".
-A row carries its own numbers only, and the cards keep the totals: an open pull request counts in the row of its first credited issue, so no two rows count the same one, and the rows together are not the Not merged total.
+Rows come most merged pull requests first, then most agent time, then newest merge, then key; the answer holds ten, and a later page holds the rest.
+A row carries its own numbers only, and the counts keep the totals: an open pull request counts in the row of its first credited issue, so no two rows count the same one, and the rows together are not the Not merged total.
 The agent time is the active model and tool time of the tree, between the checkpoint and the cutoff, from the Timeline's prepared rows, which the Overview reads for every row in one query.
 A row stands for a tree, so the read names the root's key and every descendant's, as the Timeline's root summary does: the prepared issue ties are direct ties only, and a session tied to a descendant is not tied to its root.
 A tree counts each session's measured periods once per host and session, even if the session belongs to several issues in that tree.
 The Timeline applies the same counting rule, using prepared totals where an issue shares no session with the other selected issues.
 A session that belongs to two of the trees counts once in each of them.
 A tree the prepared rows measure nothing for gets no number, because the Timeline reads no total for it either; a zero would say that nothing was worked, which that data does not say, and the row names the figure and that reason in its own words.
-When the prepared rows are not this generation's, or start after the checkpoint, the hours are not known for any tree, and the block above the rows states that once.
+When the prepared rows are not this generation's, or start after the checkpoint, the hours are not known for any tree, and the answer states that once.
 
 ## Done and Not merged
 
+The page does not show these lists; `/api/overview/checkin` returns them, and the stuck list gives each stuck pull request its own line.
 **Done** names the checkpoint, says through when its lists are read, and lists each host whose agent records can hide work.
 **Not merged** puts each open pull request of the selection in one group, the largest group first.
 A pull request with one record that holds it is in that record's group: a failing check on its current head, a requested change, out of the merge queue (a removal from the merge queue or a stopped automatic merge), or waits for another issue (an open prerequisite of its issue).
@@ -42,8 +71,7 @@ When a deployment read finds a build that contains a merge, the row names when t
 The block says once that the lists leave out work done on those hosts after those times, so an empty list there does not mean that nothing was done.
 A host whose records stop after the checkpoint comes first; a host whose records stop before the checkpoint is listed apart.
 
-Each number on the page states the time or the period it covers, and times read to the minute; a time's full value, to the second, is its title.
-When a row's status is not known, one sentence above the list says so and for how many of the rows shown, and the rows leave the label out.
+Each number states the time or the period it covers.
 
 The change list uses native event times.
 It lists comments, asks that are no longer open, issue state changes, claims, document creations and approvals, pull request credit changes and deployments.
@@ -61,11 +89,8 @@ An experiment selection has sessions but no issue or pull request records, so th
 Each figure takes its claim from the state of its sources at the request.
 The check-in data and the work data are the Overview's own data, and one refresh prepares both.
 A source that is not current never makes a figure complete.
-An unknown figure shows its name and reason without giving a numeric result or an empty-list message.
-The experiment session figure still shows the selected period when its count is unknown.
-A partial figure shows its value; the page states each gap once, in one line under its figures.
-A complete figure shows its value alone.
-Each block states once the time its lists are read through.
+The counts row shows an unknown count as "Not ready" with its reason, never a number or an empty list; a partial count shows its value with its gap beside it, and a complete count its value alone.
+Each list states once the time it is read through.
 A later page of a list keeps the claim its response gave: when that claim is not complete and differs from the first page's, its state and reason follow the rows it brought.
 A source "still loading" has data complete only from a UTC day, while a first fill loads earlier days; it can also be older at the same time, and the figure then names both gaps.
 A figure counts the loading as a gap only when it reads records from before that day.
@@ -76,7 +101,7 @@ A figure that counts the selection's issues (the issue count, issues done, the o
 A missing receipt proves nothing.
 For an issue-tree selection, the read also checks that the read model's ancestor links agree with each issue's parent; when they do not, it marks the receipt partial with the reason.
 The refresh marks the receipt partial itself, with a count and a reason, for issues with no retained snapshot. For an issue tree, the refresh also marks it partial, with a count and a reason, for issues whose parents never reach a top-level issue because the parents that the snapshots read say run into a loop. Each issue below such a loop counts too. A snapshot whose chain repeats an issue records such a loop, and a chain that stops at an issue in the read model can also give one, when it puts that issue's former parent under it and no snapshot read shows the issue's own move. The read adds its own count and reason for issues below an issue whose parent is unknown, because the newest snapshot that names that issue stops before a top-level issue, unless that issue is a root of the tree or every root is below it. A project or all projects picks its issues by project, so neither gap leaves its receipt and its counts incomplete; the agent hours of each row's tree still read the walk over the parents, so they are partial with either reason, as they are when the read model has no record of the walk yet.
-Without that proof, such a figure is unknown at 0 and partial above it, as a recorded lower bound; "the receipt is not complete" below means this. The page marks each count of a partial claim "recorded", as Timeline does: it counts what the records read so far hold. Such a count can miss issues, and until a move of an issue is read, the issue still counts under the tree it left. An issue in a loop keeps no ancestor, so no tree counts it. An issue whose own snapshot the read model holds takes its parent from the newest snapshot that says it, its own included; any other issue takes it from the newest snapshot that names it, as its own issue or on its ancestor chain. That parent is the next issue on the chain, or none when the issue is the last on a chain that reaches a top-level issue; a chain of 32 ancestors, or a snapshot with no ancestor list, does not say the parent of its last issue. Activity reads no event of an issue outside the read model, and an event can be written late, so until a snapshot read says an issue's new parent (its own, or a newer one of an issue below it), the issues below it count under the tree it left, also in a count marked complete. The page states each gap once in the line under the figures, except the gap of the agent hours of the rows, which stands above the rows.
+Without that proof, such a figure is unknown at 0 and partial above it, as a recorded lower bound; "the receipt is not complete" below means this. A count of a partial claim is what the records read so far hold. Such a count can miss issues, and until a move of an issue is read, the issue still counts under the tree it left. An issue in a loop keeps no ancestor, so no tree counts it. An issue whose own snapshot the read model holds takes its parent from the newest snapshot that says it, its own included; any other issue takes it from the newest snapshot that names it, as its own issue or on its ancestor chain. That parent is the next issue on the chain, or none when the issue is the last on a chain that reaches a top-level issue; a chain of 32 ancestors, or a snapshot with no ancestor list, does not say the parent of its last issue. Activity reads no event of an issue outside the read model, and an event can be written late, so until a snapshot read says an issue's new parent (its own, or a newer one of an issue below it), the issues below it count under the tree it left, also in a count marked complete. The page states each gap once in the line under the figures, except the gap of the agent hours of the rows, which stands above the rows.
 
 | Figure | Unknown when | Partial when |
 |---|---|---|
@@ -100,13 +125,9 @@ Without that proof, such a figure is unknown at 0 and partial above it, as a rec
 ## Open work
 
 Open work lists the open issues of the selection with their recorded prerequisites at the same cutoff: the blocked issues first, then those in progress (an open status other than triage, icebox, backlog or todo), then the rest, each by key.
-It reads the same issues as the page header.
-An issue's state at the cut has two sources.
-The first is its latest Dispatch record at or before the cut, received by the observation time.
-The second, for an issue with no such record, is its issue life in the store: its status, assignee and prerequisites are the last value of each of the life's histories at or before the cut, never the life's current value, and its title is the life's.
-An issue that has Dispatch records takes nothing from its life, so at a cut before its first record it has no state.
-A life has no receipt time, so each of its changes counts as received at its event time.
-An issue with no state at the cut is unknown: the header, the open-work counts and the completion series count it, but the open-work list does not show it.
+The page does not show this list or the forecast; `/api/overview` returns them.
+It reads the same issues as the issue count, each in its state at the cut as "The issue state at the cut" above describes.
+An issue with no state at the cut is unknown: the issue count, the open-work counts and the completion series count it, but the open-work list does not show it.
 An issue whose creation record, or whose filing in its life, is after the cut, received by the observation time, is left out of every figure.
 A prerequisite recorded only in an issue life has no Dispatch event, so its `eventId` is `issue-life`.
 A prerequisite chain alone does not establish a finish date.
@@ -121,19 +142,20 @@ The test reads only Dispatch's own records: an issue life has no receipt time, s
 
 ## Should move, does not
 
-This card names the work the selection says is urgent and that nothing is moving.
+The page does not show this list; `/api/overview` returns it.
+The list names the work the selection says is urgent and that nothing is moving.
 An issue is on it when, at the cut, the priority Dispatch resolved for it is critical (P0) or high (P1), its status is neither done nor closed, nobody holds a claim on it, no prerequisite of it is unfinished, and it has no record after the checkpoint.
-A prerequisite counts as unfinished unless its own record at the cut is done, so one whose state is not known still waits; a finished prerequisite does not keep its issue off the card.
-The card reads the claim, never the assignee: Dispatch keeps an assignee on nearly every issue, so the assignee says nothing about whether anyone is moving it.
+A prerequisite counts as unfinished unless its own record at the cut is done, so one whose state is not known still waits; a finished prerequisite does not keep its issue off the list.
+The list reads the claim, never the assignee: Dispatch keeps an assignee on nearly every issue, so the assignee says nothing about whether anyone is moving it.
 Critical work comes first, then high, and inside each the issue whose last change is oldest.
-The card states the count, and beside it the wider count of unclaimed critical and high work it selects from, so a reader sees that the list is a selection of it.
-The card says in its own words that its count is of the issues with no change since the checkpoint, so a daily reader and a weekly reader do not read it as the same list.
-The checkpoint is the request's `since`, else the start of the window; the page passes the checkpoint it shows elsewhere.
-When the checkpoint reaches back before the oldest Dispatch issue event these records hold for the selection, the card cannot tell an issue untouched since the checkpoint from one whose records reach no event that far back, so it shows no count: the claim is unknown and names that event.
-That boundary is read from the data, the earliest Dispatch event the read holds, never a fixed retention span; an issue life carries no priority and never reaches the card, so it does not move it.
+The answer states the count, and beside it the wider count of unclaimed critical and high work it selects from, so a reader sees that the list is a selection of it.
+Its claim says that its count is of the issues with no change since the checkpoint, so a daily reader and a weekly reader do not read it as the same list.
+The checkpoint is the request's `since`, else the start of the window.
+When the checkpoint reaches back before the oldest Dispatch issue event these records hold for the selection, the list cannot tell an issue untouched since the checkpoint from one whose records reach no event that far back, so it shows no count: the claim is unknown and names that event.
+That boundary is read from the data, the earliest Dispatch event the read holds, never a fixed retention span; an issue life carries no priority and never reaches the list, so it does not move it.
 An issue's priority is the one Dispatch resolved for it, which is its own, else that of the nearest issue above it that has one.
-Where a shown issue's own priority differs from the resolved one, the card says so in one line and keeps the resolved one.
-An issue known only from its issue life has no priority and no claim, so it is on no part of this card.
+Where a shown issue's own priority differs from the resolved one, the answer says so and keeps the resolved one.
+An issue known only from its issue life has no priority and no claim, so it is on no part of this list.
 The claim states how many issues of the selection have a record at the cut that carries no priority, since the list can miss them.
 An issue with no record at the cut has no priority either, and the open-work counts already state it as unknown, so the claim leaves it out.
 
@@ -157,7 +179,7 @@ In `/api/overview/checkin` without a complete receipt, each of `counts.changes`,
 The list still shows recorded issues whose status is unknown.
 The full source receipt stays in `receipt.coverage` under `issue snapshots`.
 Read later pages from `/api/overview/checkin/page` and `/api/overview/work/page` with a section's `next` cursor and the same selection and cutoff.
-Read later pages of "Should move, does not" from `/api/overview/work/should-move/page` with `shouldMove.next` and the same `since`; on `/api/overview/work`, `since` sets the checkpoint that card reads staleness from.
+Read later pages of "Should move, does not" from `/api/overview/work/should-move/page` with `shouldMove.next` and the same `since`; on `/api/overview/work`, `since` sets the checkpoint that list reads staleness from.
 Continue a Not merged group with `section=notMerged` and its `reason`, and Done by issue with `section=doneByIssue`; a later page of either holds the rest of that list.
 A cursor carries the rank and key of the last row shown, and its list, selection, checkpoint and cutoffs.
 A cursor from another generation answers 409 `stale_generation`; one from another selection, list or group answers 400 `invalid_cursor`.

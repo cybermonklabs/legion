@@ -18,4 +18,9 @@ export interface SurfaceDescriptor {
   order: number;
   queryParameters?: readonly SurfaceQueryParameter[];
   Component: ComponentType<SurfaceProps>;
+  /**
+   * The path of another view that shows this view's figures for `selection`, or undefined. The
+   * shell then replaces the address with that view's, keeping the selection.
+   */
+  redirect?: (selection: Selection) => `/${string}` | undefined;
 }

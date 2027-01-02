@@ -41,6 +41,7 @@ import {
   words,
   workCoverageLabel,
 } from "./present";
+import { PullLines } from "./pull-lines";
 import { SkillsPanel, WorkflowSkillsPanel } from "./skills";
 
 type IssueGroup = { kind: "issue"; key: string; row: IssueRow };
@@ -489,6 +490,19 @@ export function Inspector({
           <p className="ins-note">
             {stamp(receipt.window.from)} – {stamp(receipt.window.to)} UTC
           </p>
+          {/* Pull requests are issue facts: like Events, an experiment's inspector has none. */}
+          {issue && target.kind !== "role" && (
+            <PullLines
+              target={
+                target.kind === "session"
+                  ? { session: target.session.sessionId }
+                  : { issue: group.key }
+              }
+              selection={selection}
+              receipt={receipt}
+              reload={reload}
+            />
+          )}
         </TabPanel>
         <TabPanel value="time" className="ins-body">
           <TimeSplit
