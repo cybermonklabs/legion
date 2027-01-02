@@ -175,6 +175,9 @@ func (m *Mover) record(ctx context.Context, s Sandbox) (Record, error) {
 	if err := m.Store.WriteMove(ctx, rec, ""); err != nil {
 		return Record{}, fmt.Errorf("record the old Sandbox %s: %w", s.Name, err)
 	}
+	if m.after != nil {
+		return rec, m.after(rec)
+	}
 	return rec, nil
 }
 

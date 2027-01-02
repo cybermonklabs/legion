@@ -29,6 +29,9 @@ const (
 	// The rescue placement of one worker class, and one of its tolerations.
 	actorsPlacementsKey  = actorsOpsKey + ".rescue_placements.<CLASS>"
 	actorsTolerationsKey = actorsPlacementsKey + ".tolerations[]"
+	// The old cluster of the project's Agent Sandbox runtime, and its copy pod's placement.
+	actorsMoveKey          = actorsKey + ".move_from"
+	actorsMovePlacementKey = actorsMoveKey + ".copy_placement"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -73,6 +76,23 @@ type Actors struct {
 	Env                map[string]string
 	// Operators sets up the operator route beside the worker stream; nil serves no route.
 	Operators *ActorOperators
+	// MoveFrom is the old cluster of the project's Agent Sandbox runtime while the project moves onto
+	// actors; nil moves nothing.
+	MoveFrom *ActorMoveFrom
+}
+
+// ActorMoveFrom is the `runtime: actors: move_from:` block: the cluster where the project's Agent
+// Sandboxes ran (Kubeconfig and Context, the daemon's own in-cluster credentials when Kubeconfig is
+// empty), their Namespace, the copy pod's image, pinned by digest, and its placement, and the
+// directory of the daemon's pod where a disk's copy is unpacked (the system's temporary directory
+// when empty).
+type ActorMoveFrom struct {
+	Kubeconfig    string
+	Context       string
+	Namespace     string
+	CopyImage     string
+	CopyPlacement RescuePlacement
+	WorkDir       string
 }
 
 // ActorOperators is the `runtime: actors: operators:` block: the cluster whose Roles in
@@ -258,6 +278,70 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	if fields["operators"] != nil {
 		if block.Operators, err = readActorOperators(fields["operators"]); err != nil {
 			return nil, err
+		}
+	}
+	if fields["move_from"] != nil {
+		if block.MoveFrom, err = readActorMoveFrom(fields["move_from"]); err != nil {
+			return nil, err
+		}
+	}
+	return block, nil
+}
+
+func readActorMoveFrom(value *yaml.Node) (*ActorMoveFrom, error) {
+	if value.Kind != yaml.MappingNode {
+		return nil, errors.New(actorsMoveKey + " must be a mapping")
+	}
+	fields, err := describedMembers(value, actorsMoveKey, actorsMoveKey)
+	if err != nil {
+		return nil, err
+	}
+	block := &ActorMoveFrom{}
+	for _, file := range []struct {
+		name   string
+		target *string
+	}{{"kubeconfig", &block.Kubeconfig}, {"work_dir", &block.WorkDir}} {
+		if fields[file.name] != nil {
+			if *file.target, err = cleanAbsolutePath(fields[file.name], actorsMoveKey+"."+file.name); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if block.Context, err = optionalString(fields["context"], actorsMoveKey+".context"); err != nil {
+		return nil, err
+	}
+	if block.Context != "" && block.Kubeconfig == "" {
+		return nil, errors.New(actorsMoveKey + ".context names a context, and the block names no kubeconfig: in-cluster credentials have no contexts")
+	}
+	key := actorsMoveKey + ".namespace"
+	if block.Namespace, err = requiredString(fields["namespace"], key, ": the project's Sandboxes and their disks are there"); err != nil {
+		return nil, err
+	}
+	if len(validation.IsDNS1123Label(block.Namespace)) != 0 {
+		return nil, fmt.Errorf("%s is %q, which is not a namespace", key, block.Namespace)
+	}
+	key = actorsMoveKey + ".copy_image"
+	if block.CopyImage, err = requiredString(fields["copy_image"], key, ": the copy pod reads an old disk with it"); err != nil {
+		return nil, err
+	}
+	if !rescueImageShape.MatchString(block.CopyImage) {
+		return nil, fmt.Errorf("%s is %q, which is not pinned by digest (`@sha256:…`)", key, block.CopyImage)
+	}
+	if placement := fields["copy_placement"]; placement != nil {
+		if placement.Kind != yaml.MappingNode {
+			return nil, errors.New(actorsMovePlacementKey + " must be a mapping with node_selector and tolerations")
+		}
+		members, err := describedMembers(placement, actorsMovePlacementKey, actorsMovePlacementKey)
+		if err != nil {
+			return nil, err
+		}
+		if block.CopyPlacement.NodeSelector, err = readRescueNodeSelector(members["node_selector"], actorsMovePlacementKey+".node_selector"); err != nil {
+			return nil, err
+		}
+		if members["tolerations"] != nil {
+			if block.CopyPlacement.Tolerations, err = readRescueTolerations(members["tolerations"], actorsMovePlacementKey+".tolerations"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return block, nil

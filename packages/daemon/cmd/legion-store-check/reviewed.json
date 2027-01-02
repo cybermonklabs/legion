@@ -549,6 +549,11 @@
       "name": "actor_owner_worker_pool",
       "sha256": "23363007bd540ef9ce664c7304a3c9366460346ea677d4a749b8278e079bd318",
       "effect": "adds"
+    },
+    {
+      "name": "sandbox_moves",
+      "sha256": "1d9ce1f93e7fe31d051471963ec01d2456914168731612e22c4a10e6201ecb6d",
+      "effect": "adds"
     }
   ],
   "maps": {

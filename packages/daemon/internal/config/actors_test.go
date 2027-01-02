@@ -429,3 +429,70 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		})
 	}
 }
+
+const actorsMoveFrom = `    move_from:
+      kubeconfig: /etc/legion/old/kubeconfig
+      context: theorem-us-central1
+      namespace: legion
+      copy_image: us-docker.pkg.dev/theorem/legion/worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      copy_placement:
+        node_selector: {cloud.google.com/machine-family: c3}
+        tolerations:
+          - key: sandbox.gke.io/runtime
+            operator: Equal
+            value: microvm
+            effect: NoSchedule
+      work_dir: /work/move
+`
+
+// The actors block reads the old cluster of a project's move: its cluster, namespace, copy image and
+// placement and work directory; a block without it moves nothing.
+func TestTheActorsBlockReadsTheOldClusterOfAMove(t *testing.T) {
+	t.Parallel()
+	withMove := func(old, new string) string {
+		t.Helper()
+		block := actorsMoveFrom
+		if old != "" {
+			if !strings.Contains(block, old) {
+				t.Fatalf("the move_from block holds no %q to replace", old)
+			}
+			block = strings.Replace(block, old, new, 1)
+		}
+		return actorsFile(t, "    env:\n", block+"    env:\n")
+	}
+	plain, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")), noEnv)
+	if err != nil || plain.Runtime.Actors.MoveFrom != nil {
+		t.Fatalf("a block with no move_from: %+v, %v, want nil", plain.Runtime.Actors.MoveFrom, err)
+	}
+	cfg, err := LoadForValidation(writeConfigFile(t, withMove("", "")), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	want := &ActorMoveFrom{
+		Kubeconfig: "/etc/legion/old/kubeconfig", Context: "theorem-us-central1", Namespace: "legion",
+		CopyImage: "us-docker.pkg.dev/theorem/legion/worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		CopyPlacement: RescuePlacement{
+			NodeSelector: map[string]string{"cloud.google.com/machine-family": "c3"},
+			Tolerations:  []RescueToleration{{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"}},
+		},
+		WorkDir: "/work/move",
+	}
+	if got := cfg.Runtime.Actors.MoveFrom; !reflect.DeepEqual(got, want) {
+		t.Fatalf("MoveFrom = %+v, want %+v", got, want)
+	}
+	for _, tc := range []struct{ name, old, new, want string }{
+		{"no namespace", "      namespace: legion\n", "", "runtime.actors.move_from.namespace is required"},
+		{"a copy image by tag", "worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "worker:v1", "which is not pinned by digest"},
+		{"a context with no kubeconfig", "      kubeconfig: /etc/legion/old/kubeconfig\n", "", "move_from.context names a context, and the block names no kubeconfig"},
+		{"a relative work dir", "/work/move", "move", "runtime.actors.move_from.work_dir must be a clean absolute path"},
+		{"an unknown key", "      namespace: legion\n", "      namespace: legion\n      image: x\n", "unknown key runtime.actors.move_from.image"},
+		{"a placement with no node selector", "        node_selector: {cloud.google.com/machine-family: c3}\n", "", "move_from.copy_placement.node_selector is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, withMove(tc.old, tc.new)), noEnv)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
