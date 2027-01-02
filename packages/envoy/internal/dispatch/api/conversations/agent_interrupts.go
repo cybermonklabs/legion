@@ -314,9 +314,8 @@ func (s *Server) stopRefusalIn(
 	if err := core.HeldMemberRefusal(ctx, viewer); err != nil {
 		return func(w http.ResponseWriter) { s.WriteHandlerError(w, r, err) }, nil
 	}
-	seen, err := s.SeesAgentIn(ctx, tx, sessionID, before)
-	if err != nil || seen {
-		return nil, err
+	if before.Seen[sessionID] {
+		return nil, nil
 	}
 	return refuseUnseenStop(r), nil
 }
