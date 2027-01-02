@@ -6253,6 +6253,9 @@ Dispatch tells the broker once when a person loses a project or becomes a restri
 The broker then ends the tokens that this concerns.
 A backup from before that still holds these tokens as good ones, and nothing in it says that they have to end.
 It also brings back each token, machine login, sign-in and grant that was revoked since, and has lost each end of a pod or an account since.
+If the login loses its database too, begin with "After a restore of the database that holds the paths" in `packages/envoy/infra/docs/nats-hub.md`.
+Its step 2 sends you here.
+
 So do this each time that you restore the broker's database:
 
 1. Delete each pod that has been ended since the backup, if it still runs.
@@ -6264,6 +6267,7 @@ So do this each time that you restore the broker's database:
 5. Run the statement below on the restored database. It ends every other right that the backup brought back.
 6. Store each sign-in that was made and revoked after the backup, as below.
 7. Start the broker.
+   If the login got a new, empty database too, start it only with the settings of that step 2: the new address, `restore`, and hub addresses at which nothing listens.
 8. Send each end of a pod since the backup again, with `POST /v1/nats/ends`, and each end of an account that is at most two hours old, until each one has its 200.
    If the login got a new, empty database too, also send the end of each pod from before the backup that is not yet deleted.
    The tokens from before an older end of an account have run out, and sent again it would end the sessions that its machines have enrolled since.
