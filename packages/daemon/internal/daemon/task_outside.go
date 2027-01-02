@@ -295,6 +295,11 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 		return nil
 	}
 	client := w.taskIssues.client
+	if own, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, issue); err == nil {
+		for _, slot := range taskSlots(own) {
+			_, _, _ = closeOwnedOutsideTaskGrant(ctx, client, issue, slot, outsideTeamTaskReleaseID(issue, issue, slot))
+		}
+	}
 	sources, err := w.bootStore.OutsideTaskSources(ctx, issue)
 	if err != nil {
 		return err
