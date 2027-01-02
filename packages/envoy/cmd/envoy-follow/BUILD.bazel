@@ -5,7 +5,10 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 
 _RIGHTS_AS_DATA = "TestAProgramGetsARightByAChangeOfSettings"
 
-_RIGHT_GIVEN_AGAIN = "TestARightThatIsGivenAgainComesBackAtTheProgramsNextStart"
+_RIGHT_GIVEN_AGAIN = [
+    "TestARightThatIsGivenAgainComesBackAtTheProgramsNextStart",
+    "TestATopicThatACopyWithAnOlderFileTakesOffComesOnceEachCopyHasTheNewOne",
+]
 
 go_library(
     name = "envoy-follow_lib",
@@ -91,10 +94,7 @@ go_tagged_test(
     args = [
         "-test.parallel=8",
         "-test.skip",
-        anchored([
-            _RIGHTS_AS_DATA,
-            _RIGHT_GIVEN_AGAIN,
-        ]),
+        anchored([_RIGHTS_AS_DATA] + _RIGHT_GIVEN_AGAIN),
     ],
     deadline = 60,
     tag = "natslive",
@@ -118,7 +118,7 @@ go_test_part(
     size = "small",
     timeout = "short",
     of = "envoy-follow_test",
-    args = ["-test.run=" + anchored([_RIGHT_GIVEN_AGAIN])],
+    args = ["-test.run=" + anchored(_RIGHT_GIVEN_AGAIN)],
     deadline = 60,
     gotags = ["natslive"],
     target_compatible_with = ["@platforms//os:linux"],

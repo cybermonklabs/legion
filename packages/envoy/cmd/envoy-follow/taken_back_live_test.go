@@ -186,81 +186,97 @@ func TestATopicThatIsTakenBackComesNoMoreToAProgramThatOnlyListens(t *testing.T)
 	ends(isSilent, "the-renewal", keeps)
 }
 
+const (
+	keptTopic, lostTopic = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.OTHER.>"
+	lostTopicIsGone      = lostTopic + ": Envoy's settings do not let this program follow it"
+	givenBoth            = `{"everyone":{"follow":["` + keptTopic + `","` + lostTopic + `"]}}`
+	givenOne             = `{"everyone":{"follow":["` + keptTopic + `"]}}`
+)
+
+type givenAgain struct{ *envoy }
+
+func startGivenAgain(t *testing.T) givenAgain {
+	t.Helper()
+	return givenAgain{startEnvoyWith(t, servicesListed, givenBoth, onNewServers)}
+}
+
+func (e givenAgain) follows(t *testing.T, name string, topics ...string) (*receiver, *process) {
+	t.Helper()
+	p := newReceiver(t, name)
+	return p, e.startsFollowing(t, p, topics...)
+}
+
+func (e givenAgain) reads(t *testing.T, by *envoy) {
+	t.Helper()
+	e.stopReading()
+	e.stopReading = by.startsTheReadService(t, clock.Real())
+}
+
+func (e givenAgain) listIs(t *testing.T, p *receiver, topics ...string) {
+	t.Helper()
+	testwait.Eventually(t, "the list of "+p.account+" to be "+strings.Join(topics, ", "), func() bool { return slices.Equal(e.listOf(t, programOf(t, p.account)), topics) })
+}
+
+func gets(t *testing.T, p *receiver, text string) {
+	t.Helper()
+	p.awaits(t, text, func() bool { return len(p.of("e-"+text)) == 1 })
+}
+
 func TestARightThatIsGivenAgainComesBackAtTheProgramsNextStart(t *testing.T) {
 	t.Parallel()
-	const keeps, loses = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.OTHER.>"
-	const isGone = loses + ": Envoy's settings do not let this program follow it"
-	with, without := `{"everyone":{"follow":["`+keeps+`","`+loses+`"]}}`, `{"everyone":{"follow":["`+keeps+`"]}}`
-	e := startEnvoyWith(t, servicesListed, with, onNewServers)
-	follows := func(name string, topics ...string) (*receiver, *process) {
-		p := newReceiver(t, name)
-		return p, e.startsFollowing(t, p, topics...)
-	}
-	reads := func(by *envoy) {
-		t.Helper()
-		e.stopReading()
-		e.stopReading = by.startsTheReadService(t, clock.Real())
-	}
-	listIs := func(p *receiver, topics ...string) {
-		t.Helper()
-		testwait.Eventually(t, "the list of "+p.account+" to be "+strings.Join(topics, ", "), func() bool { return slices.Equal(e.listOf(t, programOf(t, p.account)), topics) })
-	}
-	gets := func(p *receiver, text string) {
-		t.Helper()
-		p.awaits(t, text, func() bool { return len(p.of("e-"+text)) == 1 })
-	}
-	both, ofBoth := follows("both", keeps, loses)
-	only, ofOnly := follows("only", loses)
-	bothEarly, ofBothEarly := follows("both-early", keeps, loses)
-	onlyEarly, ofOnlyEarly := follows("only-early", loses)
-	runs, ofRuns := follows("runs", keeps, loses)
+	e := startGivenAgain(t)
+	both, ofBoth := e.follows(t, "both", keptTopic, lostTopic)
+	only, ofOnly := e.follows(t, "only", lostTopic)
+	bothEarly, ofBothEarly := e.follows(t, "both-early", keptTopic, lostTopic)
+	onlyEarly, ofOnlyEarly := e.follows(t, "only-early", lostTopic)
+	runs, ofRuns := e.follows(t, "runs", keptTopic, lostTopic)
 	for _, one := range []*process{ofBoth, ofOnly, ofBothEarly, ofOnlyEarly} {
 		one.stops(t)
 	}
 
-	e.takes(t, without)
-	reads(e)
+	e.takes(t, givenOne)
+	e.reads(t, e.envoy)
 	for _, one := range []*receiver{both, bothEarly, runs} {
-		listIs(one, keeps)
+		e.listIs(t, one, keptTopic)
 	}
-	listIs(only)
-	listIs(onlyEarly)
-	ofBothEarly = e.startsFollowing(t, bothEarly, keeps, loses)
-	ofBothEarly.says(t, isGone)
-	ofOnlyEarly = e.starts(t, onlyEarly, loses)
+	e.listIs(t, only)
+	e.listIs(t, onlyEarly)
+	ofBothEarly = e.startsFollowing(t, bothEarly, keptTopic, lostTopic)
+	ofBothEarly.says(t, lostTopicIsGone)
+	ofOnlyEarly = e.starts(t, onlyEarly, lostTopic)
 	if err := testwait.Receive(t, "the program whose only topic is gone to end", ofOnlyEarly.ended); err == nil {
 		t.Error("a program whose only topic is gone ends without an error")
 	}
-	ofOnlyEarly.says(t, isGone)
+	ofOnlyEarly.says(t, lostTopicIsGone)
 	ofOnlyEarly.says(t, "no topic is left to follow")
 	e.comments(t, "OTHER", "while-it-was-gone")
 	e.comments(t, "ACME", "of-the-other-topic")
-	gets(bothEarly, "of-the-other-topic")
-	gets(runs, "of-the-other-topic")
+	gets(t, bothEarly, "of-the-other-topic")
+	gets(t, runs, "of-the-other-topic")
 	ofBothEarly.stops(t)
 
-	e.takes(t, with)
+	e.takes(t, givenBoth)
 	for _, one := range []*receiver{both, bothEarly} {
-		e.startsFollowing(t, one, keeps, loses)
-		listIs(one, keeps, loses)
+		e.startsFollowing(t, one, keptTopic, lostTopic)
+		e.listIs(t, one, keptTopic, lostTopic)
 	}
 	for _, one := range []*receiver{only, onlyEarly} {
-		e.startsFollowing(t, one, loses)
-		listIs(one, loses)
+		e.startsFollowing(t, one, lostTopic)
+		e.listIs(t, one, lostTopic)
 	}
 	e.comments(t, "OTHER", "given-again")
 	e.comments(t, "ACME", "before-its-next-start")
 	all := []*receiver{both, only, bothEarly, onlyEarly}
 	for _, one := range all {
-		gets(one, "given-again")
+		gets(t, one, "given-again")
 	}
-	gets(runs, "before-its-next-start")
+	gets(t, runs, "before-its-next-start")
 	ofRuns.stops(t)
-	ofRuns = e.startsFollowing(t, runs, keeps, loses)
+	ofRuns = e.startsFollowing(t, runs, keptTopic, lostTopic)
 	e.comments(t, "OTHER", "at-its-next-start")
 	all = append(all, runs)
 	for _, one := range all {
-		gets(one, "at-its-next-start")
+		gets(t, one, "at-its-next-start")
 		if heard := len(one.of("e-while-it-was-gone")); heard != 0 {
 			t.Errorf("%s gets %d messages that were sent while it had no right", one.account, heard)
 		}
@@ -268,21 +284,26 @@ func TestARightThatIsGivenAgainComesBackAtTheProgramsNextStart(t *testing.T) {
 	if heard := len(runs.of("e-given-again")); heard != 0 {
 		t.Errorf("a running program gets %d messages of a topic before the start that asks for it", heard)
 	}
+}
 
-	older := *e
+func TestATopicThatACopyWithAnOlderFileTakesOffComesOnceEachCopyHasTheNewOne(t *testing.T) {
+	t.Parallel()
+	e := startGivenAgain(t)
+	runs, ofRuns := e.follows(t, "runs", keptTopic, lostTopic)
+	older := *e.envoy
 	older.records = filepath.Join(t.TempDir(), "older.json")
-	older.writesRecords(t, without)
+	older.writesRecords(t, givenOne)
 	ofRuns.stops(t)
-	reads(&older)
-	listIs(runs, keeps)
-	late, ofLate := follows("late", keeps, loses)
-	ofLate.says(t, isGone)
+	e.reads(t, &older)
+	e.listIs(t, runs, keptTopic)
+	late, ofLate := e.follows(t, "late", keptTopic, lostTopic)
+	ofLate.says(t, lostTopicIsGone)
 	ofLate.stops(t)
-	reads(e)
+	e.reads(t, e.envoy)
 	for _, one := range []*receiver{runs, late} {
-		e.startsFollowing(t, one, keeps, loses)
+		e.startsFollowing(t, one, keptTopic, lostTopic)
 	}
 	e.comments(t, "OTHER", "once-each-copy-has-the-file")
-	gets(runs, "once-each-copy-has-the-file")
-	gets(late, "once-each-copy-has-the-file")
+	gets(t, runs, "once-each-copy-has-the-file")
+	gets(t, late, "once-each-copy-has-the-file")
 }
