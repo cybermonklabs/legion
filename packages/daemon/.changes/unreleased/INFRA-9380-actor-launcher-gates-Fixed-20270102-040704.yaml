@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The actor runtime refuses, before it sends anything, a start that an actor's role launcher said
+  in its hello it cannot take, as the Agent Sandbox runtime does: a resume of a session by its id
+  from a launcher that cannot look one up, a start in a task's own worktree from one that cannot
+  open it, and a start of an agent program the launcher does not run, which now waits and lets the
+  next start go without the program.
+time: 2027-01-02T04:07:04Z
+custom:
+  Issue: INFRA-9380

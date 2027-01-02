@@ -200,6 +200,11 @@ type rig struct {
 	probeOutput  string
 	probes       map[string]int
 	oldLauncher  bool
+	roleLacks    roleLacks
+}
+
+type roleLacks struct {
+	sessionLookup, taskWorktrees bool
 }
 
 type fakeTokens struct {
@@ -525,10 +530,11 @@ func (g *rig) rolesConnected(uid string) {
 func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent) {
 	claimToken := g.claimOf(issue, slot)
 	g.mu.Lock()
-	leakCheckTag := g.leakCheckTag
+	leakCheckTag, lacks := g.leakCheckTag, g.roleLacks
 	g.mu.Unlock()
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: actor.ActivationUID, LeakCheckTag: leakCheckTag, CredentialWait: true})
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: actor.ActivationUID, LeakCheckTag: leakCheckTag, CredentialWait: true,
+		ResumesBySession: !lacks.sessionLookup, TaskWorktrees: !lacks.taskWorktrees})
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return

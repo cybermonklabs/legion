@@ -137,6 +137,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("wait for its launcher's hello", err)
 	}
+	if step, err := r.launcherGates(spec, owner, session); err != nil {
+		return fail(step, err)
+	}
 	if state, connected := r.launchers.State(spec.Claim, owner.UID); connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
 		if err := r.launchers.Stop(starting, spec.Claim, owner.UID, r.stopFrame(stale)); err != nil {
@@ -182,6 +185,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		if err != nil {
 			return fail("compose its start's wait for its gh files", err)
 		}
+	}
+	if err := r.checkAgentRun(spec, session, frame); err != nil {
+		return fail("check the launcher's agent program", err)
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
 	loc.OutsideTask = spec.TaskScope

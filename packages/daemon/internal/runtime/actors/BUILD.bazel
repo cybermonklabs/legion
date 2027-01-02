@@ -7,6 +7,7 @@ go_library(
     name = "actors",
     srcs = [
         "cleanup.go",
+        "gates.go",
         "github.go",
         "imageprobe.go",
         "names.go",
@@ -44,6 +45,7 @@ go_library(
         "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/githubrate",
@@ -56,6 +58,7 @@ go_test(
     size = "small",
     srcs = [
         "cleanup_test.go",
+        "gates_test.go",
         "imageprobe_test.go",
         "names_test.go",
         "owners_fake_test.go",
@@ -91,6 +94,7 @@ go_test(
         "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/wait",
