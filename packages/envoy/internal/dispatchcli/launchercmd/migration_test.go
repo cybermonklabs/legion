@@ -15,16 +15,18 @@ func checkLauncherMigrations(t *testing.T, rows []clikit.MigrationRow) error {
 	for _, tc := range []struct {
 		args    []string
 		exit    int
+		old     string
 		message string
 	}{
-		{[]string{"report", "--dry-run"}, 0, "dry run, no action taken"},
-		{[]string{"task", "take", "--task", "build", "--issue", "DSP-2"}, 2, "dispatch task take build --issue DSP-2"},
-		{[]string{"start-task"}, 2, "dispatch task start"},
+		{[]string{"report", "--dry-run"}, 0, "", "dry run, no action taken"},
+		{[]string{"task", "take", "--task", "build", "--issue", "DSP-2"}, 2, "dispatch task take --task TASK --issue KEY", "\n- dispatch task take build --issue DSP-2"},
+		{[]string{"start-task"}, 2, "dispatch start-task", "\n- dispatch task start"},
 	} {
 		var out, err bytes.Buffer
 		got := dispatchcli.Main(tc.args, func(string) string { return "" }, dispatchcli.Stdio{Stdout: &out, Stderr: &err}, nil, frameGroup(testFrame{}, rows))
-		if got != tc.exit || !strings.Contains(out.String()+err.String(), tc.message) {
-			return fmt.Errorf("%s: exit %d, stdout %q, stderr %q; expected %d and %q", strings.Join(tc.args, " "), got, out.String(), err.String(), tc.exit, tc.message)
+		refused := tc.old == "" || strings.Contains(err.String(), fmt.Sprintf("The old form %q", tc.old))
+		if got != tc.exit || !refused || !strings.Contains(out.String()+err.String(), tc.message) {
+			return fmt.Errorf("%s: exit %d, stdout %q, stderr %q; expected %d, the refusal of %q and %q", strings.Join(tc.args, " "), got, out.String(), err.String(), tc.exit, tc.old, tc.message)
 		}
 	}
 	return nil
