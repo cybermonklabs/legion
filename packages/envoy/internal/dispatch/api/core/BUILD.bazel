@@ -198,6 +198,7 @@ go_library(
         "new_issue_settings.go",
         "node_address.go",
         "openapi.go",
+        "operation_caller.go",
         "own_subject_events.go",
         "owner.go",
         "p0_scope.go",

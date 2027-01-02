@@ -27,8 +27,5 @@
     "status",
     "open"
   ],
-  "type": [
-    "object",
-    "null"
-  ]
+  "type": "object"
 }
