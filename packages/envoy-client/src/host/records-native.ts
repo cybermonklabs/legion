@@ -85,7 +85,7 @@ export type NativeSession = MissingMailFacts & {
 };
 
 export function wasNative({ native }: { readonly native: NativeSession }): boolean {
-  return native.connectedAt !== undefined || native.list !== undefined;
+  return typeof native.connectedAt === "number" || native.list !== undefined;
 }
 
 const text = /* @__PURE__ */ lazySchema("text", () => z.string().min(1));

@@ -72,6 +72,15 @@ func (k Known) is(standing Known) bool {
 	return sameTime(standing.StoredAt, k.StoredAt)
 }
 
+// StartOf is the message of the log after which a slice with this place starts to read: that of its look, or the place
+// itself where no look is left open.
+func StartOf(p native.FanoutPlace) Known {
+	if p.LookSum == "" {
+		return Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}
+	}
+	return Known{LogID: p.LogID, Seq: p.LookSeq, StoredAt: p.LookAt}
+}
+
 // Copy is an entry of the mailboxes as a session's row knows it: its number under the mailboxes'
 // complete identity, its session and Envoy-Message-Id, and when it was stored.
 type Copy struct {

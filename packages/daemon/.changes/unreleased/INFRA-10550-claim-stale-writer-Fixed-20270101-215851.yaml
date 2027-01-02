@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The store refuses a write of a role's claim that is older than the claim's row.
+  Before, a write from an earlier launch could put the earlier launch's state back over the newer one, and a write
+  from before the claim moved with its issue to another tree could put the claim back in the tree that it had left.
+  Now such a write changes nothing and fails with the store's rule `stale-writer`. The daemon logs the refusal, tells
+  the architect and the controller, and reads the claim again from its row.
+time: 2027-01-01T21:58:51Z
+custom:
+    Issue: INFRA-10550

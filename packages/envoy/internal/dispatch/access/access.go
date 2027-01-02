@@ -87,7 +87,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 // A function answers whether a project is private: the policy on projects hides that project from the request that asks.
 var visibleProjectsForCredential = `
 		with deployment as (
-			select public.dispatch_privacy_active() as private
+			select ` + privacyActiveSQL + ` as private
 		), person as (
 			select credential.person,
 				case when credential.person is null then null
@@ -452,20 +452,38 @@ const rosterIDs = `(select $1::text[])::text[]`
 // the policy of agent_sessions hides from a request the row that places an agent in a hidden project, and the policy of
 // projects hides from a limited person that the project is there, so an agent that also worked in it would show.
 func SeenSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
+	return sessionsAsOwner(ctx, q, RosterSessionsSQL, ids, VisibilityArgument(viewer))
+}
+
+var signedInSessionsSQL = `select asked.id from unnest($1::text[]) asked(id) where ` + SessionOfPersonSQL("asked.id", "$2")
+
+// SignedInSessions answers which of the sessions ids the person of viewer signed in to, with nobody else among the newest who
+// did (SessionOfPersonSQL). A token that Dispatch made only names its agent, so what the Envoy listener says of that agent (its
+// title, folder, machine and roles, and whether it runs) can be about somebody else's: a viewer who is not open is told it only
+// of an agent of this answer. It asks also where ids names none, so an answer that shows no agent fails where one that shows an
+// agent does.
+func SignedInSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	if viewer.Person == "" {
+		return nil, nil
+	}
+	return sessionsAsOwner(ctx, q, signedInSessionsSQL, ids, viewer.Person)
+}
+
+func sessionsAsOwner(ctx context.Context, q store.Queryer, statement string, arguments ...any) (map[string]bool, error) {
+	sessions := map[string]bool{}
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, RosterSessionsSQL, ids, VisibilityArgument(viewer))
+		rows, err := q.Query(ctx, statement, arguments...)
 		if err != nil {
 			return err
 		}
 		var id string
 		_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
-			seen[id] = true
+			sessions[id] = true
 			return nil
 		})
 		return err
 	})
-	return seen, err
+	return sessions, err
 }
 
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam may
@@ -513,8 +531,8 @@ func roleProjectsSQL(roleExpr string) string {
 // row the clause is true before it reads a project (R9).
 //
 // RoleClause splices it beside the role's held_by holders, and the api's list of agents asks it of
-// the roles in the Envoy listener's answer. What tells whether anybody holds a role, such as a
-// route's reach or a delivery, goes by ReadsDelivery, which also refuses a key that no project holds.
+// the roles in the Envoy listener's answer. A route's reach and a delivery go by ReadsDelivery, which
+// also refuses a key that no project holds.
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause",
 		`(`+EveryRowSeen(viewerParam)+` or not `+HiddenProjectClause(keyExpr, viewerParam)+`)`)
@@ -523,7 +541,8 @@ func RoleProjectClause(keyExpr, viewerParam string) string {
 // RoleClause passes a role, by name, to no viewer but the server's when the name gives a project
 // that is hidden from the viewer (RoleProjectClause over each of roleProjectsSQL), whether or not a
 // session holds it. Any other role it passes to a viewer when a session that holds
-// it now (its held_by tuple not retracted since) passes SessionClause for that viewer, and to an
+// it now (its held_by tuple not retracted since) passes SessionClause for that viewer, and the person of a viewer who is not
+// open signed in to it, since the listener says who holds a role. Such a role passes to an
 // open viewer as well when no session that holds it now fails SessionClause, a role nobody holds
 // included. To a viewer who is not open it passes a role whose name gives a project that they see as well: that tells them
 // nothing of who holds it. So a role held only by sessions of a private project the viewer does not see reaches no
@@ -545,6 +564,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 						and later.to_id = holder.to_id and later.seq > holder.seq
 					offset 0)
 				and ` + SessionClause("holder.to_id", viewerParam) + `
+				and (` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "open") + `
+					or ` + SessionOfPersonInRequestSQL("holder.to_id", ViewerPerson(viewerParam)) + `)
 			offset 0)`
 	return clause("RoleClause", fmt.Sprintf(`(%[1]s
 		or (%[6]s
@@ -561,7 +582,7 @@ func RoleClause(roleExpr, viewerParam string) string {
 // a session is a party, and every session party passes both SessionClause and
 // SessionContentClause, or AddressedSessionClause in a conversation that a viewer who is not open began
 // or holds with its own agent. A party "reader:session:<id>" excuses that session from seeing the others
-// (DirectMessageClause); it is no party itself, and the session's person is not excused.
+// (CommentPartiesSQL); it is no party itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
@@ -576,8 +597,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // parties are the session alone, and its conversation, with what another agent wrote there that the
 // viewer may write to. Once another person uses the session, each of them reads it as one that nobody holds.
 //
-// A conversation that names no party - null parties, a direct message whose node Dispatch does not
-// hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
+// A conversation that names no party - null parties, a direct post that no row
+// holds, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to

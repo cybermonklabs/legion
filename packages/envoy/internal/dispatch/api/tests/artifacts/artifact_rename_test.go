@@ -89,6 +89,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			t.Fatalf("the corrected document = %#v, want %q under the slug %s and the reference key %s",
 				corrected, "Launch notes", document.Slug, document.RefKey)
 		}
+		corrected.Versions = apitest.DocumentVersions(t, handler, document.ID)
 		if len(corrected.Versions) != 1 {
 			t.Fatalf("the corrected document holds %d versions, want the one it had", len(corrected.Versions))
 		}

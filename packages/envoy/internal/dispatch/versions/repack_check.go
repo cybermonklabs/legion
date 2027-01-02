@@ -66,8 +66,10 @@ const manifestChunk = 64
 //     than MinVersions versions, or a source without artifact_version_forms, is refused;
 //  2. scratch drops the foreign keys of artifacts, and takes every column of those documents'
 //     rows of artifacts, artifact_versions and artifact_version_forms with its user triggers off,
-//     each document's versions up to the highest the selection read (copyRepackDocuments); the
-//     source's connection closes once the copy ends;
+//     each document's versions up to the highest the selection read (copyRepackDocuments), and
+//     makes the search words of each version that waited for them in the source, since the pass
+//     leaves the document of such a version alone and nothing else makes them there; the source's
+//     connection closes once the copy ends;
 //  3. the manifest records each version as every route reads it (manifestOf), and a version it
 //     cannot read, a delta whose base the copy lacks or a corrupt row, is refused before any pass;
 //  4. Left is the rows the pass owes, and the longest run of equal versions is found;
@@ -77,8 +79,9 @@ const manifestChunk = 64
 //  6. the manifest is recorded again and compared;
 //  7. the oldest version of the longest run is read longestRunReads times;
 //  8. the reading of the text's bytes before the pass follows a plain VACUUM of the three tables,
-//     which the copy only inserted into, so they hold no dead row a rewrite would reclaim; the
-//     reading after the pass follows a VACUUM FULL of them to return the freed space to the disk.
+//     which the copy only inserted into but for the words it made, so they hold no other dead row
+//     a rewrite would reclaim; the reading after the pass follows a VACUUM FULL of them to return
+//     the freed space to the disk.
 //
 // Every statement on scratch runs with no statement_timeout, lock_timeout or
 // idle_in_transaction_session_timeout: its first statement clears each of them, which a setting of
@@ -397,6 +400,11 @@ func copyRepackDocuments(ctx context.Context, source *repackSource, scratch *pgx
 			}
 			source.report.Versions += len(versionRows)
 		}
+	}
+	if _, err := scratch.Exec(ctx, `
+		update public.artifact_versions set search = public.document_version_words(markdown)
+		 where search is null and mime is null and markdown is not null`); err != nil {
+		return fmt.Errorf("make the search words that the copied versions lack: %w", err)
 	}
 	for _, table := range repackSourceTables {
 		if _, err := scratch.Exec(ctx, `alter table public.`+table+` enable trigger user`); err != nil {

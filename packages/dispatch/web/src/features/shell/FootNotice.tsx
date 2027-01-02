@@ -3,8 +3,10 @@ import { type ComponentProps, type ReactNode, useRef } from "react";
 
 import { focusOwnStop } from "../../components/focus-place";
 import { type FootLayer, useFootInset } from "../../hooks/useFootInset";
+import { focusOnDocument } from "../../lib/roving";
 import { surfaceBg } from "../../theme/shell-classes";
-import { focusOnDocument } from "./roving";
+
+const FOOT_NOTICE_ATTRIBUTE = "data-foot-notice";
 
 export function FootNotice({
   className,
@@ -16,6 +18,7 @@ export function FootNotice({
   return (
     <section
       {...section}
+      {...{ [FOOT_NOTICE_ATTRIBUTE]: "" }}
       className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 ${NOTICE_LAYER} mx-auto max-w-md rounded-lg border p-3 shadow-lg ${surfaceBg} ${className}`}
       ref={ref}
     />
@@ -34,7 +37,7 @@ export function DismissNotice({
       aria-label={label}
       onClick={(event) => {
         const modal = innermostModal();
-        const notice = event.currentTarget.closest("section");
+        const notice = event.currentTarget.closest(`[${FOOT_NOTICE_ATTRIBUTE}]`);
         const focusHere = focusOnDocument() || notice?.contains(document.activeElement);
         if (modal !== null && focusHere) focusOwnStop(modal);
         onDismiss();
