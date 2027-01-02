@@ -1036,7 +1036,9 @@ test("New thread's chooser puts the issue's agents first and the 120 agents of a
         `${width} px: every other agent the @ picker offers follows them`
       ).toEqual([...others].sort());
       await expect(
-        composer.locator("[data-agent-choice]").getByRole("listbox", { exact: true, name: "Agent" }),
+        composer
+          .locator("[data-agent-choice]")
+          .getByRole("listbox", { exact: true, name: "Agent" }),
         `${width} px: the shared recipient list draws the chooser`
       ).toHaveCount(1);
 
@@ -1074,7 +1076,10 @@ test("New thread's chooser puts the issue's agents first and the 120 agents of a
       const box = composer.getByRole("textbox", { exact: true, name: "Message" });
       await filter.focus();
       await page.keyboard.press("Tab");
-      await expect(box, `${width} px: one Tab from the filter reaches the message box`).toBeFocused();
+      await expect(
+        box,
+        `${width} px: one Tab from the filter reaches the message box`
+      ).toBeFocused();
 
       const words = `A new thread to the issue's writer at ${width} px.`;
       await box.fill(words);
