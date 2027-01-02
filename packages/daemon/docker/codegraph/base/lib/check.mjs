@@ -149,7 +149,12 @@ function contentFindings({ db, root, engine }) {
       extraRows++;
       named.add(file);
     }
-  const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && duplicateRows === 0 && unreadable === 0;
+  const ok =
+    hashMismatches === 0 &&
+    missingRows === 0 &&
+    extraRows === 0 &&
+    duplicateRows === 0 &&
+    unreadable === 0;
   return {
     named,
     result: {

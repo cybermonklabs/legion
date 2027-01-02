@@ -247,15 +247,20 @@ function pagesHolding(file, text) {
 test("the content check reads every row of the table: a lost page write that leaves a file's old row beside its new one fails it", () => {
   // Enough files that the table spans several pages, so a.ts's row and the row sync appends sit on different pages.
   const files = { "a.ts": "a1\n" };
-  for (let i = 0; i < 80; i++) files[`filler-${String(i).padStart(3, "0")}-${"x".repeat(40)}.ts`] = `f${i}\n`;
+  for (let i = 0; i < 80; i++)
+    files[`filler-${String(i).padStart(3, "0")}-${"x".repeat(40)}.ts`] = `f${i}\n`;
   const { dir, commits } = repo([files]);
   const db = baseOf(dir, commits[0]);
   const root = path.dirname(path.dirname(db));
   const handle = new DatabaseSync(db);
   // VACUUM with secure_delete writes each page afresh and zeroes freed space: no copy of a row survives in the free
   // space an earlier page split left.
-  handle.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; VACUUM");
-  const old = handle.prepare("SELECT content_hash FROM files WHERE path = 'a.ts'").get().content_hash;
+  handle.exec(
+    "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; VACUUM"
+  );
+  const old = handle
+    .prepare("SELECT content_hash FROM files WHERE path = 'a.ts'")
+    .get().content_hash;
   handle.close();
   assert.equal(contentCheck({ db, root, engine }).ok, true, "CONTROL: the fresh build passes");
   const holding = pagesHolding(db, old);
@@ -281,11 +286,18 @@ test("the content check reads every row of the table: a lost page write that lea
 
   const r = new DatabaseSync(db, { readOnly: true });
   const byPath = r.prepare("SELECT content_hash FROM files WHERE path = 'a.ts'").get().content_hash;
-  const inTable = r.prepare("SELECT content_hash FROM files NOT INDEXED WHERE path = 'a.ts'").all().map((x) => x.content_hash);
+  const inTable = r
+    .prepare("SELECT content_hash FROM files NOT INDEXED WHERE path = 'a.ts'")
+    .all()
+    .map((x) => x.content_hash);
   const integrity = r.prepare("PRAGMA integrity_check").get().integrity_check;
   r.close();
   assert.equal(byPath, fresh, "CONTROL: a lookup by path reads the new row");
-  assert.deepEqual(inTable.sort(), [old, fresh].sort(), "CONTROL: the table holds the old row beside the new one");
+  assert.deepEqual(
+    inTable.sort(),
+    [old, fresh].sort(),
+    "CONTROL: the table holds the old row beside the new one"
+  );
   assert.notEqual(integrity, "ok", "CONTROL: SQLite calls the file damaged");
 
   const check = contentCheck({ db, root, engine });
