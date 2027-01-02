@@ -2416,6 +2416,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   editMessage: "edit-message",
   deleteMessage: "delete-message",
   agentMessage: "send-to-agent",
+  agentComment: "comment",
   directReply: "comment",
   artifact: "artifact",
   projectArtifact: "artifact",
@@ -2509,6 +2510,33 @@ test("the refusal of a write at an old address of a dispatch command sends the r
   expect(dispatch.received).toEqual([]);
   await finish(run);
 });
+
+test("the refusal of a session move's reservation names the whole call of dispatch api that sends it, and no other internal write gets one", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+  const own = "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2";
+  const writes: readonly (readonly [string, string, boolean])[] = [
+    ["POST", "/api/v2/session-moves", true],
+    ["PUT", own, true],
+    ["PATCH", own, false],
+    ["POST", own, false],
+    ["POST", "/api/v2/session-moves/assign", false],
+    ["PUT", "/api/internal/session-moves", false],
+  ];
+  for (const [method, target, sent] of writes) {
+    const answer = await viaSocket(run.socket, target, { method });
+    const { code, error } = refusalOf(answer);
+    expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+    expect(error, `${method} ${target}`).toContain(
+      sent
+        ? `dispatch api --method ${method} --path ${target} --body-file -`
+        : "no dispatch command sends it"
+    );
+  }
+  expect(dispatch.received).toEqual([]);
+  expect((await finish(run)).code).toBe(0);
+}, 20_000);
 
 test("the refusal of a write whose own command went sends the reader to dispatch api and names no such command", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });

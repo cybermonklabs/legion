@@ -156,7 +156,7 @@ func (w *lossWorld) start(ctx context.Context, a, b *broker) error {
 		return fmt.Errorf("open Dispatch's database: %w", err)
 	}
 	standTB{}.Cleanup(w.pool.Close)
-	w.access = lossdispatchtest.On(w.pool)
+	w.access = lossdispatchtest.On(standTB{}, w.o.lossBinary, w.o.dispatchURL)
 	return nil
 }
 

@@ -97,6 +97,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/releaseonepin",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/store",

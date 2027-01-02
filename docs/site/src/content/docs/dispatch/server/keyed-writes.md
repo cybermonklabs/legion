@@ -112,6 +112,8 @@ It reads the credential's access again at that moment, so the row is also hidden
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
+On a session's answer to a direct post (`POST /comments/{id}/direct-replies`) and its take of one (`PUT /api/v2/comments/{id}/deliveries/{attempt}/state`), a key sent under a token that proves a session belongs to that session (`SessionOwnsKey`).
+Another session of the same person that sends the same key there is answered as for its own request, and never with the first session's answer.
 
 A keyed `/api/v2` refusal is stored as its `code`, its `error` and its other members under `application/json`, with no `type`, `title`, `status` or `detail`, because an earlier build replays the stored columns verbatim.
 A replay through this build rebuilds the problem through the one writer, so, where visibility and recipients are unchanged, it answers the first problem's bytes; the 1 MiB limit and whether the answer is kept still judge the live bytes.
@@ -124,6 +126,8 @@ A plain refusal with no private header, as an earlier build stored it, is repeat
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
 A session's comment create keeps the thread that the write made it follow (`joined_thread`) in its recovery point, so that a replay names the thread even where the first answer was lost.
+A write through a message route makes a comment, and its recovery point names the post by `comment_id`.
+A point that names the post by `message_id`, which a process of the release before kept, is answered from the comment with that id.
 
 Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.
 The drain does not wrap the outer service-token refusal.
@@ -155,7 +159,6 @@ The dashboard and the `dispatch` command send a keyed write that got this answer
 A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
-The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
 The `410` and the `404` of an address that no route serves name no key either: nothing looked the key up, and an earlier attempt may have reached a build that still had the route.
 
 `PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
@@ -180,7 +183,7 @@ Each has the state that the read gives it.
 The list is never cut.
 The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
-A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
+A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`, unless the person is a limited member.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
 Where the repeat comes without the reason, it reads the steps again, so it can name a step that has landed since.
 Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
@@ -203,8 +206,9 @@ Any step whose own write is committed, and that keeps no recovery point or only 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
 A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
-Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
-It must also leave out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
+Do not roll Dispatch back past the [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process).
+It leaves out every build that ignores the headers.
+It also leaves out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
 Such a build takes the point for a committed write and answers `409 KEY_COMMITTED` for a step that may not have landed.
 So let clients send invocations only once every replica, and the oldest release that a rollback would bring back, knows that point.
 

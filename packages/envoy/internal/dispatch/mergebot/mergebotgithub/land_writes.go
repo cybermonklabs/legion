@@ -124,8 +124,7 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 func proxyRefusedBeforeForwarding(err error) bool {
 	var status *githubapp.StatusError
 	var tunnel *brokertokens.TunnelRefused
-	return errors.As(err, &tunnel) ||
-		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyForwarded == "false"
+	return errors.As(err, &tunnel) || errors.As(err, &status) && status.ProxyNotForwarded
 }
 
 func notSent(err error) bool {
@@ -138,7 +137,7 @@ func notSent(err error) bool {
 
 func forwardingUnsaid(err error) bool {
 	var status *githubapp.StatusError
-	return errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyForwarded == ""
+	return errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && !status.ProxyNotForwarded && !status.ProxyOutcomeUnknown
 }
 
 func refusal(err error) *sendgate.Refused {
@@ -242,7 +241,8 @@ func (c grantCall) failure(err error) error {
 func (c grantCall) mergeFailure(err error) error {
 	var status *githubapp.StatusError
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && !errors.Is(err, githubapp.ErrWriteUnanswered) &&
-		errors.As(err, &status) && status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
+		errors.As(err, &status) && !status.ProxyNotForwarded && !status.ProxyOutcomeUnknown &&
+		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
 		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}

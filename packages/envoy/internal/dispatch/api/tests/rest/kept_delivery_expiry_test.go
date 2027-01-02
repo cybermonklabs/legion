@@ -15,17 +15,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func keptReceipts(kind, state, failure string) string {
-	if kind == listenerwire.DispatchPostComment {
-		return state + "/" + failure + "//"
-	}
-	return state + "/" + failure
+func keptReceipts(state, failure string) string {
+	return state + "/" + failure + "//"
 }
 
 // The notice that a copy ended can be read before the relay records the attempt that the copy carries: queued, where
 // Envoy kept it, or sent, where Envoy had handed the post to the role's holder and took it back when that one gave
 // the role up. The attempt is still pending then, so the notice settles nothing, and no other notice comes. The
-// relay's settle reads the end that the outbox recorded, and ends the attempt as the notice would have.
+// relay's settle reads the end that the outbox recorded, and ends the attempt as the notice would have. The kind that
+// the end was recorded under decides nothing: an end can name the post as a message where its attempt is a comment's.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -36,6 +34,10 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 		another  = "legion-kept-other"
 		envelope = "kept-copy-envelope"
 	)
+	otherKind := map[string]string{
+		listenerwire.DispatchPostComment: listenerwire.DispatchPostMessage,
+		listenerwire.DispatchPostMessage: listenerwire.DispatchPostComment,
+	}
 	outcomes := []struct {
 		name                              string
 		queued                            bool
@@ -49,14 +51,16 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 			for _, tc := range []struct {
 				name                       string
 				recordRole, recordEnvelope string
+				recordKind                 string
 				forward                    bool
 				failure                    string
 			}{
-				{"the outbox has read no notice", "", "", false, ""},
-				{"the outbox read the notice that the copy ended", role, envelope, false, outcome.ended},
-				{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, true, outcome.unconfirmed},
-				{"the notice is another role's", another, envelope, true, ""},
-				{"the notice is another copy's", role, "another-envelope", true, ""},
+				{"the outbox has read no notice", "", "", "", false, ""},
+				{"the outbox read the notice that the copy ended", role, envelope, kind, false, outcome.ended},
+				{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, kind, true, outcome.unconfirmed},
+				{"the outbox recorded the end under the post's other kind", role, envelope, otherKind[kind], true, outcome.unconfirmed},
+				{"the notice is another role's", another, envelope, kind, true, ""},
+				{"the notice is another copy's", role, "another-envelope", kind, true, ""},
 			} {
 				t.Run(kind+", "+outcome.name+", "+tc.name, func(t *testing.T) {
 					ctx := context.Background()
@@ -67,7 +71,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 							t.Fatalf("begin the outbox's record: %v", err)
 						}
 						defer tx.Rollback(ctx)
-						end := store.KeptDeliveryExpiry{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: kind, PostID: attempt.Post.ID}
+						end := store.KeptDeliveryExpiry{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: tc.recordKind, PostID: attempt.Post.ID}
 						if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.forward); err != nil {
 							t.Fatalf("record the end of the copy: %v", err)
 						}
@@ -83,14 +87,14 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					state, failure, kept, receipts := attempt.Read()
 					if want := tc.failure; want != "" {
 						if settledAs != model.IntentFailed || state != model.DeliveryStateFailed || failure == nil || *failure != want ||
-							kept != nil || receipts != keptReceipts(kind, model.DeliveryStateFailed, want) {
+							kept != nil || receipts != keptReceipts(model.DeliveryStateFailed, want) {
 							t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
 								settledAs, state, failure, kept, receipts, want)
 						}
 						return
 					}
 					if settledAs != outcome.intent || state != outcome.state || failure != nil ||
-						kept == nil || *kept != envelope || receipts != keptReceipts(kind, outcome.state, "") {
+						kept == nil || *kept != envelope || receipts != keptReceipts(outcome.state, "") {
 						t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it %s under %q",
 							settledAs, state, failure, kept, receipts, outcome.state, envelope)
 					}

@@ -197,7 +197,7 @@ func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path st
 	forwarded := headers.Get("Cipher-Proxy-Forwarded")
 	if err == nil && status != want {
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{
-			Status: status, Body: string(body), ProxyForwarded: forwarded,
+			Status: status, Body: string(body), ProxyNotForwarded: forwarded == "false", ProxyOutcomeUnknown: forwarded == "unknown",
 		})
 	}
 	var noAnswer *noAnswerError

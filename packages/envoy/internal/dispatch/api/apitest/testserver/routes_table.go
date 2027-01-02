@@ -42,7 +42,8 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"actor":` + actor + `,"merge_bot":{"acme/widgets":{"stopped":false,"reason":"probe"}}}`
 	case "POST /api/v2/markdown-round-trips":
 		return `{"actor":` + actor + `,"markdown":"probe"}`
-	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
+	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply",
+		"POST /api/v1/comments/{id}/direct-replies", "POST /api/v2/comments/{id}/direct-replies":
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
 	}
 	if probe, _, _, union := UnionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": session}}); union {

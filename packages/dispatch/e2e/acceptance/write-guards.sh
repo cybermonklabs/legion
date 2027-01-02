@@ -177,12 +177,6 @@ upload() {
   pass "$1" "uploaded $3 to $2"
 }
 
-read_token() {
-  run "$1" "read $2's $3" doc-read --issue "$2" --artifact "$3"
-  doc_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
-  [[ -n "$doc_token" ]] || fail "$1" "read $2's $3" "no document token in: $(<"$work/out")"
-}
-
 document_body() {
   if [[ -n "${4:-}" ]]; then
     jq -cn --arg a "$session" --arg n "$2" --rawfile c "$3" --arg t "$4" \
