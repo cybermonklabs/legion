@@ -71,11 +71,15 @@ body: |-
   pages: the pages the key named when that write read it go behind them too where a writer changed
   the key since, though read before them; where its read failed, any change is taken as one; where
   this process's Save fails and its clean-up writes no index, it notes them again as read after the
-  lease passed; and after more than one such failed write before a write or Save takes them, the
-  last one's read orders all of them. At most 1 charged full GET per page so put behind, at its next
-  read, only where the byte bound or the count evicts it before that read, on the listing's App JWT.
-  A stop of this process before then, or another process's Save in that time, leaves them in those
-  places. Each failure is logged at WARN, and a failed timed write runs again validatorUsedEvery
+  lease passed, or, where its index write may have landed, keeps them for its next Save, which
+  places them first where the index is unchanged; after more than one such failed write before a
+  write or Save takes them, the last one's read orders all of them; and where another process's
+  Save deletes the key after that write read it, this process's next write or Save puts them before
+  the pages that Save placed too, though read before them, so those pages go behind them. At most 1
+  charged full GET per page so put behind, at its next read, only where the byte bound or the count
+  evicts it before that read, on the listing's App JWT. A stop of this process before then leaves
+  them in those places. Each failure is logged at WARN, and a failed timed write runs again
+  validatorUsedEvery
   less githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per
   such page at its next read, only where the byte bound or the count evicts it before that read, on
   the listing's App JWT. Named limit, lapsed holder: a Save of a process whose lease lapsed that
