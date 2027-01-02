@@ -86,7 +86,7 @@ func encoded(value any) string {
 	return string(text)
 }
 
-const waitsOnAHiddenIssue = "an issue that waits on a hidden one"
+const publicProject = "PUB"
 
 var authors = []struct {
 	agent          string
@@ -96,6 +96,7 @@ var authors = []struct {
 }{
 	{"an agent of the visible project", []string{apitest.BrokerTestProject}, apitest.BrokerTestProject, true},
 	{"an agent of the visible project, whose entry names no project", []string{apitest.BrokerTestProject}, "", true},
+	{"an agent of a public project", []string{publicProject}, publicProject, true},
 	{"an agent of both projects", []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, apitest.BrokerTestProject, false},
 	{"an agent of the hidden project, whose entry names the visible one", []string{apitest.PrivateTestProject}, apitest.BrokerTestProject, false},
 	{"an agent of the visible project, whose entry names the hidden one", []string{apitest.BrokerTestProject}, apitest.PrivateTestProject, false},
@@ -127,13 +128,19 @@ func storeEventsOfEachAuthor(t *testing.T, rig *testserver.PrivateProjectRig, is
 	return recorded
 }
 
+type neighbour struct {
+	issue string
+	shown bool
+}
+
 type ownMessages struct {
-	rig      *testserver.PrivateProjectRig
-	names    hiddenNames
-	daemon   string
-	recorded map[int64]recordedEvent
-	events   []model.Event
-	whole    map[int64]contracts.Envelope
+	rig        *testserver.PrivateProjectRig
+	names      hiddenNames
+	daemon     string
+	recorded   map[int64]recordedEvent
+	neighbours map[int64]neighbour
+	events     []model.Event
+	whole      map[int64]contracts.Envelope
 }
 
 func receiptOf(target string) json.RawMessage {
@@ -193,9 +200,10 @@ func wholeOwnMessages(t *testing.T, rig *testserver.PrivateProjectRig,
 	return events, whole
 }
 
-func recordOwnMessages(t *testing.T, private bool) ownMessages {
+func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	t.Helper()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig.CreateProject(t, publicProject)
 	names := hiddenNames{
 		owner:   rig.Issue(t, apitest.BrokerTestProject, "The issue of every event", nil),
 		issue:   rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil),
@@ -218,8 +226,6 @@ func recordOwnMessages(t *testing.T, private bool) ownMessages {
 	for _, event := range []recordedEvent{
 		{recording: "a receipt of a role of the visible project", kind: "comment.delivery", payload: receiptOf("role:legion-brk-reviewer")},
 		{recording: "a receipt of a role of the hidden project", kind: "comment.delivery", payload: receiptOf("role:legion-priv-reviewer")},
-		{recording: waitsOnAHiddenIssue, kind: "issue.updated", payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": "It waits",
-			"blocked_by": [%[2]q], "needs": [%[2]q], "unmet_blockers": [%[2]q], "eligible": false, "changed": ["title"]}`, names.owner, names.issue))},
 		{
 			recording: "a plan whose need names no issue", kind: model.PlanRecordedEventType,
 			payload: json.RawMessage(`{"tasks": [{"id": "a", "needs": ["b"], "qualified_needs": [{"reference": "b", "issue": "no key"}]}]}`),
@@ -234,14 +240,28 @@ func recordOwnMessages(t *testing.T, private bool) ownMessages {
 		event.actor = json.RawMessage(actor)
 		recorded[event.store(t, rig, names.owner)] = event
 	}
+	neighbours := map[int64]neighbour{}
+	for _, beside := range []neighbour{
+		{rig.Issue(t, apitest.BrokerTestProject, "Another issue of the same project", nil), true},
+		{rig.Issue(t, publicProject, "An issue of a public project", nil), true},
+		{names.issue, false},
+	} {
+		event := recordedEvent{
+			recording: "an issue under " + beside.issue + " that waits on it", kind: "issue.updated", actor: json.RawMessage(actor),
+			payload: json.RawMessage(fmt.Sprintf(`{"key": %q, "title": "It waits", "parent": %[2]q, "ancestors": [%[2]q], "blocked_by": [%[2]q],
+				"needs": [%[2]q], "unmet_blockers": [%[2]q], "eligible": false, "changed": ["title"]}`, names.owner, beside.issue)),
+		}
+		id := event.store(t, rig, names.owner)
+		recorded[id], neighbours[id] = event, beside
+	}
 	maps.Copy(recorded, storeEventsOfEachAuthor(t, rig, names.owner))
 	events, whole := wholeOwnMessages(t, rig, recorded)
 	maps.DeleteFunc(recorded, func(id int64, _ recordedEvent) bool { return whole[id].Topic == "" })
-	if private {
-		rig.MakePrivate(t)
-		testserver.SettleServed(t, rig.Served)
+	for _, project := range private {
+		rig.MakeProjectPrivate(t, project)
 	}
-	return ownMessages{rig: rig, names: names, daemon: daemon, recorded: recorded, events: events, whole: whole}
+	testserver.SettleServed(t, rig.Served)
+	return ownMessages{rig: rig, names: names, daemon: daemon, recorded: recorded, neighbours: neighbours, events: events, whole: whole}
 }
 
 func (m ownMessages) ids() []int64 { return slices.Sorted(maps.Keys(m.recorded)) }
@@ -377,7 +397,19 @@ func texts(value any, counts map[string]int) map[string]int {
 
 func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T) {
 	t.Parallel()
-	messages := recordOwnMessages(t, true)
+	for project, private := range map[string][]string{
+		"an event of a public project":  {apitest.PrivateTestProject},
+		"an event of a private project": {apitest.PrivateTestProject, apitest.BrokerTestProject},
+	} {
+		t.Run(project, func(t *testing.T) {
+			t.Parallel()
+			requireNothingHiddenIn(t, recordOwnMessages(t, private...))
+		})
+	}
+}
+
+func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
+	t.Helper()
 	said, listed := messages.sent(t), messages.listed(t)
 
 	t.Run("it says what the event list answers", func(t *testing.T) {
@@ -431,18 +463,23 @@ func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T
 		}
 	})
 
-	t.Run("an issue that waits on a hidden one still waits and does not say on which", func(t *testing.T) {
-		for id, event := range messages.recorded {
-			if event.recording != waitsOnAHiddenIssue {
-				continue
-			}
+	t.Run("an issue names a parent and a blocker that its project sees, and waits on a hidden one without its name", func(t *testing.T) {
+		for id, beside := range messages.neighbours {
+			recording := messages.recorded[id].recording
 			var message struct{ Payload map[string]json.RawMessage }
 			if err := json.Unmarshal([]byte(said[id].Payload), &message); err != nil {
-				t.Fatalf("read the message of %s: %v", event.recording, err)
+				t.Errorf("read the message of %s: %v", recording, err)
+				continue
 			}
-			for member, want := range map[string]string{"blocked_by": "[]", "needs": "[]", "unmet_blockers": "[]", "eligible": "false"} {
+			parent, blockers := "null", "[]"
+			if beside.shown {
+				parent, blockers = encoded(beside.issue), encoded([]string{beside.issue})
+			}
+			for member, want := range map[string]string{
+				"parent": parent, "ancestors": blockers, "blocked_by": blockers, "needs": blockers, "unmet_blockers": blockers, "eligible": "false",
+			} {
 				if got := string(message.Payload[member]); got != want {
-					t.Errorf("%s: %s is %s in the message, want %s", event.recording, member, got, want)
+					t.Errorf("%s: %s is %s in the message, want %s", recording, member, got, want)
 				}
 			}
 		}
@@ -474,7 +511,8 @@ func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T
 				continue
 			}
 			for reader, projects := range map[string][]string{
-				"an agent of its own project": {apitest.BrokerTestProject}, "an agent of both projects": {apitest.BrokerTestProject, apitest.PrivateTestProject},
+				"an agent of its own project": {apitest.BrokerTestProject, publicProject},
+				"an agent of both projects":   {apitest.BrokerTestProject, publicProject, apitest.PrivateTestProject},
 			} {
 				short, whole := heard(t, item, projects...), heard(t, messages.whole[id], projects...)
 				if short == nil {
@@ -510,7 +548,7 @@ func TestAMessageOnItsOwnSubjectTellsItsProjectNothingOfAPrivateOne(t *testing.T
 
 func TestAMessageOnItsOwnSubjectIsWholeWhileEveryProjectIsPublic(t *testing.T) {
 	t.Parallel()
-	messages := recordOwnMessages(t, false)
+	messages := recordOwnMessages(t)
 	said := messages.sent(t, func(deps *outbox.Deps) {
 		deps.OwnSubjectEvents = func(_ context.Context, events []model.Event) (map[int64]model.Event, error) {
 			t.Errorf("the outbox asks what to tell of %d events while every project is public", len(events))
