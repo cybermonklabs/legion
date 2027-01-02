@@ -17,6 +17,11 @@ import {
 } from "./footnote-writer.js";
 import { forgetWrittenHtml, hardBreakHandlers } from "./hard-break-before-html.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
+import {
+  keepSpacingBelowFootnotes,
+  quotedListHandlers,
+  quotedListJoin,
+} from "./quoted-list-spacing.js";
 import { tableHandlers } from "./table-writer.js";
 import { asHeld, footnotesOf, noteFootnotes, readInPlace, sameWords } from "./trial-reading.js";
 import { wholeCharacterHandlers } from "./whole-characters.js";
@@ -103,6 +108,7 @@ export function preparedRoot(write: Handle): Handle {
     noteFootnotesThatSpaceItems(document, (part) => write(part, parent, state, info));
     state.bulletLastUsed = bulletLastUsed;
     forgetWrittenHtml(state);
+    keepSpacingBelowFootnotes(state);
     return write(document, parent, state, info).replace(/^\uFEFF/, "&#xFEFF;");
   };
 }
@@ -123,11 +129,12 @@ export const markdownWriterSettings = {
     ...codeSpanHandlers,
     ...footnoteHandlers,
     ...tableHandlers,
+    ...quotedListHandlers,
     root: preparedRoot(hardBreakHandlers.root),
     paragraph: plainWhereItReadsRight(everyEscapeHandlers.paragraph),
     heading: plainWhereItReadsRight(everyEscapeHandlers.heading),
   },
-  join: [nonInterruptingSublistJoin, blankBeforeClosingFenceJoin],
+  join: [nonInterruptingSublistJoin, blankBeforeClosingFenceJoin, quotedListJoin],
   unsafe: [
     { character: "\r", inConstruct: "phrasing" as const, notInConstruct: "reference" as const },
   ],

@@ -1,4 +1,4 @@
-import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
+import type { Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import { barestWords, bareWords } from "./bare-words.js";
 import { forgetWrittenHtml } from "./hard-break-before-html.js";
@@ -143,13 +143,13 @@ export class ServerWriting {
     return {
       ...editor,
       bullet: "-",
-      join: [...editor.join, blankLineUnderTable],
+      join: [blankLineUnderTable, ...editor.join],
       handlers: {
         ...editor.handlers,
         root: this.trace.root(root),
         paragraph: words(everyEscapeHandlers.paragraph, paragraph),
         heading: words(everyEscapeHandlers.heading, heading),
-        list: listUnderTable(defaultHandlers.list),
+        list: listUnderTable(editor.handlers.list),
         table: tableHandler(writeTable),
         thematicBreak: writeRule,
       },

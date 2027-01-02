@@ -68,6 +68,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
   A character that the writer codes is coded whole, never one of its two units, and only where the reference reads as that character (`src/coded-neighbours.ts`): a control character beside a mark can cost the mark, and never the character.
 
+- In a quote, the parser counts the blank lines below a list as lines of that list, so they decide how far apart its items stand.
+  Which list or item they count for, and how many it takes, depends on what follows and on the footnotes and typed blocks around the list (`src/quoted-list-spacing.ts`).
+  The writer writes as many as the spacing needs, also where the list ends its quote, and none that would spread a tight list.
+  A blank line that counts for such a list says nothing about the item around it, so an item shows its spacing between two other blocks or below itself.
+  Where the library's own blank lines read back right, they stay, so that such a text keeps its bytes.
+  Its join stands last in `join`, because the library asks the last join first.
+
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
 
