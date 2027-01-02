@@ -19,31 +19,39 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // Request is what the chain read of one request before the operation's handler, from which the
-// binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the API
-// version and the caller resolver, and the decoder's read at an address that the decoder reads
-// (Query, Values, Body, Members, File). Huma hands a typed handler a context alone, so the chain puts
+// binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw) and members
+// (Members), an upload's file (File), the API version and the caller resolver, and the decoder's read at an
+// address that the decoder reads (Query, Values, Body). Huma hands a typed handler a context alone, so the chain puts
 // the value there (WithRequest); a handler outside package api that takes the request itself reads it
 // from the request's context (RequestOf).
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
+// does, for WriteError. Page is the page that the decoder opened for a list that declares its orders
+// (Policy.Orders), and OpenPage opens it where Huma read the query, for Chain.Page. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
 // typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
 // request's Idempotency-Key, with no answer kept under it, where the request was refused before its
 // handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
-// LeaveOut.
+// LeaveOut. DryRun says that the chain admitted the request as a dry run (Policy.DryRunKey): a handler
+// takes it from here alone, since a request that only its own input calls a dry run was admitted as the
+// write, and its answer is kept as the write's.
+//
+// Owner is what the request works on, and nil where the operation's policy states no owner keys.
 type Request struct {
 	Query       any
 	Values      map[string][]string
 	Body        any
 	Members     map[string]json.RawMessage
 	Raw         []byte
+	Page        *keyset.Page
+	OpenPage    func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error)
 	File        *UploadFile
 	MediaType   string
 	PathValue   func(name string) string
@@ -56,6 +64,8 @@ type Request struct {
 	Refused     func(refusal *Problem)
 	DropAnswer  func()
 	LeaveOut    func(members ...string)
+	DryRun      bool
+	Owner       *DecidedOwner
 
 	writer            http.ResponseWriter
 	address           *url.URL
@@ -147,10 +157,21 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and not at all where it names none. The second runs before the key is
+// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing,
+// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
+// AuthorizeStoredSuccess, and is refused where that is nil.
+//
+// KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
+// did not store. A write whose run is over, or is another person's, is answered from that decision.
+//
+// BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
+// no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
+// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
+// request. digest is the server's digest of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
@@ -158,8 +179,11 @@ type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
+	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 }
 
@@ -201,6 +225,14 @@ func (binding Binding) AtServedAddress() Binding {
 	return binding
 }
 
+// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
+// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
+// versions need not wait for the end of /api/v1.
+func (binding Binding) HumaReadsV2() Binding {
+	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
+	return binding
+}
+
 // Bind binds a typed operation to its handler, which reads only its input and returns its output or an
 // error. The handler does not see who read the input (OperationFacts.Reader).
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
@@ -231,7 +263,12 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 	}
 	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
-			return handle(ctx, input, shape.complete)
+			return handle(ctx, input, func(value reflect.Value, request *Request) error {
+				if err := shape.complete(value, request); err != nil {
+					return err
+				}
+				return shape.openPage(facts.Policy, value, request)
+			})
 		}, func(ctx context.Context) (*O, error) {
 			return handle(ctx, new(I), shape.fill)
 		})
@@ -292,8 +329,9 @@ type Layer struct {
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, one
+// whose input its reader at a version cannot read, and one whose Recovery cannot answer a repeat of its
+// operation.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of
@@ -367,13 +405,13 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
-		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
-		}}, registered.Huma.Middlewares...)
+		}}
 	}
 	binding.register(layeredAPI{API: api, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
@@ -383,7 +421,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 // innermost is the last step of an operation's chain. It holds answer, Huma's own work on operation, and
 // takes nothing of it from the request, so it answers on any mux that serves the operation's pattern.
 // Where Huma reads the request, it gives Huma the bytes that the chain read of the body, so that the
-// body is read once.
+// body is read once. Of an upload those are JSON whether it was sent as JSON or as a form, and the chain has
+// its file, so Huma is told of a JSON body alone.
 func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
@@ -409,6 +448,9 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 			return
 		}
 		asked.Body = io.NopCloser(bytes.NewReader(raw))
+		if binding.shape.file != nil {
+			asked.Header.Set("Content-Type", "application/json")
+		}
 		answer(readContext{requestContext: humago.NewContext(operation, asked, w), query: r.URL.Query()})
 		if value != nil && value.refused && value.DropAnswer != nil {
 			value.DropAnswer()
@@ -483,8 +525,8 @@ type Raw struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               []byte
 }
 
@@ -495,8 +537,8 @@ type RawOrJSON[T any] struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               any
 }
 

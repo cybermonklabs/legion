@@ -86,7 +86,7 @@ var (
 )
 
 var (
-	ThreadForbidden = both("THREAD_FORBIDDEN", http.StatusForbidden, "The session is not in the direct conversation and did not replace its recipient, or the comment has no issue and no document.")
+	ThreadForbidden = paired(CommentNotFound, "THREAD_FORBIDDEN", http.StatusForbidden, "The session is not in the direct conversation and did not replace its recipient, or the comment has no issue and no document.")
 )
 
 var (

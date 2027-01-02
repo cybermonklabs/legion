@@ -48,7 +48,6 @@ go_library(
         "block_index_roll.go",
         "block_index_testhooks.go",
         "block_pointer_checks.go",
-        "block_text_compaction.go",
         "caller_content.go",
         "check_branches.go",
         "ci_check.go",
@@ -216,7 +215,10 @@ go_library(
         "yjs_state_testhook.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -578,7 +580,6 @@ go_test(
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
         "block_rest_page_test.go",
-        "block_text_compaction_test.go",
         "block_text_reads_test.go",
         "caller_content_test.go",
         "check_branches_test.go",

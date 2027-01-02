@@ -695,7 +695,7 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	}
 	var kept string
 	if err := database.Pool.QueryRow(t.Context(), `
-		select text from document_block_history where artifact_id = $1 and block_id = 'k1' and version = $2
+		select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2
 	`, document, number).Scan(&kept); err != nil || kept != apitest.RespelledCheckBlock {
 		t.Fatalf("after the re-index the text recorded of check k1 at version %d is %q (%v), want the other renderer's %q kept",
 			number, kept, err, apitest.RespelledCheckBlock)

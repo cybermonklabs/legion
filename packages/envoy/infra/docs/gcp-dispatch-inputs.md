@@ -759,7 +759,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 11 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 5: 2 for the request pool and 3 for the system pool.
@@ -1844,8 +1844,8 @@ Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of
 runs no Dispatch.
 
 Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
-built and recorded warm. Until the graph of a large project's issues or asks is warm, a search that
-runs out of its time for walks of such graphs leaves them out, and its answer is marked
+built and recorded warm. Until its graph is warm, a project's document or comment slice of more
+than 10,000 copies is left out of searches, whose answers are marked
 `degraded: "meaning_partial"`.
 
 ### Web search

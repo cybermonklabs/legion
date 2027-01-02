@@ -21,13 +21,13 @@ type AskFollowersRead struct {
 	Followers []model.AskFollower `json:"followers"`
 }
 
-// ListFollowers lists the sessions that follow an ask and that the caller may see, on /api/v1.
+// ListFollowers lists the sessions that follow an ask, on /api/v1.
 func (h *Routes) ListFollowers(w http.ResponseWriter, r *http.Request) {
 	id, ok := h.askID(w, r)
 	if !ok {
 		return
 	}
-	followers, err := h.Asks.Followers(r.Context(), id)
+	followers, err := h.Asks.Reads.FollowersOfHeldUnchecked(r.Context(), id)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

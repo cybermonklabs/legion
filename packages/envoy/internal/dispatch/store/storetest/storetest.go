@@ -1232,8 +1232,8 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 
 // WaitForNoClientSessions checks a migrated database from the admin database without
 // ending any client sessions. It gives backends five seconds to exit. At expiry, a fresh
-// read decides the result, and its answer is awaited until the test gives up. An empty final read
-// passes, even if an earlier read found clients.
+// read with a separate one-second budget decides the result. An empty final read passes,
+// even if an earlier read found clients. Both bounds respect the test deadline.
 func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 	t.Helper()
 	config, err := store.ConnConfig(databaseURL)
@@ -1271,12 +1271,14 @@ func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 
 	// An interrupted query may have closed its connection. Give it back before the final read.
 	admin.Release()
-	finalAdmin, err := shared.admin.Acquire(testCtx)
+	finalCtx, cancelFinal := context.WithTimeout(testCtx, time.Second)
+	defer cancelFinal()
+	finalAdmin, err := shared.admin.Acquire(finalCtx)
 	if err != nil {
 		return fmt.Errorf("acquire admin connection for final read of client sessions on %q: %w", config.Database, err)
 	}
 	defer finalAdmin.Release()
-	sessions, err := templateSessions(testCtx, finalAdmin, config.Database)
+	sessions, err := templateSessions(finalCtx, finalAdmin, config.Database)
 	if err != nil {
 		return fmt.Errorf("final read of client sessions on %q: %w", config.Database, err)
 	}

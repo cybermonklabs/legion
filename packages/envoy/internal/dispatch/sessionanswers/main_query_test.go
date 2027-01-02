@@ -1,20 +1,7 @@
 package sessionanswers
 
 const mainQuery = `
-	with old_posts as not materialized (
-		select c.id, c.issue_key, c.author, c.body, c.created_at, c.edited_at, c.deleted_at, c.deleted_by,
-		       c.broadcast_id, c.answers as in_reply_to,
-		       coalesce(c.answer_target, (select cm.target from comment_mentions cm where cm.comment_id = c.id),
-		                'session:' || c.direct_session_id) as target
-		from comments c
-		where c.moved
-	), old_attempts as not materialized (
-		select cd.comment_id as message_id, cd.attempt, cd.delivery, cd.session_id, cd.state, cd.error, cd.reply_id,
-		       cd.accepted_at, cd.command_outcome, cd.created_at
-		from comment_deliveries cd
-		join comments c on c.id = cd.comment_id
-		where c.moved
-	), reached_by_destination as (
+	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
 		from event_delivery e
 		where e.actor->>'kind' = 'user'
@@ -55,7 +42,7 @@ const mainQuery = `
 		select id from reached_by_destination where type in ('message.created', 'message.answered')
 		union
 		select md.message_id::text
-		from old_attempts md
+		from message_deliveries md
 		where md.session_id = $1 and md.state in ('sent', 'queued')
 		  and md.created_at >= $2 - interval '1 hour'
 	), failed_receipt_ids as (
@@ -126,7 +113,7 @@ const mainQuery = `
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
-	       exists (select 1 from old_posts p where p.id = m.in_reply_to
+	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       false,
 	       case when accepted.session_id = $1 then
@@ -137,10 +124,10 @@ const mainQuery = `
 			 and (m.in_reply_to is null or exists (
 		with recursive ancestors as (
 			select p.in_reply_to, p.target, p.broadcast_id
-			from old_posts p where p.id = m.in_reply_to
+			from messages p where p.id = m.in_reply_to
 			union all
 			select p.in_reply_to, p.target, p.broadcast_id
-			from old_posts p join ancestors a on p.id = a.in_reply_to
+			from messages p join ancestors a on p.id = a.in_reply_to
 		)
 		select from ancestors
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
@@ -149,7 +136,7 @@ const mainQuery = `
 	       m.target is not null
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join old_posts m on m.id::text = coalesce(x.id, s.id)
+	join messages m on m.id::text = coalesce(x.id, s.id)
 	left join issues i on i.key = m.issue_key
 	cross join lateral (
 		select case when m.issue_key is null and m.broadcast_id is null
@@ -161,7 +148,7 @@ const mainQuery = `
 		-- The one accepted attempt wins, even if someone later tried a different mode.
 		select d.session_id, d.state, d.reply_id, d.command_outcome,
 		       d.state = 'failed' and d.error = 'The message was not sent: this session closed before the command ran.' as stopped
-		from old_attempts d
+		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
 		limit 1
 	) accepted on true
@@ -173,7 +160,7 @@ const mainQuery = `
 		select d.delivery
 		from (
 			select attempt, delivery, session_id, state, created_at
-			from old_attempts
+			from message_deliveries
 			where message_id = m.id and accepted.session_id is null and cmd.head is not null
 			order by attempt desc offset 0
 		) d
@@ -183,7 +170,7 @@ const mainQuery = `
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in
 	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
-	left join old_posts reply on accepted.session_id = $1
+	left join messages reply on accepted.session_id = $1
 		and accepted.command_outcome is null and accepted.stopped is not true
 		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
 		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
@@ -193,7 +180,7 @@ const mainQuery = `
 			select reply.body, reply.created_at, reply.id
 			where reply.id is not null and reply.body <> cmd.head || $$ is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.$$
 			union all
-			select r.body, r.created_at, r.id from old_posts r
+			select r.body, r.created_at, r.id from messages r
 			where reply.body = cmd.head || $$ is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.$$
 			  and r.in_reply_to = reply.id
 			  and r.author->>'kind' = 'session' and r.author->>'id' = $1
@@ -273,20 +260,7 @@ const mainQuery = `
 		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end) order by at desc, id desc`
 
 const mainCutQuery = `
-	with old_posts as not materialized (
-		select c.id, c.issue_key, c.author, c.body, c.created_at, c.edited_at, c.deleted_at, c.deleted_by,
-		       c.broadcast_id, c.answers as in_reply_to,
-		       coalesce(c.answer_target, (select cm.target from comment_mentions cm where cm.comment_id = c.id),
-		                'session:' || c.direct_session_id) as target
-		from comments c
-		where c.moved
-	), old_attempts as not materialized (
-		select cd.comment_id as message_id, cd.attempt, cd.delivery, cd.session_id, cd.state, cd.error, cd.reply_id,
-		       cd.accepted_at, cd.command_outcome, cd.created_at
-		from comment_deliveries cd
-		join comments c on c.id = cd.comment_id
-		where c.moved
-	), reached_by_destination as (
+	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
 		from event_delivery e
 		where e.actor->>'kind' = 'user'
@@ -333,7 +307,7 @@ const mainCutQuery = `
 		select id from reached_by_destination where type in ('message.created', 'message.answered')
 		union
 		select md.message_id::text
-		from old_attempts md
+		from message_deliveries md
 		where md.session_id = $1 and md.state in ('sent', 'queued')
 		  and md.created_at >= $2 - interval '1 hour'
 	), failed_receipt_ids as (
@@ -416,7 +390,7 @@ const mainCutQuery = `
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
-	       exists (select 1 from old_posts p where p.id = m.in_reply_to
+	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       false,
 	       case when accepted.session_id = $1 then
@@ -427,10 +401,10 @@ const mainCutQuery = `
 			 and (m.in_reply_to is null or exists (
 		with recursive ancestors as (
 			select p.in_reply_to, p.target, p.broadcast_id
-			from old_posts p where p.id = m.in_reply_to
+			from messages p where p.id = m.in_reply_to
 			union all
 			select p.in_reply_to, p.target, p.broadcast_id
-			from old_posts p join ancestors a on p.id = a.in_reply_to
+			from messages p join ancestors a on p.id = a.in_reply_to
 		)
 		select from ancestors
 		where in_reply_to is null and target = 'session:' || $1 and broadcast_id is null
@@ -439,7 +413,7 @@ const mainCutQuery = `
 	       m.target is not null
 	from message_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	join old_posts m on m.id::text = coalesce(x.id, s.id)
+	join messages m on m.id::text = coalesce(x.id, s.id)
 	left join issues i on i.key = m.issue_key
 	left join lateral (
 		select project_key from public.issues where i.key is null and key = m.issue_key offset 0
@@ -454,7 +428,7 @@ const mainCutQuery = `
 		-- The one accepted attempt wins, even if someone later tried a different mode.
 		select d.session_id, d.state, d.reply_id, d.command_outcome,
 		       d.state = 'failed' and d.error = 'The message was not sent: this session closed before the command ran.' as stopped
-		from old_attempts d
+		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
 		limit 1
 	) accepted on true
@@ -466,7 +440,7 @@ const mainCutQuery = `
 		select d.delivery
 		from (
 			select attempt, delivery, session_id, state, created_at
-			from old_attempts
+			from message_deliveries
 			where message_id = m.id and accepted.session_id is null and cmd.head is not null
 			order by attempt desc offset 0
 		) d
@@ -476,7 +450,7 @@ const mainCutQuery = `
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in
 	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
-	left join old_posts reply on accepted.session_id = $1
+	left join messages reply on accepted.session_id = $1
 		and accepted.command_outcome is null and accepted.stopped is not true
 		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
 		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
@@ -486,7 +460,7 @@ const mainCutQuery = `
 			select reply.body, reply.created_at, reply.id
 			where reply.id is not null and reply.body <> cmd.head || $$ is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.$$
 			union all
-			select r.body, r.created_at, r.id from old_posts r
+			select r.body, r.created_at, r.id from messages r
 			where reply.body = cmd.head || $$ is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply.$$
 			  and r.in_reply_to = reply.id
 			  and r.author->>'kind' = 'session' and r.author->>'id' = $1

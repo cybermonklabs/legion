@@ -31,7 +31,7 @@ func newTranscriptDurable(t *testing.T, answering bool) transcriptDurable {
 	rig := newTranscriptCopyRig(t)
 	harness := rig.harness
 	ctx := testwait.Context(t)
-	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the Legion agent registry: %v", err)
 	}

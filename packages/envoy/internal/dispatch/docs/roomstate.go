@@ -90,8 +90,6 @@ type documentUpdateClass struct {
 	admission      *schemaAdmission
 	landed         []guardedRange
 	othersMeasured int64
-
-	unmeasuredCredit *UpdateCredit
 }
 
 type queuedClass struct {
@@ -231,11 +229,15 @@ func (s *Service) unusedLocked(state *roomState) bool {
 }
 
 type parkedBytes struct {
-	update   BrowserUpdate
-	instance *roomInstance
-	seq      uint64
-	guarded  bool
-	origin   any
+	update    []byte
+	instance  *roomInstance
+	seq       uint64
+	guarded   bool
+	origin    any
+	admission *schemaAdmission
+
+	othersMeasured int64
+	credit         *UpdateCredit
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {

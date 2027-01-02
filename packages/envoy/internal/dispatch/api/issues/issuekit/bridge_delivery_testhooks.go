@@ -3,7 +3,6 @@
 package issuekit
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -16,7 +15,7 @@ func HolderLivenessHolderForTest(v *HolderLiveness) *envoy.Session { return v.ho
 
 var IssueComponentsEqualForTest = issueComponentsEqual
 
-func ProjectOwnerForTest(key string) core.Owner { return core.Owner{ProjectKey: new(key)} }
+var ProjectOwnerForTest = ProjectOwner
 
 var WriteIssueAdvancesForTest = writeIssueAdvances
 

@@ -65,7 +65,7 @@ func (r *WindowReconcile) readGitHubReadinessAtStart(ctx context.Context, leases
 		}
 		wait := backoff.Next()
 		if !errors.Is(err, errReadinessNotRun) {
-			wait = min(wait, max(r.nextCoveredReadinessRead().Sub(r.clock.Now()), windowReadinessStartRetry))
+			wait = min(wait, max(r.nextCompleteReadinessRead().Sub(r.clock.Now()), windowReadinessStartRetry))
 		}
 		r.logger.Warn("dispatch: merge window readiness read at start", "error", err, "retry_in", wait)
 		if r.clock.Sleep(ctx, wait) != nil {
@@ -121,9 +121,8 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 		repos.Go(func() {
 			read := r.awaitReadinessRead(ctx, due)
 			if read {
-				var renewed bool
-				renewed, errs[i] = r.readGitHubReadinessRepository(ctx, full)
-				r.setReadinessCovered(full, renewed)
+				errs[i] = r.readGitHubReadinessRepository(ctx, full)
+				r.setReadinessComplete(full, errs[i] == nil)
 			}
 			if firstReads.Add(-1) == 0 {
 				endRepeats()
@@ -133,12 +132,12 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 				if !r.awaitReadinessRead(repeats, next) {
 					return
 				}
-				renewed, err := r.readGitHubReadinessRepository(repeats, full)
+				err := r.readGitHubReadinessRepository(repeats, full)
 				if repeats.Err() != nil && err != nil {
 					r.setReadinessDue(full, next)
 					return
 				}
-				r.setReadinessCovered(full, renewed)
+				r.setReadinessComplete(full, err == nil)
 				errs[i] = errors.Join(errs[i], err)
 			}
 		})
@@ -159,69 +158,60 @@ func (r *WindowReconcile) awaitReadinessRead(ctx context.Context, due time.Time)
 	return ctx.Err() == nil
 }
 
-type windowReadinessSchedule struct {
-	due     time.Time
-	covered bool
-}
-
 func (r *WindowReconcile) readinessDue(full string) time.Time {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
-	return r.readinessSchedules[full].due
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	return r.readinessDueAt[full]
 }
 
 func (r *WindowReconcile) setReadinessDue(full string, due time.Time) {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
-	if r.readinessSchedules == nil {
-		r.readinessSchedules = map[string]windowReadinessSchedule{}
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	if r.readinessDueAt == nil {
+		r.readinessDueAt = map[string]time.Time{}
 	}
-	s := r.readinessSchedules[full]
-	s.due = due
-	r.readinessSchedules[full] = s
+	r.readinessDueAt[full] = due
 }
 
-func (r *WindowReconcile) setReadinessCovered(full string, covered bool) {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
-	if r.readinessSchedules == nil {
-		r.readinessSchedules = map[string]windowReadinessSchedule{}
+func (r *WindowReconcile) setReadinessComplete(full string, complete bool) {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
+	if r.readinessComplete == nil {
+		r.readinessComplete = map[string]bool{}
 	}
-	s := r.readinessSchedules[full]
-	s.covered = covered
-	r.readinessSchedules[full] = s
+	r.readinessComplete[full] = complete
 }
 
 func (r *WindowReconcile) nextReadinessRead() time.Time {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
 	next := r.clock.Now().Add(windowReadinessSweepInterval)
 	for _, full := range r.readiness {
-		if s := r.readinessSchedules[full]; !s.due.IsZero() && s.due.Before(next) {
-			next = s.due
+		if due, ok := r.readinessDueAt[full]; ok && due.Before(next) {
+			next = due
 		}
 	}
 	return next
 }
 
-func (r *WindowReconcile) nextCoveredReadinessRead() time.Time {
-	r.readinessScheduleMu.Lock()
-	defer r.readinessScheduleMu.Unlock()
+func (r *WindowReconcile) nextCompleteReadinessRead() time.Time {
+	r.readinessDueMu.Lock()
+	defer r.readinessDueMu.Unlock()
 	next := r.clock.Now().Add(windowReadinessSweepInterval)
 	for _, full := range r.readiness {
-		if s := r.readinessSchedules[full]; !s.due.IsZero() && s.covered && s.due.Before(next) {
-			next = s.due
+		if due, ok := r.readinessDueAt[full]; ok && r.readinessComplete[full] && due.Before(next) {
+			next = due
 		}
 	}
 	return next
 }
 
-func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) (bool, error) {
+func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) error {
 	start := r.clock.Now()
 	r.setReadinessDue(full, start.Add(windowReadinessSweepInterval))
 	repo, err := settingRepo(full)
 	if err != nil {
-		return false, err
+		return err
 	}
 	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
 	bound := r.readinessSweepTimeout(ctx, full)
@@ -235,9 +225,9 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, ful
 		"bound", bound, "error", err)
 	r.logUnread(&cost)
 	if err != nil {
-		return cost.readinessRenewed, fmt.Errorf("%s: %w", full, err)
+		return fmt.Errorf("%s: %w", full, err)
 	}
-	return cost.readinessRenewed, nil
+	return nil
 }
 
 func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string) time.Duration {
@@ -326,6 +316,12 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 	}
 	write, cancelWrite := r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
 	defer cancelWrite()
+	stopWrite := context.AfterFunc(ctx, func() {
+		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+			cancelWrite()
+		}
+	})
+	defer stopWrite()
 	endWrite := context.AfterFunc(sweep, cancelWrite)
 	defer endWrite()
 	var numbers []int
@@ -869,9 +865,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := shareHeadLinkReadOf(ctx, tx, repo.full, p.Number); err != nil {
-		return false, err
-	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
 	if err != nil {
 		return false, err

@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/program"
 )
 
@@ -54,13 +54,24 @@ func programOf(t *testing.T, account string) string {
 	return name
 }
 
-func onNewServers(ctx context.Context, deps natscallout.Deps, services []config.NATSService, request natscallout.Request) (natscallout.Decision, error) {
-	if request.User == natscred.ProgramUser {
-		deps.NeedsLayout, request.ServerTags = true, []string{natslayout.StepTag(natslayout.StepNative)}
+func decidesPrograms(ctx context.Context, deps natscallout.Deps, services []config.NATSService, request natscallout.Request) (natscallout.Decision, error) {
+	if request.User != natscred.ProgramUser {
+		return natscallout.Decide(ctx, deps, services, request)
 	}
-	decision, err := natscallout.Decide(ctx, deps, services, request)
-	decision.Account = ""
-	return decision, err
+	caller, err := deps.ServiceToken(ctx, request.Password)
+	if err != nil || !strings.HasPrefix(caller.Account.Address, programAccounts) {
+		return natscallout.Decision{}, &natscallout.Refusal{Label: "no_program", Reason: "this account is no program"}
+	}
+	name, err := program.Name(testIssuer, caller.Account.Address)
+	if err != nil {
+		return natscallout.Decision{}, err
+	}
+	contextID, err := program.Rights(name).ContextID(name)
+	if err != nil {
+		return natscallout.Decision{}, err
+	}
+	grant, err := natsgrant.Program(name, contextID)
+	return natscallout.Decision{Name: name, Grant: grant, Expires: request.Received.Add(10 * time.Minute)}, err
 }
 
 type post struct {
@@ -393,7 +404,7 @@ func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 
 func notLetIn(t *testing.T, e *envoy) {
 	p := newReceiver(t, "nobody")
-	p.account = agentAccount
+	p.account = "system:serviceaccount:example-agents:nobody"
 	c := e.starts(t, p, everyIssue)
 	c.says(t, "Envoy does not let in the account "+p.account)
 	c.stops(t)

@@ -986,7 +986,7 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 
 func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

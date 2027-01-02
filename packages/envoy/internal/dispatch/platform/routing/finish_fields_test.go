@@ -37,6 +37,31 @@ func (nullEpoch) Schema(huma.Registry) *huma.Schema {
 	return &huma.Schema{Type: huma.TypeInteger, Format: "epoch"}
 }
 
+type statedTree json.RawMessage
+
+func (statedTree) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}`), nil
+}
+
+func (statedTree) InlineJSONSchema() {}
+
+type statedChoice json.RawMessage
+
+func (statedChoice) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"},"minItems":1}],"description":"one value or the values an edit may replace"}`), nil
+}
+
+func (statedChoice) InlineJSONSchema() {}
+
+type statedPair struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func (statedPair) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type": "object", "properties": {"name": {"type": "string"}, "value": {"type": ["string", "integer"], "description": "a text or a number"}}, "required": ["name", "value"], "additionalProperties": false}`), nil
+}
+
 type nullForms struct {
 	Plain     *nullOwner     `json:"plain"`
 	Noted     *nullOwner     `json:"noted" doc:"who holds it"`
@@ -63,14 +88,19 @@ type nullForms struct {
 	Unnamed   *nullOwner
 	Guest     string `json:"guest"`
 	guest     *nullOwner
-	Lists     []*nullOwner `json:"lists"`
-	Tags      []string     `json:"tags,omitempty"`
-	Ranks     []int        `json:"ranks,omitzero"`
-	Owners    *[]string    `json:"owners"`
-	Blank     *string      `json:"blank,omitzero"`
-	Cleared   *string      `json:"cleared,omitempty" nullable:"true"`
-	Emptied   []string     `json:"emptied,omitempty" nullable:"true"`
-	Handed    *nullOwner   `json:"handed,omitempty" ornull:"true"`
+	Lists     []*nullOwner           `json:"lists"`
+	Tags      []string               `json:"tags,omitempty"`
+	Ranks     []int                  `json:"ranks,omitzero"`
+	Owners    *[]string              `json:"owners"`
+	Blank     *string                `json:"blank,omitzero"`
+	Cleared   *string                `json:"cleared,omitempty" nullable:"true"`
+	Emptied   []string               `json:"emptied,omitempty" nullable:"true"`
+	Handed    *nullOwner             `json:"handed,omitempty" ornull:"true"`
+	Choice    *statedChoice          `json:"choice"`
+	Tree      statedTree             `json:"tree,omitempty"`
+	Trees     []statedTree           `json:"trees,omitempty"`
+	Grown     map[string]*statedTree `json:"grown,omitempty"`
+	Told      *nullOwner             `json:"told" description:"who was told"`
 	*NullHead
 }
 
@@ -78,7 +108,8 @@ type nullForms struct {
 // a map and a list can be null where encoding/json writes them empty, the tag nullable:"false"
 // says that the server never does, and nullable:"true" that it does though the field is left out
 // when it is empty, as ornull:"true" says of a pointer to an object. A pointer to a number has no format but the one that its tag gives. An embedded
-// pointer has no member of its own, and neither has a field that is not exported.
+// pointer has no member of its own, and neither has a field that is not exported. A type that states
+// its schema in place keeps it, also in a list and in a map, and the tag description gives a text as doc does.
 func TestThePassReadsTheGoField(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -118,6 +149,11 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"cleared": {"type": ["string", "null"]},
 			"emptied": {"type": ["array", "null"], "items": {"type": "string"}},
 			"handed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
+			"choice": {"anyOf": [{"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}], "description": "one value or the values an edit may replace"}, {"type": "null"}]},
+			"tree": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"},
+			"trees": {"type": "array", "items": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
+			"grown": {"type": "object", "additionalProperties": {"type": "object", "properties": {"type": {"type": "string"}}, "required": ["type"], "additionalProperties": true, "description": "a node"}},
+			"told": {"description": "who was told", "anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
 		}`)
 	}
@@ -275,6 +311,20 @@ func TestAStructWithNoNameIsStatedInPlace(t *testing.T) {
 			"tally": {"type": "array", "items": `+counted+`},
 			"again": {"type": "array", "items": `+counted+`},
 			"by_key": {"type": "object", "additionalProperties": `+counted+`}
+		}`)
+	}
+}
+
+// A component whose type states its schema has the members that it states, one of two types among them.
+func TestAComponentHasTheMembersThatItsTypeStates(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{1, 2} {
+		registry := NewRegistry(nil)
+		registry.Schema(reflect.TypeFor[statedPair](), true, "")
+		FinishSchemas(registry, version, SchemaSets{})
+		requireJSON(t, "the members", component(t, registry, "StatedPair")["properties"], `{
+			"name": {"type": "string"},
+			"value": {"type": ["string", "integer"], "description": "a text or a number"}
 		}`)
 	}
 }

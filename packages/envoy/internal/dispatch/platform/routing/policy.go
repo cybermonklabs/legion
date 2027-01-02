@@ -46,19 +46,25 @@ type Freshness int
 // routes, and the limited-token gate answers it 401 on every other route. On a route whose query
 // the /api/v2 decoder reads, Queries holds each whole query the judge may send. The judge is
 // answered 401 on any other query there, because a query key can name another document or ask for
-// more of an issue or an ask.
+// more of an issue or an ask. Varies is the one key of such a query whose value the judge chooses, and
+// empty where it chooses none. It stands there once, with a value, beside one of Queries. It is an owner
+// key by which the server finds an issue or a project.
 type JudgeAdmission struct {
 	Slug    string
 	Queries []url.Values
+	Varies  string
 }
 
 // KeptAnswer says what the kept success of a keyed write names, where the write's path names no row of
 // a project and its sight class lets it answer one: a repeat of the request answers the kept success
-// only to a caller that may still see it.
+// only to a caller that may still see it. A write that states owner keys leaves it unstated: whoever
+// still sees the issue or the project that the request names gets the kept answer, and for a session it
+// counts as KeptNoProject.
 type KeptAnswer int
 
 const (
-	// KeptUnstated is a write that nobody has judged. The server does not start with one.
+	// KeptUnstated is a write that is judged by the row of its path or by its owner key, or one that nobody
+	// has judged. The server does not start with the latter.
 	KeptUnstated KeptAnswer = iota
 	// KeptIssue names the issue of the answer's member key.
 	KeptIssue
@@ -92,7 +98,10 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
+// (WithDefaults). SharedKeysOf is an address of /api/v2, served or ended, whose Idempotency-Keys the
+// operation shares, as "PUT /api/v2/words/{id}": a write that was sent there and is repeated here under its
+// key counts once. DryRunKey names the boolean key of a write's query that makes one request its dry run
+// (Request.DryRun). TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
@@ -108,6 +117,7 @@ type Policy struct {
 	Scope                   WriteScope
 	ProjectOf               ProjectPath
 	SessionPath             string
+	Owner                   OwnerKeys
 	DocumentOwner           DocumentOwnerKind
 	IDs                     *IDRoute
 	HidesRow                func(id string) error
@@ -117,6 +127,7 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
@@ -132,12 +143,14 @@ type Policy struct {
 	NoRequestKey            bool
 	SessionOwnsKey          bool
 	RequiresRequestKey      bool
+	SharedKeysOf            string
 	NoWriteRecipients       bool
 	KeptAnswer              KeptAnswer
 	Resumes                 bool
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
+	Programs                []Program
 	Undecoded               bool
 	Resource                string
 	Kind                    ResourceKind
@@ -296,6 +309,7 @@ const (
 	ScopeSession       WriteScope = "session"
 	ScopeDeployment    WriteScope = "deployment"
 	ScopeProjectInBody WriteScope = "project-in-body"
+	ScopeOwner         WriteScope = "owner"
 	ScopeNoWrite       WriteScope = "no-write"
 )
 
@@ -453,6 +467,7 @@ const (
 	SightOwn
 	SightDeployment
 	SightProjectSettings
+	SightOwner
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
@@ -473,6 +488,8 @@ func (class SightClass) String() string {
 		return "sightDeployment"
 	case SightProjectSettings:
 		return "sightProjectSettings"
+	case SightOwner:
+		return "sightOwner"
 	}
 	return "sightUnset"
 }

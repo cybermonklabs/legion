@@ -172,16 +172,18 @@ func MovedGoingRoutes() (bindings []routing.Binding, rows []string) {
 	hooks := routing.Hooks{
 		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
 	}
-	const carries, reviews = "/issues/{key}/result-carries", "/artifacts/{id}/plan-reviews"
+	const carries, restores = "/issues/{key}/result-carries", "/artifacts/{id}/restores"
 	bindings = []routing.Binding{
 		routing.Bind(PaintOperation(func(operation *routing.Operation[PaintInput, PaintOutput]) {
 			operation.Huma.Path, operation.Policy.ProjectOf = carries, routing.ProjectPathIssue
 		}), Paints, hooks),
 		routing.Bind(PaintOperationOf(func(operation *routing.Operation[PaintByID, PaintOutput]) {
-			operation.Huma.Path, operation.Policy.ProjectOf = reviews, routing.ProjectPathArtifact
-			operation.Policy.Versions = routing.OnlyV2
+			operation.Huma.Path, operation.Policy.ProjectOf = restores, routing.ProjectPathArtifact
 			operation.Policy.IDs = &routing.IDRoute{Reason: "a document id"}
 		}), Paints, hooks),
 	}
-	return bindings, []string{"POST /api/v1" + carries, "POST /api/v2" + carries, "POST /api/v2" + reviews}
+	for _, path := range []string{carries, restores} {
+		rows = append(rows, "POST /api/v1"+path, "POST /api/v2"+path)
+	}
+	return bindings, rows
 }

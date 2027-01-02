@@ -130,7 +130,7 @@ func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStateme
   select v.*
     from ` + items + ` s
     cross join lateral (
-      select v.project_key, v.kind, v.id, v.owner_id, coalesce(v.item_vector, v.embedding) <=> $9::vector::halfvec(1536) as meaning_distance
+      select v.project_key, v.kind, v.id, v.owner_id, v.embedding <=> $9::vector::halfvec(1536) as meaning_distance
         from meaning_vectors v
        where v.kind = '` + k.kind + `' and v.owner_id = s.id and v.project_key = ` + project + ` and v.model = $11
       offset 0

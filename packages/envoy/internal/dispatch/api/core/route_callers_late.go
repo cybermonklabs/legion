@@ -136,7 +136,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		if err != nil {
 			if !rule.Refusal.IsZero() {
-				err = Errorf(apicode.InvalidInput, "%v", err)
+				err = InputErrorf("session_id", apicode.InvalidInput, "%v", err)
 			}
 			s.WriteHandlerError(w, r, err)
 			return
@@ -221,7 +221,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 		}
 		key := r.PathValue(keyPath)
 		input := V2Body[IssueCloseInput](r)
-		if !issueCloserAdmits(person, writer, LegionProjectOf(key)) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}

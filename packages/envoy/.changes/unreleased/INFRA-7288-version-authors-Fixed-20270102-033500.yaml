@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Two corrections in documents.
-  - A page can send again a removal that the server still holds back, because the text that it removes has not arrived. Such a repeat no longer names its sender as an author of the next version. A version and the `ask.edited` event of the same save now name the same person.
-  - The pass that renews the excerpts of references now accepts a version that an earlier release stored, if the document has not changed since. Before, it left the excerpts of such a document as they were.
-time: 2027-01-02T03:35:00Z
-custom:
-  Issue: INFRA-7288

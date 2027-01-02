@@ -350,7 +350,7 @@ func (f *durableFixture) storeMarkedRows(tb testing.TB, database *store.Store, m
 	}
 	rows := append(append([][]byte(nil), marked.refused...), marked.pending)
 	for index, row := range rows {
-		version, err := f.other.AppendParkedUpdate(ctx, f.artifactID, BrowserUpdate{Update: row})
+		version, err := f.other.AppendParkedUpdate(ctx, f.artifactID, row)
 		if err != nil {
 			tb.Fatalf("store parked row %d: %v", index, err)
 		}

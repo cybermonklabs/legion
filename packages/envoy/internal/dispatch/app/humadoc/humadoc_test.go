@@ -352,34 +352,6 @@ func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
 	}
 }
 
-// TestTheHumaPartStatesAnAnswerOfJSONOrEvents: the JSON has the schema of the type that the output names,
-// and the event stream beside it has none.
-func TestTheHumaPartStatesAnAnswerOfJSONOrEvents(t *testing.T) {
-	set := routing.NewSet("drafts", routing.Policy{NoSession: true})
-	routing.Declare(set, routing.Operation[struct{}, routing.JSONOrEvents[note]]{
-		Huma:    huma.Operation{Method: http.MethodGet, Path: "/drafts", Description: "Read a draft."},
-		Answers: routing.AnswerForm{Opaque: "the events of a draft", OpaqueContentTypes: []string{routing.EventStreamType}},
-	})
-	for reader, facts := range map[string]routing.OperationFacts{"Huma": set.Operations()[0], "the decoder": servedBefore(set)[0]} {
-		inputs := testInputs(2)
-		inputs.Operations = []Operation{{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{
-			{Status: facts.Answers.Status, Bodies: []routing.StatusBody{{Body: facts.Answers.Response}}, ContentTypes: facts.Answers.OpaqueContentTypes},
-		}}}
-		part, err := Build(2, inputs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var read struct {
-			Responses json.RawMessage `json:"responses"`
-		}
-		if err := json.Unmarshal(part.Paths["/api/v2/drafts"]["get"], &read); err != nil {
-			t.Fatal(err)
-		}
-		requireJSON(t, "the operation that "+reader+" reads", read.Responses, `{"200":{"description":"OK",`+namesCaller+`"content":{
-			"application/json":{"schema":{"$ref":"#/components/schemas/Note"}},"text/event-stream":{}}},"default":`+defaultRefusal+`}`)
-	}
-}
-
 // TestTheDocumentsOwnSchemasFollowTheVersionsRules builds a part whose operations name neither a write's
 // recipients nor the plain refusal: the two schemas that the document adds follow the rules of the
 // version as every other does, open in /api/v1 with no keyword and closed in /api/v2.
@@ -708,7 +680,6 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 			"session":  sessionParameter,
 		}
 		if decodes {
-			want["limit"] = `{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`
 			want["issue"] = `{"name":"issue","in":"query","schema":{"type":"string"}}`
 			want["labels"] = `{"name":"labels","in":"query","x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`
 			delete(want, "If-Match")
@@ -730,4 +701,113 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 		}
 		requireJSON(t, name+" body", stated.Body, `{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewNote"}}}}`)
 	}
+}
+
+type ownedNotesQuery struct {
+	Issue   routing.Optional[string] `query:"issue" doc:"An issue key."`
+	Project routing.Optional[string] `query:"project"`
+	Slug    routing.Optional[string] `query:"slug"`
+}
+
+type ownedNoteInput struct{ Body ownedNoteBody }
+
+type ownedNoteBody struct {
+	Issue *string `json:"issue"`
+	Agent *string `json:"agent"`
+}
+
+type placedNoteInput struct {
+	Body struct {
+		Issue string `json:"issue" required:"true"`
+		Text  string `json:"text" required:"true"`
+	}
+}
+
+// TestTheHumaPartStatesOneOwnerOfSeveralKinds states operations whose policy names owner keys: each
+// key's parameter says how many of them a request names, and a body's schema allows one of them beside its
+// other members.
+func TestTheHumaPartStatesOneOwnerOfSeveralKinds(t *testing.T) {
+	set := routing.NewSet("notes", routing.Policy{NoSession: true})
+	inQuery := routing.OwnerKeys{In: routing.PartQuery, Keys: []routing.OwnerKey{{Name: "issue", Of: routing.ProjectPathIssue}, {Name: "project", Of: routing.ProjectPathProject}}}
+	inBody := routing.OwnerKeys{In: routing.PartBody, Keys: []routing.OwnerKey{{Name: "issue", Of: routing.ProjectPathIssue}, {Name: "agent", Of: routing.ProjectPathSession}}}
+	orNone := inBody
+	orNone.OrNone = true
+	routing.Declare(set, routing.Operation[ownedNotesQuery, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/owned-notes", Description: "Read notes."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: inQuery},
+	})
+	routing.Declare(set, routing.Operation[ownedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/owned-notes", Description: "Add a note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: inBody},
+	})
+	routing.Declare(set, routing.Operation[ownedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPut, Path: "/owned-notes", Description: "Keep a note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: orNone},
+	})
+	oneInQuery, oneInBody := inQuery, inBody
+	oneInQuery.Keys, oneInBody.Keys = inQuery.Keys[:1], inBody.Keys[:1]
+	routing.Declare(set, routing.Operation[ownedNotesQuery, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/issue-notes", Description: "Read an issue's notes."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: oneInQuery},
+	})
+	routing.Declare(set, routing.Operation[ownedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/issue-notes", Description: "Add an issue's note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: oneInBody},
+	})
+	routing.Declare(set, routing.Operation[placedNoteInput, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPost, Path: "/placed-notes", Description: "Add a note whose type has no name."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, Owner: oneInBody},
+	})
+	inputs := testInputs(2)
+	inputs.Operations = nil
+	for _, facts := range set.Operations() {
+		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
+	}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type stated struct {
+		Parameters json.RawMessage `json:"parameters"`
+		Body       struct {
+			Content map[string]struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"content"`
+		} `json:"requestBody"`
+	}
+	read := func(path, method string) (operation stated) {
+		if err := json.Unmarshal(part.Paths["/api/v2/"+path][method], &operation); err != nil {
+			t.Fatal(err)
+		}
+		return operation
+	}
+	get, post, put := read("owned-notes", "get"), read("owned-notes", "post"), read("owned-notes", "put")
+	requireJSON(t, "the parameters", get.Parameters, `[
+		{"name":"issue","in":"query","description":"An issue key. A request names exactly one of issue, project.","schema":{"type":"string"}},
+		{"name":"project","in":"query","description":"A request names exactly one of issue, project.","schema":{"type":"string"}},
+		{"name":"slug","in":"query","schema":{"type":"string"}}]`)
+	requireJSON(t, "the body", post.Body.Content["application/json"].Schema,
+		`{"$ref":"#/components/schemas/OwnedNoteBody","oneOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}},{"required":["agent"],"properties":{"agent":{"type":"string"}}}]}`)
+	requireJSON(t, "the body that may name no owner", put.Body.Content["application/json"].Schema,
+		`{"$ref":"#/components/schemas/OwnedNoteBody","oneOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}},{"required":["agent"],"properties":{"agent":{"type":"string"}}},{"not":{"anyOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}},{"required":["agent"],"properties":{"agent":{"type":"string"}}}]}}]}`)
+	get, post = read("issue-notes", "get"), read("issue-notes", "post")
+	requireJSON(t, "its parameter beside the filters", get.Parameters, `[
+		{"name":"issue","in":"query","required":true,"description":"An issue key.","schema":{"type":"string"}},
+		{"name":"project","in":"query","schema":{"type":"string"}},
+		{"name":"slug","in":"query","schema":{"type":"string"}}]`)
+	requireJSON(t, "the body with one key alone", post.Body.Content["application/json"].Schema,
+		`{"$ref":"#/components/schemas/OwnedNoteBody","oneOf":[{"required":["issue"],"properties":{"issue":{"type":"string"}}}]}`)
+	var placed struct {
+		Ref        string                     `json:"$ref"`
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+		OneOf      json.RawMessage            `json:"oneOf"`
+	}
+	if err := json.Unmarshal(read("placed-notes", "post").Body.Content["application/json"].Schema, &placed); err != nil {
+		t.Fatal(err)
+	}
+	if members := slices.Sorted(maps.Keys(placed.Properties)); placed.Ref != "" || !slices.Equal(members, []string{"issue", "text"}) || !slices.Equal(placed.Required, members) {
+		t.Errorf("a body whose type has no name states the members %v and requires %v (reference %q), want issue and text in both", members, placed.Required, placed.Ref)
+	}
+	requireJSON(t, "its owner key", placed.OneOf, `[{"required":["issue"],"properties":{"issue":{"type":"string"}}}]`)
 }

@@ -182,6 +182,7 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
+        "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchsettings",
@@ -194,7 +195,6 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/access/lossnotes",
@@ -586,22 +586,6 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestLoadCardCorpusExplainsTheGeneratedDocumentPlan"],
-        rule = dict(
-            name = "dispatch_card_corpus_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = [
-                "//packages/envoy/scripts:card_questions.py",
-                "//scripts/e2e/lib:dispatch_log_line.py",
-            ],
-            deadline = 60,
-            services = ["postgres_dispatch"],
-            shared = True,
-        ),
-    ),
-    dict(
         cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
         rule = dict(
             name = "event_store_refused_boot_test",
@@ -939,7 +923,10 @@ _DISPATCH_TEST_PARTS = [
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = ["//packages/envoy:go_tree"],
+            data = [
+                "//dispatch/internal:go_tree",
+                "//packages/envoy:go_tree",
+            ],
             deadline = 60,
             services = [],
             shared = True,
@@ -1324,7 +1311,6 @@ go_test(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -2328,50 +2314,28 @@ dispatch_planted_migration_builds(
 
 # keep
 _TWOBUILD_PREVIOUS_DEDICATED = [
+    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
+    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
+    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
+    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
+    ["TestTwoBuildsPassMessagesBothWays"],
     [
-        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
-        "TestTwoBuildsAnswerQuestionsInTurnAsTheOlderAlone",
-    ],
-    [
-        "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
-        "TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone",
-    ],
-    [
-        "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
-    ],
-    [
-        "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
-        "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
-    ],
-    [
-        "TestTwoBuildsPassMessagesBothWays",
-        "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
-    ],
-    ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
-    [
-        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
-        "TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce",
-        "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
-    ],
-    [
-        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
-        "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
     ],
+    [
+        "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    ],
+    ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"],
     [
         "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
         "TestTwoBuildsKeepEachPostThroughTheMigrations",
     ],
-    [
-        "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
-        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
-        "TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
-    ],
+    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
-        "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
     ],
 ]
 

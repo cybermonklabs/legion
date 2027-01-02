@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -42,8 +43,8 @@ func TestTheScratchReadAnswersAPastTime(t *testing.T) {
 			status    int
 			starting  string
 		}{
-			{"an as_of that is no time", path + "?as_of=yesterday", http.StatusBadRequest, `{"code":"INVALID_AS_OF",`},
-			{"two of them", path + "?as_of=" + sent + "&as_of=" + sent, http.StatusBadRequest, `{"code":"INVALID_AS_OF",`},
+			{"an as_of that is no time", path + "?as_of=yesterday", http.StatusBadRequest, unfit(prefix, apicode.InvalidAsOf)},
+			{"two of them", path + "?as_of=" + sent + "&as_of=" + sent, http.StatusBadRequest, unfit(prefix, apicode.InvalidAsOf)},
 			{"a past time with an unknown key", path + "?colour=red&as_of=" + sent, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a past time of a private project", prefix + "/projects/HIDDEN/scratch-recall?as_of=" + sent, http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`},
 			{"a past time of a read that keeps no history", prefix + "/projects/ACME/scratch-drying?hours=2&as_of=" + sent, http.StatusBadRequest, `{"code":"AS_OF_NOT_SERVED",`},

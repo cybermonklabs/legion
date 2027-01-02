@@ -281,7 +281,10 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/report",
@@ -438,7 +441,6 @@ go_test(
         "publisher_test.go",
         "publisher_thread_follows_test.go",
         "r17_unrelated_session_test.go",
-        "rank_orders_test.go",
         "recipients_catch_up_test.go",
         "recipients_forms_test.go",
         "record_batch_lock_order_test.go",

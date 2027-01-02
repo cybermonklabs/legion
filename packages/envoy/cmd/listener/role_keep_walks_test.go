@@ -743,7 +743,6 @@ func TestThreeClaimsBehindADenseStretchShareItsSearches(t *testing.T) {
 			own := bustest.StartUnreadableReads(t, testnats.URL(t))
 			harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, own.URL()))
 			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-			lane.deps.delivery.now = clocktest.New(time.Now()).Now
 			keepUnended(t, harness.client, "dense-first")
 			row.before(t, *lane.deps.delivery)
 			keepManyOnAnotherRole(t, harness.client, "dense-other", keptBetweenSweepsAtTenTimesTheTraffic)

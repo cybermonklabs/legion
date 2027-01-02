@@ -233,10 +233,10 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: f.update}); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AppendParkedUpdate(context.Background(), room, BrowserUpdate{Update: trusted}); err != nil {
+	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)

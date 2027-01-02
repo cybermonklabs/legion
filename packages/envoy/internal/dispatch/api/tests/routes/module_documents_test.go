@@ -3,13 +3,17 @@
 package routes_test
 
 import (
+	"cmp"
 	"maps"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -31,6 +35,7 @@ var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2/artifacts":                     {postCall: postCall{succeeds: true, body: map[string]any{"name": "one-address.md", "content": "# Notes\n"}}, sendPrepared: uploadToTheIssueInTheQuery},
 	"POST /api/v2/issues/{key}/artifacts":        {postCall: v1PostCall("POST /api/v1/issues/{key}/artifacts")},
 	"POST /api/v2/projects/{key}/artifacts":      {postCall: v1PostCall("POST /api/v1/projects/{key}/artifacts")},
 	"POST /api/v2/agents/{session_id}/artifacts": {postCall: v1PostCall("POST /api/v1/agents/{session_id}/artifacts")},
@@ -49,6 +54,9 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
+	"GET /api/v2/artifacts": {
+		{Name: "a conversation's list, on a person's broker token, naming another session", Change: refusalAnotherSessionsFiles, Code: apicode.ActorSessionMismatch},
+	},
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
@@ -94,6 +102,11 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "an edit of a plan document its plan task holds, by a caller that is not its holder", Change: refusalWriteToHeldPlan(heldPlanWrite(map[string]any{
 			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A step the holder did not write."}},
 		})), Code: apicode.RunReportForbidden},
+	},
+	"POST /api/v2/artifacts": {
+		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
+		{Name: "a precondition beside free_name", Change: refusalFreeNameBesideAToken, Code: apicode.InvalidInput},
+		{Name: "a replacement of a document that names no version of it", Change: refusalUploadNamesNoVersion(false), Code: apicode.PreconditionRequired},
 	},
 	"POST /api/v2/issues/{key}/artifacts": {
 		{Name: "content that is no Proof document", Change: refusalBody("content", tourMarkdownRefused), Code: apicode.InvalidMarkdown},
@@ -217,11 +230,23 @@ func refusalUploadNamesNoVersion(project bool) func(*testing.T, *testserver.Rout
 		if project {
 			testserver.CreateProjectDocument(t, tour.Handler, request.Path["key"], name, held)
 		} else {
-			tour.IssueDocument(t, request.Path["key"], name, held)
+			tour.IssueDocument(t, cmp.Or(request.Path["key"], request.Query.Get("issue")), name, held)
 		}
 		request.Body = map[string]any{"name": name, "content": "# Notes\n\nWhat the upload would put in its place.\n"}
 		return request
 	}
+}
+
+func refusalFreeNameBesideAToken(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	request = refusalBody("precondition", map[string]any{"document": tourStaleDocumentToken})(t, tour, request)
+	request.Query = apitest.WithQueryValue(request.Query, "free_name", "true")
+	return request
+}
+
+func uploadToTheIssueInTheQuery(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, _, pattern string) *httptest.ResponseRecorder {
+	t.Helper()
+	return v2CreateCalls["POST "+pattern].postCall.Send(t, rig.Handler, pattern+"?issue="+fixture.issue)
 }
 
 func heldPlanWrite(body map[string]any) func(*testing.T, *testserver.RouteTour, apitest.TourIssue, model.Artifact) (map[string]string, any) {
@@ -276,4 +301,10 @@ func refusalUploadedFile(name, contentType, content string) func(*testing.T, *te
 		request.Body = apitest.TourUpload{Fields: map[string]string{"name": name}, Filename: name, ContentType: contentType, Content: []byte(content)}
 		return request
 	}
+}
+
+func refusalAnotherSessionsFiles(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	request.Query = url.Values{"agent": {"session-tour-files"}}
+	return refusalAnotherSession(t, tour, request)
 }

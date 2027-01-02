@@ -20,14 +20,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Items holds one row for each of those pull requests with a record, in number order: the first ready and first unread times and their source proposals, and the earliest delivery rank if it was read. " +
 			"Ranks have the same visibility as group reads. A pull request whose first readiness expired has history_incomplete set. " +
 			"Total is the number of items. Next is always null: every requested row is in this one answer. " +
-			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. Numbers that do not give 1 to 100 positive numbers return 400 INVALID_QUERY. " +
+			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. Numbers that do not give 1 to 100 positive numbers return 400 INVALID_INPUT. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF.",
 		Handler: MergeBotFirstReadiness(s), Query: MergeBotFirstReadinessQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: MergeBotFirstReadinessPageV2{}, Also: []routing.StatusBody{{Status: http.StatusNotFound}}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
 			{Condition: apicode.MergeBotUnconfigured, Code: apicode.FeatureOff},
-			{Condition: apicode.MergeBotReadinessQueryInvalid, Code: apicode.InvalidQuery},
+			core.ValueInvalidRefusal,
 		},
 	}
 })

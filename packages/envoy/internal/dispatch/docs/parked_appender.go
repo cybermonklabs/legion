@@ -75,7 +75,7 @@ func (s *Service) appendParked(room string, state *roomState) {
 		for _, entry := range batch {
 			s.storeParkedEntry(room, entry)
 			state.mu.Lock()
-			state.parkedUnstored -= len(entry.update.Update)
+			state.parkedUnstored -= len(entry.update)
 			state.mu.Unlock()
 		}
 	}
@@ -92,11 +92,14 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
+		carried := &carriedEntry{admission: entry.admission, othersMeasured: entry.othersMeasured, credit: entry.credit}
+		ctx = context.WithValue(ctx, parkedEntryKey{}, carried)
 		if entry.guarded {
 			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
+		*carried = carriedEntry{} // An idle connection keeps the context of its last statement.
 	}
 	if err != nil {
 		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))
@@ -117,6 +120,6 @@ func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
 	for _, pair := range cut {
 		s.refuseSuffix(entry.instance, crdt.ClientID(pair[0]), pair[1])
 	}
-	entry.instance.refuseSender(entry.update.admission)
+	entry.instance.refuseSender(entry.admission)
 	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
 }

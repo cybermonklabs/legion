@@ -104,38 +104,26 @@ func (h *rightHub) connections(t *testing.T, name string) int {
 }
 
 type roleHealth struct {
-	Database bool    `json:"db"`
 	Delivery string  `json:"role_delivery"`
 	Replies  *string `json:"role_service_replies"`
 }
 
-func (p *dispatchProcess) readRoleHealth(t *testing.T) (told roleHealth, healthy bool) {
+func (p *dispatchProcess) roleHealth(t *testing.T) (told roleHealth, replies string) {
 	t.Helper()
-	answer := p.send(t, http.MethodGet, "/healthz", "", asUser(dispatchTestLogin))
-	if err := json.Unmarshal(answer.body, &told); err != nil {
-		t.Fatalf("read /healthz: %v: %s", err, answer.body)
+	if err := json.Unmarshal(p.call(t, http.MethodGet, "/healthz", "", http.StatusOK), &told); err != nil {
+		t.Fatalf("read /healthz: %v", err)
 	}
-	if answer.status != http.StatusOK && told.Database {
-		t.Fatalf("GET /healthz: status %d, want %d: %s", answer.status, http.StatusOK, answer.body)
+	if told.Replies != nil {
+		replies = *told.Replies
 	}
-	return told, answer.status == http.StatusOK
-}
-
-func (p *dispatchProcess) roleHealth(t *testing.T) roleHealth {
-	t.Helper()
-	var told roleHealth
-	testwait.Eventually(t, "/healthz to answer from a database probe that did not run out of its time", func() (healthy bool) {
-		told, healthy = p.readRoleHealth(t)
-		return healthy
-	})
-	return told
+	return told, replies
 }
 
 func (p *dispatchProcess) awaitRoleReplies(t *testing.T, want string) {
 	t.Helper()
-	testwait.Eventually(t, "/healthz to answer 200 and say that the replies are "+want, func() bool {
-		told, healthy := p.readRoleHealth(t)
-		return healthy && told.Replies != nil && *told.Replies == want
+	testwait.Eventually(t, "/healthz to say that the replies are "+want, func() bool {
+		_, replies := p.roleHealth(t)
+		return replies == want
 	})
 }
 
@@ -149,7 +137,7 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		hub := startRightHub(t, noRoleReplies)
 		web := hub.startDispatch(t, "api,rooms", roleDeliverySetting, roleDeliveryService)
 		waitReadyz(t, web)
-		if told := web.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
+		if told, _ := web.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
 			t.Errorf("a process that sends no role message says %+v on /healthz, want %q and no state", told, roleDeliveryService)
 		}
 		if count := hub.connections(t, roleServiceConnection); count != 0 {
@@ -172,7 +160,7 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		t.Parallel()
 		worker := startTaggedRole(t, storetest.Open(t), "role-replies", "worker", dispatchOptions{})
 		worker.waitHealthy(t)
-		if told := worker.roleHealth(t); told.Delivery != deliveryListener || told.Replies != nil {
+		if told, _ := worker.roleHealth(t); told.Delivery != deliveryListener || told.Replies != nil {
 			t.Errorf("/healthz says %+v with the setting unset, want %q and no state", told, deliveryListener)
 		}
 	})

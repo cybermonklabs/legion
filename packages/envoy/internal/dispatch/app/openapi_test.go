@@ -4,17 +4,24 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -26,9 +33,10 @@ type statedDocument struct {
 }
 
 type statedOperation struct {
-	ID         string `json:"operationId"`
-	TestHook   bool   `json:"x-test-hook"`
-	Parameters []struct {
+	Description string `json:"description"`
+	ID          string `json:"operationId"`
+	TestHook    bool   `json:"x-test-hook"`
+	Parameters  []struct {
 		Name string `json:"name"`
 	} `json:"parameters"`
 	Responses    map[string]json.RawMessage `json:"responses"`
@@ -51,7 +59,7 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 // api's rows stays as it was but for a schema that both parts name.
 func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	t.Parallel()
-	rows, err := api.RenderOpenAPI()
+	rows, err := api.RenderOpenAPI(apptest.Composed(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +118,9 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	}
 	tint := wantedOperation{"/api/v2/projects/{key}/scratch-tints", "post", "postApiV2ProjectsByKeyScratchTints", "application/json", false,
 		[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"}
-	documents[1] = append(documents[1], tint)
+	decal := tint
+	decal.path, decal.id = "/api/v2/projects/{key}/scratch-decals", "postApiV2ProjectsByKeyScratchDecals"
+	documents[1] = append(documents[1], tint, decal)
 	if everyRouteDeps.TestHooks.On() {
 		documents = append(documents, []wantedOperation{
 			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},
@@ -155,6 +165,9 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 				t.Errorf("%s %s states its default refusal as %s, want %s", want.method, want.path, got.Responses["default"], want.refusal)
 			}
 		}
+		if index == 1 {
+			holdsTheFieldsOfADecal(t, after.Paths[decal.path][decal.method])
+		}
 		for path, methods := range before.Paths {
 			for method, raw := range methods {
 				if !bytes.Equal(after.Paths[path][method], raw) {
@@ -174,6 +187,42 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	}
 }
 
+// holdsTheFieldsOfADecal reads the form that the document states of an upload whose fields Huma reads: the
+// members of its JSON body, with the file beside them.
+func holdsTheFieldsOfADecal(t *testing.T, operation json.RawMessage) {
+	t.Helper()
+	var stated struct {
+		RequestBody struct {
+			Content map[string]struct {
+				Schema struct {
+					Required   []string
+					Properties map[string]json.RawMessage
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(operation, &stated); err != nil {
+		t.Fatal(err)
+	}
+	form := stated.RequestBody.Content["multipart/form-data"].Schema
+	fields := slices.Sorted(maps.Keys(form.Properties))
+	if want := []string{"batch", "content", "digest", "file", "finish", "made_at", "name", contracts.DispatchUploadSourceField}; !slices.Equal(fields, want) || !slices.Equal(form.Required, []string{"name"}) {
+		t.Fatalf("the form of a decal has the fields %v and requires %v, want %v and the name: %s", fields, form.Required, want, operation)
+	}
+	for field, want := range map[string]string{
+		"name":    `{"type":"string","minLength":1,"maxLength":20}`,
+		"content": `{"type":"string"}`,
+		"finish":  `{"type":"string","description":"Send its JSON, as the JSON body holds it."}`,
+		"made_at": `{"type":"string","format":"date-time"}`,
+		"batch":   `{"type":"string"}`,
+		"digest":  `{"type":"string","format":"base64"}`,
+	} {
+		if !sameJSON(t, form.Properties[field], json.RawMessage(want)) {
+			t.Errorf("the form of a decal states %s as %s, want %s", field, form.Properties[field], want)
+		}
+	}
+}
+
 func sameJSON(t *testing.T, a, b json.RawMessage) bool {
 	t.Helper()
 	var left, right any
@@ -183,18 +232,15 @@ func sameJSON(t *testing.T, a, b json.RawMessage) bool {
 	return reflect.DeepEqual(left, right)
 }
 
-// TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation holds each document's bytes, whose
+// TestTheDocumentIsPackageAPIsWhereNoSetDeclaresAnOperation holds each document's bytes, whose
 // escapes an encoding of it again would change.
-func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
+func TestTheDocumentIsPackageAPIsWhereNoSetDeclaresAnOperation(t *testing.T) {
 	t.Parallel()
-	rows, err := api.RenderOpenAPI()
+	rows, err := api.RenderOpenAPI(apptest.Composed(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	withRowsAlone := slices.DeleteFunc(app.Modules(), func(module app.Module) bool {
-		return len(module.Build(everyRouteDeps).Operations) > 0
-	})
-	files, err := app.BuildSets(withRowsAlone, nil, everyRouteDeps).RenderOpenAPI()
+	files, err := app.BuildSets(app.Modules(), nil, everyRouteDeps).RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,4 +249,90 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 			t.Errorf("%s is not the bytes package api renders", file.Path)
 		}
 	}
+}
+
+// TestTheDocumentIsWrittenWhereAModuleServesAComputation puts an operation in the place of the
+// computation POST /api/v2/markdown-round-trips. The row of its /api/v1 address admits a limited token
+// because the computation stores nothing, so the table refuses that row where it cannot see the operation.
+func TestTheDocumentIsWrittenWhereAModuleServesAComputation(t *testing.T) {
+	t.Parallel()
+	type input struct{ routing.Chain }
+	set := routing.NewSet("scratch", routing.Policy{})
+	computation := routing.Declare(set, routing.Operation[input, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/markdown-round-trips", Description: "Render a text."},
+		Policy: routing.Policy{
+			Versions: routing.OnlyV2, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment,
+			Resource: "markdown-round-trips", Kind: routing.KindComputation, Scope: routing.ScopeNoWrite, DelegationRead: true,
+		},
+	})
+	moved := apptest.Replacing([]routing.Binding{routing.Bind(computation, func(context.Context, *input) (*struct{}, error) {
+		return nil, nil
+	}, routing.Hooks{})}, "POST /api/v2/markdown-round-trips")
+	before, err := app.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := app.BuildSets(moved, append(humadoc.Sets(), set), everyRouteDeps).RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const predecessor = "/api/v1/markdown/round-trip"
+	was, is := readDocument(t, before[0].Bytes).Paths[predecessor]["post"], readDocument(t, after[0].Bytes).Paths[predecessor]["post"]
+	if len(was) == 0 || !bytes.Equal(was, is) {
+		t.Errorf("the /api/v1 document states POST %s as %.300s, want it as before the move: %.300s", predecessor, is, was)
+	}
+	var stated statedOperation
+	if err := json.Unmarshal(readDocument(t, after[1].Bytes).Paths["/api/v2/markdown-round-trips"]["post"], &stated); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stated.Description, "Render a text.") {
+		t.Errorf("the /api/v2 document states the computation as %.300q, want the module's operation", stated.Description)
+	}
+}
+
+type scratchDraft struct {
+	Words string `json:"words"`
+}
+
+// TestTheDocumentStatesAnAnswerOfJSONOrEvents, of which the operation says nothing: the JSON with its schema,
+// and the event stream beside it with none.
+func TestTheDocumentStatesAnAnswerOfJSONOrEvents(t *testing.T) {
+	t.Parallel()
+	set := routing.NewSet("drafts", routing.Policy{Resource: "scratch-drafts"})
+	binding := routing.Bind(routing.Declare(set, routing.Operation[struct{}, routing.JSONOrEvents[scratchDraft]]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch/draft", Description: "Read a draft."},
+		Policy: routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindSingleton,
+			Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}, Versions: routing.OnlyV2,
+		},
+	}), func(context.Context, *struct{}) (*routing.JSONOrEvents[scratchDraft], error) {
+		return routing.AsJSON(scratchDraft{}), nil
+	}, routing.Hooks{})
+	files, err := app.BuildSets(append(app.Modules(), apptest.Serving("drafts", binding)), append(humadoc.Sets(), set), everyRouteDeps).RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		read, stated := readDocument(t, file.Bytes).Paths["/api/v2/scratch/draft"]["get"]
+		if !stated {
+			continue
+		}
+		var operation statedOperation
+		if err := json.Unmarshal(read, &operation); err != nil {
+			t.Fatal(err)
+		}
+		var success struct {
+			Description string                    `json:"description"`
+			Content     map[string]map[string]any `json:"content"`
+		}
+		if err := json.Unmarshal(operation.Responses["200"], &success); err != nil {
+			t.Fatal(err)
+		}
+		events, streams := success.Content[routing.EventStreamType]
+		if len(success.Content) != 2 || success.Content["application/json"]["schema"] == nil || !streams || len(events) != 0 || !strings.Contains(success.Description, routing.EventStreamType) {
+			t.Errorf("%s states %+v, want the JSON with its schema and the event stream with none", file.Path, success)
+		}
+		return
+	}
+	t.Error("no document states the operation")
 }

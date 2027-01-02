@@ -131,7 +131,7 @@ func TestHeldVersionBlocksMatchesEveryBlockOfAVersionBehindOnlyInAskStates(t *te
 		t.Fatalf("read the live document: %v", err)
 	}
 	if !strings.Contains(live, `state="resolved"`) {
-		t.Fatalf("the write of the ask states left live text %q, want the ask block resolved", live)
+		t.Fatalf("the sweep left live text %q, want the ask block resolved", live)
 	}
 
 	markdown, blocks := heldBlocksOf(t, service, spec)
@@ -489,7 +489,7 @@ func TestHeldVersionBlocksMatchesAVersionAcrossCrossedEdits(t *testing.T) {
 			for _, id := range held {
 				var firstText string
 				if err := database.Pool.QueryRow(ctx, `
-					select text from document_block_history where artifact_id = $1 and block_id = $2 and version = 1
+					select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = 1
 				`, spec, id).Scan(&firstText); err != nil || firstText == "" {
 					t.Fatalf("read block %s's text at version 1: %q (%v)", id, firstText, err)
 				}

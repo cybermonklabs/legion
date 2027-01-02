@@ -97,6 +97,9 @@ func serveRead(t *testing.T, decoded bool, bindings ...Binding) http.Handler {
 			t.Error(err)
 		}
 		request := &Request{PathValue: r.PathValue, Headers: r.Header, Version: 2, Raw: raw, Problem: problemOf}
+		if name := r.Header.Get("X-File"); name != "" {
+			request.File, request.MediaType = &UploadFile{Name: name}, "multipart/form-data"
+		}
 		request.DropAnswer = func() { request.writer.Header().Set(keyFreed, "true") }
 		if decoded {
 			request.Query = decodedQuery(t, bindings[0].Facts(), r)
@@ -182,6 +185,8 @@ func TestAHandlerReadsTheSameInputWhoeverReadTheRequest(t *testing.T) {
 		}},
 		{"a key that is given with no value", "/api/v2/read/1?issue=", "", nil, func(in *readInput) { in.Issue.Set = true }},
 		{"a list given twice where its commas split it", "/api/v2/read/1?labels=a,b&labels=c", "", nil, func(in *readInput) { in.Labels = []string{"a", "b", "c"} }},
+		{"a list that ends in a comma", "/api/v2/read/1?labels=a,", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
+		{"that list as the address of a next page gives it", "/api/v2/read/1?labels=a&labels=", "", nil, func(in *readInput) { in.Labels = []string{"a", ""} }},
 		{"a key that is written with an escape", "/api/v2/read/1?lim%69t=7", "", nil, func(in *readInput) { in.Limit = 7 }},
 		{"a member that is null", "/api/v2/read/1", `{"title":"t","depth":null}`, nil, func(in *readInput) { in.Body = &readBody{Title: "t"} }},
 	}
@@ -219,10 +224,20 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		Include []string `query:"include" enum:"body,links"`
 		Body    readBody
 	}
+	type pointedInput struct {
+		Body *readBody `required:"true"`
+	}
+	pointed := Operation[pointedInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/pointed"}, Policy: Policy{Versions: OnlyV2}}
+	if pointed.Facts().Body.Optional {
+		t.Error("the document says that the body of /pointed may be left out")
+	}
 	handler := serveRead(t, false, Bind(readOperation, func(context.Context, *readInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}), Bind(Operation[neededInput, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/needed"}, Policy: Policy{Versions: OnlyV2}}, func(context.Context, *neededInput) (*struct{}, error) {
+		handled++
+		return &struct{}{}, nil
+	}, Hooks{}), Bind(pointed, func(context.Context, *pointedInput) (*struct{}, error) {
 		handled++
 		return &struct{}{}, nil
 	}, Hooks{}))
@@ -264,6 +279,7 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 		{"no key that it needs", needed, `{"title":"t"}`, invalid, "issue"},
 		{"a list with a value that its enum does not list", needed + "?issue=A&include=body,text", `{"title":"t"}`, invalid, "include"},
 		{"no body where it needs one", needed + "?issue=A", "", invalid, ""},
+		{"no body where a pointer says that it needs one", "/api/v2/pointed", "", invalid, ""},
 		{"two faults, of which the query's is the first", at + "?limit=x", `{}`, invalid, "limit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -283,6 +299,75 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 	if answer := sendRead(handler, at+"?unstated=1", `{`, http.Header{"X-Stranger": {"1"}}); answer.Code != http.StatusUnauthorized {
 		t.Errorf("a stranger's faulty request answered %d, want the chain's 401 before Huma reads", answer.Code)
 	}
+}
+
+// TestHumaReadsAFormsFieldsAndTheChainGivesItsFile sends what the chain makes of a form, its fields as JSON:
+// Huma holds them to the body's type as it holds a JSON body, and the handler gets the file beside them.
+func TestHumaReadsAFormsFieldsAndTheChainGivesItsFile(t *testing.T) {
+	type input struct {
+		Chain
+		Body readBody
+		File UploadFile
+	}
+	var got *input
+	handler := serveRead(t, false, Bind(Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/uploaded"}, Policy: Policy{Versions: OnlyV2}},
+		func(_ context.Context, in *input) (*struct{}, error) { got = in; return &struct{}{}, nil }, Hooks{}))
+	for _, test := range []struct {
+		name, body, refusal string
+		header              http.Header
+		file, media         string
+	}{
+		{"a form", `{"title":"t","depth":2}`, "", http.Header{"Content-Type": {"multipart/form-data; boundary=b"}, "X-File": {"notes.txt"}}, "notes.txt", "multipart/form-data"},
+		{"JSON", `{"title":"t","depth":2}`, "", http.Header{"Content-Type": {"application/json"}}, "", ""},
+		{"a form without a field that its type needs", `{"depth":2}`, `"INVALID_INPUT"`, http.Header{"Content-Type": {"multipart/form-data; boundary=b"}, "X-File": {"notes.txt"}}, "", ""},
+		{"a form with a field over its length", `{"title":"titles"}`, `"CAP_EXCEEDED"`, http.Header{"Content-Type": {"multipart/form-data; boundary=b"}, "X-File": {"notes.txt"}}, "", ""},
+	} {
+		got = nil
+		answer := sendRead(handler, "/api/v2/uploaded", test.body, test.header)
+		if test.refusal != "" {
+			if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), test.refusal) || got != nil {
+				t.Errorf("%s answered %d %s, want 400 %s before the handler", test.name, answer.Code, answer.Body, test.refusal)
+			}
+			continue
+		}
+		if answer.Code != http.StatusNoContent || got == nil {
+			t.Errorf("%s answered %d %s, want 204 from the handler", test.name, answer.Code, answer.Body)
+			continue
+		}
+		if want := (readBody{Title: "t", Depth: new(2)}); !reflect.DeepEqual(got.Body, want) || got.File.Name != test.file || got.MediaType() != test.media {
+			t.Errorf("of %s the handler read %+v, the file %q and the type %q, want %+v, %q and %q", test.name, got.Body, got.File.Name, got.MediaType(), want, test.file, test.media)
+		}
+	}
+}
+
+// TestAFormsFieldIsStatedAsTheTextThatItTakes: a field has no null, and the field of a list or an object
+// takes its JSON.
+func TestAFormsFieldIsStatedAsTheTextThatItTakes(t *testing.T) {
+	var body map[string]any
+	if err := json.Unmarshal([]byte(`{"required":["name"],"properties":{
+		"name": {"type":"string","maxLength":20,"description":"Its name."},
+		"count": {"type":["null","integer"],"minimum":0},
+		"shade": {"type":["string","null"],"enum":["red",null]},
+		"tags": {"type":["array","null"],"items":{"type":"string"}},
+		"owner": {"description":"Who holds it.","anyOf":[{"$ref":"#/components/schemas/Owner"},{"type":"null"}]}
+	}}`), &body); err != nil {
+		t.Fatal(err)
+	}
+	form := FormSchema(body)
+	fields := form["properties"].(map[string]any)
+	if fields["upload_source"] == nil {
+		t.Errorf("the form states no source of its file: %v", fields)
+	}
+	requireJSON(t, "the file of the form", fields["file"], `{"type":"string","format":"binary","description":"the uploaded bytes"}`)
+	delete(fields, "file")
+	delete(fields, "upload_source")
+	requireJSON(t, "the form", form, `{"type":"object","required":["name"],"properties":{
+		"name": {"type":"string","maxLength":20,"description":"Its name."},
+		"count": {"type":"integer","minimum":0},
+		"shade": {"type":"string","enum":["red"]},
+		"tags": {"type":"string","description":"Send its JSON, as the JSON body holds it."},
+		"owner": {"type":"string","description":"Who holds it. Send its JSON, as the JSON body holds it."}
+	}}`)
 }
 
 func TestTheDecoderTakesAnEmptyValueUnlessItsKeyRefusesOne(t *testing.T) {
@@ -364,6 +449,24 @@ func TestARefusalBeforeTheHandlerFreesItsKey(t *testing.T) {
 	}
 }
 
+// TestAHandlerChecksTheBodyThatItsOperationLeavesToIt: a program that reads the code of a refusal gets the
+// handler's, where Huma's check would answer first with its own.
+func TestAHandlerChecksTheBodyThatItsOperationLeavesToIt(t *testing.T) {
+	for left, want := range map[bool]string{false: apicode.InvalidInput.Name(), true: apicode.InvalidKind.Name()} {
+		operation := readOperation
+		operation.Huma.SkipValidateBody = left
+		handler := serveRead(t, false, Bind(operation, func(_ context.Context, in *readInput) (*struct{}, error) {
+			if in.Body.Depth != nil && *in.Body.Depth < 0 {
+				return nil, apicode.Refuse(apicode.InvalidKind, "the handler refuses it")
+			}
+			return &struct{}{}, nil
+		}, Hooks{}))
+		if answer := sendRead(handler, "/api/v2/read/r1", `{"title":"a","depth":-1}`, nil); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"`+want+`"`) {
+			t.Errorf("SkipValidateBody %t: a body whose depth is below its minimum answered %d %s, want 400 %s", left, answer.Code, answer.Body, want)
+		}
+	}
+}
+
 type ExclusiveFilters struct {
 	A string `query:"a"`
 	B string `query:"b"`
@@ -376,11 +479,11 @@ func (filters *ExclusiveFilters) Resolve(huma.Context) []error {
 	return nil
 }
 
-type OwnerKeys struct {
+type KeysOfOneOwner struct {
 	Project string `query:"project"`
 }
 
-func (keys *OwnerKeys) Resolve(ctx huma.Context) []error {
+func (keys *KeysOfOneOwner) Resolve(ctx huma.Context) []error {
 	request, ok := RequestOf(ctx.Context())
 	if !ok || keys.Project != "" && request.Version != 2 {
 		return []error{errors.New("no request")}
@@ -395,7 +498,7 @@ func TestEachResolveOfAnInputRuns(t *testing.T) {
 	type input struct {
 		Chain
 		ExclusiveFilters
-		OwnerKeys
+		KeysOfOneOwner
 	}
 	var seen input
 	handler := serveRead(t, false, Bind(Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/resolved"}, Policy: Policy{Versions: OnlyV2}},
@@ -422,7 +525,7 @@ func (*coveringInput) Resolve(huma.Context) []error { return nil }
 type EmbeddedFilters struct{ ExclusiveFilters }
 
 type promotedInput struct {
-	OwnerKeys
+	KeysOfOneOwner
 	EmbeddedFilters
 }
 
@@ -464,6 +567,15 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		"a path value that can be absent": {refusal(declares[struct {
 			ID Optional[string] `path:"id"`
 		}]("/a/{id}")), "no routing.Optional"},
+		"a header with a default": {refusal(declares[struct {
+			Depth string `header:"Depth" default:"1"`
+		}]("/a")), "a key of the query alone"},
+		"a default of a key that can have no value": {refusal(declares[struct {
+			A string `query:"a" default:"b" allowEmptyValue:"true"`
+		}]("/a")), "allowEmptyValue"},
+		"a default of the body": {refusal(declares[struct {
+			Body *boundBody `default:"{}"`
+		}]("/a")), "is a pointer"},
 		"a member of the body with a default": {refusal(declares[struct {
 			Body *struct {
 				Rows []struct {
@@ -481,7 +593,7 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 	for name, said := range map[string]string{
 		"two embedded structs that each have a Resolve": refusal(declares[struct {
 			ExclusiveFilters
-			OwnerKeys
+			KeysOfOneOwner
 		}]("/a")),
 		"one embedded struct that has one": refusal(declares[EmbeddedFilters]("/a")),
 	} {

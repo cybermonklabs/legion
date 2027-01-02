@@ -266,15 +266,14 @@ func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []by
 }
 
 // AppendParkedUpdate stores an update that waits for an edit its room has not received
-// (storeParkedEntry). The update counts as a change, with the credit that it carries for that case
-// (BrowserUpdate.unmeasuredCredit) and a settlement owed, only where the document holds another
-// process's update that the entry was not measured on: one that is stored and that the room has not
-// taken in, or one that the room took in since (countUnmeasured).
+// (storeParkedEntry). The update counts as a change, with its author and a settlement owed, only
+// where the document holds another process's update that the entry was not measured on: one that is
+// stored and that the room has not taken in, or one that the room took in since (countUnmeasured).
 // The gate bounds it as any append. It stores nothing, and answers version 0, when the room's
 // instance holds an update that the store never will (roomCursor.refusalDropped), which the gate
 // reads under the document's lock (gateAppend, appendRoomTx).
-func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update BrowserUpdate) (persistence.Version, error) {
-	return p.appendUpdates(ctx, room, []BrowserUpdate{update}, false)
+func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
+	return p.appendUpdates(ctx, room, []BrowserUpdate{unplacedUpdate(ctx, update)}, false)
 }
 
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {

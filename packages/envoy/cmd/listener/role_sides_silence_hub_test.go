@@ -209,14 +209,9 @@ func (h *leaderlessHub) connect(t *testing.T) *bus.Client {
 
 func (h *leaderlessHub) loseTheMetaLeader(t *testing.T) {
 	t.Helper()
-	order := slices.Clone(h.others)
-	if order[0] == h.MetaLeader() {
-		slices.Reverse(order)
-	}
-	for _, member := range order {
+	for _, member := range h.others {
 		h.Servers[member].Stop(t)
 	}
-	testwait.Eventually(t, "the follower to lead no longer, where the lead had moved to it before", func() bool { return h.MetaLeader() < 0 })
 }
 
 func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {

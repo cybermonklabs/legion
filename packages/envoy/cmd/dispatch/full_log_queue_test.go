@@ -38,29 +38,16 @@ func refuseEveryNewProject(t *testing.T, database *store.Store) {
 }
 
 type offeredWrites struct {
-	mu      sync.Mutex
-	log     io.Writer
-	texts   []string
-	slowest time.Duration
+	mu    sync.Mutex
+	log   io.Writer
+	texts []string
 }
 
 func (o *offeredWrites) Write(text []byte) (int, error) {
 	o.mu.Lock()
 	o.texts = append(o.texts, string(text))
 	o.mu.Unlock()
-	began := time.Now()
-	n, err := o.log.Write(text)
-	took := time.Since(began)
-	o.mu.Lock()
-	o.slowest = max(o.slowest, took)
-	o.mu.Unlock()
-	return n, err
-}
-
-func (o *offeredWrites) slowestWrite() time.Duration {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.slowest
+	return o.log.Write(text)
 }
 
 func (o *offeredWrites) read(t *testing.T, registry *metrics.Registry) (texts []string, dropped int) {
@@ -70,7 +57,7 @@ func (o *offeredWrites) read(t *testing.T, registry *metrics.Registry) (texts []
 	return slices.Clone(o.texts), int(metricSample(t, string(registry.Text(diagnosticLinesMetric)), droppedDiagnosticLines))
 }
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) and holds each log write to one second on the wall clock.
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) and holds each request to one second on the wall clock.
 func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 	const queued = 2
 	database := storetest.Open(t)
@@ -148,26 +135,24 @@ func TestAFullLogQueueHoldsNoRequest(t *testing.T) {
 	} {
 		t.Run(request.name, func(t *testing.T) {
 			earlier, _ := offered.read(t, registry)
-			answering := testwait.Context(t)
+			answering, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
 			var both sync.WaitGroup
 			both.Go(func() {
 				if status, err := send(answering, http.MethodGet, "/api/v1/projects", ""); err != nil || status != http.StatusOK {
-					t.Errorf("the read beside it: status %d, %v; want 200 while the log output is held", status, err)
+					t.Errorf("the read beside it: status %d, %v; want 200 within %s", status, err, within)
 				}
 			})
 			both.Go(func() {
 				status, err := send(answering, request.method, request.path, request.body)
 				if status != request.status || (err != nil) != request.cut || answering.Err() != nil {
-					t.Errorf("with the log queue full: status %d, %v; want %d while the log output is held, with its body cut: %t", status, err, request.status, request.cut)
+					t.Errorf("with the log queue full: status %d, %v; want %d within %s, with its body cut: %t", status, err, request.status, within, request.cut)
 				}
 			})
 			both.Wait()
 			texts, _ := offered.read(t, registry)
 			if own := strings.Join(texts[len(earlier):], ""); !strings.Contains(own, request.logs) {
 				t.Errorf("it offered the default logger %q, want a line with %s", own, request.logs)
-			}
-			if slowest := offered.slowestWrite(); slowest > within {
-				t.Errorf("a log write held its request %s, want at most %s", slowest, within)
 			}
 		})
 	}

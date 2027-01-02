@@ -130,15 +130,3 @@ func RefuseHandingOn(ask asks.Ask) error {
 	}
 	return nil
 }
-
-// Followers are the sessions that follow the ask, of those that the caller may see.
-func (a *Asks) Followers(ctx context.Context, askID string) ([]model.AskFollower, error) {
-	followers, err := a.Reads.FollowersOfHeldUnchecked(ctx, askID)
-	if err != nil {
-		return nil, err
-	}
-	if err := a.Server.LeaveOutHiddenFollowers(ctx, nil, nil, &followers); err != nil {
-		return nil, err
-	}
-	return followers, nil
-}

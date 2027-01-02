@@ -399,7 +399,7 @@ func presenceRowOutage(t *testing.T) {
 		t.Fatalf("make the stream as the admin: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	if _, err := legionagents.Open(t.Context(), owner.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))); err != nil {
+	if _, err := legionagents.Open(t.Context(), owner.Conn, legionagents.WithReplicas(1)); err != nil {
 		t.Fatalf("make the agent bucket, which an edge listener finds, as the admin: %v", err)
 	}
 	options := append(edge.connectOptions(), hub.asListener())

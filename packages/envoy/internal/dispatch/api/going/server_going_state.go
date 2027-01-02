@@ -17,7 +17,12 @@ func RegisterGoingRunEvents(s *core.Server, deps core.Deps) {
 }
 
 func RegisterGoingState(s *core.Server, routes []core.ApiRoute) {
-	going, err := BuildGoingCatalogueWith(routes, goingtools.WritesV2())
+	table := goingtools.WritesV2()
+	if s.Deps.Routes == nil {
+		// Package api is mounted without the other modules, so a tool that calls a route of one has no entry.
+		table = toolsServedBy(routes, table)
+	}
+	going, err := BuildGoingCatalogueWith(routes, table)
 	if err != nil {
 		// A catalogue entry naming a row this table does not hold at /api/v2 or does not class as a
 		// write, a placeholder no argument of the tool fills, or a relation named in neither edge

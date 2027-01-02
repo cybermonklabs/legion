@@ -25,17 +25,22 @@ import (
 //carry:part upload_destination.go
 
 func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return r, false
+	r, err := s.DocumentWriterOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 	}
-	return r.WithContext(s.WithWriterOfDocuments(r.Context(), caller)), true
+	return r, err == nil
 }
 
-// WithWriterOfDocuments is ctx for a write of a document's text by caller, as whom the text's block
-// pointers are read.
-func (s *Server) WithWriterOfDocuments(ctx context.Context, caller model.Actor) context.Context {
-	return docs.WithPointerCaller(ctx, caller, func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) })
+// DocumentWriterOf is r with its caller as the one whose text a write to a document checks: it may point
+// only at what that caller sees.
+func (s *Server) DocumentWriterOf(r *http.Request) (*http.Request, error) {
+	caller, _, ok := core.AdmittedCallerOf(r)
+	if !ok {
+		return r, core.ErrNoAdmittedCaller
+	}
+	reader := func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) }
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller, reader)), nil
 }
 
 //carry:part upload_destination.go

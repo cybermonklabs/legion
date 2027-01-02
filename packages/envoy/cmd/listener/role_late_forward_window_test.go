@@ -16,7 +16,7 @@ func TestASendPastAWithdrawnFrameReadsInAWindowOfItsOwn(t *testing.T) {
 	rig, _ := newLateForwardRig(t)
 	const a, role, agent = "ses_late_window_a", "legion-infra-infra-206-implementer", "ses_late_window_stopped_agent"
 	const message = "a withdrawn forward whose send hands the message off"
-	agents, err := legionagents.Open(t.Context(), rig.deps.client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), rig.deps.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

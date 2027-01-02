@@ -117,7 +117,7 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 	})
 }
 
-func serveDispatch(t *testing.T, db *store.Store, options ...func(*api.DepsInput)) http.Handler {
+func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
 	if err := people.Record(t.Context(), "alice"); err != nil {
@@ -134,14 +134,10 @@ func serveDispatch(t *testing.T, db *store.Store, options ...func(*api.DepsInput
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := api.DepsInput{
+	deps, err := api.NewDeps(api.DepsInput{
 		Store: db, Docs: documents, Events: broker, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example",
-	}
-	for _, option := range options {
-		option(&input)
-	}
-	deps, err := api.NewDeps(input)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

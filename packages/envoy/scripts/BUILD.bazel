@@ -37,23 +37,6 @@ harness_test(
 )
 
 tool_harness_test(
-    name = "card_questions_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/scripts",
-        "card_questions_test",
-    ],
-    data = [
-        "card_questions.py",
-        "card_questions_test.py",
-        "//scripts/e2e/lib:reads_envoy_scripts",
-    ],
-    services = ["postgres"],
-    tools = ["postgresql"],
-)
-
-tool_harness_test(
     name = "daemon_release_gate_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -1110,6 +1093,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
@@ -1137,6 +1121,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -1167,7 +1152,10 @@ sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 exports_files(
@@ -1248,11 +1236,6 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
-)
-
-exports_files(
-    ["card_questions.py"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 filegroup(

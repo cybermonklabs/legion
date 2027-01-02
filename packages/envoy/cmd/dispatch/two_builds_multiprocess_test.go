@@ -25,8 +25,8 @@ import (
 
 func TestTwoBuildsNotifyAnIdlePreviousRoom(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
 	readHead := func(artifactID string) int64 {
 		t.Helper()
 		var head int64
@@ -158,8 +158,8 @@ type roomsInStep struct {
 
 func newRoomsInStep(t *testing.T) *roomsInStep {
 	t.Helper()
-	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
 	builds.startPrevious(t, map[string]string{"DISPATCH_TEST_ROOM_REREAD": "off"})
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_ROOM_REREAD": "off"})
 	project := uniqueProjectKey(t, "BRDG")
@@ -532,8 +532,8 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 
 func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
+	builds := newTwoBuilds(t)
 	proxy := testnats.StartProxy(t, builds.nats)
 	const renewal = time.Second
 	marks := map[string]string{"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": renewal.String()}
