@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,13 +17,11 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -90,12 +86,7 @@ func (s *laneScene) giveParent(t *testing.T) {
 
 func (s *laneScene) routeToReader(t *testing.T) {
 	t.Helper()
-	s.routeTo(t, laneReader)
-}
-
-func (s *laneScene) routeTo(t *testing.T, reader string) {
-	t.Helper()
-	if _, err := s.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+reader); err != nil {
+	if _, err := s.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+laneReader); err != nil {
 		t.Fatalf("route the lane to a session: %v", err)
 	}
 }
@@ -125,12 +116,7 @@ func (s *laneScene) appendWaking(t *testing.T, count int) []model.Event {
 
 func (s *laneScene) appendCopied(t *testing.T, count int) []model.Event {
 	t.Helper()
-	return s.appendCopiedTo(t, laneReader, count)
-}
-
-func (s *laneScene) appendCopiedTo(t *testing.T, reader string, count int) []model.Event {
-	t.Helper()
-	s.routeTo(t, reader)
+	s.routeToReader(t)
 	return s.appendEach(t, count, copiedMessage)
 }
 
@@ -233,23 +219,21 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestACopyThatTheSessionFormPlacesGoesInItsLanesBatch(t *testing.T) {
-	unnameable := strings.Repeat("s", native.NativeSessionIDMaxBytes+1)
+	const unnameable = "ses~x"
 	for _, tc := range []struct {
 		name, session, subject, topic string
 		onForm                        bool
 	}{
 		{"on the form", laneReader, laneReadsOn(true).subject, contracts.AgentSubject("TT", laneReader), true},
-		{"for a session that the form cannot name, of an event that records no recipient", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false},
+		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), contracts.LegacyAgentSubject(unnameable), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)
 			scene := newLaneScene(t)
 			scene.outbox.deps.SessionCopyForm = true
-			if !tc.onForm {
-				scene.broker.LeaveRecipients()
-			}
-			written := scene.appendCopiedTo(t, tc.session, 8)
+			claimIssue(t, scene.database, "T-1", model.Actor{Kind: "session", ID: tc.session})
+			written := scene.appendEach(t, 8, copiedMessage)
 			copies := laneCopies{subject: tc.subject, topics: laneSubjects(), key: laneEventKey}
 
 			scene.scanToTheCopies(t, copies, written, func() {}).await(t)
@@ -286,33 +270,22 @@ func TestACopyThatTheSessionFormPlacesGoesInItsLanesBatch(t *testing.T) {
 					t.Errorf("the copy of event %s is stored under %s, want the id of the session's agent subject, %s", stored.SourceEventID, got, want)
 				}
 			}
-			const onTheAgentSubject, withNoRow = "a copy that stays on the agent subject", "an event with no row for the session"
-			warned := map[string][]string{}
+			var warned, wantWarned []string
 			for _, record := range logged.Records() {
-				attrs := map[string]string{}
 				record.Attrs(func(attr slog.Attr) bool {
-					attrs[attr.Key] = attr.Value.String()
+					if record.Level == slog.LevelWarn && attr.Key == "event_id" {
+						warned = append(warned, attr.Value.String())
+					}
 					return true
 				})
-				event, named := attrs["event_id"]
-				if record.Level != slog.LevelWarn || !named {
-					continue
-				}
-				kind := withNoRow
-				if _, copied := attrs["subject"]; copied {
-					kind = onTheAgentSubject
-				}
-				warned[kind] = append(warned[kind], event)
 			}
-			wantWarned := map[string][]string{}
 			if !tc.onForm {
 				for _, event := range written {
-					wantWarned[onTheAgentSubject] = append(wantWarned[onTheAgentSubject], events.EnvelopeEventID(event.ID))
-					wantWarned[withNoRow] = append(wantWarned[withNoRow], strconv.FormatInt(event.ID, 10))
+					wantWarned = append(wantWarned, events.EnvelopeEventID(event.ID))
 				}
 			}
-			if !reflect.DeepEqual(warned, wantWarned) {
-				t.Errorf("the warnings name the events %v, want %v", warned, wantWarned)
+			if !slices.Equal(warned, wantWarned) {
+				t.Errorf("the warnings name the events %v, want %v: each whose copy stays on the agent subject", warned, wantWarned)
 			}
 		})
 	}
@@ -604,27 +577,17 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 }
 
 // A fast batch's answer is no proof of a store once another take holds the publisher hold, so the
-// record of a batch answered after the hold went states no delivery of the copies it covered. A copy
+// record of a batch answered after the hold went names no session for the copies it covered. A copy
 // sent alone is a delivery whoever holds it.
 func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	events := make([]model.Event, 5)
-	comments := make([]string, len(events))
 	for index := range events {
-		comments[index] = fmt.Sprintf("00000000-0000-0000-0009-%012d", index+1)
-		events[index] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comments[index], Body: "copied"}}}
+		events[index] = copiedComment(index + 1)
 	}
 	written := appendEvents(t, scene.database, scene.broker, events...)
-	deliveries := func() []int {
-		counts := make([]int, len(comments))
-		for index, comment := range comments {
-			counts[index] = len(history(t, scene.database, graphstore.KindComment, comment, graphstore.TupleDeliveredTo))
-		}
-		return counts
-	}
 	last := scene.proxy.WithholdFrom(laneReaderSubject(), laneEventKey(written[4]))
 	defer last.Drop()
 	run := scene.scanToTheCopies(t, laneReads(), written, func() {})
@@ -635,8 +598,8 @@ func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T)
 	if calls, _ := scene.publisher.snapshot(); !run.end.fenced || len(calls) != 2 || len(calls[1].items) != 4 || calls[1].outcome.Stored != 4 {
 		t.Fatalf("setup: the pass ended %+v with batches %+v, want it fenced by its record after a covered batch of 4 copies", run.end, calls)
 	}
-	if got := deliveries(); !slices.Equal(got, []int{1, 0, 0, 0, 0}) {
-		t.Fatalf("the record without the hold states %v deliveries of the comments, want one of the first, which went alone, and none of the batch's", got)
+	if got := scene.timesNamed(t, written); !slices.Equal(got, []int{1, 0, 0, 0, 0}) {
+		t.Fatalf("after the record without the hold the events name the session %v times, want once in the first, whose copy went alone, and never in the batch's", got)
 	}
 	next := New(scene.outbox.deps)
 	hold := takeHold(t, next)
@@ -646,8 +609,8 @@ func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T)
 	if end := next.scan(t.Context(), hold); end != (scanEnd{}) {
 		t.Fatalf("the next holder's scan ended %+v", end)
 	}
-	if got := deliveries(); !slices.Equal(got, []int{1, 1, 1, 1, 1}) {
-		t.Fatalf("once the next holder sent the copies again the store states %v deliveries of the comments, want one of each", got)
+	if got := scene.timesNamed(t, written); !slices.Equal(got, []int{1, 1, 1, 1, 1}) {
+		t.Fatalf("once the next holder sent the copies again the events name the session %v times, want once in each", got)
 	}
 	scene.assertStoredOn(t, written, append(laneSubjectsOf("comment.created"), laneReaderSubject())...)
 }

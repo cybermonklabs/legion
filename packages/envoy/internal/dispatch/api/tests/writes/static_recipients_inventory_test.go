@@ -55,7 +55,7 @@ func newAtCommitWorld(t *testing.T, options testserver.TestServerOptions) *tests
 	return w
 }
 
-func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing.T) {
+func TestEveryCaseWritesItsRecipientsAtCommit(t *testing.T) {
 	t.Parallel()
 	drivers := atCommitDrivers()
 	for _, row := range recipientstest.Rows {
@@ -241,7 +241,6 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 			comment := w.Comment(t, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Where does this stand?"}, "alice")
 			written := w.Single(t, "comment.created", since, map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(apitest.AtCommitRouted): "route"})
 			w.Route(t, key, "session:"+atCommitMoved)
-			written.ByDesign = "the lookup path reads the route the issue holds now, which changed after the commit"
 			written.AfterRows = func(t *testing.T) {
 				published := testserver.RunRelayBeside(t, w.Served)
 				event := written.Writes[0].Event

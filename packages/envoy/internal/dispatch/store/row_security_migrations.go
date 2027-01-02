@@ -256,6 +256,14 @@ func RowSecurityErrorAuthorMarkSQL() (string, error) {
 ` + beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
 }
 
+// RowSecurityReachedMarkSQL renders the trigger function that passes over a change of reached_at too.
+func RowSecurityReachedMarkSQL() (string, error) {
+	return `-- 20270102034102_comment_deliveries_watermark_reached.up.sql: no comment list shows when an attempt reached its session.
+-- So a change of reached_at alone, which the release pass person-nodes-from-records makes on older rows, leaves the list's
+-- mark and its ETag as they were.
+` + RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author", "reached_at"}}), nil
+}
+
 func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, error) {
 	expected, err := RowSecurityExpectedKeys(classes, "issues")
 	if err != nil {

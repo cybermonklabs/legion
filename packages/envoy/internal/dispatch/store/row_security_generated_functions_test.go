@@ -315,6 +315,7 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
+		RowSecurityReachedMarkSQL,
 	}
 	for _, migration := range leavingMigrations() {
 		renders = append(renders, func() (string, error) { return RowSecurityLeavingSQL(migration) })

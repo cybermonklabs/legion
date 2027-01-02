@@ -115,7 +115,7 @@ func TestCountPagesReadOneSnapshotAndCountPendingRowsOnce(t *testing.T) {
 		func(context.Context, *pgx.Conn) {
 			for _, query := range []string{
 				"update event_delivery_state set published_at = now() where id in (select id from event_delivery where seq % 2 = 0)",
-				"update issues set route = null where key = 'T-1'",
+				"delete from event_recipients",
 				"update delivery_intents set state = 'sent'",
 				"update outbox_role_copy_expiries set settled_at = now(), outcome = 'skipped'",
 			} {

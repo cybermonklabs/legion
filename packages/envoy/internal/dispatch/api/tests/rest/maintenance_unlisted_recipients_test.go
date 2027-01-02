@@ -34,9 +34,6 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		`, createdAt).Scan(&id); err != nil {
 			t.Fatalf("write a published event created at %s: %v", createdAt, err)
 		}
-		if _, err := database.Pool.Exec(ctx, `insert into event_recipients_written (event_id) values ($1)`, id); err != nil {
-			t.Fatalf("write the mark of event %d: %v", id, err)
-		}
 		if _, err := database.Pool.Exec(ctx, `
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			values ($1, 'session', 'session-reader', 'route', 1, false, true, $2)
@@ -60,18 +57,15 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		{"the event created " + margin.String() + " inside the window", inside, true},
 		{"the event created " + margin.String() + " past the window", past, false},
 	} {
-		var marks, rows int
-		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from event_recipients_written where event_id = $1),
-			       (select count(*) from event_recipients where event_id = $1)
-		`, event.id).Scan(&marks, &rows); err != nil {
-			t.Fatalf("read the mark and the rows of %s: %v", event.what, err)
+		var rows int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from event_recipients where event_id = $1`, event.id).Scan(&rows); err != nil {
+			t.Fatalf("read the rows of %s: %v", event.what, err)
 		}
 		switch {
-		case event.kept && (marks != 1 || rows != 1):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its session's row kept, which a replay of its write reads", event.what, marks, rows)
-		case !event.kept && (marks != 0 || rows != 0):
-			t.Errorf("%s holds %d marks and %d rows; want its mark and its session's row deleted, which no reader lists any more", event.what, marks, rows)
+		case event.kept && rows != 1:
+			t.Errorf("%s holds %d rows; want its session's row kept, which a replay of its write reads", event.what, rows)
+		case !event.kept && rows != 0:
+			t.Errorf("%s holds %d rows; want its session's row deleted, which no reader lists any more", event.what, rows)
 		}
 	}
 }

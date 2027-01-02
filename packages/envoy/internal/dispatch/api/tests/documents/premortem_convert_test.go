@@ -494,9 +494,6 @@ func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *te
 
 	event := w.Written(t, model.DocumentRetiredEventType, since)
 	_, named := w.Describe(t, event)
-	if !w.Marked(t, event, named) {
-		t.Errorf("%s has no row in event_recipients_written", named)
-	}
 	if rows := w.RecipientRows(t, event, named); rows[apitest.SessionAddressee(apitest.AtCommitRouted)] != model.RecipientReasonRoute {
 		t.Errorf("%s: event_recipients holds %v, want %s with reason %s", named, rows, apitest.AtCommitRouted, model.RecipientReasonRoute)
 	}

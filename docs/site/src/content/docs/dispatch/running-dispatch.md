@@ -141,6 +141,27 @@ Dispatch writes each of these lines once a minute at most.
 `count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
 To go back, set `listener`: the waiting messages then go out that way.
 
+`DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
+At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
+By its presence records a session is `live` for 5 minutes and `gone` after 1 hour. `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` do not move those two limits. They still count in what the listener answers about one session, so at other values than their defaults a list and a message can judge the same session differently.
+It needs `ENVOY_MACHINE_ID` by the rule of `DISPATCH_ROLE_DELIVERY=service`, and it stops beside `DISPATCH_NATS_DISABLED=1`. Each of the two settings works at either value of the other.
+At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and who holds a role comes from the listener at either value, so keep `ENVOY_URL` set.
+At `envoy` Dispatch stores what it sends to one session, such as a direct message or a mention, on `notifications.dispatch.agent.<project>.<session>`, also while `DISPATCH_SESSION_COPY_FORM` is unset.
+Before you set `envoy`:
+
+- Update each listener that serves sessions to `legion-envoy` 95.0.0 or later, so that it writes presence records. A session whose listener writes none is missing from every page and mention.
+- Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one.
+- Make sure that the listener release that you would go back to also reads `notifications.dispatch.agent.<project>.<session>`. An older one leaves the messages there unread.
+- Make sure that the bucket `envoy_known_sessions` exists. A listener serves without it, but only its records name a session that runs with no registration, so without them Dispatch cannot list every session.
+- Set `ENVOY_DISPATCH_ENDPOINTS=on` on the listener beside Dispatch, and wait until `dispatch_endpoints` on its `/healthz` says that it serves them.
+- Give Dispatch its machine id, and let NATS grant the three rights that go with it: the presence records, the answers of the endpoints and the acknowledgements of the stream.
+
+Then give each process of the server the same value.
+The change is done once `/readyz` of each new process names nothing in `missing` and a message to a running session has arrived once.
+While nobody serves the endpoints, messages to sessions wait and go out once they are served. None goes to the listener instead.
+At `envoy` a comment in a private project, and a follower's copy of an event there, goes to no session that lacks the project: Dispatch asks Envoy before it stores the copy, and a refused mention says so on its delivery line. Envoy has no list of projects for a session that runs without a registration, so that session gets its copy, as at `listener`.
+To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each. The Legion daemon of a stopped agent can be handed such a message a second time, and takes it once.
+
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead
@@ -630,7 +651,7 @@ order:
   `pass attempt-sends-copy` (until the pass has its receipt from any build),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
-  `pass person-nodes-fill` (while this build's receipt is missing),
+  `pass person-nodes-from-records` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -663,8 +684,9 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path and, at `DISPATCH_ROLE_DELIVERY=service`,
-through the role service's answers (below). The reply path is the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path, at `DISPATCH_ROLE_DELIVERY=service`
+through the role service's answers, and at `DISPATCH_SESSION_DELIVERY=envoy` through what reads sessions
+(both below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -702,7 +724,14 @@ At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` ro
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
-Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
+
+At `DISPATCH_SESSION_DELIVERY=envoy` the same holds for a process with the `api` or the `worker` role, under two names:
+
+- `session_endpoint_replies`: NATS has not admitted the subscription that the answers of the listener's endpoints arrive on.
+- `session_presence`: NATS refuses the read of the presence records, or their bucket does not exist. Dispatch asks again every 30 seconds until one read succeeds.
+
+Whenever NATS refuses one of the three, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with the name in `access` and NATS's words in `error`, and `refused` on `/healthz` holds the name.
+Give that line an alert: a right that goes away from a running server shows nowhere else, since `/readyz` and the status of `/healthz` stay as they are.
 
 ### Dependencies and build
 
@@ -712,7 +741,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"session_delivery":"listener","refused":[],"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -750,6 +779,9 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
   It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
   It never decides `ok` or the status.
+- `session_delivery` is the value of `DISPATCH_SESSION_DELIVERY`, in every role.
+- `refused` names what NATS refuses this process now: `role_service_replies`, `session_endpoint_replies` and `session_presence`, as [readiness](#the-outboxs-inbox-and-readiness) says.
+  It is `[]` when NATS refuses nothing. It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -1997,8 +2029,8 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.0.0`.
-Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 still shows work.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.7.0`, and step 7 runs the release that reads neither an event's mark nor the link `delivered_to`.
+Any other database that `legion-envoy-v102.7.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.7.0` serves while a query of step 5 still shows work.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2079,7 +2111,7 @@ A failed release pass fails `migrate` or that start in the same way, and during 
 A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 7.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 8.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2170,10 +2202,10 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+5. Run `legion-envoy-v93.1.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
    A server of that release whose roles include `worker` does all three.
-   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
+   Go on once `/healthz` of every server names a commit that begins with `8325873f9578`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2183,19 +2215,64 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a release after that one and before `legion-envoy-v102.0.0` already runs on every server, keep it, and go on once the three queries answer so.
+   Where a release after that one and before `legion-envoy-v102.7.0` already runs on every server, keep it, and go on once the three queries answer so.
    No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
    So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
 
-6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
+6. Upgrade every Dispatch process to `legion-envoy-v102.7.0`, with `DISPATCH_RECIPIENTS_AT_COMMIT` not set to `off`, and wait for the events that an older release wrote.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
-7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+   That release records whom an event reaches when it is written, and this version looks nobody up later.
+   Go on once this query answers no row.
+   It names each event with no recorded recipients that still waits for its delivery:
+
+   ```sql
+   select o.id, e.type, e.created_at, s.attempt_count, s.publish_error
+   from event_delivery_outstanding o
+   join events e on e.id = o.id
+   join event_delivery_state s on s.id = o.id
+   where not o.feed and not exists (select from event_recipients_written w where w.event_id = o.id)
+   order by o.id;
+   ```
+
+   No age ends such an event, so where one never gets delivered, go on all the same.
+   This version then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
+   The migration `20270102054500_waiting_controller_feed_recipients` warns of those that still wait, with their ids.
+
+   Neither the query nor that warning names a half-done unsubscribe request, so an answer of no row says nothing about those.
+   Such a request is a `subscription.remove_requested` whose payload holds `pending: true`.
+   Only an older release writes one, and it stays out of the queue.
+   This query names each one with no recorded recipients:
+
+   ```sql
+   select d.id, d.created_at, d.payload ->> 'session_id' as session_id
+   from event_delivery d
+   where d.type = 'subscription.remove_requested' and d.payload -> 'pending' = 'true' and d.published_at is null
+     and not exists (select from event_recipients_written w where w.event_id = d.id)
+   order by d.id;
+   ```
+
+   This version sends such an event to nobody while its payload holds `pending: true`, and completes none itself.
+   Where a process of an older release completes one beside this version, the event goes to its own topic alone.
+
+7. Upgrade every Dispatch process to a release before this version that holds the migrations `20270102034108_person_nodes_from_records` and `20270102054500_waiting_controller_feed_recipients`.
+   Go on once `/healthz` of every server names a commit of such a release, and `/readyz` of each one answers 200.
+
+   This version writes no mark in `event_recipients_written`, and no link `delivered_to` in `graph_tuples`.
+   A release without the second migration looks up again who gets an event that has no mark, so its answer can differ from what the write recorded.
+   A release without the first one reads a person's list from the link, so each comment and message that this version delivers is missing there.
+   The marks and the links that are stored stay, and this version reads neither.
+
+   While a server of such a release runs beside this version, its log has one line for each event of this version that it sends, `dispatch outbox: published an event whose write recorded no recipients`.
+   The event reaches its recipients all the same.
+   Where that server answers a write that is repeated with its `Idempotency-Key`, and this version did the write, the answer says that the other recipients are unknown.
+
+8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
-   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
+   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
 
-This version goes back to `legion-envoy-v102.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+This version goes back to the release of step 7 with no step, and to nothing older: an older release looks for the marks and the links that this version does not write, and one before `legion-envoy-v102.0.0` needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2455,13 +2532,17 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 
-- The `person_nodes` fill writes the row of each node that a person wrote or received before the
-  table's triggers, and counts each comment among them in its hour of the person's list.
-  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
-  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
-  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
-  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
-  the pass writes no row and records this build's receipt alone.
+- The `person_nodes` fill, the pass `person-nodes-from-records`, makes each person's list say what the records of the deliveries say.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` read that list.
+  First it gives `reached_at` to each older attempt in `comment_deliveries` that is sent or queued, 1,000 at a time.
+  Then it compares each person's rows with what they wrote and what reached their sessions, and writes each row that differs, 250 at a time.
+  A run that stops halfway goes on from what is missing.
+  It logs how many attempts it marked, and a line `dispatch: compared the person_nodes of one person with what says whom each comment reached` for each person, the longest list first.
+  The line gives the person's rank and no name, and how many rows the list has (`rows`), how many were `added`, `changed` and `removed`, how many of the removed rows were direct posts (`removed_direct_posts`), and how many rows still differ (`still_differ`).
+  A `still_differ` above 0 makes the line a warning.
+  A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
+  The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.
+  Where an earlier build has a receipt, the pass writes no row and records this build's receipt alone.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.
@@ -2678,7 +2759,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
+Do not roll Dispatch back past the release of [step 7 of the upgrade](#migrations), the rollback floor: an older build looks for an event's mark and for the link `delivered_to`, and this version writes neither.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some

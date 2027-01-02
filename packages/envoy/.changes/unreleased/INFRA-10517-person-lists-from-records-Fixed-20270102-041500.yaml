@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes` and
+  `GET /api/v2/nodes?person=`) takes what reached them from the records of each comment's deliveries,
+  `event_recipients` and `comment_deliveries`, and no longer from the graph's link `delivered_to`.
+  A comment that reached a person's session stays on their list, also where the delivery failed
+  later or the link is taken back. A comment that the link missed is on the list now.
+  `comment_deliveries` has the new column `reached_at`, the time at which an attempt reached its
+  session. A direct message, a comment on no issue and on no document, is on no list.
+  A move of a comment (`POST /api/v2/nodes/operations`) no longer answers `409 NODE_CHANGED` because
+  a delivery or a follower of its thread was recorded or taken back after its revision was read.
+  The release pass `person-nodes-from-records` takes the place of `person-nodes-fill`: it compares
+  each person's rows with the records, writes those that differ, and logs for each person how many it
+  added, changed and removed. `/readyz` names `pass person-nodes-from-records` until it has ended.
+time: 2027-01-02T04:15:00Z
+custom:
+  Issue: INFRA-10517

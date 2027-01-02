@@ -1,9 +1,8 @@
 /** @stack real both rows read the node and tuple store back through the server's own reads over a
  * real database: one applies a supertag migration under an open editor and reads the version the
  * live document room admits after it, and the other reads one person's page, whose rows are the
- * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
+ * authored_by tuples and the deliveries the server wrote as those comments were posted and sent
  */
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Page, test } from "@playwright/test";
 import { setLiveSessions } from "./agents";
@@ -36,8 +35,6 @@ import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
 const SESSION = "019a1c09-7f0e-7000-8000-0000000000e1";
-
-const OUTBOX_WRITER = `'{"kind": "system", "id": "dispatch-outbox"}'::jsonb`;
 
 test.beforeEach(async () => {
   await resetDatabase();
@@ -282,24 +279,6 @@ async function seedThePersonPage(): Promise<{
     )
     .toBe("2");
 
-  const deliveredTuples = `select count(*) from graph_tuples
-     where kind = 'delivered_to' and to_kind = 'session' and to_id = '${SESSION}'
-       and from_id in ('${received.id}', '${unseen.id}')`;
-  for (let waited = 0; waited < 2_000 && (await sql(deliveredTuples)) !== "2"; waited += 200) {
-    await sleep(200);
-  }
-  if ((await sql(deliveredTuples)) !== "2") {
-    await sql(
-      `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-       select kind, id, 'delivered_to', 'session', '${SESSION}', now(), ${OUTBOX_WRITER}, 0, null, true
-       from graph_nodes
-       where kind = 'comment' and id in ('${received.id}', '${unseen.id}')
-         and not exists (
-           select 1 from graph_tuples held
-           where held.from_kind = 'comment' and held.from_id = graph_nodes.id
-             and held.kind = 'delivered_to' and held.to_id = '${SESSION}')`
-    );
-  }
   await sql(
     `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
      values ('session', '${SESSION}', 'alias_of', 'person', 'alice', now(),
@@ -356,10 +335,8 @@ test("a person page lists what they authored and what reached them", async ({
 
     await sql(
       `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-       select from_kind, from_id, kind, to_kind, to_id, now(), coalesce(who, public.dispatch_event_actor(source_event)), 0, null, false
-       from graph_tuples
-       where from_kind = 'comment' and from_id = '${seeded.received}'
-         and kind = 'delivered_to' and asserted`
+       values ('session', '${SESSION}', 'alias_of', 'person', 'alice', now(),
+         '{"kind": "session", "id": "${SESSION}"}'::jsonb, 0, null, false)`
     );
     await page.goto("/people/alice");
     await expect(

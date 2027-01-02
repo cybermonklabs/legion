@@ -29,9 +29,9 @@ import (
 // removed an item that list held whatever start the read's since gave its own list. Unsettled is
 // the oldest time from which the session's rows of event_recipients, of events the reader may
 // read, can still change below ID after the read took the position, zero where none can
-// (positionQuery). The outbox's lookup path writes such a row after its event, with no event that an
+// (positionQuery). The outbox of an older build writes such a row after its event, with no event that an
 // after read walks: with the event's own record, or, where a process could not record a session's
-// copy in time, once the event is published (outbox's late_copies.go). So a person's event keeps a
+// copy in time, once the event is published. So a person's event keeps a
 // position unsettled until the outbox has published it, and for one minute after that. The minute is
 // longer than all a running process does before it writes the late row: its send ends with its hold
 // of the lane, and its next turns write the row. A process that stands still for more than the
@@ -248,9 +248,9 @@ const cursorCheckQuery = `
 // its comment.answered names only as answers. These arms read own, the walked events of the types
 // they read whose actor is the session.
 //
-// The session's rows of event_recipients can change with no event the walk reads: the outbox writes
-// the rows of an event at or below the cursor's event after the read that took the cursor, on the
-// lookup path once a copy of the event reached the session, and the row counts from its write
+// The session's rows of event_recipients can change with no event the walk reads: the outbox of
+// an older build writes a row of an event at or below the cursor's event after the read that took
+// the cursor, once a copy of the event reached the session, and the row counts from its write
 // (recipientsArm), which no event the walk reads marks. So the walk names the
 // items of the session's rows of such events at or below the cursor's event that the write did not
 // record at its commit, of an event_at from $3 on, the cursor's Unsettled held to the window (null
