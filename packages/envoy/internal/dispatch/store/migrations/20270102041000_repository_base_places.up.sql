@@ -49,8 +49,6 @@ end
 $$;
 revoke execute on function public.repository_base_from_window() from public;
 
-create trigger repository_base_from_window after insert or update of default_branch, base_sha
-  on public.merge_window_repositories for each row execute function public.repository_base_from_window();
 
 create or replace function public.owe_workflow_task_readiness(p_repo text, p_number integer, p_base text) returns void
 language sql as $fn$
