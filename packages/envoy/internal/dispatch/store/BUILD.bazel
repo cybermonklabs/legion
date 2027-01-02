@@ -54,11 +54,14 @@ _TABLE_CLASSES = [
 
 # keep
 _LEAVING_TABLES = [
+    "TestAStepOfADroppedTableKeepsNoKeyFillOpen",
+    "TestCopiesAreDeletedOnceTheGraphHoldsThem",
+    "TestNoCopyIsDeletedThatTheGraphLacks",
     "TestNoPropagationWritesATableThatLeaves",
     "TestTheDownFileGivesTwoTablesBackToTheKeyFill",
     "TestTheKeyFillHasNoStepForATableThatLeaves",
     "TestTheStepsOfTwoTablesAreDoneWhereverTheFillStood",
-    "TestTheStepsOfTwoTablesStayDoneAfterEveryMigration",
+    "TestTheStepsOfTwoTablesStayDoneWhileTheTablesStand",
     "TestTwoTablesLeaveTheKeyFill",
 ]
 
@@ -83,7 +86,6 @@ _STATE_FOLLOWS = [
 ]
 
 _ONE_SOURCE = [
-    "TestAShortAnswerWithoutWordsGetsTheSameRowKeys",
     "TestEachCopiedColumn",
     "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
     "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
