@@ -1,5 +1,5 @@
 Fault: a take of a task another team currently holds is no longer refused, so an outside team takes the plan task from its live holder
-Expect: took the plan task of \S+ from its live holder team run
+Expect: live-manager POST /api/v2/issues/[^ ]+/tasks/@plan/take: HTTP 200 \{"task":"@plan"
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
 index 99706ff345ef..377d1d51287d 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
