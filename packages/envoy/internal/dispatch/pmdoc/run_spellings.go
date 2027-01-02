@@ -76,10 +76,22 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return false
 	}
 	spellings := runSpellings(needs)
-	if keepsDeeper(spellings) || firstReads <= readBackByEditorAlone && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
+	if keepsDeeper(spellings) {
 		return
 	}
+	var final []runSpelling
+	if firstReads <= readBackByEditorAlone {
+		if keepsDeeper(lastResorts(needs, spellings)) {
+			return
+		}
+		if final = finalResorts(needs, nestsMarks(nodes)); keepsDeeper(final) {
+			return
+		}
+	}
 	if segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) > firstReads {
+		return
+	}
+	if keepsDeeper(pairedResorts(final)) {
 		return
 	}
 	r.b.Truncate(from)
@@ -291,10 +303,21 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 	}
 	for _, order := range orders {
 		for _, delimiters := range escapes {
-			add(runSpelling{escapes: delimiters, order: order, flankingFused: true, flankingAll: true, pairBackslash: true})
+			add(runSpelling{escapes: delimiters, order: order, flankingFused: true, flankingAll: true})
 		}
 	}
 	return resorts
+}
+
+func pairedResorts(resorts []runSpelling) []runSpelling {
+	var paired []runSpelling
+	for _, spelling := range resorts {
+		if spelling.flankingAll {
+			spelling.pairBackslash = true
+			paired = append(paired, spelling)
+		}
+	}
+	return paired
 }
 
 func orderMarks(active, next []Mark, ahead *marksAhead, index int, spelled spelledAs, order markOrder) ([]Mark, []Mark) {
