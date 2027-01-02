@@ -8,6 +8,7 @@ import { getEndpoint } from "./fake/endpoint";
 import { agentStates } from "./fake/endpoints/agents";
 import { shellEndpoints } from "./fake/endpoints/shell";
 import { agentSession, project } from "./fake/world";
+import { pressedOf44 } from "./mouse-beside-touch";
 import { fixtured } from "./stub/fixtures/fixtured";
 
 type Row = NonNullable<Result<"/api/v2/issues", "get">["items"]>[number];
@@ -276,14 +277,7 @@ for (const view of ["Done", "Open"] as const) {
       }
       if (view === "Done" && hasTouch) {
         const parents = page.locator('tr[data-issue-row] a[title="Part of WAREHOUSES-10508"]');
-        const presses = await parents.evaluateAll((links) =>
-          links.map((link) => {
-            const { bottom, left, right, top } = link.getBoundingClientRect();
-            return Array.from({ length: 88 }, (_, line) => (top + bottom) / 2 - 44 + line).filter(
-              (y) => link.contains(document.elementFromPoint((left + right) / 2, y))
-            ).length;
-          })
-        );
+        const presses = await Promise.all((await parents.all()).map(pressedOf44));
         expect
           .soft(presses, `the presses of the parents' keys at ${size.width} px`)
           .toEqual([32, 32]);

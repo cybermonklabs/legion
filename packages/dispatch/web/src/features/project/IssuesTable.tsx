@@ -696,15 +696,6 @@ export function IssuesTable({
         : EMPTY_FACETS,
     [items, openFilter, filters, search, closed, readingMenu]
   );
-  // A header filter's count is drawn once every read it counts has answered, and a read it does
-  // not count never hides it. Every count counts the rows the table waits on (`counted`), as the
-  // chip does: never the open issues alone while the closed ones it asked for are out. While a
-  // Nobody-or-lapsed narrowing is active (`wantsFree`) and the agent registry's first read is
-  // still pending (`registryPending`), the listed rows can still change when the registry answers,
-  // so no column draws a count. Once the registry answers or settles on its error (where the page
-  // shows `unclaimed-unchecked` and counts every claim as held), each count that the registry does
-  // not decide draws: every other column, and Claimed by's Nobody. A menu that still reads names
-  // (`readingMenu`) draws only the counts that no agent's name or state can change.
   const registryPending = wantsFree && !registry.known && !registry.isError;
   const filterCounted = (column: string, value: string) =>
     counted &&
