@@ -1206,8 +1206,7 @@ const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rul
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
 	if stored == nil {
-		return len(summary.ReopenedAncestors) != 0 || boundAncestorReopen(nil, summary) ||
-			summary.TaskBoundKnown && summary.TaskBound && summary.Status == "todo"
+		return false
 	}
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return false

@@ -353,7 +353,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		}
 		summaries = append(summaries, summary)
 		if admit.NeedsRetainedListing(records[prepared.Key], prepared) ||
-			w.taskIssues != nil && needsReopenTaskBinding(prepared, records[prepared.Key], records[prepared.Parent]) {
+			w.taskIssues != nil && records[prepared.Key] != nil && needsReopenTaskBinding(prepared, records[prepared.Key], records[prepared.Parent]) {
 			retained = append(retained, prepared)
 			continue
 		}
