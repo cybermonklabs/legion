@@ -8,8 +8,9 @@
 #     MODE stock-interoperability  DIR/bin/dispatch  -tags answergate,answerfixture
 #     MODE refusal-control         DIR/bin/dispatch  -tags answergate
 #   --successor-head builds PR #22620's TestMessageTurnRepliesAtTheOrigin into DIR/successor/driver.test
-#   from that commit. --stock-archive checks the stock 60b21e0b archive with verify_stock.py and puts
-#   its legion and legiond in DIR/stock; the stock modes install them over DIR/legion/bin. Every staged
+#   from that commit, and puts a copy where every pod sees it, /opt/legion/answer-orders/driver.test.
+#   --stock-archive checks the stock 60b21e0b archive with verify_stock.py and puts its legion and
+#   legiond in DIR/stock; the stock modes install them over DIR/legion/bin. Every staged
 #   executable's SHA-256 goes to DIR/answer-orders-manifest.json. It needs go, git, python3 and tar.
 set -euo pipefail
 
@@ -57,6 +58,10 @@ if [[ -n $successor ]]; then
   go -C "$tree/successor/packages/daemon" test -c -o "$dir/successor/driver.test" ./internal/agentsession/driver
   git -C "$root" rev-parse "$successor" >"$dir/successor/commit"
   git -C "$root" worktree remove --force "$tree/successor"
+  # Every pod of the copy sees DIR/legion/<part> at /opt/legion/<part> (agent-system.ts builtOver), so
+  # the successor can run in the live holder's own pod, with that pod's credential.
+  mkdir -p "$dir/legion/answer-orders"
+  cp -p "$dir/successor/driver.test" "$dir/legion/answer-orders/driver.test"
   echo "answer-orders build: successor $(cat "$dir/successor/commit") -> $dir/successor/driver.test"
 fi
 
@@ -85,7 +90,7 @@ dir, mode = pathlib.Path(sys.argv[1]), sys.argv[2]
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 names = ['legion/bin/legion', 'legion/bin/legiond', 'built/legion', 'built/legiond', 'stock/legion', 'stock/legiond',
-         'bin/dispatch', 'controls/dispatch', 'bin/listener', 'successor/driver.test']
+         'bin/dispatch', 'controls/dispatch', 'bin/listener', 'successor/driver.test', 'legion/answer-orders/driver.test']
 manifest = {'mode': mode, 'commit': (dir / 'commit').read_text().strip(),
             'successor': (dir / 'successor/commit').read_text().strip() if (dir / 'successor/commit').is_file() else None,
             'sha256': {name: digest(dir / name) for name in names if digest(dir / name)}}

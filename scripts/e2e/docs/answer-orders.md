@@ -37,6 +37,27 @@ Each cell is a kind (message or comment) and an order, with a fresh origin:
 - `simultaneous`: the gate holds both keyed posts after the move; the during snapshot shows both
   arrivals and no stored answer; one barrier releases both.
 
+## One case
+
+`answer-orders/matrix.ts` runs each case in this order. The driver takes an ordinal for each gate
+event and each action of its own, in the order it sees them.
+
+1. A stopped session S1 holds role R (`holders.ts`, `stopped`).
+2. The driver writes the model front's `hold-ID`, posts a message (or a comment that mentions R)
+   whose body carries `[answer-orders case ID]`, arms the gate with the origin, and reads `before`.
+3. Dispatch sends attempt 1 to S1's engine with the answer origin in its frame; the engine's turn
+   reaches the model front and waits there.
+4. A new live session S2 becomes the holder of R (`live`).
+5. The order's holds: the model is released now (engine-held, simultaneous) or later
+   (harness-held). The driver sends the retry with the grant's delivery mode, waits for the
+   transfer record (S2's runtime binding and an authorized attempt of 2 or more), and runs
+   `TestMessageTurnRepliesAtTheOrigin` as S2 with the frame of that attempt (`runSuccessor`).
+6. `during` is read while the selected writer is held; the gate releases it (one barrier for
+   simultaneous); `after` is read; the engine's binding, its frame and the count of
+   terminal-evidence reads go into `trace.json`.
+
+A case that cannot run writes `unknown.txt` with the missing input, and the readers call it UNKNOWN.
+
 ## Controls
 
 `bypass-answer-key` runs before any clean cell and must show 2 stored replies. The other controls are
@@ -55,7 +76,13 @@ Each cell is a kind (message or comment) and an order, with a fresh origin:
   `scripts/e2e/lib/scripted-model.ts`.
 - `answer-orders/synthetic-writer.ts`: the stand-in writer, for runner development and controls only.
 - `answer-orders/overlay/`: the gate observer and the controls, copied into the Dispatch build.
-- `answer-orders/build.sh`, `job.sh`: the Job's build and body.
+- `answer-orders/matrix.ts`, `holders.ts`: the cases of a matrix, and the seam for the sessions of R.
+- `answer-orders/stock-route-settings.yaml`: what the stock pair needs laid over the copy's
+  `legion.yaml` to start (`acp_roles: [implementer]`, the design gate off).
+- `answer-orders/build.sh`, `job.sh`: the Job's build and body. `PHASE=build` and `PHASE=run` split
+  them across an image with Go and the worker image. The evidence is packed from an allowlist: the
+  run directory without tokens, keys or certificates, and of each copy only its logs, `legion.yaml`,
+  `addresses.json`, `broker/broker.log` and the GitHub stand-in's log.
 
 ## Reuse
 
