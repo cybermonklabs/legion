@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var keptClasses = map[goingapi.Kept]goingtools.WriteClass{
@@ -20,6 +21,13 @@ var keptClasses = map[goingapi.Kept]goingtools.WriteClass{
 // Kept says whether a row is a call of a route that keeps its own change to an issue, so that the
 // route's transaction records the row's landing and the issue's values before and after it.
 func (r Row) Kept() bool { return IsCall(r.Tool) && r.Class != "" && r.Class != goingtools.Call }
+
+// ClaimRestorable says whether Undo can give an issue back the claim held before a change: it
+// releases a claim where nobody held one and takes it again for person, the one who undoes, and it
+// never claims an issue for another.
+func ClaimRestorable(held *Holder, person Holder) bool {
+	return held == nil || held.Kind == "user" && model.CanonicalLogin(held.ID) == model.CanonicalLogin(person.ID)
+}
 
 var keptMembers = map[string]string{
 	"status": "status", "title": "title", "labels": "labels", "labels_add": "labels", "priority": "priority",
@@ -85,6 +93,7 @@ func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, opera
 		switch {
 		case operation.Kept == goingapi.KeptClaim:
 			shown.Fields, before = []string{"claim"}, shown.Claim
+			shown.Undoable = ClaimRestorable(shown.Claim, lookups.Person)
 			if call.Method == http.MethodPut {
 				after = lookups.Person
 			}

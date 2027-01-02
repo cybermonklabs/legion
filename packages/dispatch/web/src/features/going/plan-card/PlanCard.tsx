@@ -2051,9 +2051,10 @@ function saidNow({ phase, reply, writing }: RunModel): string | undefined {
 }
 
 function changedWords(view: RowView): string {
-  const now = view.changes
-    .map((change) => partsText(change.before))
-    .filter((words) => words !== "");
+  const now = [
+    ...view.changes.map((change) => partsText(change.before)),
+    ...view.read.map((value) => `${value.label.toLowerCase()} ${partsText(value.parts)}`),
+  ].filter((words) => words.trim() !== "");
   return now.length === 0
     ? "Changed since the plan"
     : `Changed since the plan: now ${now.join(", ")}`;

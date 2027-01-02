@@ -6,17 +6,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"runtime/debug"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -45,16 +48,11 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	if refusal := goingRunID(request.Run, request.LeaseToken); refusal != nil {
 		return answer, refusal
 	}
-	select {
-	case a.Slots <- struct{}{}:
-		a.S.GoingCallsInUse.Add(1)
-		defer func() {
-			a.S.GoingCallsInUse.Add(-1)
-			<-a.Slots
-		}()
-	case <-ctx.Done():
+	release, err := a.place(ctx)
+	if err != nil {
 		return answer, GoingAgentRefusal(apicode.AgentCallFailed, "the agent stopped waiting for a call slot")
 	}
+	defer release()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			a.S.Log().Error("dispatch: command-bar call panicked", "run", request.Run, "kind", request.Kind, "stack", string(debug.Stack()))
@@ -231,30 +229,71 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	if a.DecisionTime != 0 {
 		decider.Timeout = a.DecisionTime
 	}
-	result, err := decider.DecideForAPI(running, input.Questions, input.State, func(ctx context.Context) error {
-		caller, refusal := a.authorizeCall(ctx, request)
-		if refusal != nil {
-			return refusal
+	questions := maps.Clone(input.Questions)
+	for id, long := range input.Long {
+		if question, asked := questions[id]; asked {
+			question.Kept, question.None = long.Kept, long.None
+			questions[id] = question
 		}
-		if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
-			return refusal
-		}
-		return nil
-	})
+	}
+	var reserved error
+	parts := agentloop.Parts{
+		Ask: func(ctx context.Context, asked map[string]agentloop.Question) (agentloop.DecideResult, error) {
+			return decider.DecideForAPI(ctx, asked, input.State, func(ctx context.Context) error {
+				caller, refusal := a.authorizeCall(ctx, request)
+				if refusal != nil {
+					return refusal
+				}
+				if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
+					return refusal
+				}
+				return nil
+			})
+		},
+		Place: a.place,
+		Another: func(ctx context.Context) error {
+			used, err := goingrun.ReserveCall(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken)
+			if err != nil {
+				reserved = err
+				return err
+			}
+			spent = used
+			return nil
+		},
+		State: len(input.State), Tries: goingPartTries, Pause: goingPartPause, Clear: changeplan.Clearly,
+	}
+	result, err := parts.Batch(running, questions)
 	cancel()
 	watching.Wait()
 	if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}
-	if err != nil {
-		var refused *apirefusal.AgentRefusal
-		if errors.As(err, &refused) {
-			return agentwire.CallAnswer{}, refused
-		}
+	var refused *apirefusal.AgentRefusal
+	switch {
+	case errors.Is(err, goingrun.ErrCallBudget):
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallBudget, "%s", goingrun.ErrCallBudget.Error())
+	case reserved != nil:
+		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, reserved)
+	case errors.As(err, &refused):
+		return agentwire.CallAnswer{}, refused
+	case err != nil:
 		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "the decision request could not be completed")
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Decision: &agentwire.DecisionAnswer{Answers: result.Answers,
 		Fault: result.Fault, CallsUsed: spent, Tokens: going.SpentTokens(result.Usage)}}, nil
+}
+
+func (a *AgentListener) place(ctx context.Context) (func(), error) {
+	select {
+	case a.Slots <- struct{}{}:
+		a.S.GoingCallsInUse.Add(1)
+		return func() {
+			a.S.GoingCallsInUse.Add(-1)
+			<-a.Slots
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (a *AgentListener) lineCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -364,6 +403,9 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller core.ResolvedCaller,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")})
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}
+	}
+	if out.code == apicode.OAuthScopeRequired || out.status == http.StatusForbidden && out.header.Get("WWW-Authenticate") != "" {
+		answer.Challenge = new(out.header.Get("WWW-Authenticate"))
 	}
 	return answer
 }

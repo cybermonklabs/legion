@@ -238,6 +238,37 @@ func TestOutsideTextChoosesNoAddressAndNoLink(t *testing.T) {
 	}
 }
 
+// TestAWebAddressIsReadWholeOrNotAtAll: an address that holds brackets is offered and read whole,
+// also where it stands inside brackets or before a full stop, and its link in the answer goes to
+// that page; an address whose brackets do not close is not offered at all.
+func TestAWebAddressIsReadWholeOrNotAtAll(t *testing.T) {
+	const ferry = "https://en.wikipedia.org/wiki/Ferry_(ship)"
+	for words, want := range map[string][]string{
+		"what does " + ferry + " say about car ferries?":            {ferry},
+		"what do car ferries carry (see " + ferry + ")?":            {ferry},
+		"Read " + ferry + ". What does it say about car ferries?":   {ferry},
+		"what does [the article](" + ferry + ") say?":               {ferry},
+		"what does https://en.wikipedia.org/wiki/Ferry_(ship say?":  nil,
+		"what does https://en.wikipedia.org/wiki/Ferry_(ship] say?": nil,
+		"control: what does https://harbour.example/notice. say?":   {"https://harbour.example/notice"},
+		"control: (see https://harbour.example/notice)":             {"https://harbour.example/notice"},
+	} {
+		if got := newAnswer(&fakeRun{}, Request{Words: words}).webPages(); !slices.Equal(got, want) {
+			t.Errorf("the web pages offered for %q are %q, want %q", words, got, want)
+		}
+	}
+	run := ferryRun("Car ferries carry cars, says [the article](3).")
+	run.yes = map[string]bool{aspectDiscussion: true, askWebPage: true}
+	run.outside = map[string]string{"web " + ferry: `<html><head><title>Ferry</title></head><body><p>A car ferry carries cars.</p></body></html>`}
+	outcome := ask(t, run, "what does "+ferry+" say about the ships of FERRY-7?")
+	if want := []OutsideRead{{Kind: OutsideWeb, URL: ferry}}; !slices.Equal(run.went, want) {
+		t.Fatalf("the outside reads were %+v, want the whole address read", run.went)
+	}
+	if want := "Car ferries carry cars, says [the article](https://en.wikipedia.org/wiki/Ferry_%28ship%29)."; outcome.Answer != want {
+		t.Errorf("the answer is %q, want %q, a link to the page that was read", outcome.Answer, want)
+	}
+}
+
 // TestAnOutsideReadTheServerDoesNotMakeIsSaidAndTheAnswerGoesOn: a search on a server with no
 // search service, or a GitHub read the server refuses, is told to the writer in the server's words
 // and the answer is written from what Dispatch holds. Any other failure of the read ends the

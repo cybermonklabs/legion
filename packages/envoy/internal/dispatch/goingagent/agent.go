@@ -361,7 +361,20 @@ func (a *Agent) pressed() bool {
 	if limit == 0 {
 		return false
 	}
-	return read(totalMemory)*100 >= limit*claimMemory
+	return heldMemory()*100 >= limit*claimMemory
+}
+
+func heldMemory() uint64 {
+	samples := []metrics.Sample{{Name: totalMemory}, {Name: releasedMemory}}
+	metrics.Read(samples)
+	if samples[0].Value.Kind() != metrics.KindUint64 || samples[1].Value.Kind() != metrics.KindUint64 {
+		return 0
+	}
+	total, released := samples[0].Value.Uint64(), samples[1].Value.Uint64()
+	if released > total {
+		return 0
+	}
+	return total - released
 }
 
 func (a *Agent) limit() uint64 {
@@ -375,8 +388,9 @@ func (a *Agent) limit() uint64 {
 }
 
 const (
-	totalMemory = "/memory/classes/total:bytes"
-	memoryLimit = "/gc/gomemlimit:bytes"
+	totalMemory    = "/memory/classes/total:bytes"
+	releasedMemory = "/memory/classes/heap/released:bytes"
+	memoryLimit    = "/gc/gomemlimit:bytes"
 )
 
 func read(name string) uint64 {

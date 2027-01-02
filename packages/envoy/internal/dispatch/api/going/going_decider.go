@@ -8,7 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-const goingDecisionTime = time.Second
+const (
+	goingDecisionTime = time.Second
+	goingPartTries    = 3
+	goingPartPause    = 500 * time.Millisecond
+)
 
 func NewDecider(model agentloop.Model) (*core.Decider, bool) {
 	record, measured := going.DecisionRecord(model.ID)

@@ -333,3 +333,17 @@ func TestTheSubIssuesInWorkAreTheOnesWhoseThreadsAreRead(t *testing.T) {
 		}
 	}
 }
+
+func TestARosterOfMoreThanAThousandSessionsIsReadWholeAndOneOfMoreThanTheListedRowsIsSaidToBeCut(t *testing.T) {
+	for _, tc := range []struct {
+		count int
+		cut   bool
+	}{{1001, false}, {ListedRows + 1, true}} {
+		run := rosterRun(sessions(0, tc.count))
+		ask(t, run, "what is the agent doing on FERRY-7")
+		facts := factsOf(run)
+		if cut := strings.Contains(facts, "Dispatch could not read the whole agent roster"); cut != tc.cut {
+			t.Errorf("a roster of %d sessions is said to be cut: %t; want %t", tc.count, cut, tc.cut)
+		}
+	}
+}

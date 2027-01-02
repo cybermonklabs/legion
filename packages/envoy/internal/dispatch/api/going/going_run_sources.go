@@ -498,15 +498,6 @@ func (l *goingSourceList) take() (json.RawMessage, error) {
 	return body, err
 }
 
-func (a *AgentListener) recordRead(ctx context.Context, sources *goingSourceList, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) error {
-	read, mentioned, err := a.readSources(ctx, reader, before, path, answer, sources.offer)
-	if err != nil {
-		return err
-	}
-	sources.record(read, mentioned...)
-	return nil
-}
-
 func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer,
 	offer func([]byte, func(string) bool) error) (goingSources, []string, error) {
 	read := make(goingSources)

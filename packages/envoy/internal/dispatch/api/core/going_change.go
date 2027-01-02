@@ -1,20 +1,9 @@
 package core
 
-import (
-	"context"
-	"runtime/debug"
-
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
-)
-
-// ChangeWriter writes the words of a plan that the person did not give, within the bound of the
-// run's level, and says what the call spent: its tokens and the time it waited for the model pacer.
-type ChangeWriter interface {
-	Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error)
-}
+import "runtime/debug"
 
 func (s *Server) PlansChanges() bool {
-	return s.Deps.Decider != nil && s.Deps.ChangeWriter != nil
+	return s.Deps.Decider != nil && (s.Deps.WritesChanges || s.Deps.writesForTest())
 }
 
 func (s *Server) SurviveChange(doing, run string, then func()) {

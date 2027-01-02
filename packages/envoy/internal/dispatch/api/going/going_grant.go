@@ -8,12 +8,18 @@ import (
 	"context"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,13 +40,44 @@ const (
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
 	goingGrantSourceLost      = "SOURCE_LOST"
+	goingGrantScopeMissing    = "SCOPE_MISSING"
 )
+
+func goingGrantEndCodes() []string {
+	var codes []string
+	for _, code := range contracts.GoingGrantEndCodes {
+		codes = append(codes, code)
+		if code != goingGrantScopeMissing {
+			continue
+		}
+		for _, scope := range model.Scopes {
+			codes = append(codes, code+":"+scope)
+		}
+	}
+	return codes
+}
+
+func goingScopeEnded(answer agentwire.CallAnswer) *apirefusal.AgentRefusal {
+	if answer.Challenge == nil {
+		return nil
+	}
+	reason := goingGrantScopeMissing
+	challenge, _ := strings.CutPrefix(*answer.Challenge, `Bearer error="insufficient_scope", scope="`)
+	if scope := strings.TrimSuffix(challenge, `"`); slices.Contains(model.Scopes, scope) {
+		reason += ":" + scope
+	}
+	return apirefusal.AgentError(apicode.AgentGrantEnded, GoingGrantEnded{Reason: reason}.Error(), reason)
+}
 
 type GoingGrantEnded struct {
 	Reason string
 }
 
 func (e GoingGrantEnded) Error() string {
+	if scope, missing := strings.CutPrefix(e.Reason, goingGrantScopeMissing+":"); missing {
+		return goingGrantScopeMissing + ": the agent token this run acts with does not hold the scope " + scope +
+			"; give the token that scope, or Continue with your sign-in to go on"
+	}
 	switch e.Reason {
 	case goingGrantSessionEnded:
 		return "SESSION_ENDED: the person this run acts for signed out"
@@ -54,6 +91,9 @@ func (e GoingGrantEnded) Error() string {
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
 	case goingGrantSourceLost:
 		return "SOURCE_LOST: the person this run acts for can no longer see something it read"
+	case goingGrantScopeMissing:
+		return "SCOPE_MISSING: the agent token this run acts with does not hold a scope this needs; " +
+			"give the token that scope, or Continue with your sign-in to go on"
 	}
 	return e.Reason + ": this run's grant no longer names its person"
 }
