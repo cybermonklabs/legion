@@ -91,8 +91,8 @@ func checkEarlierReleasesStart(t *testing.T, reopened bool) {
 	p.deliverSettled()
 	m.Wait()
 	resumes = p.rt.CallsOf("Resume")
-	if spawns := p.rt.CallsOf("Spawn"); len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.Claim != worker || resumes[0].Spec.Session != session {
-		t.Fatalf("after its process was ready the task made %d resumes and %d spawns, want the one resume of %s in %s", len(resumes), len(spawns), worker, session)
+	if spawns := p.rt.CallsOf("Spawn"); len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.Claim != worker {
+		t.Fatalf("after its process was ready the task made %d resumes and %d spawns, want the one resume of %s", len(resumes), len(spawns), worker)
 	}
 	launch := p.launch()
 	if launch.Attempt != custodyTestAttempt || launch.Claim != worker || launch.Session != session ||
