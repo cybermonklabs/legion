@@ -991,7 +991,13 @@ for (const [view, read] of [
   test(`on ${view}, a tap opens the next fold although the ${read} of the first one arrive under the finger`, async ({
     browser,
   }) => {
-    const { issue } = await historicalTask();
+    const { issue, run } = await historicalTask();
+    await putStep(issue.key, crypto.randomUUID(), {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
     const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
     await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
     await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
