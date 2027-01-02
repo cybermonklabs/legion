@@ -65,7 +65,6 @@ func (c *cluster) applyTable(t testing.TB) {
 		return "", false
 	})
 	c.did("the table's Apply: %v", changes)
-	// A listener serves no role, and so never gets ready, while the stores of the role groups stand without records.
 	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
 		written, err := rolestore.CreateGroup(ctx, conn, key, roles.Group{Side: roles.GroupListener})
 		if err = errors.Join(err, written.CopyError); err != nil {

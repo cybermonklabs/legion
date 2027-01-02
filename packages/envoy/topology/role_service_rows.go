@@ -11,16 +11,12 @@ const (
 	roleStoreSettings = "internal/rolestore (Open) refuses other settings; "
 )
 
-// roleRecordStream is the stream of a bucket that keeps three values of each key and allows deletes, so that a
-// spoiled value can be put back. A bucket's own configuration cannot say that it allows them.
 func roleRecordStream(bucket string, maxBytes int64) *nats.StreamConfig {
 	stream := bucketStream(&nats.KeyValueConfig{Bucket: bucket, History: 3, MaxBytes: maxBytes, Storage: nats.FileStorage, Replicas: 3})
 	stream.AllowRollup, stream.DenyDelete = false, false
 	return &stream
 }
 
-// roleServiceStores ends with the two stores of the role groups, which stand beside the log. The others stand on the
-// native servers.
 func roleServiceStores() []Store {
 	outcomes := bucketStream(&nats.KeyValueConfig{
 		Bucket: RoleOutcomesBucket, History: 1, TTL: 72 * time.Hour, MaxBytes: 2_801 << 20, Storage: nats.FileStorage, Replicas: 3,

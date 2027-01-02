@@ -109,7 +109,6 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-// addUnmade adds the streams that an apply on today's servers doesn't make by itself.
 func addUnmade(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	for _, config := range []nats.StreamConfig{

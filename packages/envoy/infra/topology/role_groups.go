@@ -31,8 +31,6 @@ const (
 	lostGroups = "another store of the role service stands, so the hub has lost this one and its records, and no run makes it again (" + roleStoresGuide + ")"
 )
 
-// readFirstGroups reports whether a person says that the hub gets the two stores of the role groups for the first
-// time. Other words can stand before firstGroups: no run reads them yet.
 func readFirstGroups(value string) (bool, error) {
 	before, bucket, found := strings.Cut(value, firstGroupsWord)
 	if !found {
@@ -44,8 +42,6 @@ func readFirstGroups(value string) (bool, error) {
 	return true, nil
 }
 
-// splitRoleStores divides rows into the two stores of the role groups, the other stores of the role service, and the
-// rest.
 func splitRoleStores(rows []topology.Store) (groups, beside, rest []topology.Store) {
 	for _, row := range rows {
 		switch {
@@ -60,8 +56,6 @@ func splitRoleStores(rows []topology.Store) (groups, beside, rest []topology.Sto
 	return groups, beside, rest
 }
 
-// storesBesideGroups are the other stores of the role service that belong on the servers of set, also those that
-// --stores does not select.
 func storesBesideGroups(set string) ([]topology.Store, error) {
 	own, _, err := divideRows(set, topology.Declared())
 	_, beside, _ := splitRoleStores(own)
@@ -72,10 +66,7 @@ type groupsState int
 
 const (
 	groupsStand groupsState = iota
-	// groupsNone says that the hub holds no store of the role service that the run's set has.
 	groupsNone
-	// groupsLost says that both are missing beside another store. A run over all nine makes these two first, so there
-	// they have stood.
 	groupsLost
 )
 
@@ -93,14 +84,6 @@ func readGroups(ctx context.Context, conn reconcile.Requester, groups, beside []
 	return groupsNone, nil
 }
 
-// applyRoleStores applies the rows of the role service. On a hub that holds none of them it makes them only where
-// firstGroups says so, and then writes the first record of each role group, which gives its roles to the listener.
-// Only a person knows that it is the first time: on servers that hold no other store of the service, both can also be
-// lost after a group has moved to it, and a new record that names the listener would give its roles a second holder.
-// Where one of the two is left, its records count, and the role service copies them into the other.
-//
-// The other stores wait until the records are written, and also while the two are left unmade: where one of them stands
-// without the two, every later run takes the two for lost.
 func (g *grantWait) applyRoleStores(groups, others []topology.Store) ([]reconcile.Change, error) {
 	if len(groups) == 0 {
 		return reconcile.Apply(g.held.work, g.held, others)
@@ -140,11 +123,6 @@ func (g *grantWait) applyRoleStores(groups, others []topology.Store) ([]reconcil
 	return append(changes, made...), errors.Join(err, othersErr)
 }
 
-// writeFirstGroups makes the stores of the role groups that are missing and writes the first record of each group.
-//
-// A listener takes a store without records for a lost one. So the run makes topology.RoleGroupsBucket with
-// topology.RoleGroupKeysMetadataKey, and takes that out once the records are written. A run that breaks off leaves it,
-// and the next one goes on from there.
 func (g *grantWait) writeFirstGroups(groups []topology.Store) ([]reconcile.Change, error) {
 	marked := slices.Clone(groups)
 	at := slices.IndexFunc(groups, func(row topology.Store) bool { return row.Name() == roleGroupsStream })

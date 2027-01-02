@@ -505,23 +505,21 @@ func (a *attempt) refused() (string, bool) {
 }
 
 type grantWait struct {
-	admit       func(context.Context, bool) (*attempt, error)
-	clock       waitClock
-	bound       time.Duration
-	end         time.Time
-	stderr      io.Writer
-	held        *attempt
-	lastSubject string
-	lastRefusal error
-	stores      []topology.Store
-	readers     []topology.FixedReader
-	lanes       []string
-	denied      bool
-	firstGroups bool
-	// besideGroups are the other stores of the role service that the run's set has.
+	admit        func(context.Context, bool) (*attempt, error)
+	clock        waitClock
+	bound        time.Duration
+	end          time.Time
+	stderr       io.Writer
+	held         *attempt
+	lastSubject  string
+	lastRefusal  error
+	stores       []topology.Store
+	readers      []topology.FixedReader
+	lanes        []string
+	denied       bool
+	firstGroups  bool
 	besideGroups []topology.Store
-	// groupsLeft says that the last run left the stores of the role groups unmade.
-	groupsLeft bool
+	groupsLeft   bool
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {

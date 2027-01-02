@@ -27,11 +27,10 @@ import (
 )
 
 const (
-	groupsStream = "KV_" + topology.RoleGroupsBucket
-	groupsCopy   = "KV_" + topology.RoleGroupsCopyBucket
-	groupsWord   = "ENVOY_COPIED_BUCKET_REPAIR"
-	firstGroups  = "first:envoy_role_groups"
-	// groupsWritten is the line that a run prints once the first records are in the stores that it made.
+	groupsStream  = "KV_" + topology.RoleGroupsBucket
+	groupsCopy    = "KV_" + topology.RoleGroupsCopyBucket
+	groupsWord    = "ENVOY_COPIED_BUCKET_REPAIR"
+	firstGroups   = "first:envoy_role_groups"
 	groupsWritten = "stream " + groupsStream + `: set metadata.envoy_group_keys from "unwritten" to absent`
 	groupsLeft    = "streams " + groupsStream + " and " + groupsCopy + " are missing and left unmade, "
 )
@@ -55,7 +54,6 @@ func groupSubject(stream, key string) string {
 	return "$KV." + strings.TrimPrefix(stream, "KV_") + "." + key
 }
 
-// groupRecord is the stored record of a group, and nil where the store holds none.
 func (h *commandHub) groupRecord(t *testing.T, stream, key string) []byte {
 	t.Helper()
 	stored, err := h.admin.GetLastMsg(stream, groupSubject(stream, key), nats.Context(testwait.Context(t)))
@@ -79,14 +77,12 @@ func (h *commandHub) requireNoRoleStore(t *testing.T) {
 	}
 }
 
-// besideGroups are the stores of the role service but for those of the role groups, in the table's order.
 func besideGroups() []string {
 	return slices.DeleteFunc(namesOf(topology.Declared()), func(name string) bool {
 		return name == groupsStream || name == groupsCopy || !slices.Contains(natsgrant.RoleServiceStores(), name)
 	})
 }
 
-// output runs the command with word as the setting, and returns what it prints.
 func (h *commandHub) output(t *testing.T, word string, args ...string) []string {
 	t.Helper()
 	t.Setenv(groupsWord, word)
