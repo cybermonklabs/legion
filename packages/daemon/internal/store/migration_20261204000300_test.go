@@ -10,23 +10,6 @@ const deliveryBranchVersion = 20261204000300
 
 const deliveryBranchRelease = "the delivery's branch"
 
-func TestADeliveryKeepsItsBranch(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := migratedStore(t)
-	c := tmuxClaim("legion-LEGION-213-implementer")
-	if _, err := store.PutClaim(ctx, c); err != nil {
-		t.Fatalf("put claim: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `delete from pending_task_deliveries where claim_token = $1`, string(c.Token)); err != nil {
-		t.Fatalf("retire the delivery: %v", err)
-	}
-	if _, err := store.pool.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at)
-		values ($1, 'outbox:9', 'Implement it.', 'implementing', 1, now())`, string(c.Token)); err != nil {
-		t.Fatalf("write the delivery as the release before writes it: %v", err)
-	}
-}
-
 func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

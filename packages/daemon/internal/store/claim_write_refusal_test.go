@@ -81,19 +81,15 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a start's run no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Start.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
-		{"a delivery's generation no bigint holds", supervise.RuleBigintFit},
-		{"a delivery's retro run no bigint holds", supervise.RuleBigintFit},
 		{"a claim whose JSON does not encode", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
 				c.Abandoned = supervise.AbandonedSession{Session: "ses_abandoned", Why: "a retry asked for a new session",
 					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
 			})))
 		}, supervise.RuleJSONEncode},
-		{"a delivery whose JSON does not encode", supervise.RuleJSONEncode},
 		{"a claim's integer past its column", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Budgets.LaunchFailures = math.MaxInt32 + 1 })))
 		}, supervise.RuleInt4Fit},
-		{"a delivery's integer past its column", supervise.RuleInt4Fit},
 		{"a pause's stop of a claim it does not name", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := OpenPauseStopTx(ctx, tx, pause, PauseStopClaim{Issue: implementer.Issue, Role: implementer.Role},
@@ -116,8 +112,7 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		})
 	}
 	if stored := onlyClaimOf(t, st, held.Token); stored.Generation != held.Generation {
-		t.Fatalf("the refused writes left the claim at generation %d with pending, want the seeded row unchanged",
-			stored.Generation)
+		t.Fatalf("the refused writes left the claim at generation %d, want the seeded row unchanged", stored.Generation)
 	}
 }
 
@@ -178,8 +173,6 @@ func TestAnOlderLaunchWithoutAProcessChangesNothingOfTheNewerOne(t *testing.T) {
 		role  claim.Role
 		write func(older supervise.Claim, hold supervise.Hold) error
 	}{
-		{"a delivery", claim.RoleImplementer},
-		{"a retired delivery", claim.RoleTester},
 		{"a released session", claim.RoleReviewer, func(older supervise.Claim, hold supervise.Hold) error {
 			_, _, err := st.ReleaseHolds(ctx, older, []supervise.Hold{hold})
 			return err
@@ -191,6 +184,9 @@ func TestAnOlderLaunchWithoutAProcessChangesNothingOfTheNewerOne(t *testing.T) {
 			older := newer
 			older.State, older.Locator = supervise.StateQueued, nil
 			newer.Generation++
+			if _, err := st.PutClaim(ctx, newer); err != nil {
+				t.Fatalf("write generation %d: %v", newer.Generation, err)
+			}
 			hold := supervise.Hold{Kind: supervise.HoldSessionID, Name: "ses_" + string(tc.role)}
 			if _, err := st.HoldSessions(ctx, newer.Project, newer.Token, []supervise.Hold{hold}); err != nil {
 				t.Fatalf("hold the session of generation %d: %v", newer.Generation, err)
@@ -274,6 +270,21 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			class: fault.Transient, sqlstate: "25006",
 		},
 		{
+			name: "a table the schema has not got",
+			write: func(t *testing.T) error {
+				if _, err := st.Pool().Exec(ctx, `alter table claim_launches rename to claim_launches_gone`); err != nil {
+					t.Fatalf("take the table away: %v", err)
+				}
+				defer func() {
+					if _, err := st.Pool().Exec(ctx, `alter table claim_launches_gone rename to claim_launches`); err != nil {
+						t.Fatalf("give the table back: %v", err)
+					}
+				}()
+				return claimWritten(st.PutClaim(ctx, seeded))
+			},
+			class: fault.Transient, sqlstate: "42P01",
+		},
+		{
 			name: "a column the schema has not got",
 			write: func(t *testing.T) error {
 				if _, err := st.Pool().Exec(ctx, `alter table claims drop column leak_check_cause`); err != nil {
@@ -282,10 +293,6 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				return claimWritten(st.PutClaim(ctx, seeded))
 			},
 			class: fault.Transient, sqlstate: "42703",
-		},
-		{
-			name:  "a table the schema has not got",
-			class: fault.Transient, sqlstate: "42P01",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -323,11 +330,8 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 	return map[string]intColumnWrite{
 		"claims.launch_failures":       claimWrite(func(c *supervise.Claim, v int) { c.Budgets.LaunchFailures = v }),
 		"claims.deaths":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
-		"claims.prompt_failures":       claimWrite(func(c *supervise.Claim, v int) {}),
-		"claims.prompt_retires":        claimWrite(func(c *supervise.Claim, v int) {}),
 		"claims.architect_exit_streak": claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
 		"claims.uncertain_streak":      claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
-		"claims.provider_error_run":    claimWrite(func(c *supervise.Claim, v int) {}),
 		"claims.serving_check_look":    claimWrite(func(c *supervise.Claim, v int) { c.ServingCheckLook.Look = v }),
 	}
 }
@@ -342,7 +346,7 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 		t.Fatalf("seed the claim: %v", err)
 	}
 	rows, err := st.Pool().Query(ctx, `select table_name, column_name, data_type from information_schema.columns
-		where table_schema = current_schema() and table_name in ('claims', 'pending_task_deliveries')
+		where table_schema = current_schema() and table_name = 'claims'
 			and data_type in ('integer', 'smallint')
 		order by table_name, column_name`)
 	if err != nil {
@@ -360,11 +364,12 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	const outOfScope = "claims.step_args_bytes"
-	if _, ok := columns[outOfScope]; !ok {
-		t.Fatalf("the schema has no %s; the scope this test names is stale", outOfScope)
+	for _, outOfScope := range []string{"claims.step_args_bytes", "claims.prompt_failures", "claims.prompt_retires", "claims.provider_error_run"} {
+		if _, ok := columns[outOfScope]; !ok {
+			t.Fatalf("the schema has no %s; the scope this test names is stale", outOfScope)
+		}
+		delete(columns, outOfScope)
 	}
-	delete(columns, outOfScope)
 	if len(columns) == 0 {
 		t.Fatal("the schema has no integer column a claim write sends; the read found nothing to check")
 	}
@@ -400,7 +405,6 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 		}
 	}
 	if stored := onlyClaimOf(t, st, token); stored.Budgets != seeded.Budgets {
-		t.Fatalf("the refused writes left the claim with budgets %+v and pending, want the seeded row unchanged",
-			stored.Budgets)
+		t.Fatalf("the refused writes left the claim with budgets %+v, want the seeded row unchanged", stored.Budgets)
 	}
 }

@@ -150,6 +150,8 @@ func TestAClaimATaskLaunchHoldsQueuesWhatEveryOtherClaimQueues(t *testing.T) {
 			step("the launch", launched(last, 1), put, false, "")
 			step("the registration", registered(last, "ses-1"), put, true, "", "launch implementer ses-1 fresh")
 			step("the ready", inState(last, supervise.StateReady), put, false, "")
+			step("the turn's start", inState(last, supervise.StateWorking), put, false, "")
+			step("the turn's end", inState(last, supervise.StateIdle), put, false, "")
 			step("the end that leaves its session behind", forgotten(ended(last, supervise.StateQueued)), put, true, "ses-1", "end implementer ses-1 ")
 			step("the second launch", launched(last, 2), put, false, "")
 			step("the registration of a fresh session", registered(last, "ses-2"), put, true, "", "launch implementer ses-2 fresh")

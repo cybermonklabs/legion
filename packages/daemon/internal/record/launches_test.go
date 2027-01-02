@@ -55,77 +55,20 @@ func putLaunch(t *testing.T, tx pgx.Tx, agent claim.Token, generation uint64) {
 func launchesText(launches []Launch) string {
 	parts := make([]string, len(launches))
 	for i, launch := range launches {
-		parts[i] = fmt.Sprintf("%d newest final", launch.Generation)
+		parts[i] = fmt.Sprintf("%d profile %q", launch.Generation, launch.Profile)
 	}
 	return "[" + strings.Join(parts, "; ") + "]"
-}
-
-func launchesOf(t *testing.T, tx pgx.Tx, agent claim.Token) []Launch {
-	t.Helper()
-	launches, err := NewStore().AgentLaunches(t.Context(), tx, agent, 0)
-	must(t, err)
-	return launches.Launches
 }
 
 func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch) {
 	t.Helper()
 	same := len(launches) == len(want)
 	for i := 0; same && i < len(want); i++ {
+		same = launches[i] == want[i]
 	}
 	if !same {
 		t.Fatalf("%s: the launches are %s, want %s", what, launchesText(launches), launchesText(want))
 	}
-}
-
-func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	_ = NewStore()
-	const agent claim.Token = "legion-legion-legion-209-implementer"
-	at := time.Date(2026, 11, 24, 1, 0, 0, 0, time.UTC)
-	_ = launchRead(2, at, opus(4))
-	_ = launchRead(1, at.Add(time.Minute), opus(3))
-	_ = launchRead(2, at.Add(2*time.Minute), opus(5))
-	_ = launchRead(5, at.Add(3*time.Minute), opus(9))
-	inTx(t, st, func(tx pgx.Tx) {
-		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, generation: 3, live: true})
-		putLaunch(t, tx, agent, 3)
-		assertLaunches(t, "after the first read", launchesOf(t, tx, agent), Launch{Generation: 3})
-		assertLaunches(t, "after an older read", launchesOf(t, tx, agent), Launch{Generation: 3})
-		assertLaunches(t, "after a second read of the same number", launchesOf(t, tx, agent), Launch{Generation: 3})
-		assertLaunches(t, "after a newer read", launchesOf(t, tx, agent), Launch{Generation: 3})
-		assertLaunches(t, "after a read of a launch with no row", launchesOf(t, tx, agent),
-			Launch{Generation: 2}, Launch{Generation: 3})
-	})
-}
-
-func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	_ = NewStore()
-	const agent claim.Token = "legion-legion-legion-209-tester"
-	at := time.Date(2026, 11, 24, 2, 0, 0, 0, time.UTC)
-	_ = launchRead(3, at, opus(2))
-	_ = launchRead(4, at.Add(time.Minute), opus(6))
-	_ = launchRead(5, at.Add(2*time.Minute), opus(7))
-	inTx(t, st, func(tx pgx.Tx) {
-		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, generation: 5})
-		putLaunch(t, tx, agent, 3)
-		assertLaunches(t, "after the final", launchesOf(t, tx, agent), Launch{Generation: 3})
-		assertLaunches(t, "after a second final", launchesOf(t, tx, agent), Launch{Generation: 3})
-		assertLaunches(t, "after a final of a launch with no row", launchesOf(t, tx, agent),
-			Launch{Generation: 3}, Launch{Generation: 4})
-		assertLaunches(t, "after a final of a launch with no row and no known profile", launchesOf(t, tx, agent),
-			Launch{Generation: 3}, Launch{Generation: 4}, Launch{Generation: 5})
-		launches := launchesOf(t, tx, agent)
-		assertLaunches(t, "after a read of that launch", launches,
-			Launch{Generation: 3}, Launch{Generation: 4},
-			Launch{Generation: 5})
-		if launches[0].Profile != "" || launches[1].Profile != "rebuilt" || launches[2].Profile != "" {
-			t.Fatalf("the launches name the profiles %q, %q and %q; want none for the old row, rebuilt for the known final's insert, and none for the unknown final's insert",
-				launches[0].Profile, launches[1].Profile, launches[2].Profile)
-		}
-	})
 }
 
 func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
@@ -134,9 +77,6 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 	store := NewStore()
 	const agent, other, unlaunched claim.Token = "legion-legion-legion-209-reviewer", "legion-legion-legion-210-reviewer",
 		"legion-legion-legion-211-reviewer"
-	at := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
-	_ = launchRead(8, at, opus(11))
-	_ = launchRead(2, at.Add(time.Hour), opus(1))
 	inTx(t, st, func(tx pgx.Tx) {
 		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleReviewer, generation: 5, live: true})
 		putAgentClaim(t, tx, agentClaim{token: other, issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleReviewer, generation: 3, live: true})
@@ -195,29 +135,24 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 
 func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T) {
 	t.Parallel()
-	at := time.Date(2026, 11, 24, 4, 0, 0, 0, time.UTC)
-	read := launchRead(3, at, opus(2))
 	for _, tc := range []struct {
 		name     string
 		launches AgentLaunches
 		want     StartLaunch
 	}{
-		{"a live launch with a read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
-			&read, StartLaunch{Generation: 5, Live: true, FromZero: 6}},
-		{"a live launch with no usable read", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 5}}},
-			nil, StartLaunch{Generation: 5, Live: true, FromZero: 6}},
+		{"a live launch with a row", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
+			StartLaunch{Generation: 5, Live: true, FromZero: 6}},
+		{"a live launch with no row", AgentLaunches{Generation: 5, Live: true, Launches: []Launch{{Generation: 2}}},
+			StartLaunch{Generation: 5, Live: true, FromZero: 6}},
 		{"a launch that ended before the step", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 5}}},
-			nil, StartLaunch{Generation: 5, FromZero: 6}},
+			StartLaunch{Generation: 5, FromZero: 6}},
 		{"a generation not launched yet", AgentLaunches{Generation: 5, Launches: []Launch{{Generation: 2}, {Generation: 3}}},
-			nil, StartLaunch{Generation: 5, FromZero: 5}},
-		{"a claim never launched", AgentLaunches{}, nil, StartLaunch{}},
+			StartLaunch{Generation: 5, FromZero: 5}},
+		{"a claim never launched", AgentLaunches{}, StartLaunch{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.launches.StartLaunch(tc.used)
-			if got.Generation != tc.want.Generation || got.Live != tc.want.Live || got.FromZero != tc.want.FromZero {
-				t.Fatalf("StartLaunch = {generation %d live %t read fromZero %d}, want {generation %d live %t read fromZero %d}",
-					got.Generation, got.Live, got.FromZero,
-					tc.want.Generation, tc.want.Live, tc.want.FromZero)
+			if got := tc.launches.StartLaunch(); got != tc.want {
+				t.Fatalf("StartLaunch = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -230,7 +165,6 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	const tester = "legion-legion-legion-1-tester"
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
 	at := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
-	_ = launchRead(4, at, opus(3))
 	kept := StartLaunch{Generation: 2, Live: true, FromZero: 3}
 	startTotalsOf := func(tx pgx.Tx) *StartLaunch {
 		t.Helper()
@@ -240,7 +174,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 	}
 	sameStart := func(what string, got *StartLaunch, want *StartLaunch) {
 		t.Helper()
-		if (got == nil) != (want == nil) {
+		if (got == nil) != (want == nil) || got != nil && *got != *want {
 			t.Fatalf("%s: the start totals are %+v, want %+v", what, got, want)
 		}
 	}
@@ -272,43 +206,6 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		err = store.KeepStartLaunch(t.Context(), tx, missing.Ref, kept)
 		if err == nil || !strings.Contains(err.Error(), "no such run") {
 			t.Fatalf("KeepStartLaunch of a run no start began = %v, want a refusal naming no such run", err)
-		}
-	})
-}
-
-func TestStepAgentClaimsAreTheIssuesOwnClaims(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	store := NewStore()
-	inTx(t, st, func(tx pgx.Tx) {
-		child := issueFixture("LEGION-209")
-		child.Tree = "LEGION-208"
-		must(t, writeIssue(t.Context(), tx, store, child))
-		must(t, writeIssue(t.Context(), tx, store, issueFixture("LEGION-208")))
-		closed := issueFixture("LEGION-211")
-		closed.Tree, closed.Status = "LEGION-208", "done"
-		must(t, writeIssue(t.Context(), tx, store, closed))
-		for _, c := range []agentClaim{
-			{token: "legion-legion-legion-209-implementer", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
-			{token: "legion-legion-legion-209-planner", issue: "LEGION-209", tree: "LEGION-208", role: claim.RolePlanner, state: supervise.StateQueued},
-			{token: "legion-legion-legion-209-tester", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, state: supervise.StateQueued},
-			{token: "legion-legion-legion-208-architect", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
-			{token: "legion-legion-legion-211-architect", issue: "LEGION-211", tree: "LEGION-208", role: claim.RoleArchitect, state: supervise.StateQueued},
-			{token: "legion-legion-legion-209-architect", issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleArchitect, live: true},
-			{token: "legion-legion-legion-208-implementer", issue: "LEGION-208", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
-			{token: "legion-legion-legion-210-implementer", issue: "LEGION-210", tree: "LEGION-208", role: claim.RoleImplementer, live: true},
-			{token: "legion-legion-legion-300-architect", issue: "LEGION-300", tree: "LEGION-300", role: claim.RoleArchitect, live: true},
-			{token: "legion-legion-legion-404-implementer", issue: "LEGION-404", tree: "LEGION-404", role: claim.RoleImplementer, live: true},
-		} {
-			putAgentClaim(t, tx, c)
-		}
-		for issue, want := range map[string][]claim.Token{
-			"LEGION-209": {"legion-legion-legion-209-architect", "legion-legion-legion-209-implementer", "legion-legion-legion-209-planner", "legion-legion-legion-209-tester"},
-			"LEGION-208": {"legion-legion-legion-208-architect", "legion-legion-legion-208-implementer"},
-			"LEGION-211": nil,
-			"LEGION-404": {"legion-legion-legion-404-implementer"},
-			"LEGION-405": nil,
-		} {
 		}
 	})
 }

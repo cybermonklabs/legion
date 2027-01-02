@@ -1143,17 +1143,6 @@ func fixtureRows() []planRow {
 				_, err := f.st.TreeLiveClaims(ctx, "legion", planTree)
 				return err
 			}),
-		one("internal/store foldDesignNews 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			return foldDesignNews(ctx, tx, planToken, "delivery-1", []byte(`{"items": []}`), at, 0)
-		})),
-		{
-			keys:   []string{"internal/store holdKeptDecisions 1", "internal/store holdKeptDecisions 2"},
-			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
-		},
-		{
-			keys:   []string{"internal/store tellKeptDecisions 1", "internal/store tellKeptDecisions 1"},
-			bounds: []planBound{{Bound: byToken()}, {Bound: byToken()}},
-		},
 		one("internal/store liveClaimsOf 1", liveOf(planLive), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := liveClaimsOf(ctx, tx, "legion", true)
 			return err

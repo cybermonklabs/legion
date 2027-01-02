@@ -654,26 +654,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			}
 		})
 	})
-	t.Run("StepAgentClaims answers an issue's own architects of every claim project until they are over, and no architect of its tree", func(t *testing.T) {
-		inTx(t, st, func(tx pgx.Tx) {
-			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
-				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
-				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0)`)
-			must(t, err)
-			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "queued", 1, 0)
-			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
-			answers := func(when string, wants map[string][]claim.Token) {
-				t.Helper()
-				for issue, want := range wants {
-				}
-			}
-			answers("in progress", map[string][]claim.Token{
-				"LEGION-700": {"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}, "LEGION-701": nil})
-			_, err = tx.Exec(ctx, `update issues set status = 'done' where key = 'LEGION-700'`)
-			must(t, err)
-			answers("done", map[string][]claim.Token{"LEGION-700": {"legion-acme-legion-700-architect"}, "LEGION-701": nil})
-		})
-	})
 }
 
 func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *testing.T) {
@@ -731,22 +711,6 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			must(t, err)
 			if want := map[string]uint64{"LEGION-610": 4}; !maps.Equal(launches, want) || generation != 4 || served != 40 {
 				t.Errorf("ArchitectLaunches = %v and ArchitectServed = %d, %d; want the lower token's (beta) %v, 4, 40", launches, generation, served, want)
-			}
-		})
-	})
-	t.Run("StepAgentClaims answers an issue's own architects of every claim project, and no over claim of the issue or claim of another issue or tree", func(t *testing.T) {
-		inTx(t, st, func(tx pgx.Tx) {
-			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
-				('LEGION-700', 'LEGION-700', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'a', 0),
-				('LEGION-701', 'LEGION-700', 'LEGION', 'child', 'implementing', 1, 'in_progress', 'b', 0),
-				('LEGION-702', 'LEGION-700', 'LEGION', 'child', 'done', 1, 'done', 'c', 0)`)
-			must(t, err)
-			insert(tx, "legion-legion-legion-700-architect", "legion", "LEGION-700", "LEGION-700", "", "queued", 1, 0)
-			insert(tx, "legion-legion-legion-702-architect", "legion", "LEGION-700", "LEGION-702", "", "queued", 1, 0)
-			insert(tx, "legion-acme-legion-700-architect", "acme", "LEGION-700", "LEGION-700", "", "idle", 2, 0)
-			for issue, want := range map[string][]claim.Token{
-				"LEGION-700": {"legion-acme-legion-700-architect", "legion-legion-legion-700-architect"}, "LEGION-701": nil, "LEGION-702": nil,
-			} {
 			}
 		})
 	})

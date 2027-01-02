@@ -161,8 +161,6 @@ func TestEachClaimWriteOfAMachineAnswersTheOverMarkItLeft(t *testing.T) {
 		write func(c supervise.Claim) (bool, error)
 	}{
 		{"PutClaim", func(c supervise.Claim) (bool, error) { return st.PutClaim(ctx, c) }},
-		{"PutClaimAndDelivery"},
-		{"RetireDelivery"},
 		{"ReleaseHolds", func(c supervise.Claim) (bool, error) {
 			_, over, err := st.ReleaseHolds(ctx, c, nil)
 			return over, err
@@ -187,6 +185,6 @@ func TestEachClaimWriteOfAMachineAnswersTheOverMarkItLeft(t *testing.T) {
 		t.Fatalf("the queued implementer of the done LEGION-2 answered over %t, %v; want over", over, err)
 	}
 	if read, found, err := st.ReadClaim(ctx, token); err != nil || !found || !read.Over {
-		t.Fatalf("after the refused retirement ReadClaim = over %t, found %t, %v; want the row over still", read.Over, found, err)
+		t.Fatalf("after the queued write ReadClaim = over %t, found %t, %v; want the row over still", read.Over, found, err)
 	}
 }

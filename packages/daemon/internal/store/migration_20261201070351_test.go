@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -87,6 +88,15 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, token := range []claim.Token{tester, architect} {
+			var carried []byte
+			var mark int64
+			if err := tx.QueryRow(ctx, `select carried_news, carried_mark from pending_task_deliveries where claim_token = $1`,
+				token).Scan(&carried, &mark); err != nil {
+				return err
+			}
+			if err := foldDesignNews(ctx, tx, "the confirmed delivery of "+string(token), carried, time.Now(), mark); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
