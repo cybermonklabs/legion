@@ -471,7 +471,7 @@ func durableInfo(t *testing.T, store *telemetrytest.Store) *nats.ConsumerInfo {
 
 const (
 	shippedAckWait = 60 * time.Second
-	redeliveryWait = 5 * time.Second
+	redeliveryWait = 10 * time.Second
 )
 
 func requireAckWait(t *testing.T, store *telemetrytest.Store, p phase, want time.Duration) nats.ConsumerConfig {

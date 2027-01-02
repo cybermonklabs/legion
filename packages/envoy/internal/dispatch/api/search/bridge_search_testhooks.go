@@ -60,6 +60,10 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
 
+type SearchIndexRoundForTest = searchIndexRound
+
+var RunSearchIndexReportOnForTest = runSearchIndexReportOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
 var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run

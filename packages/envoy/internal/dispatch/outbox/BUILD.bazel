@@ -302,8 +302,6 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
-        "//packages/envoy/internal/roles",
-        "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
