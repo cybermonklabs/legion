@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A program that joined an agent of the launcher on Oh My Pi can take a message back and ask a side question too, with a version of Oh My Pi that offers it.
+time: 2027-01-02T04:33:00Z
+custom:
+    Issue: INFRA-8609

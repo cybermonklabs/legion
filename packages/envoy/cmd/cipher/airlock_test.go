@@ -17,6 +17,8 @@ import (
 
 const testAirlockPlaceholder = "agent-secrets-placeholder-aBcD1234aBcD1234aBcD1234aBcD1234"
 
+const testAirlockProxyPassword = "airlock-aBcD1234aBcD1234aBcD1234aBcD1234"
+
 const testAirlockCertificate = "-----BEGIN CERTIFICATE-----\nMIIAIRLOCKPROXYCERTIFICATE\n-----END CERTIFICATE-----\n"
 
 func testRelease(name string, hosts []string, slots map[string]string) *AirlockRelease {
@@ -882,16 +884,29 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 	if err != nil || parsed.Scheme != "http" || parsed.Host != "airlock.broker.example:3128" || parsed.User == nil {
 		t.Fatal("HTTPS_PROXY does not carry the broker's HTTP proxy and its credential")
 	}
-	requireAirlockCaller(t, parsed.User.Username(), "fixture-legion-session")
-	if password, _ := parsed.User.Password(); password != testAirlockPlaceholder {
+	if user := parsed.User.Username(); user != cipheraddr.AirlockProxyUser {
+		t.Errorf("HTTPS_PROXY's user is %q, want %q", user, cipheraddr.AirlockProxyUser)
+	}
+	password, _ := parsed.User.Password()
+	if password != testAirlockProxyPassword {
 		t.Fatal("HTTPS_PROXY does not carry the grant's proxy password")
+	}
+	if credential := parsed.User.Username() + ":" + password; len(credential) > 57 {
+		t.Errorf("HTTPS_PROXY holds a %d-byte Basic credential; want at most 57 bytes, one Base64 line in a client that wraps at 76 characters", len(credential))
+	}
+	git, err := url.Parse(env["GIT_CONFIG_VALUE_0"])
+	if err != nil || git.Scheme != parsed.Scheme || git.Host != parsed.Host || git.User == nil {
+		t.Fatal("the git proxy pair does not carry the broker's HTTP proxy and a credential")
+	}
+	requireAirlockCaller(t, git.User.Username(), "fixture-legion-session")
+	if held, _ := git.User.Password(); held != password {
+		t.Error("the git proxy pair does not carry the grant's proxy password")
 	}
 	for key, want := range map[string]string{
 		"AIRLOCK_ME":         testAirlockPlaceholder,
 		"HTTPS_PROXY":        proxy,
 		"https_proxy":        proxy,
 		"GIT_CONFIG_KEY_0":   "http.https://api.example.com/.proxy",
-		"GIT_CONFIG_VALUE_0": proxy,
 		"NODE_USE_ENV_PROXY": "1",
 	} {
 		if env[key] != want {

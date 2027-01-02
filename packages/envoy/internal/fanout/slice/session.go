@@ -297,7 +297,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 	s.unsettled = append(s.unsettled, o.flight)
 	s.tell = true
 	s.settling = true
-	reason := native.FanoutBehindCopiesInLine
+	cause := copyUnclear
 	switch {
 	case r.Cause == copywrite.LowerNumber:
 		c.doubt(s)
@@ -308,12 +308,12 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		c.later(func() { c.doubt(s) })
 	case r.Answer.Outcome == copywrite.Refused:
 		c.r.count.refused.Add(1)
-		reason = native.FanoutBehindMailboxRefuses
+		cause = mailboxRefuses
 		fallthrough
 	default:
 		c.later(func() { c.settle(s) })
 	}
-	c.fallBehind(s, reason)
+	c.fallBehind(s, cause)
 }
 
 func (c *core) gapAnswered(s *session, o *openCopy) {

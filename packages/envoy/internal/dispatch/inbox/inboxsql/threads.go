@@ -11,11 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var myRepliesNotOpenAsk = `
-	  and not exists (
+// ReplyIsNotOpenAskFor leaves out the thread of an open ask on an open issue that waits on login.
+func ReplyIsNotOpenAskFor(thread, login string) string {
+	return `not exists (
 		select 1 from ` + askrows.Judged(askrows.ID, askrows.Open, askrows.IssueOpen, askrows.Person) + ` a
-		where a.id = u.thread_id and a.open and a.issue_open and a.person = $1
+		where a.id = ` + thread + ` and a.open and a.issue_open and a.person = ` + login + `
 	  )`
+}
+
+var myRepliesNotOpenAsk = `
+	  and ` + ReplyIsNotOpenAskFor("u.thread_id", "$1")
 
 // MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
@@ -39,11 +44,13 @@ var myRepliesNotOpenAsk = `
 //
 // It and the statements built on it are vars, not consts, because askrows.Open builds its read of
 // the ask's node from graphstore.CurrentTupleRead.
-var MyRepliesOwner = `
+var MyRepliesOwner = myRepliesOwnerRows + myRepliesNotOpenAsk
+
+const myRepliesOwnerRows = `
 	from user_threads u
 	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
-	  and ($3::uuid is null or u.artifact_id = $3::uuid)` + myRepliesNotOpenAsk
+	  and ($3::uuid is null or u.artifact_id = $3::uuid)`
 
 // MyRepliesUnread, MyRepliesInbox and MyRepliesDismissed are the three states of that filter,
 // spelled as three statements over the one base above rather than as one bound parameter. A
@@ -54,11 +61,18 @@ var MyRepliesOwner = `
 // executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
 //
 // "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
-// somebody else writes again, so no read compares the two marks.
+// somebody else writes again, unless the row is muted, so no read compares the two marks. A muted
+// thread stays in Dismissed even while it is an open ask that waits on the caller, so that the
+// caller can restore it; the mute is read from the row by its key only for such an ask, so the
+// state's index still answers the other rows alone.
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
-	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
+	MyRepliesDismissed = myRepliesOwnerRows + ` and u.dismissed_at is not null
+	  and (` + ReplyIsNotOpenAskFor("u.thread_id", "$1") + ` or exists (
+	    select 1 from user_threads kept
+	    where kept.login = $1 and kept.thread_id = u.thread_id and kept.muted
+	  ))`
 )
 
 // MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
@@ -99,7 +113,7 @@ func MyRepliesPageRestFor(param string) string {
 	       ` + refs.ScopeColumnByKind(`case
 	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
 	         else 'comment'
-	       end`, `p.last_reply_id`, param) + `
+	       end`, `p.last_reply_id`, param) + `, p.muted
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -160,7 +174,7 @@ func MyRepliesPageRestFor(param string) string {
 // check-ins, which are few, and reads the caller's row of each by its key.
 var MyCheckInRows = `
 	select u.thread_id, u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key, u.artifact_id,
-	       u.read_through, u.project_key, u.unread, u.version
+	       u.read_through, u.project_key, u.unread, u.version, u.muted
 	from public.check_ins ci
 	join public.user_threads u on u.login = $1 and u.thread_id = ci.thread_id
 	where ci.state <> 'removed'

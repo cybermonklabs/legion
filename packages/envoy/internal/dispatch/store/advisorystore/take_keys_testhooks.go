@@ -90,7 +90,7 @@ func keySQL(key Key, input string) (string, []any) {
 }
 
 func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == HashInputSlot
+	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == HashInputSlot || k.Second.Form == HashNamedInputSlot
 }
 
 func keyNumbers(key Key, input string) (first, second string) {

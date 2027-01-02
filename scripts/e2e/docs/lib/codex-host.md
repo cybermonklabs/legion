@@ -17,6 +17,7 @@ They ask of their caller only `work`, a directory holding `logs/`, the variables
   It sets `codex_plugin`, `codex_manifest`, `codex_market_name` and `codex_plugin_version`.
 
 - `codex_config CODEX_HOME CWD PROVIDER ENV_KEY` writes `CODEX_HOME/config.toml`: Codex runs `codex_model` on `codex_base_url` with the Responses wire API, through a provider of its own named `PROVIDER` (a bare TOML key) whose key is in the variable `ENV_KEY` names, so the key is in Codex's environment and never in an argument or a file of Codex's.
+  For that it turns `shell_snapshot` off: with it on, Codex writes each exported variable of its environment, the key included, to a file in `CODEX_HOME/shell_snapshots`.
   It asks no approval, runs commands read-only and trusts `CWD`, so no screen of Codex's start waits for an answer about them.
 
 - `codex_install_plugin LABEL CODEX_HOME HOME TMP LOG` installs the plugin into `CODEX_HOME` from the run's marketplace with `codex plugin marketplace add` and `codex plugin add`, run with `HOME`, `TMP` as `TMPDIR` and nothing else but `PATH`, their output appended to `LOG`.
