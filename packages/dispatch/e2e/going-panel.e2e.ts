@@ -6,11 +6,11 @@ import { asTester } from "./ask-card";
 import { setDecisions } from "./fake-decider-helpers";
 import { nextFrames } from "./frames";
 import { panel } from "./going-agent-helpers";
-import { bar, box, openBar, storedRun } from "./going-plan-helpers";
+import { bar, box, closeBar, openBar, storedRun } from "./going-plan-helpers";
 import { inboxList, inboxPane, readingView } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const RUN = "run-at-the-side";
 
@@ -395,7 +395,11 @@ for (const width of [390, 1024, 1440]) {
   });
 }
 
-async function fixedChange(page: Page, issue: string): Promise<string[]> {
+async function fixedChange(
+  page: Page,
+  issue: string,
+  left: readonly string[] = []
+): Promise<string[]> {
   const asked: string[] = [];
   const plan: GoingPlan = {
     mode: "ask",
@@ -431,12 +435,18 @@ async function fixedChange(page: Page, issue: string): Promise<string[]> {
     asked.push(sent.words ?? "");
     await route.fulfill({ status: 201, json: body(sent.words ?? "") });
   });
-  await page.route(`**/api/v2/going-runs/${RUN}/events*`, (route) =>
-    route.fulfill({
+  const frames = [
+    ...left.map((label) => ["call", { label }] as const),
+    ["plan", { plan: 1, state: "waiting" }] as const,
+  ].map(([name, data], at) => `id: ${at + 1}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  await page.route(`**/api/v2/going-runs/${RUN}/events*`, (route) => {
+    const after = Number(route.request().headers()["last-event-id"] ?? "0");
+    const rest = frames.slice(after);
+    return route.fulfill({
       headers: { "cache-control": "no-store", "content-type": "text/event-stream" },
-      body: `id: 1\nevent: plan\ndata: ${JSON.stringify({ plan: 1, state: "waiting" })}\n\n`,
-    })
-  );
+      body: rest.length === 0 ? (frames.at(-1) ?? "") : rest.join(""),
+    });
+  });
   await page.route(`**/api/v2/going-runs/${RUN}`, (route) =>
     route.fulfill({ json: body(asked.at(-1) ?? "") })
   );
@@ -456,6 +466,57 @@ async function planInTheBar(page: Page, words: string): Promise<void> {
     "the plan the bar drew"
   ).toBeVisible();
 }
+
+const LEFT_OUT = [
+  'Left out: "ask the reviewer to check the wording"',
+  "Left out: the due date, since no issue in the plan has one to move",
+  "Left out: a comment to the people who watch these issues, which needs your own words",
+];
+
+async function leftOutFits(page: Page, scope: Locator, where: string): Promise<void> {
+  const width = page.viewportSize()?.width ?? 0;
+  const whole = await scope.boundingBox();
+  expect(whole?.x ?? -1, `${where}: its left edge`).toBeGreaterThanOrEqual(0);
+  expect(
+    (whole?.x ?? 0) + (whole?.width ?? width + 1),
+    `${where}: its right edge`
+  ).toBeLessThanOrEqual(width);
+  const approve = await scope.getByRole("button", { name: /^Approve/u }).boundingBox();
+  for (const label of LEFT_OUT) {
+    const line = scope.locator("[data-plan-done-steps] li").filter({ hasText: label });
+    await expect(line, `${where}: the line ${label}`).toBeVisible();
+    const box = await line.boundingBox();
+    expect(box?.x ?? -1, `${where}: the left edge of ${label}`).toBeGreaterThanOrEqual(0);
+    expect(
+      (box?.x ?? 0) + (box?.width ?? width + 1),
+      `${where}: the right edge of ${label}`
+    ).toBeLessThanOrEqual(width);
+    expect(
+      await line.evaluate((node) => node.scrollWidth - node.clientWidth),
+      `${where}: no words of ${label} run past its line`
+    ).toBeLessThanOrEqual(1);
+    expect(
+      (box?.y ?? Number.POSITIVE_INFINITY) + (box?.height ?? 0),
+      `${where}: ${label} above Approve`
+    ).toBeLessThanOrEqual(approve?.y ?? 0);
+  }
+}
+
+test("on a phone three lines of what a plan left out fit the screen above Approve, in the bar and in the page's plan bar @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const quasar = (await createIssue({ project: "CORE", title: "Quasar log" })).key;
+  await fixedChange(page, quasar, LEFT_OUT);
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Quasar log/u })).toBeVisible();
+  await planInTheBar(page, `set ${quasar} to P1`);
+  await leftOutFits(page, bar(page).getByTestId("plan-run"), "the bar");
+  await closeBar(page);
+  const pageBar = page.getByTestId("going-page-bar");
+  await expect(pageBar, "the page's plan bar once the bar is closed").toBeVisible();
+  await leftOutFits(page, pageBar, "the page's plan bar");
+});
 
 test("a control widens the conversation over the page and another docks it back, and the page under it is never unmounted", async ({
   page,
