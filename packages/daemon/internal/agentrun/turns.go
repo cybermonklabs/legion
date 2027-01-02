@@ -87,6 +87,7 @@ func (r *runner) prompt(t *turn) {
 	var note []acp.ContentBlock
 	if t.sent {
 		note = r.before(t, unheard)
+		r.sends(t.id, note, t.blocks)
 		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
@@ -130,11 +131,8 @@ func (r *runner) settleProgram() {
 func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {
 	retry, _ := r.journal.Retry()
 	failures := retry.Failures + 1
-	if failures > r.settings.NewTries {
+	if failures > r.settings.NewTries || failure.Retryable != nil && !*failure.Retryable {
 		return time.Time{}, true
-	}
-	if failure.Retryable != nil && !*failure.Retryable {
-		return time.Time{}, false
 	}
 	next = time.Now().Add(backoff.Wait(retryDelay, failures))
 	if failure.RetryAt.After(next) {

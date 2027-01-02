@@ -956,7 +956,7 @@ What each part is for:
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done: `owner`, `default` or
   `owner-alone`.
-  An issue of `owner` takes the plan its owner gives with `register_plan`.
+  An issue of `owner` takes the plan its owner gives with `dispatch plan register`.
   An issue of `default` normally runs the project's `default_steps`.
   Arrange `default_steps` so a later task checks each implementation in the generated plan.
   `legion config check` reports a missing check.
@@ -967,7 +967,7 @@ What each part is for:
   Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
   change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch
   from an earlier daemon's record.
-  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
+  `dispatch plan register` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
   Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan of steps without implementation work.
   If that would drop unmerged work, it keeps the plan instead.

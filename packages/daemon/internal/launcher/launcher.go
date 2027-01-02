@@ -469,7 +469,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
-		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(),
+		TaskWorktrees: m.namespaced, SendsReports: true, DispatchTaskStart: true, EnvoyProgram: m.runsEnvoyProgram(), EnvoyCommand: m.hasEnvoyCommand(),
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -552,7 +552,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
 			continue
-		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
+		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact, shimwire.LauncherTaskWaits:
 			go m.controllerOrder(ctx, writer, command)
 			continue
 		case shimwire.LauncherAdmission:
@@ -1246,7 +1246,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	env = metadataEnv(env, m.metadataAddress)
 	env = watchmanEnv(env, m.watchmanSock)
-	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
+	env, err = m.check.installedEnv(bytecodeCheckerEnv(env, m.check.bytecodeChecker()))
+	if err != nil {
+		return abandon(err)
+	}
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	agent, err := agentExecutable(*command.Agent)
 	if err != nil {

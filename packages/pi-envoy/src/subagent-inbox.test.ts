@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { renderInbound } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
+import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
+import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { onPassClock, settle } from "../test/extension-harness";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
@@ -20,7 +23,11 @@ const FIRST = { mayBeRepeat: false };
 
 function fixture(
   save?: () => Promise<void>,
-  host: { readonly queues?: boolean; readonly sends?: () => void | Promise<void> } = {}
+  host: {
+    readonly queues?: boolean;
+    readonly sends?: () => void | Promise<void>;
+    readonly reading?: () => void;
+  } = {}
 ) {
   const entries: unknown[] = [];
   const sent: string[] = [];
@@ -38,7 +45,10 @@ function fixture(
       getSessionId: () => "ses_child",
       getSessionFile: () => undefined,
       ensureOnDisk: async () => undefined,
-      getEntries: () => entries,
+      getEntries: () => {
+        host.reading?.();
+        return entries;
+      },
       ...(save === undefined ? {} : { flushSyncThenConfirm: save }),
     },
   } satisfies SessionContext;
@@ -221,3 +231,196 @@ for (const [host, sends] of [
     await child.inbox.close();
   });
 }
+
+function storedLine(
+  fields: Record<string, unknown>,
+  reads: Map<string, number>,
+  name: string,
+  firstRead: () => void = () => undefined
+) {
+  const entry = { type: "custom_message", customType: "envoy-message" };
+  for (const [field, value] of Object.entries(fields)) {
+    Object.defineProperty(entry, field, {
+      enumerable: true,
+      get: () => {
+        const read = `${name}.${field}`;
+        if (!reads.has(read)) firstRead();
+        reads.set(read, (reads.get(read) ?? 0) + 1);
+        return value;
+      },
+    });
+  }
+  return entry;
+}
+
+function olderCard(eventId: string, words: string): string {
+  const raw = JSON.stringify({
+    event_id: eventId,
+    source: "agent",
+    source_session: "ses_peer",
+    topic: `notifications.agent.${identity.sessionId}`,
+    payload: words,
+  });
+  const { content } = renderInbound(
+    raw,
+    identity.sessionId,
+    `notifications.agent.${identity.sessionId}`
+  );
+  if (typeof content !== "string") throw new Error("an older card is text");
+  return content;
+}
+
+function currentLine(eventId: string, reads: Map<string, number>, firstRead?: () => void) {
+  const given = { ...identity, eventId, publicationDigest: eventId, wordsDigest: eventId };
+  return storedLine(
+    {
+      content: `envoy:\n  message: ${eventId}`,
+      details: { subagentDelivery: `stream:${eventId}`, subagentIdentity: given },
+    },
+    reads,
+    eventId,
+    firstRead
+  );
+}
+
+const spendSlice = () => {
+  const end = performance.now() + LOOP_SLICE_MS + 1;
+  while (performance.now() < end) {}
+};
+
+const mail = (eventId: string) => ({
+  ...identity,
+  eventId,
+  publicationDigest: eventId,
+  wordsDigest: eventId,
+});
+
+test("a subagent reads each stored line once per process, however many mails it takes", async () => {
+  const older = olderCard("mail-old", "are you there?");
+  const again = identityFromCard(
+    { sessionId: identity.sessionId, journalId: identity.sessionId },
+    older
+  );
+  if (again === undefined) throw new Error("the older release's card names no message");
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined);
+  host.entries.push(
+    storedLine({ content: older, details: { subagentDelivery: "stream:1" } }, reads, "older"),
+    currentLine("mail-later", reads)
+  );
+
+  await host.inbox.deliver(again, "are you there?");
+  const first = new Map(reads);
+  for (const eventId of ["mail-b", "mail-c"]) await host.inbox.deliver(mail(eventId), eventId);
+
+  expect(host.sent).toEqual([`are you there?\n${MAY_BE_A_REPEAT}`, "mail-b", "mail-c"]);
+  expect(first).toEqual(
+    new Map([
+      ["older.details", 1],
+      ["older.content", 1],
+      ["mail-later.details", 1],
+    ])
+  );
+  expect(reads).toEqual(first);
+  await host.inbox.close();
+});
+
+test("mail reaches a subagent in the order it came while the first reads a long conversation", async () => {
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined);
+  host.entries.push(currentLine("slow", reads, spendSlice), currentLine("next", reads));
+
+  const first = host.inbox.deliver(mail("mail-a"), "mail-a");
+  const second = host.inbox.deliver(mail("mail-b"), "mail-b");
+  await Promise.all([first, second]);
+
+  expect(host.sent).toEqual(["mail-a", "mail-b"]);
+  await host.inbox.close();
+});
+
+test("a closed subagent reads no more of its conversation", async () => {
+  const reads = new Map<string, number>();
+  const host = fixture(async () => undefined);
+  host.entries.push(
+    currentLine("slow", reads, spendSlice),
+    ...["one", "two", "three"].map((eventId) => currentLine(eventId, reads))
+  );
+
+  const delivery = host.inbox.deliver(mail("mail-a"), "mail-a").catch((error: unknown) => error);
+  await host.inbox.close();
+  await settle();
+
+  expect(await delivery).toBeInstanceOf(Error);
+  expect([...reads.keys()]).toEqual([]);
+  expect(host.sent).toEqual([]);
+});
+
+test("a message that comes while the one before it reads waits for that one's save", async () => {
+  const reads = new Map<string, number>();
+  const saved = Promise.withResolvers<void>();
+  const host = fixture(() => saved.promise);
+  let second: Promise<void> | undefined;
+  host.entries.push(
+    currentLine("slow", reads, () => {
+      second = host.inbox.deliver(mail("mail-b"), "mail-b");
+    }),
+    currentLine("next", reads)
+  );
+
+  const first = host.inbox.deliver(mail("mail-a"), "mail-a");
+  await settle();
+  if (second === undefined) throw new Error("the second message never came");
+  expect(host.sent).toEqual(["mail-a"]);
+
+  saved.resolve();
+  await Promise.all([first, second]);
+  expect(host.sent).toEqual(["mail-a", "mail-b"]);
+  await host.inbox.close();
+});
+
+test("a message that fails leaves the one after it behind the one before it", async () => {
+  const reads = new Map<string, number>();
+  let fails = false;
+  const host = fixture(async () => undefined, {
+    reading: () => {
+      if (fails) throw new Error("the child's conversation cannot be read");
+    },
+  });
+  host.entries.push(currentLine("slow", reads, spendSlice), currentLine("next", reads));
+
+  const first = host.inbox.deliver(mail("mail-a"), "mail-a");
+  const second = host.inbox.deliver(mail("mail-b"), "mail-b");
+  fails = true;
+  const failed = host.inbox.deliver(mail("mail-c"), "mail-c").catch((error: unknown) => error);
+  fails = false;
+  const third = host.inbox.deliver(mail("mail-d"), "mail-d");
+
+  expect(await failed).toBeInstanceOf(Error);
+  await Promise.all([first, second, third]);
+  expect(host.sent).toEqual(["mail-a", "mail-b", "mail-d"]);
+  await host.inbox.close();
+});
+
+test("the subagents of a session read their conversations one after another", async () => {
+  const order: string[] = [];
+  const reads = new Map<string, number>();
+  const lines = (name: string, count: number, firstRead?: () => void) =>
+    Array.from({ length: count }, (_, index) =>
+      currentLine(`${name}-${index}`, reads, () => {
+        if (index === 0) firstRead?.();
+        order.push(`${name}-${index}`);
+      })
+    );
+  const first = fixture(async () => undefined);
+  const second = fixture(async () => undefined);
+  first.entries.push(...lines("first", 3, spendSlice));
+  second.entries.push(...lines("second", 3));
+
+  await Promise.all([
+    first.inbox.deliver(mail("mail-a"), "mail-a"),
+    second.inbox.deliver(mail("mail-b"), "mail-b"),
+  ]);
+
+  expect(order).toEqual(["first-0", "first-1", "first-2", "second-0", "second-1", "second-2"]);
+  await Promise.all([first.inbox.close(), second.inbox.close()]);
+});

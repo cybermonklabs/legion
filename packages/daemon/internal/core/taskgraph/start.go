@@ -135,7 +135,7 @@ type StartFacts struct {
 	// workspace from before the import holds the work.
 	RevisionMissing bool
 	ImportedPull    Answer
-	// NeedsNewProcess says that the commit to work on is only checked out when a process starts.
+	// NeedsNewProcess says that only the start of a process gives the agent the commits to work on.
 	NeedsNewProcess bool
 
 	// Confirmed says that Dispatch confirmed this launch with this binding in this pass, and PullClosed
@@ -307,13 +307,13 @@ func NextStart(f StartFacts) StartStep {
 	return way
 }
 
-// inTurn is the step for a worker in its turn. A worker takes a launch of its own
-// issue that is bound to nothing yet as a free worker does, where its process and its session can stay as they
-// are. Every other step waits for the end of the turn.
+// inTurn is the step for a worker in its turn. A worker takes a launch of its own issue as a free worker does,
+// where its process and its session can stay as they are. That launch is bound to nothing yet, or the worker's
+// process was started for it. Every other step waits for the end of the turn.
 func inTurn(f StartFacts) StartStep {
 	l := f.Launch
-	unbound := l.Session == "" && l.Generation == 0 && !l.Process && !l.Prepared
-	if f.Worker.Process == ProcessRuns && !f.Outside && unbound {
+	unbound := l.Generation == 0 && !l.Process && !l.Prepared
+	if f.Worker.Process == ProcessRuns && !f.Outside && l.Session == "" && (unbound || f.Worker.OwnsLaunch) {
 		f.Worker.State = WorkerFree
 		step := NextStart(f)
 		switch {
@@ -404,7 +404,7 @@ func servingWay(f StartFacts, free bool) StartStep {
 		waits.Unbound = dispatchOnly
 		return waits
 	}
-	if attach && unbound && w.InPodRound {
+	if (attach || restart) && unbound && w.InPodRound {
 		return startWaits(MissingPodRound)
 	}
 	boundSession := f.Dispatch.ReportRoute && f.Dispatch.Session == w.Session

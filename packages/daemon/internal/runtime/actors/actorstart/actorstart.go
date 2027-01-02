@@ -39,7 +39,8 @@ import (
 //   - Project is the project key, LEGION_PROJECT. A spec that names its project must name this one.
 //   - ActorUID is the UID of the actor the role runs in, the role's POD_UID.
 //   - Workspace is the issue's working directory on the actor's volume: LEGION_WORKSPACE, and the
-//     agent order's directory or the parent of the task's own worktree. The controller has none.
+//     agent order's directory or the parent of the task's own worktree. The controller has none, and
+//     works in the root of its volume.
 //   - Session is the Claude Code session ID that a start which resumes nothing gives its agent
 //     (claudelaunch.NewSessionID).
 //   - Legion is the legion executable in the image, and GH the gh executable, LEGION_GH_PATH.
@@ -380,7 +381,7 @@ func (s *start) claude() (claudeStart, error) {
 
 func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) {
 	spec := s.spec
-	directory := s.in.Workspace
+	directory := cmp.Or(s.in.Workspace, rolestart.TreeRoot)
 	if task := spec.TaskWorktree; task != nil {
 		dir, err := workspace.TaskDir(s.in.Workspace, task.Name)
 		if err != nil {
