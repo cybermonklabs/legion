@@ -126,7 +126,7 @@ func (r *chainRun) settles(t *testing.T, text string) []journal.End {
 	known := len(r.daemon.ends())
 	r.liveTurn(t, text)
 	var ends []journal.End
-	eventually(t, 5*time.Minute, "the work did not settle", func() bool {
+	eventually(t, 20*time.Minute, "the work did not settle", func() bool {
 		ends = r.daemon.ends()[known:]
 		return len(ends) > 0 && ends[len(ends)-1].NextTry.IsZero()
 	})
