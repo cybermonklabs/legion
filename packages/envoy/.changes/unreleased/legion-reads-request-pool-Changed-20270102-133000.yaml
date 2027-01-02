@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The handoffs of an issue (`GET /api/v1/issues/{key}/handoffs`, `/handoffs/bodies` and `/handoffs/{phase}/latest`, and `GET /api/v2/issues/{key}/handoffs` and `/handoffs/bodies`), the Legion controller and daemon of a project (`GET /api/v2/projects/{key}/controller` and `/legion/daemon`, and `GET /api/v1/projects/{key}/legion/daemon`), and a day's changes of design gates and workflows (`GET /api/v2/design-gate-changes` and `/workflow-changes`) are read on the server's request pool. While row security is on or a member is limited, the row policies hold these reads. No answer changes.
+time: 2027-01-02T13:30:00Z
+custom:
+  Issue: INFRA-7284

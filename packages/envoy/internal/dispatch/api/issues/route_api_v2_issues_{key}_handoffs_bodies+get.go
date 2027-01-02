@@ -14,8 +14,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: fmt.Sprintf("The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to %[1]d whole uuids, in "+
 			"one answer: {bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order "+
 			"asked, body the text as stored, or null for an id that is no handoff of this issue, another issue's handoff "+

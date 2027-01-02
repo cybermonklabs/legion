@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/design-gate-changes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:    routing.SightFiltered,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		Resource: "design-gate-changes", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The changes of issues' design-gate records in a UTC day, oldest first by changed_at and then id: " +
 			"each change's id, its issue and when it changed. An issue's record is its design gates and its publication's " +
