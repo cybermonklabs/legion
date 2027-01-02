@@ -34,7 +34,7 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		answer, err := sessionSuccessors(ctx, d, sessionID, edgeScopeOf(r, nil), d.privateProjects.holdOf(r),
-			d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal, logger)
+			d.dispatchIdentity().admits(r), logger)
 		if err != nil {
 			writePrivateHoldError(w, err)
 			return

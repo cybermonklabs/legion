@@ -200,7 +200,7 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 		stop()
 		<-followed
 	})
-	r.deps.sides, r.deps.delivery.sides, r.deps.lists = sides, sides, &roleLists{registry: r.deps.registry, sides: sides, dispatch: listenerListedSubject}
+	r.deps.sides, r.deps.delivery.sides, r.deps.lists = sides, sides, newRoleLists(r.deps.registry, sides)
 	useDispatchPrincipal(r.deps, listenerListedSubject)
 	r.deps.roleSendsTooLarge = newRoleSendsTooLarge(r.met)
 	r.deps.delivery.known = r.deps.known

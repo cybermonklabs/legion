@@ -190,7 +190,7 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 			rig := holdWakeKeyRig(t, newSenderLimitRigOn(t, sourceRuleClient(t, url, on), url))
 			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 			client, agent, unrecorded, holder := rig.harness.client, callerKeyName(), callerKeyName(), callerKeyName()
-			withLegionAgent(t, rig.deps, legionAgentEntry(unrecorded, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "reviewer"))
+			withLegionAgent(t, rig.deps, legionAgentEntry(unrecorded, "INFRA-"+strconv.FormatInt(time.Now().UnixNano(), 10), "reviewer"), legionAgentWaitsUntilGiveUp(t)...)
 			role := callerKeyStoppedAgent(t, rig, agent, []string{"aside", "btw", "steer"})
 			handed := map[string]uint64{}
 			requireHanded := func(after any) {

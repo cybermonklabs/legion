@@ -61,6 +61,14 @@ func noticeAbout(t *testing.T, words string, projects ...string) string {
 	return replacedIn(t, name, notice, `"event_projects":["INFRA","PRIV"]`, `"event_projects":`+payloadJSON(t, projects), 1)
 }
 
+func pinnedListedCopy(projects ...string) *privateProjects {
+	now := time.Now()
+	copied := newPrivateProjects(nil, logging.New("test"))
+	copied.now = func() time.Time { return now }
+	copied.recordRead(projects, "", copied.now())
+	return copied
+}
+
 func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -72,13 +80,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	namesTwo := commentTo(t, target, words)
 	asksLogin := payloadOf(t, protectedBy(t, personsSend(t, target, target, "INFRA-7", words, "", "m-1:steer"), `["login:INFRA"]`))
 	asksUnreadably := payloadOf(t, protectedBy(t, personsSend(t, target, target, "INFRA-7", words, "", "m-1:steer"), `["login:infra"]`))
-	listed := func(projects ...string) *privateProjects {
-		now := time.Now()
-		copied := newPrivateProjects(nil, logging.New("test"))
-		copied.now = func() time.Time { return now }
-		copied.recordRead(projects, "", copied.now())
-		return copied
-	}
+	listed := pinnedListedCopy
 	unlisted := newPrivateProjects(nil, logging.New("test"))
 	for _, row := range []struct {
 		name, source, payload string
@@ -167,7 +169,7 @@ func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) 
 		handedOff uint64
 	}{
 		{"a private record, no list", nil, private, 0},
-		{"a private record, a list without its project", listedCopy(), private, 0},
+		{"a private record, a list without its project", pinnedListedCopy(), private, 0},
 		{"control: the same record on its public subject, no list", nil, public, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {

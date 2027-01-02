@@ -463,6 +463,13 @@ func clusteredSeedRows() []clusteredSeedRow {
 			listener(a).OidcAccounts = []string{"system:serviceaccount:legion:" + strings.ToLower(s)}
 		}},
 		{"tailnet.listener.consumerNames", "tailnet.listener.consumerNames", "tailnet.listener.consumerNames", func(a *A, s string) { listener(a).ConsumerNames = "fresh-" + s }},
+		{"tailnet.listener.roleFront", "tailnet.listener.roleFront", "tailnet.listener.roleFront", func(a *A, s string) { listener(a).RoleFront = s }},
+		{"tailnet.listener.roleGroup", "tailnet.listener.roleGroup", "tailnet.listener.roleGroup", func(a *A, s string) {
+			listener(a).RoleGroup = strings.ToLower(s) + "-{role}@example.com"
+		}},
+		{"tailnet.listener.rolePrincipalPrefix", "tailnet.listener.rolePrincipalPrefix", "tailnet.listener.rolePrincipalPrefix", func(a *A, s string) {
+			listener(a).RolePrincipalPrefix = strings.ToLower(s)
+		}},
 		{"listener.image", "listener.image", "listener.image", func(a *A, s string) { ownListener(a).Image = "example.invalid/" + s + digest }},
 		{"listener.machineId", "listener.machineId", "listener.machineId", func(a *A, s string) { ownListener(a).MachineID = str(s) }},
 		{"listener.seedSecretName", "listener.seedSecretName", "listener.seedSecretName", func(a *A, s string) { ownListener(a).SeedSecretName = strings.ToLower(s) }},
@@ -484,6 +491,11 @@ func clusteredSeedRows() []clusteredSeedRow {
 			ownListener(a).OidcAccounts = []string{"system:serviceaccount:legion:" + strings.ToLower(s)}
 		}},
 		{"listener.consumerNames", "listener.consumerNames", "listener.consumerNames", func(a *A, s string) { ownListener(a).ConsumerNames = strings.ToLower(s) }},
+		{"listener.roleFront", "listener.roleFront", "listener.roleFront", func(a *A, s string) { ownListener(a).RoleFront = s }},
+		{"listener.roleGroup", "listener.roleGroup", "listener.roleGroup", func(a *A, s string) { ownListener(a).RoleGroup = strings.ToLower(s) + "-{role}@example.com" }},
+		{"listener.rolePrincipalPrefix", "listener.rolePrincipalPrefix", "listener.rolePrincipalPrefix", func(a *A, s string) {
+			ownListener(a).RolePrincipalPrefix = strings.ToLower(s)
+		}},
 		{"authCallout.issuer", "authCallout.issuer", "authCallout.issuer", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.Issuer = s }},
 		{"authCallout.xkey", "authCallout.xkey", "authCallout.xkey", func(a *A, s string) { a.AuthCallout = authCallout(); a.AuthCallout.XKey = strings.ToLower(s) }},
 		{"authCallout.serviceUser", "authCallout.serviceUser", "authCallout.serviceUser", func(a *A, s string) {

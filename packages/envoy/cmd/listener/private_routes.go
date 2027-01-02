@@ -19,7 +19,7 @@ type privateRoutes struct {
 
 func (v privateRoutes) Handle(pattern string, handler http.Handler) {
 	v.mux.Handle(pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		dispatch := v.deps.dispatchPrincipal != "" && verifiedPrincipal(r) == v.deps.dispatchPrincipal
+		dispatch := v.deps.dispatchIdentity().admits(r)
 		if dispatch {
 			r = r.WithContext(context.WithValue(r.Context(), dispatchPrivateKey{}, true))
 		}

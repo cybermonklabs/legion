@@ -245,7 +245,7 @@ func callerForRoleService(r *http.Request, sessionID, process string) (roleCalle
 
 func (d *listenerDeps) callerFor(r *http.Request, role string, side roleSide, sessionID, process string) (roleCaller, error) {
 	switch {
-	case fromDispatch(r, d.dispatchPrincipal):
+	case d.dispatchIdentity().admits(r):
 		return roleCaller{}, d.sides.away(role, roleDispatchLate)
 	case !side.service():
 		return roleCaller{}, d.sides.away(role, side.away)

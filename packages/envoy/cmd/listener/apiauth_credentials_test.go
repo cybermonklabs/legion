@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
@@ -53,6 +54,14 @@ func (g googleStandIn) token(t *testing.T, account string, verified any, audienc
 		claims["email"] = account
 		claims["email_verified"] = verified
 	}
+	return g.issuer.Mint(t, g.key, claims)
+}
+
+func (g googleStandIn) tokenWithoutSubject(t *testing.T, account string) string {
+	t.Helper()
+	claims := g.issuer.Claims("", listenerGoogleAudience)
+	delete(claims, "sub")
+	claims["email"], claims["email_verified"] = account, true
 	return g.issuer.Mint(t, g.key, claims)
 }
 
@@ -538,7 +547,7 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			audience, accounts, err := resolveListenerGoogleConfig(func(key string) string { return tc.env[key] })
+			audience, accounts, err := resolveListenerGoogleConfig(func(key string) string { return tc.env[key] }, rolefront.Front{})
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("error = %v, want one carrying %s", err, tc.wantError)

@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/rolefront"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -83,6 +84,7 @@ type listenerDeps struct {
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
+	roleFront                    rolefront.Front
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
@@ -772,11 +774,15 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(os.Getenv)
+	roleFront, err := config.ListenerRoleFront(os.Getenv)
 	if err != nil {
 		fatalListener(err)
 	}
-	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(os.Getenv, roleFront)
+	if err != nil {
+		fatalListener(err)
+	}
+	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, roleFront, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
 		fatalListener(err)
 	}
@@ -816,6 +822,7 @@ func main() {
 		edgeProjects:   cfg.EdgeProjects,
 		trustedProxies: trustedProxies,
 		allowedHosts:   cfg.AllowedHosts,
+		roleFront:      roleFront,
 		logger:         logger,
 	}
 	apiAuthConfig.brokerRequired = listenerRequiresBrokerToken(cfg, apiAuthConfig, allowUnauthenticated)
@@ -825,7 +832,7 @@ func main() {
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
 	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(apiAuthConfig))
-	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	logger.Info("listener role marks: " + dispatchIdentity{principal: dispatchPrincipal, front: roleFront}.describe())
 	senderMessageLimit, err := parseSenderLimit(os.Getenv)
 	if err != nil {
 		fatalListener(err)
@@ -1163,7 +1170,7 @@ func main() {
 	var lists *roleLists
 	if sides != nil {
 		registry.GuardRoles(sides.serves, sides.namesHolder)
-		lists = &roleLists{registry: registry, sides: sides, dispatch: dispatchPrincipal}
+		lists = newRoleLists(registry, sides)
 	}
 	mergeStateSubs.set(registry)
 
@@ -1556,6 +1563,7 @@ func main() {
 		wakesWithoutProject:  wakesWithoutProject,
 		senderLimit:          senderMessageLimit,
 		dispatchPrincipal:    dispatchPrincipal,
+		roleFront:            roleFront,
 		relaySockets:         sockets,
 		repositories:         repositories,
 		privateProjects:      private,

@@ -23,6 +23,7 @@ type clusteredHubListener struct {
 type clusteredHubListenerCredential struct {
 	issuer, audience string
 	accounts         []string
+	roleFront        []string
 }
 
 func clusteredHubListenerArgs(args *ClusteredNatsHubArgs) (*ClusteredHubListenerArgs, string, error) {
@@ -194,12 +195,22 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 		{path + ".oidcAudience", l.OidcAudience != ""},
 		{path + ".oidcAccounts", len(l.OidcAccounts) > 0},
 	}
+	roleFront := []roleFrontInput{{path + ".roleFront", l.RoleFront}, {path + ".roleGroup", l.RoleGroup}, {path + ".rolePrincipalPrefix", l.RolePrincipalPrefix}}
 	inTailnet := l != args.Listener
 	if inTailnet && len(l.ClientNamespaces) == 0 {
+		given := make([]string, 0, len(inputs)+len(roleFront))
 		for _, in := range inputs {
 			if in.set {
-				return nil, core.InputErrorf(in.name, "%s is given on a tailnet.listener with no clientNamespaces, which serves the tailnet hosts with no credential, so it would check nothing; declare the listener as listener, or give it clientNamespaces, to require a token of its callers", in.name)
+				given = append(given, in.name)
 			}
+		}
+		for _, in := range roleFront {
+			if in.value != "" {
+				given = append(given, in.name)
+			}
+		}
+		if len(given) > 0 {
+			return nil, core.InputErrorf(given[0], "%s is given on a tailnet.listener with no clientNamespaces, which serves the tailnet hosts with no credential, so it would check nothing; declare the listener as listener, or give it clientNamespaces, to require a token of its callers", given[0])
 		}
 		return nil, nil
 	}
@@ -233,7 +244,11 @@ func clusteredHubListenerCredentialFor(args *ClusteredNatsHubArgs, l *ClusteredH
 		}
 		seen[account] = i
 	}
-	return &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts}, nil
+	env, err := listenerRoleFrontEnv(roleFront[0], roleFront[1], roleFront[2])
+	if err != nil {
+		return nil, err
+	}
+	return &clusteredHubListenerCredential{issuer: l.OidcIssuer, audience: l.OidcAudience, accounts: l.OidcAccounts, roleFront: env}, nil
 }
 
 func issuerURL(raw string) bool {

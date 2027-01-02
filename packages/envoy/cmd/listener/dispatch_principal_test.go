@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 func TestAPIAuthCarriesTheVerifiedPrincipalOfAnIdentityTokenAndOfNoOtherCredential(t *testing.T) {
@@ -48,9 +49,11 @@ func TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt(
 	t.Parallel()
 	const issuer = "https://container.googleapis.com/v1/projects/example/locations/us-central1/clusters/example"
 	const subject = "system:serviceaccount:dispatch:example-dispatch"
+	enforced := enforcedListenerFront(t)
 	for _, tc := range []struct {
 		name      string
 		value     string
+		front     rolefront.Front
 		issuer    string
 		accounts  []string
 		google    []string
@@ -69,6 +72,12 @@ func TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt(
 		{name: "a subject with no name", value: "system:serviceaccount:dispatch:", issuer: issuer, wantError: `"system:serviceaccount:dispatch:"`},
 		{name: "a subject with a third part", value: "system:serviceaccount:dispatch:a:b", issuer: issuer, wantError: `"system:serviceaccount:dispatch:a:b"`},
 		{name: "two principals", value: subject + " " + listenerListedSubject, issuer: issuer, wantError: "ENVOY_DISPATCH_PRINCIPAL"},
+		{name: "enforce: a subject with no verifier, which decides nothing", value: subject, front: enforced, want: subject},
+		{name: "enforce: a subject the account list leaves out, which decides nothing", value: subject, front: enforced, issuer: issuer, accounts: []string{listenerListedSubject}, want: subject},
+		{name: "enforce: an address with no Google account list, which decides nothing", value: strings.ToUpper(listenerGoogleAccount), front: enforced, want: listenerGoogleAccount},
+		{name: "enforce: an address the Google list leaves out, which decides nothing", value: listenerGoogleOtherEmail, front: enforced, google: []string{listenerGoogleAccount}, want: listenerGoogleOtherEmail},
+		{name: "enforce: a bare name is still refused", value: "dispatch", front: enforced, issuer: issuer, wantError: `"dispatch"`},
+		{name: "enforce: two principals are still refused", value: subject + " " + listenerListedSubject, front: enforced, issuer: issuer, wantError: "ENVOY_DISPATCH_PRINCIPAL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := resolveListenerDispatchPrincipal(func(key string) string {
@@ -76,7 +85,7 @@ func TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt(
 					return tc.value
 				}
 				return ""
-			}, tc.issuer, tc.accounts, tc.google)
+			}, tc.front, tc.issuer, tc.accounts, tc.google)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || !strings.Contains(err.Error(), "ENVOY_DISPATCH_PRINCIPAL") {
 					t.Fatalf("ENVOY_DISPATCH_PRINCIPAL=%q: %q, %v; want a refusal naming the setting and %s", tc.value, got, err, tc.wantError)

@@ -508,7 +508,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
-		if refusal := projectRefusal(r, d.dispatchPrincipal, request); refusal != "" {
+		if refusal := projectRefusal(r, d.dispatchIdentity(), request); refusal != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, projectField)
 			return
 		}
@@ -593,7 +593,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					text: "task subagent addresses cannot carry a targeted delivery mode", fields: []string{"payload"}}
 			}
 		}
-		if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, "source"); item.Source == "dispatch" && refusal != "" {
+		if refusal := d.dispatchIdentity().fieldRefusal(r, "source"); item.Source == "dispatch" && refusal != "" {
 			ofCaller = &errSendRefused{status: http.StatusForbidden, outcome: outcomeCapabilityRefused, text: refusal, fields: []string{"source"}}
 		}
 		if err := sendRefusal(d, item, placed.subject, placed.msgID, ofCaller); err != nil {
@@ -647,7 +647,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				if holder == targetSession {
 					item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 				} else {
-					class, caller := roleSendCaller(r, d.dispatchPrincipal, item.SourceSession)
+					class, caller := roleSendCaller(r, d.dispatchIdentity(), item.SourceSession)
 					eventline.NewRoleSend(eventline.ViaSend, item.Role, class, caller).Write()
 					if repeat = answerRoleSend(ctx, r, w, d, record, charge, &item, sender, request, targetSession, holder, keyed, bus.ForwardKeep(placed.subject, keep)); repeat == nil {
 						return
@@ -1072,7 +1072,7 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	if post == nil {
 		return false
 	}
-	if refusal := dispatchFieldRefusal(r, d.dispatchPrincipal, dispatchPostField); refusal != "" {
+	if refusal := d.dispatchIdentity().fieldRefusal(r, dispatchPostField); refusal != "" {
 		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, dispatchPostField)
 		return true
 	}
@@ -1120,7 +1120,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix); isRole {
-			record.enterRoleSend(r, d.dispatchPrincipal, eventline.ViaPublish, cmp.Or(store.RoleClaimKeyOf(lane), lane), request.SourceSession)
+			record.enterRoleSend(r, d.dispatchIdentity(), eventline.ViaPublish, cmp.Or(store.RoleClaimKeyOf(lane), lane), request.SourceSession)
 		}
 		publishMessage(w, r, d, logger, record, request, arrived, nil)
 	}
@@ -1157,7 +1157,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
 		return
 	}
-	fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
+	fromDispatch := d.dispatchIdentity().admits(r)
 	takenFromDispatch := vouched != nil ||
 		request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
 	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, vouched.firstPublishedOn(request.Topic)); refusal != "" {
@@ -1473,7 +1473,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			writeSessionsQueryRefusal(w, refusal)
 			return
 		}
-		list, held := sessions.List, d.heldRoles().at(r)
+		list, held := sessions.List, d.heldRolesFor(r)
 		readRoles := held.bySession
 		if query.IDs != nil {
 			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
@@ -1594,7 +1594,7 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 }
 
 func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+	if !d.dispatchIdentity().admits(r) {
 		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a session's live move registration")
 		return
 	}
@@ -1659,7 +1659,7 @@ func liveMoveRegistration(ctx context.Context, d *listenerDeps, hold *privateHol
 }
 
 func writeStoppedMoveOwner(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+	if !d.dispatchIdentity().admits(r) {
 		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a stopped session's move owner")
 		return
 	}
@@ -1696,7 +1696,7 @@ func stoppedMoveOwner(ctx context.Context, d *listenerDeps, sessionID string) (l
 }
 
 func writeStoppedMoveRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	if d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+	if !d.dispatchIdentity().admits(r) {
 		writeJSONError(w, http.StatusForbidden, "only Dispatch can read a stopped session's move registration")
 		return
 	}
@@ -1870,7 +1870,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			info, err := sessionInfoFor(ctx, d.clk(), d.heldRoles().at(r), session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
+			info, err := sessionInfoFor(ctx, d.clk(), d.heldRolesFor(r), session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
 			roles, rolesErr := hold.roles(scope.roles(info.Roles))
 			topics, topicsErr := hold.topics(sessionID, scope.topics(sessionID, info.Topics))
 			if holdErr := errors.Join(rolesErr, topicsErr); holdErr != nil {

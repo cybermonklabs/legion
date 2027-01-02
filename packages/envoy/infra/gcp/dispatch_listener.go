@@ -64,10 +64,10 @@ const (
 
 func dispatchListenerIdentityEnv(s dispatchSettings, issuer, audience string) corev1.EnvVarArray {
 	subject := dispatchServiceAccountSubject(s)
-	return corev1.EnvVarArray{
+	return append(corev1.EnvVarArray{
 		valueEnv("ENVOY_OIDC_ISSUER", issuer), valueEnv("ENVOY_OIDC_AUDIENCE", audience),
 		valueEnv("ENVOY_OIDC_ACCOUNTS", subject), valueEnv("ENVOY_DISPATCH_PRINCIPAL", subject),
-	}
+	}, envVars(s.listenerRoleFront)...)
 }
 
 func dispatchAccountTokenVolume(audience string) (corev1.VolumeMountArgs, corev1.VolumeArgs) {
