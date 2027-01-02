@@ -62,6 +62,11 @@ func article(kind string) string {
 	return "a " + kind
 }
 
+// movePost gives the ask or the comment key the place op names in the issue's conversation tree: a
+// part_of to the node under names, and a place among the nodes under it. A post written with no
+// under holds no part_of, and the conversation read lists it only while a requirement or a check
+// stands beneath it, though the roots already hold it by when it was made: a move under the issue
+// writes its part_of, and a place only where after puts it elsewhere among the roots.
 func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) error {
 	address := PostAddress(b.issue, key.kind, key.id)
 	switch {
@@ -107,20 +112,24 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 		}
 		changes = append(changes, b.link(key, graphstore.LinkPartOf, was.ToKind, was.ToID, false))
 	}
-	stays = stays || root && parent.kind == graphstore.KindIssue
-	if stays {
-		if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
+	moves := true
+	if stays || root && parent.kind == graphstore.KindIssue {
+		there, err := b.standsThere(ctx, key, parent, op.Under, op.After)
+		if err != nil || there && stays {
 			return err
 		}
-	}
-	position, err := b.place(ctx, key, parent, op.Under, op.After)
-	if err != nil {
-		return err
+		moves = !there
 	}
 	if !stays {
 		changes = append(changes, b.link(key, graphstore.LinkPartOf, parent.kind, parent.id, true))
 	}
-	changes = append(changes, b.value(key, graphstore.AttributePlace, position, true))
+	if moves {
+		position, err := b.place(ctx, key, parent, op.Under, op.After)
+		if err != nil {
+			return err
+		}
+		changes = append(changes, b.value(key, graphstore.AttributePlace, position, true))
+	}
 	b.placed[parent] = true
 	return b.write(nil, changes)
 }

@@ -91,10 +91,76 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 	apitest.RequireTheCensusAgreesOver(t, rig.database, "over an ask moved in its tree")
 }
 
+// An ask or a comment written with no under, an approval request among them, stands among the
+// issue's roots with no place of its own, and the conversation read lists it only while a
+// requirement or a check stands beneath it. A move under the issue gives it that place, as a move
+// under any other node does, so the read then lists it at the top of the tree, in the order the
+// roots hold: where it stood when the move names no after or the root it already follows, else
+// where after puts it.
+func TestAPostWrittenWithNoUnderMovedUnderTheIssueIsListedAtTheTopOfTheTree(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	top := "dispatch://" + rig.issue
+	var spec string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select id::text from artifacts where issue_key = $1 and is_primary`,
+		rig.issue).Scan(&spec); err != nil {
+		t.Fatalf("read the issue's spec: %v", err)
+	}
+	approval := "dispatch://" + rig.issue + "/ask/" + apitest.RequestApproval(t, rig.handler, spec).ID
+	question, post := rig.ask("", ""), rig.post("A thought of its own.", "", "")
+	placed := rig.post("A thought the tree places.", top, "")
+	beneath := rig.ask("", "")
+	read := func() (roots []string, parents map[string]string) {
+		t.Helper()
+		parents = map[string]string{}
+		for _, node := range conversationOf(t, rig.handler, rig.issue, "alice") {
+			if node.Parent == nil || node.Kind != graphstore.KindAsk && node.Kind != graphstore.KindComment {
+				continue
+			}
+			address, parent := rig.addressOf(node.Kind, node.ID), "dispatch://"+node.Parent.ID
+			if node.Parent.Kind != graphstore.KindIssue {
+				parent = rig.addressOf(node.Parent.Kind, node.Parent.ID)
+			}
+			parents[address] = parent
+			if parent == top {
+				roots = append(roots, address)
+			}
+		}
+		return roots, parents
+	}
+	if roots, _ := read(); !slices.Equal(roots, []string{placed}) {
+		t.Fatalf("control: before any move the tree lists the roots %q, want only the post written under the issue, %s", roots, placed)
+	}
+	rig.write("move an ask written with no under under the placed post", "alice", moveOp(beneath, placed))
+	if _, parents := read(); parents[beneath] != placed {
+		t.Fatalf("control: after a move under the placed post the tree lists the ask under %q, want %s", parents[beneath], placed)
+	}
+
+	rig.write("move the post under the issue right after the question it already follows", "alice", moveOp(post, top, "after", question))
+	rig.write("move the approval request under the issue", "alice", moveOp(approval, top))
+	rig.write("move the question first under the issue", "alice", moveOp(question, top, "after", top))
+	want := []string{question, approval, post, placed}
+	roots, parents := read()
+	for _, moved := range []string{question, approval, post} {
+		if parents[moved] != top {
+			t.Errorf("after its move under the issue the tree lists %s under %q, want %s", moved, parents[moved], top)
+		}
+		if stands := currentPartOf(t, rig.database, addressedNode(moved).Kind, addressedNode(moved).ID); !slices.Equal(
+			stands, []placedUnder{{Kind: graphstore.KindIssue, ID: rig.issue}}) {
+			t.Errorf("after its move under the issue %s stands under %v, want the issue %s", moved, stands, rig.issue)
+		}
+	}
+	if !slices.Equal(roots, want) {
+		t.Errorf("the tree lists the roots\n%s\nwant\n%s", strings.Join(roots, "\n"), strings.Join(want, "\n"))
+	}
+	rig.wantOrder("the roots the moves leave", top, want...)
+	apitest.RequireTheCensusAgreesOver(t, rig.database, "over posts written with no under and moved under the issue")
+}
+
 // A root comment takes a new place by the same op, by any writer the route admits. Its replies
 // stand under it wherever it goes, and the move writes nothing to the columns that hold its
-// thread. Under a message it is refused. A root
-// written with no under already stands under the issue, so a move there without after keeps it.
+// thread. Under a message it is refused. A root written with no under stands among the roots with
+// no place of its own, so a move there without after keeps where it stands and writes its part_of.
 func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
@@ -106,8 +172,12 @@ func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 	thread := commentThreadColumns(t, rig, reply)
 	later := rig.post("Written after it.", "", "")
 	rig.write("move the root comment, written with no under, under the issue", "alice", moveOp(root, issue))
-	if rows := partOfRows(t, rig.database, graphstore.KindComment, addressedNode(root).ID); rows != 0 {
-		t.Errorf("a move of a root under the issue without after wrote %d part_of rows, want none", rows)
+	if placed := currentPartOf(t, rig.database, graphstore.KindComment, addressedNode(root).ID); !slices.Equal(
+		placed, []placedUnder{{Kind: graphstore.KindIssue, ID: rig.issue}}) {
+		t.Errorf("a move of a root written with no under, under the issue without after, leaves it under %v, want the issue %s", placed, rig.issue)
+	}
+	if rows := partOfRows(t, rig.database, graphstore.KindComment, addressedNode(root).ID); rows != 1 {
+		t.Errorf("a move of a root written with no under, under the issue without after, wrote %d part_of rows, want one", rows)
 	}
 	rig.wantOrder("the root stays where it stood", issue, question, root, later)
 
