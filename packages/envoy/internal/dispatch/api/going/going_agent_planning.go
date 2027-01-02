@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
@@ -266,11 +268,14 @@ func unnamedRefusal(read goingSources, path string) *apirefusal.AgentRefusal {
 }
 
 func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest) goingTry {
-	if !request.Last {
+	if request.Row == nil {
 		return goingTry{}
 	}
-	ends, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, request.Run)
-	if err != nil || !ends {
+	var tries int
+	if err := a.markGoingCall(ctx, request, request.Row.Plan, request.Row.Row, func(ctx context.Context, tx pgx.Tx, run string, plan, row int) (err error) {
+		tries, err = goingplan.CountTry(ctx, tx, run, plan, row)
+		return err
+	}); err != nil || tries < agentwire.RowTries {
 		return goingTry{}
 	}
 	try := goingTry{final: true}
@@ -353,19 +358,26 @@ func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string,
 }
 
 func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	if refusal.HasCode(apicode.AgentSignInUnavailable) {
+		kept, stopped := a.keepFailedAs(run, request, apicode.SigninUnavailable, goingRowSignInWords, refusal)
+		if stopped == nil {
+			stopped = refusal
+		}
+		return kept, stopped
+	}
 	code, told := try.refusal()
 	return a.keepFailedAs(run, request, code, told, refusal)
 }
 
 func (a *AgentListener) keepFailedAs(run context.Context, request agentwire.CallRequest, code apicode.Code, told string, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	if refusal.Code != apicode.AgentCallFailed.FrameName() || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
+	if !passingRefusal(refusal) || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
 		return agentwire.CallAnswer{}, refusal
 	}
 	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
 	defer done()
 	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
 		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}}
-	kept, err := a.finishGoingCall(storing, request, landing, "failed")
+	kept, err := a.finishGoingCall(storing, request, landing, "failed", true)
 	if err != nil {
 		var stopped *apirefusal.AgentRefusal
 		if errors.As(err, &stopped) {
@@ -374,13 +386,6 @@ func (a *AgentListener) keepFailedAs(run context.Context, request agentwire.Call
 		return agentwire.CallAnswer{}, refusal
 	}
 	return kept, nil
-}
-
-func (a *AgentListener) keepUntried(ctx context.Context, request agentwire.CallRequest, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	if !try.final || request.Row == nil {
-		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "only a run's last try leaves an approved change untried")
-	}
-	return a.keepFailedAs(ctx, request, apicode.AgentLastTryTime, goingRowUntriedWords, GoingAgentRefusal(apicode.AgentCallFailed, "%s", goingRowUntriedWords))
 }
 
 func pauseFor(ctx context.Context, wait time.Duration) error {

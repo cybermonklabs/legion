@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -97,6 +98,34 @@ func TestARunWhoseLeaseRanOutNotesNoProject(t *testing.T) {
 	err := NoteSources(t.Context(), pool, run.ID, claimed.LeaseToken, atSignIn(sourcesAsker), model.Viewer{}, Sources{Named: []string{"PRIV"}})
 	if noted := notedProjects(t, pool, run.ID); !errors.Is(err, pgx.ErrNoRows) || len(noted) != 0 {
 		t.Errorf("a note after the lease ran out: %v with %v noted, want %v and none", err, noted, pgx.ErrNoRows)
+	}
+}
+
+func TestARunThatReadARepositoryGoesOnlyToWhoReadsAProjectThatHasIt(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), seedSources(t)
+	repo := refs.ExternalRepo("acme", "widgets")
+	execTest(t, pool, `update projects set default_repo = $1 where key = 'PRIV'`, repo)
+	run := createTestRun(t, pool, sourcesAsker)
+	claimed := claimTestRun(t, pool, "repositories", run.ID)
+	for range 2 {
+		if err := NoteSources(ctx, pool, run.ID, claimed.LeaseToken, atSignIn(sourcesAsker), model.Viewer{}, Sources{Repositories: []string{repo}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var noted []string
+	if err := pool.QueryRow(ctx, `select coalesce(copied_repositories, '{}') from going_runs where id = $1`, run.ID).Scan(&noted); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(noted, []string{repo}) {
+		t.Errorf("the run's row notes the repositories %v, want [%s] once", noted, repo)
+	}
+	if _, err := Read(ctx, pool, run.ID, atSignIn(sourcesAsker)); err != nil {
+		t.Fatalf("the run that read %s, while its asker reads PRIV, which has it: %v", repo, err)
+	}
+	execTest(t, pool, `delete from project_access where project_key = 'PRIV'`)
+	if _, err := Read(ctx, pool, run.ID, atSignIn(sourcesAsker)); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("the run that read %s, once its asker reads no project that has it: %v, want %v", repo, err, pgx.ErrNoRows)
 	}
 }
 

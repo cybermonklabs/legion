@@ -18,31 +18,10 @@ type Wants struct {
 	Change bool
 }
 
-// ReadWants reads what request asks Dispatch to write, with the one typed decision that Plan makes
-// first, and reads nothing else.
-func ReadWants(ctx context.Context, decide Decide, request Request) (Wants, error) {
-	p := wantsPlanner(request)
-	p.ctx, p.source = ctx, decideOnly{decide: decide}
-	asked, err := p.intent()
-	if err != nil {
-		return Wants{}, err
-	}
-	return wantsOf(asked), nil
-}
-
 func wantsPlanner(request Request) *planner {
 	return &planner{request: request, typed: request.Words, said: request.Words, issues: map[string]*Issue{}}
 }
 
 func wantsOf(asked intent) Wants {
 	return Wants{Create: asked.create, Change: len(asked.fields) != 0 || asked.beyond}
-}
-
-type decideOnly struct {
-	Source
-	decide Decide
-}
-
-func (d decideOnly) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-	return d.decide(ctx, state, questions)
 }

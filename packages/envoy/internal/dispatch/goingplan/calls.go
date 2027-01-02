@@ -46,8 +46,8 @@ func callRefs(call goingapi.Call, needs []int) []int {
 			refs = append(refs, index)
 		}
 	}
-	for _, value := range call.Body {
-		refs = append(refs, valueRefs(value, needs)...)
+	for name, value := range call.Body {
+		refs = append(refs, valueRefs(value, goingapi.NeedsOf(name, needs))...)
 	}
 	return refs
 }
@@ -160,12 +160,44 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		return shown, err
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
+	if errors.Is(err, errPastPages) {
+		shown.Also, err = pastPagesWords, nil
+	}
 	nameValues(&shown, lookups, operation, pattern, record)
 	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
+	if err == nil && record != nil && pattern == operation.Pattern {
+		shown.Before, err = shownMembers(lookups, pattern, call, record)
+	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+// shownMembers is what a call row shows of the record its own path reads and its call writes: the
+// member the record is called by and each member the call writes, as the record holds them. An
+// approval and the write compare it with the record again.
+func shownMembers(lookups Lookups, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	var item map[string]any
+	if json.Unmarshal(record, &members) != nil || json.Unmarshal(record, &item) != nil {
+		return json.RawMessage("null"), nil
+	}
+	names := slices.Collect(maps.Keys(call.Body))
+	if lists := lookups.Catalogue.Lists(pattern); len(lists) != 0 {
+		label, _, _ := strings.Cut(goingapi.LabelOf(lists[0], item), ".")
+		names = append(names, label)
+	}
+	shown := make(map[string]json.RawMessage, len(names))
+	for _, name := range names {
+		if value, held := members[name]; held {
+			shown[name] = value
+		}
+	}
+	if len(shown) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return json.Marshal(shown)
 }
 
 func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
@@ -220,12 +252,13 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 		return ""
 	}
 	named, sent := goingapi.RecordRead(operation.Records[value.Name])
-	lists := slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
-		return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
-	})
+	var lists []goingapi.Operation
 	if list, declared := lookups.Catalogue.Named(named); declared {
 		lists = []goingapi.Operation{list}
 	} else if segments := strings.Split(operation.Pattern, "/"); value.In == "path" {
+		lists = slices.SortedStableFunc(slices.Values(lookups.Catalogue.ListsOf(operation.Words[value.Name])), func(a, b goingapi.Operation) int {
+			return strings.Count(a.Pattern, "{") - strings.Count(b.Pattern, "{")
+		})
 		if at := slices.Index(segments, "{"+value.Name+"}"); at > 0 && len(lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))) != 0 {
 			lists = lookups.Catalogue.Lists(strings.Join(segments[:at+1], "/"))
 		}
@@ -250,7 +283,7 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 		if !known || err != nil {
 			continue
 		}
-		records, places, _, _ := listedRecords(ctx, lookups, list, at, query)
+		records, places, _, _ := listedRecords(ctx, lookups, list, at, query, id)
 		if called := goingapi.RecordNamed(list, records, places, id, issueOf(operation, path)); called != "" {
 			return called
 		}
@@ -259,17 +292,34 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 }
 
 const (
-	recordsRead = 50
-	recordPages = 4
+	recordsRead  = 50
+	recordPages  = 4
+	recordsFound = 2
 )
 
-func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
+func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
 	read := func(ctx context.Context, at string, into any) (bool, error) {
 		body, _, err := readTarget(ctx, lookups, at)
 		if err != nil {
 			return false, err
 		}
 		return true, json.Unmarshal(body, into)
+	}
+	if list.After != "" && id != "" {
+		member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+		values := url.Values{}
+		maps.Copy(values, query)
+		values.Set("sort", member)
+		record, held, whole, err := question.FindListed(ctx, read, question.PagedList[map[string]any]{
+			Path: path, Values: values, Limit: recordsFound, Pages: recordPages, After: list.After, Key: func(record map[string]any) string {
+				key, _ := record[member].(string)
+				return key
+			},
+		}, id)
+		if !held {
+			return nil, nil, whole, err
+		}
+		return []map[string]any{record}, nil, whole, err
 	}
 	takes := func(name string) bool {
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
@@ -356,12 +406,17 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 var ErrUnread = errors.New("the record could not be read")
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
-	_, _, err := callTarget(ctx, lookups, operation, values)
-	return err
+	if _, _, err := callTarget(ctx, lookups, operation, values); !errors.Is(err, errPastPages) {
+		return err
+	}
+	return nil
 }
 
 func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
+	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) {
+		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
+	}
 	if !found {
 		return "", nil, nil
 	}
@@ -372,6 +427,41 @@ func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operati
 	record, _, err := readTarget(ctx, lookups, path)
 	return read.Pattern, record, err
 }
+
+// listedTarget is the record at pattern whose only read is list, which names its records by that
+// pattern: the item of the list, read page by page (listedRecords), whose member named by the
+// pattern's last placeholder holds that placeholder's value. A record in no page of the whole list
+// is refused as a record its read does not answer. A record past the pages read is unknown
+// (errPastPages): the row shows nothing of it, says so (pastPagesWords), and its write alone
+// judges it.
+func listedTarget(ctx context.Context, lookups Lookups, list goingapi.Operation, pattern string, values map[string]string) (string, json.RawMessage, error) {
+	path, err := goingapi.Path(list.Pattern, values)
+	if err != nil {
+		return "", nil, nil
+	}
+	name := strings.Trim(pattern[strings.LastIndex(pattern, "/")+1:], "{}")
+	id, err := url.PathUnescape(values[name])
+	if err != nil {
+		id = values[name]
+	}
+	records, _, whole, err := listedRecords(ctx, lookups, list, path, nil, id)
+	if err != nil {
+		return pattern, nil, err
+	}
+	record, held := goingapi.RecordOf(list, records, id)
+	switch {
+	case held:
+		shown, err := json.Marshal(record)
+		return pattern, shown, err
+	case whole:
+		return pattern, nil, refusal("the target does not exist or is not available to this person")
+	}
+	return pattern, nil, errPastPages
+}
+
+var errPastPages = errors.New("the record lies past the pages of its list that were read")
+
+const pastPagesWords = "Dispatch could not read what this changes: the list is longer than it reads."
 
 func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
 	var best goingapi.Operation
@@ -403,7 +493,7 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 	if err != nil {
 		return Call{}, err
 	}
-	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed}
+	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed, Outside: operation.Outside}
 	if call.Body != nil || operation.BodyRequired {
 		body := call.Body
 		if body == nil {
@@ -462,14 +552,15 @@ func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 
 // RewriteRefs returns arguments, a call of the dispatch tool, with each reference to an earlier
 // change of its plan replaced by what to gives for that change's number: a "$n" segment of its
-// path, and a body value "$n", alone or in a list, whose n is in needs. Any other "$n" is text.
+// path, and a body value "$n", alone or in a list, whose n is in needs and whose member may name
+// that change's result (goingapi.NeedsOf). Any other "$n" is text.
 func RewriteRefs(arguments json.RawMessage, needs []int, to func(int) (string, error)) (json.RawMessage, error) {
 	call, err := parseCall(arguments)
 	if err != nil {
 		return nil, err
 	}
-	resolve := func(value any) (any, error) {
-		if index, bound := valueRef(value, needs); bound {
+	resolve := func(value any, member string) (any, error) {
+		if index, bound := valueRef(value, goingapi.NeedsOf(member, needs)); bound {
 			return to(index)
 		}
 		return value, nil
@@ -486,13 +577,13 @@ func RewriteRefs(arguments json.RawMessage, needs []int, to func(int) (string, e
 	for name, value := range call.Body {
 		if list, isList := value.([]any); isList {
 			for at, item := range list {
-				if list[at], err = resolve(item); err != nil {
+				if list[at], err = resolve(item, name); err != nil {
 					return nil, err
 				}
 			}
 			continue
 		}
-		if call.Body[name], err = resolve(value); err != nil {
+		if call.Body[name], err = resolve(value, name); err != nil {
 			return nil, err
 		}
 	}
@@ -513,11 +604,11 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 			continue
 		}
 		row.CallKey = ""
-		if len(valueRefs(call.Body[member], row.Needs)) != 0 {
+		if len(valueRefs(call.Body[member], goingapi.NeedsOf(member, row.Needs))) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}
 		value, err := decodeValue(raw)
-		if err != nil || len(valueRefs(value, row.Needs)) != 0 {
+		if err != nil || len(valueRefs(value, goingapi.NeedsOf(member, row.Needs))) != 0 {
 			return Row{}, refusal("%q takes a value of its own, not one of this plan's changes", member)
 		}
 		if queried(row, member) {
@@ -582,7 +673,7 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 	}
 	for _, landing := range landings {
 		effect := landing.Effect
-		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Item != row.Item {
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || !segmentPrefix(row.Item, effect.Item) {
 			continue
 		}
 		for member, value := range effect.After {
@@ -722,16 +813,7 @@ func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation,
 	return goingapi.Path(read.Pattern, record)
 }
 
-// UndoStands reads, as the person, the record a call row's landing changed, and says whether the
-// row's Undo may still be sent: the record is there, and each member the route compares still
-// holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
-// If-Match where its route takes one. It refuses a record the person can no longer read.
-func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, string, error) {
-	read, err := ReadUndo(ctx, lookups, effect)
-	return read.Stands, read.Tag, err
-}
-
-// UndoRead is what UndoStands read: whether the row's Undo may still be sent, the ETag the read
+// UndoRead is what ReadUndo read: whether the row's Undo may still be sent, the ETag the read
 // answered, and the record's members where the route compares any, so a kept row can say who
 // changed the record since.
 type UndoRead struct {
@@ -740,7 +822,11 @@ type UndoRead struct {
 	Record map[string]json.RawMessage
 }
 
-// ReadUndo is UndoStands, answering also the record it read.
+// ReadUndo reads, as the person, the record a call row's landing changed, and says whether the
+// row's Undo may still be sent: the record is there, and each member the route compares still
+// holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
+// If-Match where its route takes one, and the record it read. It refuses a record the person can
+// no longer read.
 func ReadUndo(ctx context.Context, lookups Lookups, effect *Effect) (UndoRead, error) {
 	if effect.Undo == nil {
 		return UndoRead{}, nil

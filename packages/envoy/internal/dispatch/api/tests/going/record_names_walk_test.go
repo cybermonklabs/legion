@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -29,9 +31,14 @@ var namedAlone = map[string]string{
 
 type walkedWorld struct {
 	catalogue goingapi.Catalogue
+	mu        sync.Mutex
+	asked     []string
 }
 
 func (w *walkedWorld) get(_ context.Context, target string) (int, json.RawMessage, string, error) {
+	w.mu.Lock()
+	w.asked = append(w.asked, target)
+	w.mu.Unlock()
 	path, _, _ := strings.Cut(target, "?")
 	read, values, held := w.catalogue.Match(http.MethodGet, path, nil)
 	var schema map[string]any
@@ -44,7 +51,12 @@ func (w *walkedWorld) get(_ context.Context, target string) (int, json.RawMessag
 	}
 	members := []string{"id", "key", "session_id", "address"}
 	if read.Of != "" {
-		members = append(members, strings.Trim(read.Of[strings.LastIndex(read.Of, "/")+1:], "{}"))
+		segments := strings.Split(read.Of, "/")
+		of := strings.Trim(segments[len(segments)-1], "{}")
+		if !strings.HasSuffix(read.Pattern, "}") && !slices.Contains(members, of) {
+			id = walkedSegment(read, of, segments[len(segments)-2])
+		}
+		members = append(members, of)
 	}
 	answer, err := json.Marshal(w.instance(schema, "", id, members, true, 0))
 	if err != nil {
@@ -173,6 +185,28 @@ func walkedText(schema map[string]any, name string) string {
 	return "Words of the " + strings.ReplaceAll(name, "_", " ")
 }
 
+func walkedSegment(operation goingapi.Operation, name, before string) string {
+	switch {
+	case operation.Picks[name] != nil:
+		return fmt.Sprint(operation.Picks[name])
+	case name == "key" && before == "projects":
+		return "DEMO"
+	case name == "key":
+		return "DEMO-7"
+	case name == "email":
+		return "sam@d.example"
+	case name == "number":
+		return "7"
+	case name == "owner":
+		return "acme"
+	case name == "repo":
+		return "specs"
+	case name == "task":
+		return "review"
+	}
+	return walkedID
+}
+
 func (w *walkedWorld) call(operation goingapi.Operation) (goingapi.Call, error) {
 	segments := strings.Split(operation.Pattern, "/")
 	for at, segment := range segments {
@@ -180,26 +214,7 @@ func (w *walkedWorld) call(operation goingapi.Operation) (goingapi.Call, error) 
 		if !placeholder {
 			continue
 		}
-		switch name = strings.TrimSuffix(name, "}"); {
-		case operation.Picks[name] != nil:
-			segments[at] = fmt.Sprint(operation.Picks[name])
-		case name == "key" && segments[at-1] == "projects":
-			segments[at] = "DEMO"
-		case name == "key":
-			segments[at] = "DEMO-7"
-		case name == "email":
-			segments[at] = "sam@d.example"
-		case name == "number":
-			segments[at] = "7"
-		case name == "owner":
-			segments[at] = "acme"
-		case name == "repo":
-			segments[at] = "specs"
-		case name == "task":
-			segments[at] = "review"
-		default:
-			segments[at] = walkedID
-		}
+		segments[at] = walkedSegment(operation, strings.TrimSuffix(name, "}"), segments[at-1])
 	}
 	call := goingapi.Call{Method: operation.Method, Path: strings.Join(segments, "/")}
 	var schema map[string]any
@@ -289,6 +304,76 @@ func TestEveryWriteRowNamesEachRecordItNamesAndShowsNoBareID(t *testing.T) {
 	}
 	t.Logf("walked %d writes: %d rows, %d not built", walked, rows, len(unwalked))
 	for _, one := range unwalked {
-		t.Logf("not built: %s", one)
+		t.Errorf("a write builds no row: %s", one)
 	}
+}
+
+func TestNoWriteRowReadsAnAddressMadeOfTheWordsThatItWrites(t *testing.T) {
+	t.Parallel()
+	catalogue, err := api.BuildGoingAPI()
+	if err != nil {
+		t.Fatalf("build the catalogue of the served /api/v2 table: %v", err)
+	}
+	world := &walkedWorld{catalogue: catalogue}
+	lookups := goingplan.Lookups{
+		Person: goingplan.Holder{Kind: "user", ID: "sam@d.example"}, Catalogue: &catalogue, Get: world.get, Read: world.read,
+	}
+	const marker = "Marker sentence of the"
+	filled, rows := 0, 0
+	var leaked []string
+	for _, operation := range catalogue.Operations() {
+		var schema map[string]any
+		if !operation.Writes() || len(operation.Body) == 0 || json.Unmarshal(operation.Body, &schema) != nil {
+			continue
+		}
+		call, err := world.call(operation)
+		if err != nil {
+			continue
+		}
+		if call.Body == nil {
+			call.Body = map[string]any{}
+		}
+		properties, _ := catalogue.Schema(schema)["properties"].(map[string]any)
+		var free []string
+		for member, inner := range properties {
+			inner, _ := inner.(map[string]any)
+			inner = catalogue.Schema(inner)
+			_, fixed := operation.Picks[member]
+			_, named := operation.Records[member]
+			if inner == nil || fixed || named || inner["format"] != nil || inner["enum"] != nil || inner["const"] != nil || !slices.Contains(walkedTypes(inner), "string") {
+				continue
+			}
+			call.Body[member] = marker + " " + strings.ReplaceAll(member, "_", " ") + "."
+			free = append(free, member)
+		}
+		if len(free) == 0 {
+			continue
+		}
+		filled++
+		arguments, err := call.Raw()
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.mu.Lock()
+		world.asked = nil
+		world.mu.Unlock()
+		if _, err := goingplan.Observe(context.Background(), lookups, goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments}); err != nil {
+			continue
+		}
+		rows++
+		world.mu.Lock()
+		for _, target := range world.asked {
+			if read, err := url.QueryUnescape(target); strings.Contains(target, "Marker") || err == nil && strings.Contains(read, marker) {
+				leaked = append(leaked, operation.Name+" read "+target)
+			}
+		}
+		world.mu.Unlock()
+	}
+	for _, read := range leaked {
+		t.Errorf("a row read an address made of the words its write sends: %s", read)
+	}
+	if filled == 0 || rows == 0 {
+		t.Fatalf("the walk filled %d writes and built %d rows: it read nothing", filled, rows)
+	}
+	t.Logf("filled the free text of %d writes, built %d rows", filled, rows)
 }

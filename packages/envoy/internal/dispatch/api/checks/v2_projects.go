@@ -121,10 +121,6 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireProjectV2(w, r, key) {
 		return
 	}
-	if err := s.GoingWriteStands(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	repos := core.V2Body[ArchitectureSyncV2Input](r).Repos
 	if len(repos) == 0 {
 		sources, ok := s.syncProjectSources(w, r)
@@ -141,6 +137,10 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
+		if err := s.GoingWriteStands(r.Context()); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		synced, err := s.Deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):

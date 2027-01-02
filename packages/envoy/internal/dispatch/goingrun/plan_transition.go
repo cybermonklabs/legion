@@ -54,7 +54,8 @@ func PlanFrame(ctx context.Context, tx pgx.Tx, id string, number int, state stri
 }
 
 // RowFrame announces what became of one approved change: done, failed or skipped
-// when it was carried out, reversed or kept when an Undo reached it. Reason, when
+// when it was carried out, reversed or kept when an Undo reached it, and its state
+// still when it is tried again. Reason, when
 // given, says in words why it was not made or not reversed. The caller holds the
 // run row lock and stores the change's new state in the same transaction.
 func RowFrame(ctx context.Context, tx pgx.Tx, id string, plan, row int, state, reason string) error {

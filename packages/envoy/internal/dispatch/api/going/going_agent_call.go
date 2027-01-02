@@ -28,16 +28,7 @@ import (
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	try := a.tryOf(ctx, request)
-	if request.Untried {
-		return a.keepUntried(ctx, request, try)
-	}
-	calling := ctx
-	if request.WithinMS > 0 {
-		var cancel context.CancelFunc
-		calling, cancel = context.WithTimeout(ctx, time.Duration(request.WithinMS)*time.Millisecond)
-		defer cancel()
-	}
-	answer, refusal := a.callWith(calling, request, try)
+	answer, refusal := a.callWith(ctx, request, try)
 	if try.final && refusal != nil && passingRefusal(refusal) {
 		return a.keepFailed(ctx, request, try, refusal)
 	}
@@ -94,13 +85,12 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		return answer, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	var asked string
-	var mapped []string
 	switch request.Kind {
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
 		asked = a.routeAsked(request)
 	case agentwire.KindGitHub:
-		answer, mapped, refusal = a.githubRead(ctx, request, caller)
+		answer, refusal = a.githubRead(ctx, request, caller)
 	case agentwire.KindWeb:
 		answer, refusal = a.webRead(ctx, request)
 	case agentwire.KindWebSearch:
@@ -131,9 +121,10 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		answer = agentwire.CallAnswer{}
 	}
 	noted := notedSources(request, asked, answer, refusal)
-	noted.Named = append(noted.Named, mapped...)
 	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil {
-		noted.Named = append(noted.Named, lease.sources.all().projects()...)
+		read := lease.sources.all()
+		noted.Named = append(noted.Named, read.projects()...)
+		noted.Repositories = read.repositories()
 	}
 	if err := goingrun.NoteSources(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, caller.Actor, seen, noted); err != nil {
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)

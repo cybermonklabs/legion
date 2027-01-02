@@ -1,10 +1,10 @@
-import { Button } from "@legion/design/ui";
+import { Button, IconButton } from "@legion/design/ui";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { refusedOutright } from "../../../api/client";
 import { newSendKey } from "../../../lib/send-key";
 import { textPrimaryOnSurface } from "../../../theme/classes";
-import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/shell-classes";
+import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import {
   filedIssue,
@@ -155,14 +155,7 @@ function Notice({
         >
           Try again
         </Button>
-        <button
-          aria-label="Hide this notice"
-          className={`-m-1 min-h-8 rounded px-2 ${textMutedOnSurface}`}
-          onClick={forget}
-          type="button"
-        >
-          ×
-        </button>
+        <IconButton icon="close" label="Hide this notice" onClick={forget} />
       </div>
     );
   }

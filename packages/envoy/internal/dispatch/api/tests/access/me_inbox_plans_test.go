@@ -254,3 +254,41 @@ func TestAStoppedCommandBarRunTakesItsPlanOutOfTheInbox(t *testing.T) {
 	}
 	requireWaitingConversationsAreTheInboxPlans(t, w.Alice, 0)
 }
+
+// TestAnInboxPlanMadeFromWhatItsPersonLostIsInNoCount: a waiting plan whose words come from an
+// issue its person may no longer read leaves the Inbox, and every count of the Inbox leaves it with
+// the entry, whatever the read narrows: plans_waiting, needs_you and by_type count the plans the
+// Inbox shows, in the list, in a list of other types and in shape=counts. The run itself stays the
+// person's, so only the read of its plan refuses it. The control is the same reads before the
+// person lost the issue, which count the plan.
+func TestAnInboxPlanMadeFromWhatItsPersonLostIsInNoCount(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
+	apitest.SeedExec(t, w.Db, "title the private issue", `update issues set title = 'Unannounced moon launch' where key = $1`, private)
+	read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+private, nil, "")
+	apitest.RequireCommandStatus(t, "alice reads "+private, read, http.StatusOK)
+	run, _ := w.ParkProposal(t, "rename it", apitest.E4Rename(t, issue, "Ferry work after the Unannounced moon launch"))
+	w.ReadThrough(t, run, read.Body.String())
+	plan := apitest.CommandBarRuns + "/" + run + "/plan"
+	requireCounts := func(t *testing.T, when string, plans int) {
+		t.Helper()
+		listed := readMeInbox(t, w.Alice, "")
+		if len(inboxPlans(listed)) != plans || listed.Total == nil || *listed.Total != len(listed.Items) {
+			t.Fatalf("%s alice's Inbox lists %d plans among %d items, total %v; want %d plans and the total of the items",
+				when, len(inboxPlans(listed)), len(listed.Items), listed.Total, plans)
+		}
+		for _, query := range []string{"", "?type=question", "?shape=counts"} {
+			counts := readMeInbox(t, w.Alice, query).Counts
+			if counts.PlansWaiting != plans || counts.ByType["plan"] != plans || counts.NeedsYou != counts.AsksWaiting+counts.ThreadsUnread+plans {
+				t.Fatalf("%s alice's Inbox%s counts %+v; want %d waiting plans in plans_waiting, by_type and needs_you", when, query, counts, plans)
+			}
+		}
+	}
+	apitest.RequireCommandStatus(t, "control: alice reads the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, plan, nil, ""), http.StatusOK)
+	requireCounts(t, "while alice reads "+private, 1)
+	w.LeaveVault(t, private)
+	apitest.RequireCommandStatus(t, "alice no longer reads the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, plan, nil, ""), http.StatusNotFound)
+	apitest.RequireCommandStatus(t, "alice still reads the run", apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, ""), http.StatusOK)
+	requireCounts(t, "once alice may not read "+private, 0)
+}

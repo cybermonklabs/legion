@@ -256,7 +256,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	var entries string
 	needing := `select w.type from waiting_asks w`
 	asksWaiting, threadsUnread := `(select count(*) from waiting_asks)`, `0`
-	plansWaiting := `0`
+	plansWaiting, waitingPlans := `0`, `'{}'::text[]`
 	if asks && st.counting && !atCut {
 		// The count reads open asks waiting on the reader, at a person's turn, whose snooze has
 		// expired or is absent, in two steps. `mine` picks the reader's by the ask's row, its issue
@@ -367,7 +367,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		needing = `select u.type from unread_threads u union all select 'thread' from unread_agents
 		union all select 'plan' from waiting_plans`
 		asksWaiting, threadsUnread = `0`, `((select count(*) from unread_threads) + (select count(*) from unread_agents))`
-		plansWaiting = `(select count(*) from waiting_plans)`
+		plansWaiting, waitingPlans = `(select count(*) from waiting_plans)`, `array(select w.run_id from waiting_plans w)`
 	}
 	if !st.counting {
 		ctes += `,
@@ -387,7 +387,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	}
 	head := `
 	select now(), pg_current_snapshot()::text, ` + total + `,
-	       ` + asksWaiting + `::int, ` + threadsUnread + `::int, ` + plansWaiting + `::int,
+	       ` + asksWaiting + `::int, ` + threadsUnread + `::int, ` + plansWaiting + `::int, ` + waitingPlans + `,
 	       coalesce((select jsonb_object_agg(n.type, n.count) from (
 	           select type, count(*) as count from needing group by type) n), '{}')`
 	if st.counting {

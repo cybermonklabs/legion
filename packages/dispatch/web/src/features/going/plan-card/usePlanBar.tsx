@@ -1873,6 +1873,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const everyTurn = said.length > 1 ? said.join("\n") : (run?.words ?? ticket.words);
   const whole = said.length > 1 ? said : undefined;
   const resent = shownAsked.said.length === 0 ? undefined : shownAsked.said;
+  const endAction =
+    phase === "result" &&
+    failure?.action === "retry" &&
+    (plan?.rows ?? []).some((row) => row.state === "approved")
+      ? "continue"
+      : failure?.action;
   const shownFailure = shown.stopped
     ? {
         action: {
@@ -1948,20 +1954,18 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           ? undefined
           : {
               action:
-                failure.action === undefined ||
-                (phase === "result" && failure.action !== "continue")
+                endAction === undefined || (phase === "result" && endAction !== "continue")
                   ? undefined
                   : {
-                      label: ACTION_LABELS[failure.action],
+                      label: ACTION_LABELS[endAction],
                       run: () =>
                         next({
                           choices: carryable(),
                           place: shown.place,
-                          continues: failure.action === "new" ? undefined : id,
+                          continues: endAction === "new" ? undefined : id,
                           line: runLineOr(run, ticket.line),
-                          said: failure.action === "new" ? whole : resent,
-                          words:
-                            failure.action === "new" ? everyTurn : (run?.words ?? ticket.words),
+                          said: endAction === "new" ? whole : resent,
+                          words: endAction === "new" ? everyTurn : (run?.words ?? ticket.words),
                         }),
                     },
               bound: stoppedAtBound(run),

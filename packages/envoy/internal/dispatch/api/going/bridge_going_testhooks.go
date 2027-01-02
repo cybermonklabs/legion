@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What the tests of going alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var AgentFrameCodesForTest = agentFrameCodes
 
 var AgentListenerCallForTest = (*AgentListener).call
@@ -53,12 +50,15 @@ func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots 
 
 var AgentListenerStepForTest = (*AgentListener).step
 
+var AutoReviewSightForTest = autoReviewSight
+
+var AutoReviewStoppedWorkForTest = autoReviewStoppedWork
+
+var AutoReviewStoredEffectsForTest = autoReviewStoredEffects
+
 const AutoReviewYesForTest = autoReviewYes
 
 const ChangeEarlierTurnsForTest = goingEarlierTurns
-
-// What the tests of going alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 type CreateGoingRequestInputForTest = createGoingRequestInput
 
@@ -222,19 +222,35 @@ const GoingRowMovedWordsForTest = goingRowMovedWords
 
 var GoingRowPartsForTest = goingRowParts
 
+const GoingRowBegunWordsForTest = goingRowBegunWords
+
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
+
+const GoingRowSignInWordsForTest = goingRowSignInWords
 
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
-const GoingRowUntriedWordsForTest = goingRowUntriedWords
-
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
+
+const GoingAnswerLostWordsForTest = goingAnswerLostWords
 
 var GoingRowWordsForTest = goingRowWords
 
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
+
+const GoingRunWindowForTest = goingRunWindow
+
+var GoingRunLiveForTest = goingRunLive
+
+var GoingRunRenewalForTest = goingRunRenewal
+
+var GoingOverdueRunsForTest = goingOverdueRuns
+
+var GoingRequestReadForTest = goingRequestRead
+
+var GoingLeaseEndForTest = goingLeaseEnd
 
 var RenewGoingRunForTest = renewGoingRun
 
@@ -334,6 +350,8 @@ var ServerConfirmGoingApprovalForTest = func(s *core.Server, ctx context.Context
 var ServerGoingRowCheckRefusalForTest = func(s *core.Server, run, reason string, err error) *apirefusal.AgentRefusal {
 	return Of(s).goingRowCheckRefusal(run, reason, err)
 }
+
+var ServerNamesSeenForTest = (*Server).namesSeen
 
 var ServerReadFirstLineForTest = (*Server).readFirstLine
 

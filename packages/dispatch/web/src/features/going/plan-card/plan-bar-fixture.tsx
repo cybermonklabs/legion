@@ -1,5 +1,6 @@
 import { jest, type Mock, spyOn } from "bun:test";
 import type { GoingConversationRead } from "@legion/contracts/dispatch-api-v2";
+import { Button, Field, Input } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -516,7 +517,9 @@ function ShellPage(): ReactNode {
   return (
     <main data-testid="page" id="main-content" tabIndex={-1}>
       <h1>{location.pathname}</h1>
-      <input aria-label="A field on the page" />
+      <Field label="A field on the page" labelHidden>
+        <Input />
+      </Field>
     </main>
   );
 }
@@ -535,9 +538,7 @@ function ShellView({
         <Route element={<ShellPage />} path="*" />
       </Routes>
       <Link to={OTHER_PAGE}>Another page</Link>
-      <button onClick={() => setBarOpen(true)} type="button">
-        Open the bar
-      </button>
+      <Button onClick={() => setBarOpen(true)}>Open the bar</Button>
       <ShellSearch
         onClose={() => {
           setBarOpen(false);

@@ -31,7 +31,9 @@ import (
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
 // that name, or else from its id or its key, and Noun what such a record is called in a person's
 // words ("document"). The bar reads such a list as the person to find the record a write's path
-// names. Row, on a write, is what the write does in a person's words, with the record its path names
+// names. After, on such a read, is its query key that starts a page above a value of the member
+// that Of's last placeholder names, in byte order, where its sort is that member ("after" with
+// sort=session_id): the bar then finds one record by it and reads the list in that order. Row, on a write, is what the write does in a person's words, with the record its path names
 // left for the row to name after it ("Comment on"); Heading, on a write, is instead the whole head of
 // its row, with each value it names as that value's name in braces ("Message to {target} on {key}"),
 // so the row names those values there and not again after it; Count, on a write, is the verb and the
@@ -47,7 +49,9 @@ import (
 // that only this write carries ("include_children"), so the bar offers it too, for a change that
 // asks for one of them; Edits says the write changes a document's text by a batch the bar
 // builds from a person's words; Evented says each change the write makes appends an event, so
-// a write that answers 2xx and names no event in its write_recipients changed nothing; Copied
+// a write that answers 2xx and names no event in its write_recipients changed nothing; Outside says
+// the write acts outside the database before its transaction commits, as a stop sent to an agent
+// does, so its row reads as possibly made from just before that act (core.GoingWriteStands); Copied
 // names the body members a write takes from the record its path names; Leaves, on a write with no
 // Undo, says what an Undo of the run leaves behind of it, so its row says so before the person
 // approves it; and Unfilled names the members that the bar leaves out of every write it builds,
@@ -69,6 +73,7 @@ type Declared struct {
 	People        []string
 	Label         string
 	Of            string
+	After         string
 	Noun          string
 	Row           string
 	Heading       string
@@ -80,6 +85,7 @@ type Declared struct {
 	Beyond        []string
 	Edits         Edits
 	Evented       bool
+	Outside       bool
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
@@ -263,7 +269,7 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Copied, Leaves and Unfilled are as the route declares them,
+// Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
 // Records naming each read, Copied its read and Same a write by the name of its operation in the
 // catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
@@ -292,6 +298,7 @@ type Operation struct {
 	People        []string
 	Label         string
 	Of            string
+	After         string
 	Noun          string
 	Row           string
 	Heading       string
@@ -303,6 +310,7 @@ type Operation struct {
 	Beyond        []string
 	Edits         Edits
 	Evented       bool
+	Outside       bool
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
@@ -382,6 +390,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 				"or takes its body from its answer and also states body members", operation.Name)
 		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
+		case operation.After != "" && (operation.Of == "" || !slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == operation.After }) ||
+			!slices.ContainsFunc(operation.Query, func(parameter Parameter) bool { return parameter.Name == "sort" })):
+			return Catalogue{}, fmt.Errorf("%s pages above a record by %q, and it lists no records by Of or takes no such query key beside sort", operation.Name, operation.After)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
 		case slices.ContainsFunc(slices.Collect(maps.Keys(operation.Prefix)), func(member string) bool { return operation.Records[member] == "" }):

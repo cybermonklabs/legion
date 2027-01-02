@@ -254,7 +254,7 @@ func TestAPlanApprovedWhileThePlannerIsOffWaitsQueuedAndIsCarriedOutOnceThePlann
 	if apitest.DecodeBody[struct {
 		CanChange bool `json:"can_change"`
 	}](t, can).CanChange {
-		t.Fatalf("control: a server with no planner says that it plans changes: %s", can.Body)
+		t.Fatalf("control: a server that holds no decision model and no writer, so that only a planner's claim carries a plan out, says that it plans changes: %s", can.Body)
 	}
 
 	approved := w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true})
