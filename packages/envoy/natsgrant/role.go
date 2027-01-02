@@ -190,17 +190,18 @@ func RolePassListener() Permissions {
 // deployment gives it an entry of its own, the listener beside it too. allProjects is the entry's scope
 // *, and projects are the keys that an edge listener's entry names. Where the role service takes no
 // caller of machineID, the grant lacks the calls to that service and nothing else. It refuses every
-// other kind, and what Edge refuses.
+// other kind, and what Edge refuses. A dispatch entry's grant also holds DispatchStaged, the rights
+// that its brokers serve ahead of Dispatch's published grant.
 //
 // It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
 // FamilyDeny): each release carries it (cmd/dispatch-grant) for a comparison with another release's, which
 // would take a new deny for a right withdrawn.
 func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool, projects []string) (Permissions, error) {
-	var static, pass Permissions
+	var static, pass, staged Permissions
 	var privateProjects []string
 	switch kind {
 	case KindDispatch:
-		static, privateProjects = Dispatch(machineID, storeWords), PrivateProjectsWrite()
+		static, privateProjects, staged = Dispatch(machineID, storeWords), PrivateProjectsWrite(), DispatchStaged()
 	case KindDispatchListener:
 		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsRead()
 	case KindListener:
@@ -220,8 +221,8 @@ func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool
 	}
 	calls := entryRoleCalls(kind, machineID, allProjects, projects)
 	return Permissions{
-		Publish:       slices.Concat(static.Publish, privateProjects, pass.Publish, calls.Publish),
-		Subscribe:     slices.Concat(static.Subscribe, pass.Subscribe, calls.Subscribe),
+		Publish:       slices.Concat(static.Publish, privateProjects, staged.Publish, pass.Publish, calls.Publish),
+		Subscribe:     slices.Concat(static.Subscribe, staged.Subscribe, pass.Subscribe, calls.Subscribe),
 		PublishDeny:   slices.Concat(static.PublishDeny, pass.PublishDeny, calls.PublishDeny),
 		SubscribeDeny: slices.Concat(static.SubscribeDeny, pass.SubscribeDeny, calls.SubscribeDeny),
 	}, nil
