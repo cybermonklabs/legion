@@ -31,7 +31,8 @@ const documentsOfTwoAuthors = `
 // TestASearchAtACutReadsTheRowsOfItsOwnWords: a search at a cut reads from document_words, by its index, one row for
 // each of its words and each document that holds them. Where its answers must hold a phrase it reads the rows of the
 // phrase's words first, and those of each of its words for the two documents that hold it alone. It reads no row of a
-// document that its author, its time or its status leaves out, and none for a search of excluded words alone.
+// document that its project, its author, its time or its status leaves out, and none for a search of excluded words
+// alone. Another project holds as many documents of the same words, and none of them belongs to an issue.
 func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -42,7 +43,9 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
 	const documents = 300
 	saved := cut.Time().Add(-10 * time.Minute)
-	apitest.SeedExec(t, w.database, "documents of two authors", documentsOfTwoAuthors, "ASRD", documents, saved)
+	for _, project := range []string{"ASRD", "ASRW"} {
+		apitest.SeedExec(t, w.database, "documents of two authors in "+project, documentsOfTwoAuthors, project, documents, saved)
+	}
 	storetest.MakeVersionWords(t, w.database)
 	storeTheRowsOfEachDocument(t, w.database, func(string) {})
 	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
