@@ -135,15 +135,13 @@ func displayChildren(body []byte, root ast.Node, context parser.Context, mode Di
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
+	plainPastMarkBound(root, body)
 	drawDisplayBlocks(root, body, mode)
 	if mode == DisplayAnswer {
 		keepLineBreaks(root)
 	}
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
-	}
-	if refusal, found := openMarksRefusal(root, body); found {
-		return nil, refusal
 	}
 	doc, err := parseBlock(root, body, footnoteLabels(root), 0)
 	if err != nil {

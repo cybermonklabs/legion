@@ -55,6 +55,9 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
+	if reader.plainPastMarks {
+		plainPastMarkBound(root, source)
+	}
 	if !reader.written {
 		return root, nil
 	}

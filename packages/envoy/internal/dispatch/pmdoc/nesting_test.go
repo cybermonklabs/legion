@@ -487,13 +487,29 @@ func openMarkReaders() []callerReader {
 			}
 			return nil, err
 		}},
-		callerReader{name: "source starts", parse: func(markdown string) (*Node, error) {
+	)
+}
+
+func fieldReaders() []callerReader {
+	return []callerReader{
+		{name: "source starts", parse: func(markdown string) (*Node, error) {
 			doc, _, err := ParseWithSourceStarts(markdown)
 			return doc, err
 		}},
-		callerReader{name: "bounded", parse: ParseBounded},
-		callerReader{name: "bounded rendering", parse: ParseBoundedRendering},
-	)
+		{name: "field", parse: ParseField},
+		{name: "field rendering", parse: ParseFieldRendering},
+	}
+}
+
+func displayReaders() []callerReader {
+	var readers []callerReader
+	for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody, DisplayAnswer} {
+		readers = append(readers, callerReader{name: fmt.Sprintf("display mode %d", mode), parse: func(markdown string) (*Node, error) {
+			doc := ReadForDisplay(markdown, mode)
+			return doc, doc.Validate()
+		}})
+	}
+	return readers
 }
 
 func TestMarksOpenAtOnePlaceAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {
@@ -516,16 +532,12 @@ func TestMarksOpenAtOnePlaceAreReadAtTheBoundAndRefusedOnePastIt(t *testing.T) {
 	}
 }
 
-func TestParseBoundedNamesOnlyTheRefusalOfOpenMarks(t *testing.T) {
+func TestAFieldIsReadBehindAByteOrderMarkAndRefusesMarksNestedPastTheBound(t *testing.T) {
 	t.Parallel()
-	const past = expectedMaxInlineNesting + 1
-	for _, reader := range []callerReader{{name: "bounded", parse: ParseBounded}, {name: "bounded rendering", parse: ParseBoundedRendering}} {
+	for _, reader := range []callerReader{{name: "field", parse: ParseField}, {name: "field rendering", parse: ParseFieldRendering}} {
 		t.Run(reader.name, func(t *testing.T) {
-			if _, err := reader.parse("a " + openAnchors(past)); !errors.Is(err, ErrOpenMarks) || !refusedForInlineNesting(err) {
-				t.Errorf("%d marks open at the end of the text: %v, want ErrOpenMarks and ErrSchema saying %q", past, err, inlineNestingRefusal)
-			}
-			if _, err := reader.parse(nestedEmphasis("**", past)); errors.Is(err, ErrOpenMarks) || !refusedForInlineNesting(err) {
-				t.Errorf("%d nested marks: %v, want ErrSchema saying %q and no ErrOpenMarks", past, err, inlineNestingRefusal)
+			if _, err := reader.parse(nestedEmphasis("**", expectedMaxInlineNesting+1)); !refusedForInlineNesting(err) {
+				t.Errorf("%d nested marks: %v, want ErrSchema saying %q", expectedMaxInlineNesting+1, err, inlineNestingRefusal)
 			}
 			doc, err := reader.parse("\ufeff# a")
 			if err != nil {
@@ -533,6 +545,97 @@ func TestParseBoundedNamesOnlyTheRefusalOfOpenMarks(t *testing.T) {
 			}
 			if doc.Children[0].Type != "heading" {
 				t.Errorf("a heading behind a byte-order mark reads as a %s", doc.Children[0].Type)
+			}
+		})
+	}
+}
+
+func textsByPlace(node *Node, place string) []string {
+	place += node.Type
+	if len(node.Children) > 0 && !isBlockNodeType(node.Children[0].Type) {
+		return []string{place + ": " + TextContent(node)}
+	}
+	texts := []string{place}
+	for _, child := range node.Children {
+		texts = append(texts, textsByPlace(child, place+"/")...)
+	}
+	return texts
+}
+
+func TestATextWithMoreMarksOpenThanTheBoundIsReadAsWrittenWhereItStands(t *testing.T) {
+	t.Parallel()
+	places := []struct{ name, block string }{
+		{name: "paragraph", block: "%s"},
+		{name: "heading", block: "## %s"},
+		{name: "list item", block: "- one\n- %s\n- three"},
+		{name: "task", block: "- [ ] one\n- [x] %s"},
+		{name: "quote", block: "> one\n>\n> %s"},
+		{name: "table cell", block: "| one | %s |\n| --- | --- |\n| two | three |"},
+		{name: "typed block", block: ":::callout{}\none\n\n%s\n:::"},
+		{name: "footnote", block: "one[^n]\n\n[^n]: %s"},
+	}
+	for _, reader := range append(fieldReaders(), displayReaders()...) {
+		for _, place := range places {
+			t.Run(reader.name+"/"+place.name, func(t *testing.T) {
+				for _, shape := range openMarksShapes() {
+					read := func(written string) *Node {
+						doc, err := reader.parse(fmt.Sprintf(place.block, written) + "\n\n**after**\n")
+						if err != nil {
+							t.Fatalf("%s: %v, want it read", shape.name, err)
+						}
+						return doc
+					}
+					past := shape.markdown(expectedMaxInlineNesting + 1)
+					want, held := textsByPlace(read(shape.markdown(expectedMaxInlineNesting)), ""), 0
+					for index, text := range want {
+						if at, ok := strings.CutSuffix(text, ": "+shape.text); ok {
+							want[index], held = at+": "+past, held+1
+						}
+					}
+					if held != 1 {
+						t.Fatalf("%s at the bound: %d texts read %q in %q, want one", shape.name, held, shape.text, want)
+					}
+					doc := read(past)
+					if got := textsByPlace(doc, ""); !slices.Equal(got, want) {
+						t.Errorf("%s past the bound reads as\n%q\nwant\n%q", shape.name, got, want)
+					}
+					Walk(doc, func(node *Node) bool {
+						if node.Type == "text" && len(node.Marks) != 0 && node.Text != "after" {
+							t.Errorf("%s past the bound: the text %q has %d marks, want none", shape.name, node.Text, len(node.Marks))
+						}
+						if node.Type == "text" && node.Text == "after" && !HasMark(node, "strong") {
+							t.Errorf("%s past the bound: the block after it lost its formatting", shape.name)
+						}
+						return true
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestATextLeftAsWrittenKeepsItsLines(t *testing.T) {
+	t.Parallel()
+	second := `*b* \* &amp; ` + openAnchors(expectedMaxInlineNesting+1) + "c"
+	for _, test := range []struct {
+		name string
+		read func(string) (*Node, error)
+		want []string
+	}{
+		{name: "field", read: ParseField, want: []string{"text a " + second}},
+		{name: "answer", read: displayReaders()[3].parse, want: []string{"text a", "hardbreak ", "text " + second}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := test.read("  a\n  " + second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, child := range doc.Children[0].Children {
+				got = append(got, child.Type+" "+child.Text)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("the lines read as %q, want %q", got, test.want)
 			}
 		})
 	}
@@ -557,11 +660,11 @@ func TestATaskWithMoreMarksOpenThanTheBoundHoldsNoTaskForm(t *testing.T) {
 	}
 }
 
-func TestFootnoteLabelsAreNotReadFromTextWithMoreMarksOpenThanTheBound(t *testing.T) {
+func TestFootnoteLabelsAreReadBesideTextWithMoreMarksOpenThanTheBound(t *testing.T) {
 	t.Parallel()
-	for marks, want := range map[int]int{expectedMaxInlineNesting: 1, expectedMaxInlineNesting + 1: 0} {
-		if labels := DefinedFootnoteLabels("a " + openAnchors(marks) + "b[^n]\n\n[^n]: c\n"); len(labels) != want {
-			t.Errorf("text with %d marks open at one place defines the footnotes %q, want %d", marks, labels, want)
+	for _, marks := range []int{expectedMaxInlineNesting, expectedMaxInlineNesting + 1} {
+		if labels := DefinedFootnoteLabels("a " + openAnchors(marks) + "b[^n]\n\n[^n]: c\n"); !slices.Equal(labels, []string{"n"}) {
+			t.Errorf("text with %d marks open at one place defines the footnotes %q, want n", marks, labels)
 		}
 	}
 }
@@ -580,6 +683,17 @@ func TestMarksThatAreNotOpenAtOnePlaceDoNotAddUp(t *testing.T) {
 			t.Run(test.name+"/"+reader.name, func(t *testing.T) {
 				if _, err := reader.parse(test.markdown); err != nil {
 					t.Errorf("%v, want it read", err)
+				}
+			})
+		}
+		for _, reader := range append(fieldReaders(), displayReaders()...) {
+			t.Run(test.name+"/"+reader.name, func(t *testing.T) {
+				doc, err := reader.parse(test.markdown)
+				if err != nil {
+					t.Fatalf("%v, want it read", err)
+				}
+				if got := TextContent(doc.Children[0]); got == test.markdown {
+					t.Errorf("the text is read as it is written: %q", got)
 				}
 			})
 		}
@@ -607,35 +721,6 @@ func TestStoredTextWithMoreMarksOpenThanTheBoundIsReadWithAllOfThem(t *testing.T
 					t.Fatalf("the last text is %q under %d marks, want %q under %d", last.Text, len(last.Marks), test.last, past)
 				}
 			})
-		}
-	}
-}
-
-func TestReadForDisplayShowsABlockWithMoreMarksOpenThanTheBoundAsItsText(t *testing.T) {
-	t.Parallel()
-	for _, shape := range openMarksShapes() {
-		over := shape.markdown(expectedMaxInlineNesting + 1)
-		for _, block := range []struct{ name, markdown, shown string }{
-			{name: "at the bound", markdown: shape.markdown(expectedMaxInlineNesting), shown: shape.text},
-			{name: "one past it", markdown: over, shown: over},
-		} {
-			for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody, DisplayAnswer} {
-				t.Run(fmt.Sprintf("%s/%s/mode %d", shape.name, block.name, mode), func(t *testing.T) {
-					doc := ReadForDisplay(block.markdown+"\n\n**after**\n", mode)
-					if err := doc.Validate(); err != nil {
-						t.Fatalf("the display read is outside the schema: %v", err)
-					}
-					if len(doc.Children) != 2 {
-						t.Fatalf("the display read holds %s, want two paragraphs", BlockNames(doc.Children))
-					}
-					if got := TextContent(doc.Children[0]); got != block.shown {
-						t.Errorf("the block shows %q, want %q", got, block.shown)
-					}
-					if after := doc.Children[1].Children; len(after) != 1 || after[0].Text != "after" || !HasMark(after[0], "strong") {
-						t.Errorf("the block after it lost its formatting: %+v", after)
-					}
-				})
-			}
 		}
 	}
 }

@@ -9,7 +9,7 @@ func DefinedFootnoteLabels(markdown string) []string {
 	if !strings.Contains(markdown, "[^") {
 		return nil
 	}
-	doc, err := parseMarkdown(boundedReader, LineFeeds(markdown), fromStart, keepLeadingMark, true, "", NewWriteBudget(), nil)
+	doc, err := parseMarkdown(fieldReader, LineFeeds(markdown), fromStart, keepLeadingMark, true, "", NewWriteBudget(), nil)
 	if err != nil {
 		return nil
 	}

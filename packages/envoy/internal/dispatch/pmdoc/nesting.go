@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/yuin/goldmark/ast"
+	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 )
@@ -72,9 +73,6 @@ func typedNesting(parent ast.Node) int {
 
 const maxInlineNesting = 100
 
-// ErrOpenMarks is matched by the refusal of text that holds more marks open at one place than a document nests.
-var ErrOpenMarks = errors.New("more marks open at one place than a document nests")
-
 func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (refusal nestingError, found bool) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering || node.Type() != ast.TypeInline {
@@ -90,18 +88,59 @@ func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (r
 }
 
 func openMarksRefusal(root ast.Node, source []byte) (refusal nestingError, found bool) {
+	eachTextblock(root, func(block ast.Node) bool {
+		if opensPastMarkBound(block, source, 0, 0) {
+			refusal, found = nestingError{line: textblockLine(block, source), inline: true}, true
+		}
+		return !found
+	})
+	return refusal, found
+}
+
+func plainPastMarkBound(root ast.Node, source []byte) {
+	eachTextblock(root, func(block ast.Node) bool {
+		if opensPastMarkBound(block, source, 0, 0) {
+			leaveAsWritten(block, source)
+		}
+		return true
+	})
+}
+
+func leaveAsWritten(block ast.Node, source []byte) {
+	box, task := block.FirstChild().(*extensionast.TaskCheckBox)
+	block.RemoveChildren(block)
+	if task {
+		block.AppendChild(block, box)
+	}
+	lines := block.Lines()
+	for index := range lines.Len() {
+		line := lines.At(index)
+		if task && index == 0 {
+			line = line.WithStart(line.Start + len("[ ]"))
+			line = line.TrimLeftSpace(source)
+		}
+		written := ast.NewTextSegment(line.TrimRightSpace(source))
+		written.SetRaw(true)
+		written.SetSoftLineBreak(index+1 < lines.Len())
+		block.AppendChild(block, written)
+	}
+}
+
+func eachTextblock(root ast.Node, visit func(ast.Node) bool) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		first := node.FirstChild()
-		if !entering || first == nil || first.Type() != ast.TypeInline {
+		if !entering || !holdsInline(node) {
 			return ast.WalkContinue, nil
 		}
-		if opensPastMarkBound(node, source, 0, 0) {
-			refusal, found = nestingError{line: textblockLine(node, source), inline: true, open: true}, true
+		if !visit(node) {
 			return ast.WalkStop, nil
 		}
 		return ast.WalkSkipChildren, nil
 	})
-	return refusal, found
+}
+
+func holdsInline(node ast.Node) bool {
+	first := node.FirstChild()
+	return node.Type() != ast.TypeInline && first != nil && first.Type() == ast.TypeInline
 }
 
 func opensPastMarkBound(parent ast.Node, source []byte, nesting, anchors int) bool {
@@ -282,7 +321,6 @@ type nestingError struct {
 	line   int
 	inline bool
 	typed  bool
-	open   bool
 }
 
 func (e nestingError) Error() string {
@@ -296,8 +334,6 @@ func (e nestingError) Error() string {
 }
 
 func (nestingError) Unwrap() error { return ErrSchema }
-
-func (e nestingError) Is(target error) bool { return e.open && target == ErrOpenMarks }
 
 var blockBound = fmt.Sprintf("a document nests at most %d blocks (quotes, lists and their items, typed blocks and footnote definitions)", maxNesting)
 

@@ -38,10 +38,7 @@ func (block *NamedBlock) SetQuote(text string, quote *string, occurrence *int) e
 	if refs.ItemBodyBlock(block.Kind) {
 		text = pmdoc.PieceMarkdown(text)
 	}
-	doc, err := pmdoc.ParseBounded(text)
-	if errors.Is(err, pmdoc.ErrOpenMarks) {
-		doc, err = pmdoc.ReadForDisplay(text, pmdoc.DisplayBody), nil
-	}
+	doc, err := pmdoc.ParseField(text)
 	if err != nil {
 		return fmt.Errorf("read the text of block %s of %s %s: %w", block.Id, block.Kind, block.Item, err)
 	}
