@@ -35,11 +35,12 @@ const CLOUD_PROJECT = "[a-z][a-z0-9-]{4,29}";
 const INSTANCE = "[a-z0-9][a-z0-9-]{0,62}";
 const INSTANCE_PATTERN = "[A-Za-z0-9*?._\\[\\]-]{1,100}";
 const NUMBER = "[0-9]{1,6}";
-const DURATION = "[0-9]{1,7}h[0-9]{1,2}m[0-9]{1,2}(?:\\.[0-9]{1,9})?s";
 const CLAIM = "[A-Za-z0-9_.:-]{1,64}";
 const URI = "[A-Za-z0-9:/._-]{1,200}";
 const ISSUER_NAME = "'[a-z0-9-]{1,64}'";
 const ISSUER_LIST = `\\[${ISSUER_NAME}(?: ${ISSUER_NAME}){0,31}\\]`;
+const DURATION = "[0-9]{1,7}h[0-5]?[0-9]m[0-5]?[0-9](?:\\.[0-9]{1,9})?s";
+const GOOGLE_TOKEN_TIMES = `the Google token(?: names no issue time \\(iat\\)| names no expiry \\(exp\\)|'s issue time \\(iat\\) is still to come| lives ${DURATION} from its issue, and Google issues tokens for ${DURATION} at most)`;
 const SCOPE_WORD = "[a-z][a-z0-9_-]{0,63}";
 const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
 const SESSION_RULE =
@@ -315,7 +316,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The machine login the subject token belongs to has ended\\.",
   "The machine login has ended\\.",
   "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since\\.",
-  `The (?:subject|actor) token was refused: the Google token(?: names no issue time \\(iat\\)| names no expiry \\(exp\\)|'s issue time \\(iat\\) is still to come| lives ${DURATION} from its issue, and Google issues tokens for ${DURATION} at most)\\.`,
+  `The (?:subject|actor) token was refused: ${GOOGLE_TOKEN_TIMES}\\.`,
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
   `The token names a project its person cannot see: ${PROJECT_SLOT}\\.`,
