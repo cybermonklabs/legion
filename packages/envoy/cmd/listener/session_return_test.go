@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -69,6 +73,13 @@ func (rig *relayRig) storedReady(t *testing.T, project string) (reports []listen
 func newReturnRig(t *testing.T, sessionID string) (*relayRig, *moveRecords) {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	records := rig.followReturns(t, sessionID)
+	rig.relays.setOwned(endlessTerm())
+	return rig, records
+}
+
+func (rig *relayRig) followReturns(t *testing.T, sessionID string) *moveRecords {
+	t.Helper()
 	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
@@ -81,9 +92,26 @@ func newReturnRig(t *testing.T, sessionID string) (*relayRig, *moveRecords) {
 		t.Fatal(err)
 	}
 	rig.relays.cfg.handoff = &legionHandoff{agents: newLegionAgentRegistry(agents)}
-	records := followMoves(t, rig.sessionConsumerRig)
-	rig.relays.setOwned(endlessTerm())
-	return rig, records
+	return followMoves(t, rig.sessionConsumerRig)
+}
+
+func (rig *relayRig) bringBack(t *testing.T, records *moveRecords, sessionID string) {
+	t.Helper()
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+}
+
+func (rig *relayRig) finishWithReturn(t *testing.T, sessionID string) {
+	t.Helper()
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (rig *relayRig) awaitUnmarkedRow(t *testing.T, sessionID string) {
+	t.Helper()
+	waitFor(t, "the listener to see that no row of "+sessionID+" bears its stay's number", func() bool { return !tookReturn(rig.deps, sessionID, 2) })
 }
 
 func (r *moveRecords) leave(t *testing.T, rig *relayRig, sessionID string) {
@@ -283,6 +311,162 @@ func TestATopicThatIsEndedBeforeTheListenerTakesAReturnOverStaysOut(t *testing.T
 	}
 }
 
+func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	const session = "ses_returned_unheard"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	if err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-2")).requireRefused(t, http.StatusServiceUnavailable, listenerwire.CodePathUnknown)
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	if entry := rig.entry(t, session); entry.ConsumerStay != 2 {
+		t.Fatalf("the session's entry is of the stay %d, want 2", entry.ConsumerStay)
+	}
+}
+
+func TestATopicThatIsEndedOnTheWayBackIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	const session, role = "ses_ends_one_too_early", "notifications.role.ends-too-early"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
+	ends := func(topic string, status int, code string, follows bool) {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(`{"session_id":"`+session+`","topics":["`+topic+`"]}`)))
+		var refused listenerwire.APIError
+		if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil || answer.Code != status || refused.Code != code {
+			t.Errorf("the end of %s was answered %d %s, want %d %q", topic, answer.Code, answer.Body, status, code)
+		}
+		row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+		if err != nil || slices.Contains(row.Topics, topicBeforeTheMove) != follows {
+			t.Errorf("after the end of %s the row is %+v, %v; want %s in it: %t", topic, row, err, topicBeforeTheMove, follows)
+		}
+	}
+	records.put(t, session, func(r *native.Transfer) { r.To = native.SideLegacy })
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	ends(topicBeforeTheMove, http.StatusServiceUnavailable, listenerwire.CodePathElsewhere, true)
+	ends(role, http.StatusOK, "", true)
+	records.put(t, session, moveEnded(native.SideLegacy, false))
+	ends(topicBeforeTheMove, http.StatusOK, "", false)
+}
+
+func TestATopicThatIsEndedDuringTheFirstLookStaysOut(t *testing.T) {
+	t.Parallel()
+	const session = "ses_ends_one_at_the_start"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	whileTheFirstLookBegins(t, records, func() {
+		if err := records.delivery.takeReturnBeforeRemoval(testwait.Context(t), rig.deps, session, []string{otherTopic}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); err != nil || row.Stay != 2 {
+		t.Fatalf("before the topic leaves it, the row is %+v, %v; want the one of the stay 2, which no look takes over again", row, err)
+	}
+}
+
+func whileTheFirstLookBegins(t *testing.T, records *moveRecords, act func()) {
+	t.Helper()
+	begun, released := make(chan struct{}), make(chan struct{})
+	var asked atomic.Int64
+	wait := func(ctx context.Context) {
+		switch asked.Add(1) {
+		case 1:
+			records.follow()
+			testwait.Receive(t, "the first look to read its first record", begun)
+		case 3:
+			close(begun)
+			select {
+			case <-released:
+			case <-ctx.Done():
+			}
+		}
+	}
+	records.reads.wait.Store(&wait)
+	act()
+	records.reads.wait.Store(nil)
+	close(released)
+}
+
+func TestAListenerThatStartsRepairsNoNewerConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_repaired_at_the_start"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+	rig.store(t, otherTopic)
+	back := bus.SessionReturn{Stay: 2, Start: rig.store(t, otherTopic), Log: rig.streamID(t)}
+	records.putReturned(t, session, back.Log, back.Start, func(*native.TransferStart) {})
+	other, err := bus.ConnectSessionConsumers([]string{rig.url}, 0, nil, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(other.Close)
+	other.SetReturns(func(string) bus.SessionReturn { return back })
+	if _, err := other.Ensure(testwait.Context(t), session, rig.filters(t, session), 0); err != nil {
+		t.Fatal(err)
+	}
+	made := rig.created(t, session)
+	whileTheFirstLookBegins(t, records, func() {
+		records.delivery.repairRegistered(testwait.Context(t), rig.deps, session, repairFloor{}, repairAfterRegistration)
+	})
+	rig.requireSameConsumer(t, session, made)
+}
+
+func TestTopicsThatASessionEndedStayOutThoughItsKnownRecordIsDamaged(t *testing.T) {
+	t.Parallel()
+	const session = "ses_ended_all_damaged"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil {
+		t.Fatal(err)
+	}
+	known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := known.Get(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutItsPieces := append([]byte(`{"chunked":{"generation":"gone","chunks":1,"bytes":1,"sha256":""},`), whole.Value()[1:]...)
+	if _, err := known.Put(session, withoutItsPieces); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Delete(session); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the listener to see the damage and that the row is gone", func() bool {
+		_, held := rig.deps.known.Get(session)
+		return !held && !tookReturn(rig.deps, session, 2)
+	})
+	if err := records.delivery.takeReturn(testwait.Context(t), rig.deps, session, 2); err != nil {
+		t.Fatal(err)
+	}
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("before the session registers the row is %+v, %v; want none", row, err)
+	}
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+	if err != nil || slices.Contains(row.Topics, otherTopic) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want one of the stay 2 without the topic that the session ended", row, err)
+	}
+}
+
 func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_ended_all"
@@ -312,6 +496,81 @@ func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
 	if want := []string{contracts.LegacyAgentSubject(sessionID)}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+	}
+}
+
+func TestASessionWhoseRowIsLostSinceItsReturnRegistersWithTopicsOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(rows natsgo.KeyValue, sessionID string) error{
+		"gone": func(rows natsgo.KeyValue, sessionID string) error { return rows.Delete(sessionID) },
+		"not decodable": func(rows natsgo.KeyValue, sessionID string) error {
+			_, err := rows.Put(sessionID, []byte("{"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const back, stayed = "ses_back_without_a_row", "ses_stayed_without_a_row"
+			rig, records := newReturnRig(t, back)
+			rig.bringBack(t, records, back)
+			rows := interestBucket(t, rig.sessionConsumerRig)
+			requireRow := func(when, sessionID string, stay uint64) {
+				t.Helper()
+				row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
+				if want := []string{contracts.LegacyAgentSubject(sessionID), topicBeforeTheMove}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != stay {
+					t.Fatalf("%s the row of %s is %+v, %v; want the topics %v of the stay %d", when, sessionID, row, err, want, stay)
+				}
+			}
+			for sessionID, stay := range map[string]uint64{back: 2, stayed: 0} {
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", heldFollowed))
+				if stay != 0 {
+					rig.finishWithReturn(t, sessionID)
+				}
+				if err := lose(rows, sessionID); err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, "the listener to see that the row is lost", func() bool {
+					_, held := rig.deps.registry.Cached(sessionID)
+					return !held
+				})
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", topicBeforeTheMove))
+				requireRow("after the registration", sessionID, stay)
+			}
+			rig.finishWithReturn(t, back)
+			requireRow("after the listener finished with the return again", back, 2)
+
+			rig.deps.known = new(session.KnownSessions)
+			rig.subscribe(t, consumerRegistration(back, "epoch-3", topicBeforeTheMove))
+			requireRow("after a registration without the known-session records", back, 2)
+		})
+	}
+}
+
+func TestATopicFollowedSinceAReturnStaysWhereTheRowLostItsStaysNumber(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_row_of_an_older_build"
+	rig, records := newReturnRig(t, sessionID)
+	rig.bringBack(t, records, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.finishWithReturn(t, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2", topicBeforeTheMove))
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
+	if err != nil || !slices.Contains(row.Topics, topicBeforeTheMove) {
+		t.Fatalf("control: the row is %+v, %v; want %s in it", row, err, topicBeforeTheMove)
+	}
+	want := row.Topics
+	row.Stay = 0
+	older, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interestBucket(t, rig.sessionConsumerRig).Put(sessionID, older); err != nil {
+		t.Fatal(err)
+	}
+	rig.awaitUnmarkedRow(t, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-3"))
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID); err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
 		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
 	}
 }
@@ -373,14 +632,15 @@ func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {
 		},
 	}}, at, at)
 	letter.EventID, letter.DedupeKey = "0123456789abcdef0123456789abcdef", bus.PublishDedupePrefix+"0123456789abcdef0123456789abcdef"
-	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil {
-		t.Fatalf("the letter tells %t and is refused: %v", tells, err)
+	const since = "from some time before the earliest time above on"
+	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil || !strings.Contains(letter.Payload, since) {
+		t.Fatalf("the letter tells %t and is refused: %v; its text is %q", tells, err, letter.Payload)
 	}
 	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, time.Time{}, at); tells {
 		t.Fatal("a return that leaves nothing to tell has a letter")
 	}
 	unnamed := native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{Back: &native.TransferBack{Left: &native.TransferLeft{Known: true, MoreSubagents: 1}}}}
-	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") {
-		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it", tells, letter.Payload)
+	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") || strings.Contains(letter.Payload, since) {
+		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it, and no word of a time that it does not name", tells, letter.Payload)
 	}
 }

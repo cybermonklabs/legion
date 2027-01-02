@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -132,12 +133,12 @@ func TestTheBroadcastReadsTakeTheirQuery(t *testing.T) {
 	} {
 		t.Run("refuses "+test.name, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, test.path, nil, "alice")
-			var refusal struct{ Code, Error, Input string }
+			var refusal struct{ Code, Error string }
 			if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
 				t.Fatalf("status=%d body=%s: %v", response.Code, response.Body, err)
 			}
-			if response.Code != test.status || refusal.Code != test.code || refusal.Input != test.input || refusal.Error == "" {
-				t.Errorf("status=%d body=%s, want %d %s of the input %q", response.Code, response.Body, test.status, test.code, test.input)
+			if response.Code != test.status || refusal.Code != test.code || refusal.Error == "" || !strings.Contains(refusal.Error, test.input) {
+				t.Errorf("status=%d body=%s, want %d %s that names %q", response.Code, response.Body, test.status, test.code, test.input)
 			}
 		})
 	}

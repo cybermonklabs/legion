@@ -76,5 +76,5 @@ func (h broadcastHandlers) read(ctx context.Context, in *broadcasts.ReadInput) (
 
 func wantsTrees(ctx context.Context) bool {
 	request, _ := routing.RequestOf(ctx)
-	return request.Headers.Get(texttrees.Header) == "1"
+	return texttrees.WantedBy(request.Headers)
 }

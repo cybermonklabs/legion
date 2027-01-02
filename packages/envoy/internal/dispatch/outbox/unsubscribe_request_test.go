@@ -90,8 +90,8 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			t.Run(tc.name+", "+reading, func(t *testing.T) {
 				t.Parallel()
 				rig := newRoleRig(t)
-				if !unmarked {
-					rig.broker.RecordRecipients()
+				if unmarked {
+					rig.broker.LeaveRecipients()
 				}
 				seedIssue(t, rig.database, "T-1", new("session:"+tc.route))
 				event := tc.event

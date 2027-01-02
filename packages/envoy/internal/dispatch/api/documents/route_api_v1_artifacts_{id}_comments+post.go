@@ -28,6 +28,6 @@ var RoutePostV1ArtifactsIdComments = core.DeclareRoute(core.RouteDecl{
 	Delegation: routing.DelegationDocumentComment,
 	ID:         &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: displaymodel.WriteAdvice{},
+		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: core.CommentInput{}, Advice: displaymodel.WriteAdvice{},
 	},
 })

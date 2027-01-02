@@ -78,8 +78,10 @@ type OpenAPIFile struct {
 // bytes in both builds. Two runs on one tree write identical bytes: every map it walks is sorted and
 // every list it writes is the table's own order. These three are rendered in one call because the
 // emitter's own tables serve them all, and a row of them is stale only when no document reads it.
-func RenderOpenAPI() ([]OpenAPIFile, error) {
-	documents, err := openAPIDocuments()
+// It states the rows alone, and reads from composed, everything that the server serves, what the
+// modules' operations decide for a row (StampRoutes).
+func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
+	documents, err := openAPIDocuments(composed)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +93,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
 	}
-	return withOpenAPIHooks(files)
+	return withOpenAPIHooks(files, composed)
 }
 
 func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
@@ -144,7 +146,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
-		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptProp(emitter.textedProp),
 		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == core.ApiV2 {
@@ -364,6 +366,16 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 		return nil
 	}
 	return t
+}
+
+func (e *openAPIEmitter) textedProp(p jsonschema.InterceptPropParams) error {
+	if err := e.interceptProp(p); err != nil {
+		return err
+	}
+	if text := p.Field.Tag.Get("doc"); text != "" && p.Processed && p.PropertySchema != nil {
+		p.PropertySchema.WithDescription(text)
+	}
+	return nil
 }
 
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
@@ -1002,9 +1014,6 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 				codes = append(codes, notFound)
 			}
 		}
-		if ids.Kind == "comment" {
-			codes = append(codes, apicode.ThreadForbidden)
-		}
 	}
 	if p.FullMembersOnly && p.Sight != routing.SightProjectSettings {
 		codes = append(codes, apicode.RestrictedMember)
@@ -1029,7 +1038,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		case routing.ScopeProject:
 			codes = append(codes, apicode.ProjectScope)
 		case routing.ScopeDeployment:
-			codes = append(codes, apicode.ProjectScopeDeployment)
+			if !requestkit.CallerNamesNoProject(p.Caller) {
+				codes = append(codes, apicode.ProjectScopeDeployment)
+			}
 		}
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)

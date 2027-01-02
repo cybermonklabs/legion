@@ -75,7 +75,7 @@ func TestAPlaceAtAnOldEndOfTheLog(t *testing.T) {
 		}{
 			{"an old end, then the true one", []look{{oldEnd(0), unknown}, {trueEnd, position.kept}}},
 			{"an old end at the place", []look{{oldEndAt(place, 0), position.kept}}},
-			{"a log that lost the messages", []look{{oldEnd(0), unknown}, {oldEnd(119 * time.Second), unknown}, {oldEnd(121 * time.Second), lost}, {oldEnd(130 * time.Second), lost}}},
+			{"a log that lost the messages", []look{{oldEnd(0), unknown}, {oldEnd(90 * time.Second), unknown}, {oldEnd(121 * time.Second), lost}, {oldEnd(130 * time.Second), lost}}},
 			{"a log that lost them and grows past the place during the wait", []look{{oldEnd(0), unknown}, {grew(place), lost}, {grew(place), lost}}},
 			{"a log that lost them and grew past the place before the first question", []look{{grew(place), position.grown}, {grew(place), position.grown}}},
 			{"such a log without the message at the place", []look{{func(t *testing.T, copies *testnats.ThreeCopies, s *livetest.Hub) {

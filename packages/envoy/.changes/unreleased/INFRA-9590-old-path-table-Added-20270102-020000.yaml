@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The login's database has a table, `old_path`, for whether a stack has ended the old mail path, and who changed that last. Nothing reads or writes it yet: it comes a release before the switch that does, so that a deploy of the switch has a release to go back to.
+time: 2027-01-02T02:00:00Z
+custom:
+  Issue: INFRA-9590

@@ -32,7 +32,7 @@ func (s *Session) heartbeat(end bool) (request native.HeartbeatRequest, body []b
 		request.End = s.cfg.ClientInstanceID
 	} else {
 		presence := s.presence()
-		request.Presence = &presence
+		request.Presence, request.NewerWanted = &presence, s.cfg.NewerWanted
 		if s.mail != nil {
 			s.shows(&presence)
 			request.Mail, was = s.mail.beat()
@@ -119,6 +119,9 @@ func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending,
 	over := !end && (l.s.saidEnd || l.s.leaving || l.change != l.s.changes)
 	if end {
 		l.s.openAtEnd = l.s.openBeat
+	} else if !over {
+		l.s.copies.sent = sentBeat{number: l.s.copies.sent.number + 1, at: l.s.clock.Now()}
+		l.s.copies.moves(beatOut)
 	}
 	l.s.mu.Unlock()
 	if over {
@@ -154,6 +157,7 @@ func beaten(ctx context.Context, pending Pending, id string) (answer native.Hear
 }
 
 func (s *Session) beat(ctx context.Context, l *link, went func()) {
+	defer s.beatMoves(beatAway)
 	tries, regular := 0, time.Time{}
 	for ctx.Err() == nil {
 		at := s.clock.Now()
@@ -198,11 +202,12 @@ func (s *Session) beat(ctx context.Context, l *link, went func()) {
 				pause = max(pause, min(waitOf(r.RetryAfterMs).wait, s.times.HeartbeatMost))
 			}
 			tries++
-			_ = s.clock.Sleep(ctx, pause)
+			s.pauseBeat(ctx, pause)
 			continue
 		}
 		s.unheard(time.Time{})
 		tries = 0
+		s.hearsOfCopies(answer)
 		if r := answer.Refusal; r != nil {
 			s.refused(string(r.Code), "the read service refuses the session's heartbeat", "reason", r.Code)
 		} else {
@@ -215,7 +220,11 @@ func (s *Session) beat(ctx context.Context, l *link, went func()) {
 				next = again
 			}
 		}
-		_ = s.clock.Sleep(ctx, next.Sub(s.clock.Now()))
+		if answer.Refusal != nil {
+			s.pauseBeat(ctx, next.Sub(s.clock.Now()))
+			continue
+		}
+		s.restBeat(ctx, next)
 	}
 	went()
 }
