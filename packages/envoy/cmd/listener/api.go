@@ -508,6 +508,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		reviewRoute := r.URL.Path == listenerwire.ReviewSendPath
+		reviewRole := ""
+		if reviewRoute {
+			reviewRole, request.Role = request.Role, ""
+		}
 		if refusal := projectRefusal(r, d.dispatchPrincipal, request); refusal != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, projectField)
 			return
@@ -601,8 +606,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		reviewAttempt := strings.HasPrefix(body.IdempotencyKey, reviewSendKeyPrefix)
-		if r.URL.Path == listenerwire.ReviewSendPath && !reviewAttempt {
-			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key")
+		if reviewRoute != reviewAttempt {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key and route")
 			return
 		}
 		var reviewCreated time.Time
@@ -611,8 +616,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			var valid bool
 			reviewCreated, valid = reviewSendTime(body.IdempotencyKey, project)
 			if !valid || item.SourceSession != sender || item.Source != "agent" ||
-				!request.ConnectedOnly || !optedOutOfHandoff(body) || item.Role != "" || request.Project != "" {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key and an exact connected session")
+				!request.ConnectedOnly || !optedOutOfHandoff(body) || request.Project != "" || request.DirectSend != nil ||
+				!roles.Valid(reviewRole) || contracts.RoleProject(reviewRole) != project {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key, role and exact connected session")
 				return
 			}
 		}
@@ -860,6 +866,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 						return
 					}
 					record.refuseBusUnavailable(w, err)
+					return
+				}
+				var holder roles.Resolution
+				var err error
+				if d.sides.of(reviewRole).listener() {
+					holder, err = resolveRoleHolderFromLeaders(ctx, d, reviewRole)
+				} else {
+					holder, err = d.lookUpRole(ctx, r, reviewRole)
+				}
+				if err != nil {
+					refuseRoleClaimRead(w, record, reviewRole, err)
+					return
+				}
+				if holder.Holder != targetSession || holder.State != roles.Live {
+					refuseConnectedRoleMiss(w, record, reviewRole)
 					return
 				}
 			}

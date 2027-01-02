@@ -297,6 +297,7 @@ type FirstPublish struct {
 	Launch           uint64           `json:"launch,omitempty"`
 	Topic            string           `json:"topic,omitempty"`
 	ReviewBinding    string           `json:"review_binding,omitempty"`
+	ReviewSession    string           `json:"review_session,omitempty"`
 	QueuedRole       string           `json:"queued_role,omitempty"`
 	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
 }

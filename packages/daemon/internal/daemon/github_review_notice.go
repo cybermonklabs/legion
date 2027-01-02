@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,6 +128,16 @@ func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, 
 	if !ok || r.supervisor == nil || r.supervisor.store == nil || r.notices == nil || r.reviewSender == nil || r.resolveReviewSend == nil {
 		return errors.New("a GitHub review notice requires Dispatch custody, supervision and an Envoy sender")
 	}
+	if first := row.FirstPublish; first != nil && first.ReviewSession != "" {
+		accepted, err := r.resolveReviewSend(ctx, first.ReviewSession, first.DedupeKey)
+		if err != nil || accepted {
+			return err
+		}
+		row, err = r.replaceReviewPublish(ctx, row, record.FirstPublish{Message: first.Message, Payload: first.Payload, DedupeKey: first.DedupeKey})
+		if err != nil {
+			return err
+		}
+	}
 	if row.FirstPublish != nil && row.FirstPublish.Topic == "" {
 		return r.notice(ctx, row, payload)
 	}
@@ -197,16 +208,71 @@ func (r *outbox) keepReviewArchitectPublish(ctx context.Context, row record.Outb
 	if err != nil {
 		return row, err
 	}
-	fallback := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), Payload: string(encoded), DedupeKey: payload.PublishKey(row)}
+	fallback := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), Payload: string(encoded), DedupeKey: row.FirstPublish.DedupeKey}
+	return r.replaceReviewPublish(ctx, row, fallback)
+}
+
+func (r *outbox) replaceReviewPublish(ctx context.Context, row record.OutboxRow, next record.FirstPublish) (record.OutboxRow, error) {
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	if err := store.Transact(keeping, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.ReplaceReviewDirectPublish(ctx, tx, row, fallback)
+		return r.records.ReplaceReviewDirectPublish(ctx, tx, row, next)
 	}); err != nil {
 		return row, err
 	}
-	row.FirstPublish = &fallback
+	row.FirstPublish = &next
 	return row, nil
+}
+
+func (r *outbox) reviewSendKey(row record.OutboxRow) string {
+	micros := r.now().UnixMicro()
+	if first := row.FirstPublish; first != nil {
+		if prior, err := strconv.ParseInt(first.DedupeKey[strings.LastIndexByte(first.DedupeKey, ':')+1:], 10, 64); err == nil && micros <= prior {
+			micros = prior + 1
+		}
+	}
+	return fmt.Sprintf("legion-review:%s:%d:%d", r.dispatchProject, row.ID, micros)
+}
+
+func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRow, payload, notice record.Notice,
+	tree treeSnapshot, architect claim.Token,
+) error {
+	role := string(architect)
+	holder, err := r.notices.RoleHolder(ctx, role)
+	if err != nil {
+		return err
+	}
+	if holder.State == notify.StateUnresponsive {
+		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrHolderUnresponsive)
+	}
+	if holder.Gone || holder.State != notify.StateLive || holder.Session == "" {
+		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
+	}
+	topic := notify.RoleTopicPrefix + role
+	first := record.FirstPublish{Topic: topic, ReviewSession: holder.Session, Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: r.reviewSendKey(row)}
+	if err := r.heldBack(ctx, topic, first.DedupeKey); err != nil {
+		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
+	}
+	if old := row.FirstPublish; old != nil {
+		first.Message, first.Payload = old.Message, old.Payload
+		if _, err := r.replaceReviewPublish(ctx, row, first); err != nil {
+			return err
+		}
+	} else {
+		first, _, err = r.firstPublish(ctx, row, first, notice, nil, nil)
+		if err != nil {
+			return err
+		}
+	}
+	if first.ReviewSession != holder.Session || first.Topic != topic {
+		return wait.Errorf("the GitHub review notice for %s has an earlier architect send to resolve", row.Issue)
+	}
+	err = r.reviewSender(ctx, notify.Message{Target: first.ReviewSession, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		ReviewRole: role, Text: first.Message, Payload: first.Payload, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
+	if err != nil {
+		return err
+	}
+	return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{Holder: first.ReviewSession}, nil)
 }
 
 func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot,
@@ -260,7 +326,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 	var sent bool
 	err = machine.SendToLiveSession(ctx, row.Issue, saved.ProcessGeneration, saved.Session, func() error {
 		first, _, err := r.firstPublish(ctx, *row, record.FirstPublish{Topic: topic, Message: payload.Reason,
-			DedupeKey: fmt.Sprintf("legion-review:%s:%d:%d", r.dispatchProject, row.ID, r.now().UnixMicro()),
+			DedupeKey: r.reviewSendKey(record.OutboxRow{ID: row.ID}),
 			Launch:    saved.ProcessGeneration, ReviewBinding: saved.BindingID}, payload, nil, nil)
 		if err != nil {
 			return err
@@ -271,7 +337,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		}
 		sent = true
 		return r.reviewSender(ctx, notify.Message{Target: saved.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-			Text: payload.Reason, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
+			ReviewRole: string(saved.Claim), Text: payload.Reason, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
 	})
 	if errors.Is(err, supervise.ErrMachineBusy) {
 		return false, wait.Errorf("the GitHub review notice waits for claim %s: %w", saved.Claim, err)

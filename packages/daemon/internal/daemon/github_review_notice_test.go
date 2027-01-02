@@ -69,6 +69,11 @@ func TestAnAcceptedReviewWithALostAnswerDoesNotReachTheArchitect(t *testing.T) {
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "lost-answer")
 }
 
+func TestAnAcceptedArchitectReviewWithALostAnswerDoesNotReachTheReplacement(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", false, false, false, "fallback-lost-answer")
+}
+
 func TestAReviewKeepsItsOriginalKeyWhenTheListenerRollsBack(t *testing.T) {
 	t.Parallel()
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "predecessor-listener")
@@ -171,7 +176,8 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	predecessorListener := schedule == "predecessor-listener"
 	pinnedBeforeSend := schedule == "pinned" || schedule == "unknown-history" || headMovesAfterPin || predecessorListener
 	unknownHistory := schedule == "unknown-history"
-	wantFallback := schedule == "pinned" || schedule == "refused"
+	fallbackLostAnswer := schedule == "fallback-lost-answer"
+	wantFallback := schedule == "pinned" || schedule == "refused" || fallbackLostAnswer
 	if headMovesAfterPin {
 		current = moved
 	}
@@ -180,6 +186,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	var directAttempt, resolutionAttempt, fallbackAttempt atomic.Int32
 	var readbacks atomic.Int32
 	var directKey atomic.Value
+	var architectKey atomic.Value
 	var sent []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -207,6 +214,12 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"holder": session, "holder_state": "live"})
+		case "/v1/roles/" + string(architect):
+			holder := "ses-architect"
+			if fallbackLostAnswer && architectKey.Load() != nil {
+				holder = "ses-replacement-architect"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"holder": holder, "holder_state": "live"})
 		case "/v1/messages/send-review":
 			if predecessorListener {
 				w.WriteHeader(http.StatusNotFound)
@@ -216,7 +229,28 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			fallthrough
 		case "/v1/messages/send":
 			var got listenerwire.SendRequest
-			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TargetSession != session || session == "" ||
+			err := json.NewDecoder(r.Body).Decode(&got)
+			if err == nil && got.Payload != nil {
+				fallbackAttempt.Add(1)
+				if got.TargetSession != "ses-architect" || got.Role != string(architect) ||
+					got.IdempotencyKey == "" || !got.ConnectedOnly || got.Handoff == nil || *got.Handoff {
+					t.Error("the review fallback did not use the exact architect's live session")
+				}
+				var notice record.Notice
+				if err := json.Unmarshal([]byte(*got.Payload), &notice); err != nil {
+					t.Error(err)
+				}
+				sent = append(sent, notice.Reason)
+				architectKey.Store(got.IdempotencyKey)
+				if fallbackLostAnswer {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":"the architect publication answer was lost"}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+				return
+			}
+			if err != nil || got.TargetSession != session || got.Role != string(token) || session == "" ||
 				got.IdempotencyKey == "" || !got.ConnectedOnly || got.Handoff == nil || *got.Handoff {
 				t.Errorf("direct session delivery = %+v, %v, want %s with a retry key", got, err, session)
 			}
@@ -247,8 +281,12 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				return
 			}
 			var got listenerwire.ResolveReviewSendRequest
-			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TargetSession != session ||
-				got.IdempotencyKey != directKey.Load() || schedule == "" {
+			err := json.NewDecoder(r.Body).Decode(&got)
+			if fallbackLostAnswer && got.TargetSession == "ses-architect" && got.IdempotencyKey == architectKey.Load() && err == nil {
+				_ = json.NewEncoder(w).Encode(listenerwire.ResolveReviewSendResponse{Accepted: new(true)})
+				return
+			}
+			if err != nil || got.TargetSession != session || got.IdempotencyKey != directKey.Load() || schedule == "" {
 				t.Errorf("resolve direct delivery = %+v, %v, want %s under the original key", got, err, session)
 			}
 			if schedule == "unknown-history" {
@@ -258,10 +296,9 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			_ = json.NewEncoder(w).Encode(listenerwire.ResolveReviewSendResponse{Accepted: new(schedule == "lost-answer")})
 		case "/v1/messages/publish":
 			var got listenerwire.PublishRequest
-			fallbackAttempt.Add(1)
-			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || held && schedule == "" ||
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil ||
 				got.Topic != notify.RoleTopicPrefix+string(architect) || got.Payload == nil {
-				t.Errorf("fallback publication = %+v, %v, want architect %s", got, err, token)
+				t.Errorf("ordinary publication = %+v, %v, want architect %s", got, err, architect)
 			}
 			if got.Payload != nil {
 				var notice record.Notice
@@ -305,7 +342,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			t.Fatal(err)
 		}
 		drained, _ := runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindGitHubReviewNotice})
-		if pass == 0 && (pinnedBeforeSend || schedule == "lost-answer" || schedule == "refused" && !drained) {
+		if pass == 0 && (pinnedBeforeSend || fallbackLostAnswer || schedule == "lost-answer" || schedule == "refused" && !drained) {
 			var pending, pinned int
 			if err := st.Pool().QueryRow(ctx, `select count(*), count(first_publish) from outbox where issue=$1 and kind=$2`,
 				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
@@ -368,7 +405,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	}
 	if wantFallback {
 		wantDirect := int32(1)
-		if pinnedBeforeSend {
+		if pinnedBeforeSend || fallbackLostAnswer {
 			wantDirect = 0
 		}
 		if directAttempt.Load() != wantDirect || fallbackAttempt.Load() != 1 {

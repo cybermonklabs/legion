@@ -526,6 +526,7 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 type Message struct {
 	Target         string
 	SourceSession  string
+	ReviewRole     string
 	Text           string
 	Payload        string
 	InReplyTo      string
@@ -550,7 +551,7 @@ func (p *HTTPPublisher) send(ctx context.Context, m Message, path string) error 
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
-		TargetSession: m.Target, ConnectedOnly: m.ConnectedOnly,
+		TargetSession: m.Target, ConnectedOnly: m.ConnectedOnly, Role: m.ReviewRole,
 	}
 	if m.Payload != "" {
 		send.Payload = &m.Payload
