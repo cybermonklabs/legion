@@ -2927,10 +2927,12 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 
 // TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation runs the checker's main() as a process with
 // --read-columns, as the template hook runs it, on a PostgreSQL database that holds a table with a
-// live and a dropped column, a table with no column, a table in another schema, a view, an index and
-// a sequence. The file gets each live column of each table as its quoted schema, table and column,
-// each relation of any kind as its quoted schema and name, and nothing else, each line ending in a
-// newline, since the replay refuses a file whose last line has none.
+// live and a dropped column, a table with no column, a table in another schema, a view, an index, a
+// sequence, a materialized view, a composite type, a partitioned table and its partition, and a
+// foreign table. The file gets each live column of each table, partitioned and foreign tables too, as
+// its quoted schema, table and column, each relation of any kind as its quoted schema and name, and
+// nothing else, each line ending in a newline, since the replay refuses a file whose last line has
+// none.
 func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
@@ -2949,6 +2951,13 @@ func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 		"create view kept_ids as select id from kept",
 		"create index kept_note on kept (note)",
 		"create sequence kept_mark",
+		"create materialized view kept_view as select id from kept",
+		"create type kept_pair as (a integer, b text)",
+		"create table parted (k integer) partition by list (k)",
+		"create table parted_one partition of parted for values in (1)",
+		"create foreign data wrapper rollback_wrapper",
+		"create server rollback_server foreign data wrapper rollback_wrapper",
+		"create foreign table far (value integer) server rollback_server",
 	} {
 		if _, err := conn.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -2977,7 +2986,8 @@ func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	}
 	got := strings.Split(lines, "\n")
 	slices.Sort(got)
-	want := []string{`"public" "empty"`, `"public" "kept"`, `"public" "kept" "id"`, `"public" "kept" "note"`, `"public" "kept_ids"`, `"public" "kept_mark"`, `"public" "kept_note"`, `"public" "kept_pkey"`, `"other" "remote"`, `"other" "remote" "value"`}
+	want := []string{`"public" "empty"`, `"public" "kept"`, `"public" "kept" "id"`, `"public" "kept" "note"`, `"public" "kept_ids"`, `"public" "kept_mark"`, `"public" "kept_note"`, `"public" "kept_pkey"`, `"other" "remote"`, `"other" "remote" "value"`,
+		`"public" "kept_view"`, `"public" "kept_pair"`, `"public" "parted"`, `"public" "parted" "k"`, `"public" "parted_one"`, `"public" "parted_one" "k"`, `"public" "far"`, `"public" "far" "value"`}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("migration-rollback-check --read-columns wrote %q, want %q", got, want)
