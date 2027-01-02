@@ -465,10 +465,20 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		t.Fatalf("the resume released %d held rows, want the %d the pause held", resumed.Released, len(held))
 	}
 
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", r.d.stateMeets(func(s api.State) bool {
+	var queueStateReadTime time.Duration
+	queueStateReads := 0
+	queueComplete := r.d.stateMeets(func(s api.State) bool {
 		return len(r.rt.launches())-before+len(s.WakesWaiting) == launches
-	}))
+	})
+	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
+		started := time.Now()
+		complete := queueComplete()
+		queueStateReadTime += time.Since(started)
+		queueStateReads++
+		return complete
+	})
 	pausePhase("queue all paced launches")
+	t.Logf("pause queue observation: state reads=%d duration=%s", queueStateReads, queueStateReadTime)
 	r.runPacing(before, launches, func(launch waveLaunch) {
 		for _, n := range noticed {
 			if launch.claim == worker(n) {
