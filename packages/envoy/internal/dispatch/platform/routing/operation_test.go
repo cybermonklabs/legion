@@ -56,6 +56,60 @@ func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 	}
 }
 
+func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
+	for field, state := range map[string]func(*huma.Operation){
+		"MaxBodyBytes":         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
+		"Responses":            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
+		"OperationID":          func(op *huma.Operation) { op.OperationID = "read" },
+		"Hidden":               func(op *huma.Operation) { op.Hidden = true },
+		"RequestBody.Required": func(op *huma.Operation) { op.RequestBody = &huma.RequestBody{Required: true} },
+	} {
+		op := scratchOperation(http.MethodGet, "/scratch", Policy{})
+		state(&op.Huma)
+		if said := refusalOf(func() { Declare(NewSet("scratch", Policy{}), op) }); !strings.Contains(said, "states "+field) {
+			t.Errorf("an operation that states %s is declared with %q, want a refusal that names the field", field, said)
+		}
+	}
+}
+
+func refusalOf(declare func()) (said string) {
+	defer func() { said, _ = recover().(string) }()
+	declare()
+	return ""
+}
+
+func TestAHeaderOfAnOutputIsInTheDocument(t *testing.T) {
+	type described struct {
+		Location string `header:"Location" doc:"Where the scratch is."`
+		ETag     string `header:"ETag"`
+		Length   string `header:"Content-Length" hidden:"true"`
+	}
+	type silent struct {
+		Location string `header:"Location"`
+	}
+	type untagged struct {
+		Status   int
+		Location string
+		Body     struct{}
+	}
+	stated := Operation[scratchInput, described]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch"}}
+	if got, want := stated.Facts().Answers.Headers, map[string]string{"Location": "Where the scratch is."}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the answers state the headers %v, want %v", got, want)
+	}
+	unstated := Operation[scratchInput, silent]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch"}}
+	if said := refusalOf(func() { unstated.Facts() }); !strings.Contains(said, "the header Location") {
+		t.Errorf("an output with a header that nothing describes is declared with %q, want a refusal that names it", said)
+	}
+	byItsName := Operation[scratchInput, untagged]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch"}}
+	if said := refusalOf(func() { byItsName.Facts() }); !strings.Contains(said, "the header Location") {
+		t.Errorf("an output whose field Huma sends under its own name is declared with %q, want a refusal that names it", said)
+	}
+	unstated.Answers.Headers = map[string]string{"Location": "Where it is."}
+	if said := refusalOf(func() { unstated.Facts() }); said != "" {
+		t.Errorf("a header that the operation's Answers describe is refused: %s", said)
+	}
+}
+
 func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
 	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project"), Freshness: 2}
 	set := NewSet("scratch", defaults)

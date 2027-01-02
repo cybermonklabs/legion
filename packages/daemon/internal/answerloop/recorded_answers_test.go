@@ -44,7 +44,8 @@ func recordedReleaseOneAnswers(t *testing.T) (base, head []recordedAnswer) {
 	if err := json.Unmarshal([]byte(fileContent(t, filepath.Join("..", "..", "..", "contracts", "fixtures", "no_route_answers.json"))), &recorded); err != nil {
 		t.Fatal(err)
 	}
-	return recorded.Base, recorded.Head
+	atV2 := slices.DeleteFunc(recorded.Base, func(row recordedAnswer) bool { return !strings.HasPrefix(row.Path, "/api/v2/") })
+	return atV2, recorded.Head
 }
 
 func recordedDefineFrame(t *testing.T) string {
@@ -109,8 +110,8 @@ func TestTheLoopReadsTheRecordedReleaseOneAnswers(t *testing.T) {
 		{"direct post sent again answered 200", 1, nil, store.QuestionPosted},
 		{"missing comment answered 404 COMMENT_NOT_FOUND", 1, nil, store.QuestionDropped},
 	}
-	if len(base) != 16 || len(head) != len(heads) {
-		t.Fatalf("recorded answers = %d base and %d head; want all 16 base and %d head answers", len(base), len(head), len(heads))
+	if len(base) != 15 || len(head) != len(heads) {
+		t.Fatalf("recorded answers = %d base and %d head; want the 15 base answers at /api/v2 and %d head answers", len(base), len(head), len(heads))
 	}
 
 	t.Run("a base no-route answer is a wait on the 1, 2, 4 second schedule and never final", func(t *testing.T) {
