@@ -13,6 +13,7 @@ import (
 var errFakeReadLimit = errors.New("fake store: the read passed its memory limit")
 
 type fakeStore struct {
+	activity.CutViews
 	ties      []activity.SessionTie
 	limit     int
 	refuse    error

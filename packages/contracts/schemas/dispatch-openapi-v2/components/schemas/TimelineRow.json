@@ -23,6 +23,23 @@
       },
       "type": "array"
     },
+    "activity_through": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "activity_through_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "activity_unknown": {
       "anyOf": [
         {
@@ -94,6 +111,22 @@
       },
       "type": "array"
     },
+    "partial_work_sessions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "partial_work_sessions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "sessions": {
       "type": [
         "null",
@@ -145,6 +178,26 @@
           "type": "null"
         }
       ]
+    },
+    "time_by_state": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "time_by_state_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -163,6 +216,12 @@
     "active_ms_unknown",
     "time_by_part",
     "time_by_part_unknown",
+    "time_by_state",
+    "time_by_state_unknown",
+    "partial_work_sessions",
+    "partial_work_sessions_unknown",
+    "activity_through",
+    "activity_through_unknown",
     "activity",
     "activity_unknown",
     "marks",

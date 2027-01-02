@@ -7,11 +7,45 @@
     },
     "buckets": {
       "type": "integer"
+    },
+    "coverage": {
+      "items": {
+        "$ref": "#/components/schemas/Coverage"
+      },
+      "type": "array"
+    },
+    "density": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineBucket"
+      },
+      "type": "array"
+    },
+    "density_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "totals": {
+      "$ref": "#/components/schemas/TimelineTotals"
     }
   },
   "required": [
+    "observed_at",
+    "coverage",
     "bucket_ms",
-    "buckets"
+    "buckets",
+    "totals",
+    "density",
+    "density_unknown"
   ],
   "type": "object"
 }

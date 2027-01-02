@@ -17,6 +17,29 @@
         }
       ]
     },
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineBucket"
+      },
+      "type": "array"
+    },
+    "activity_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bucket_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "buckets": {
+      "type": "integer"
+    },
     "compactions": {
       "items": {
         "$ref": "#/components/schemas/SessionEvent"
@@ -59,6 +82,22 @@
         "string"
       ]
     },
+    "events": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineMark"
+      },
+      "type": "array"
+    },
+    "events_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "host_ref": {
       "type": "string"
     },
@@ -86,6 +125,59 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_event_at_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "longest_tool_calls": {
+      "items": {
+        "$ref": "#/components/schemas/SessionToolCall"
+      },
+      "type": "array"
+    },
+    "longest_tool_calls_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "now": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionNow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "now_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "observed_at": {
       "format": "date-time",
@@ -169,6 +261,26 @@
       ]
     },
     "time_by_part_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "time_by_state": {
+      "additionalProperties": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "time_by_state_unknown": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/Unknown"
@@ -269,6 +381,20 @@
     "transcript_next",
     "skills",
     "skills_unknown",
+    "last_event_at",
+    "last_event_at_unknown",
+    "now",
+    "now_unknown",
+    "events",
+    "events_unknown",
+    "bucket_ms",
+    "buckets",
+    "activity",
+    "activity_unknown",
+    "time_by_state",
+    "time_by_state_unknown",
+    "longest_tool_calls",
+    "longest_tool_calls_unknown",
     "cut_coverage",
     "telemetry",
     "coverage"

@@ -35,6 +35,22 @@ func sessionRead(store activity.Store, include ...string) SessionRead {
 	}
 }
 
+func withFieldsNotRead(d SessionDetail) SessionDetail {
+	dispatchRecord := activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
+	classifier := activity.NewUnknown(ReasonNotRead, "The source of this session's states over time is not read yet, so this field has no value.")
+	d.BucketMs, d.Buckets = activity.TimelineBucketMs(d.Window), activity.TimelineBucketCount
+	d.LastEventAtUnknown, d.NowUnknown = dispatchRecord, dispatchRecord
+	d.Events, d.EventsUnknown = []activity.TimelineMark{}, dispatchRecord
+	d.Activity, d.ActivityUnknown = []activity.TimelineBucket{}, classifier
+	d.TimeByStateUnknown = classifier
+	d.LongestToolCalls, d.LongestToolCallsUnknown = []SessionToolCall{}, classifier
+	for i := range d.Subagents {
+		d.Subagents[i].NowUnknown = dispatchRecord
+		d.Subagents[i].Activity, d.Subagents[i].ActivityUnknown = []activity.TimelineBucket{}, classifier
+	}
+	return d
+}
+
 func counted(state string, from, to time.Time) StateInterval {
 	return StateInterval{State: state, StartedAt: from, EndedAt: to, Clock: CountedClock, Counted: true}
 }
@@ -162,7 +178,7 @@ func TestTheDetailAnswersEachPartItWasAskedFor(t *testing.T) {
 		Telemetry: activity.Telemetry{State: activity.TelemetryConfigured},
 		Coverage:  []activity.Coverage{},
 	}
-	equalJSON(t, "the detail", got, want)
+	equalJSON(t, "the detail", got, withFieldsNotRead(want))
 	content := map[string]bool{"compactions": true, "tool_calls": true, "transcript": true, "state_sets": true, "message_facts": true}
 	for _, call := range views.log {
 		if !content[call.view] {
@@ -388,7 +404,7 @@ func TestADeploymentWithNoViewsNamesTheSessionFromItsTies(t *testing.T) {
 		Compactions: []SessionEvent{}, CompactionsUnknown: unknown, Transcript: []SessionEntry{}, TranscriptUnknown: unknown,
 		Telemetry: activity.Telemetry{State: activity.TelemetryNotConfigured, Note: &note}, Coverage: []activity.Coverage{},
 	}
-	equalJSON(t, "the detail", got, want)
+	equalJSON(t, "the detail", got, withFieldsNotRead(want))
 	if _, err := Session(nil)(t.Context(), sessionRead(nil)); !errors.Is(err, ErrSessionNotFound) {
 		t.Errorf("no store: got %v, want ErrSessionNotFound", err)
 	}
@@ -892,5 +908,43 @@ func TestTheCutLeavesOutRowsAboveItAndNamesWhy(t *testing.T) {
 	}
 	if len(got.Compactions) != 0 || len(got.ToolCalls) != 0 || len(got.Transcript) != 0 {
 		t.Errorf("a changed session answered a part: %+v", got)
+	}
+}
+
+// TestTheFieldsThisPartDoesNotReadYetCarryTheirReason holds the fields of the contract whose
+// source this part does not read: each is null, or an empty list, beside an unknown that says so,
+// on the detail and on each session below it, and the buckets of the window are named.
+func TestTheFieldsThisPartDoesNotReadYetCarryTheirReason(t *testing.T) {
+	t.Parallel()
+	store, views := fullFixture()
+	got, err := Session(views)(t.Context(), sessionRead(store, every...))
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	for name, unknown := range map[string]*activity.Unknown{
+		"last_event_at": got.LastEventAtUnknown, "now": got.NowUnknown, "events": got.EventsUnknown,
+		"activity": got.ActivityUnknown, "time_by_state": got.TimeByStateUnknown, "longest_tool_calls": got.LongestToolCallsUnknown,
+	} {
+		if unknown == nil || unknown.Reason != ReasonNotRead {
+			t.Errorf("%s beside %+v, want not_read", name, unknown)
+		}
+	}
+	if got.LastEventAt != nil || got.Now != nil || got.TimeByState != nil {
+		t.Errorf("a field with no source holds a value: last_event_at %v now %v time_by_state %v", got.LastEventAt, got.Now, got.TimeByState)
+	}
+	if got.Events == nil || len(got.Events) != 0 || got.Activity == nil || len(got.Activity) != 0 || got.LongestToolCalls == nil || len(got.LongestToolCalls) != 0 {
+		t.Errorf("a list with no source is not empty: events %v activity %v longest %v", got.Events, got.Activity, got.LongestToolCalls)
+	}
+	if got.BucketMs != activity.TimelineBucketMs(window) || got.Buckets != activity.TimelineBucketCount {
+		t.Errorf("buckets %d of %d ms, want %d of %d ms", got.Buckets, got.BucketMs, activity.TimelineBucketCount, activity.TimelineBucketMs(window))
+	}
+	if len(got.Subagents) == 0 {
+		t.Fatal("the fixture has sessions below this one")
+	}
+	for _, agent := range got.Subagents {
+		if agent.NowUnknown == nil || agent.NowUnknown.Reason != ReasonNotRead || agent.Now != nil ||
+			agent.ActivityUnknown == nil || agent.Activity == nil || len(agent.Activity) != 0 {
+			t.Errorf("the session %s below this one: now %+v beside %+v, activity %v beside %+v", agent.SessionID, agent.Now, agent.NowUnknown, agent.Activity, agent.ActivityUnknown)
+		}
 	}
 }

@@ -259,6 +259,27 @@ func (r *sessionRun) readVisits(ctx context.Context) error {
 	return nil
 }
 
+// ReasonNotRead is the reason of a field of the session detail that this part does not read yet:
+// its source is named in the contract and no reader of it is wired, so the field is null, or an
+// empty list, beside this reason, never 0 and never a list that looks complete.
+const ReasonNotRead = "not_read"
+
+func (r *sessionRun) partsNotRead(d *SessionDetail) {
+	dispatchRecord := activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
+	classifier := activity.NewUnknown(ReasonNotRead, "The source of this session's states over time is not read yet, so this field has no value.")
+	d.BucketMs, d.Buckets = activity.TimelineBucketMs(r.read.Window), activity.TimelineBucketCount
+	d.LastEventAtUnknown, d.NowUnknown = dispatchRecord, dispatchRecord
+	d.Events, d.EventsUnknown = []activity.TimelineMark{}, dispatchRecord
+	d.Activity, d.ActivityUnknown = []activity.TimelineBucket{}, classifier
+	d.TimeByStateUnknown = classifier
+	d.LongestToolCalls, d.LongestToolCallsUnknown = []SessionToolCall{}, classifier
+}
+
+func agentPartsNotRead(agent *SessionAgent) {
+	agent.NowUnknown = activity.NewUnknown(ReasonNotRead, "Dispatch's own record of this session is not read yet, so this field has no value.")
+	agent.Activity, agent.ActivityUnknown = []activity.TimelineBucket{}, activity.NewUnknown(ReasonNotRead, "The source of this session's states over time is not read yet, so this field has no value.")
+}
+
 func (r *sessionRun) header() SessionDetail {
 	d := SessionDetail{
 		HostRef:    r.key.HostRef,
@@ -271,6 +292,7 @@ func (r *sessionRun) header() SessionDetail {
 		Telemetry:  activity.Telemetry{State: activity.TelemetryConfigured},
 		Coverage:   []activity.Coverage{},
 	}
+	r.partsNotRead(&d)
 	if r.reach == ReachLink {
 		first := r.ties[0]
 		d.WorkerRole, d.StartedAt, d.EndedAt = first.WorkerRole, new(first.StartedAt), first.EndedAt
@@ -855,6 +877,7 @@ func (r *sessionRun) answer(ctx context.Context, d SessionDetail, children []sub
 		issues := r.scopeIssues()
 		for _, c := range children {
 			agent := SessionAgent{HostRef: c.row.HostRef, SessionID: c.row.SessionID}
+			agentPartsNotRead(&agent)
 			if tiedTo(c.ties, issues) {
 				agent.Role, agent.Title = c.row.Role, c.row.Title
 				agent.StartedAt, agent.EndedAt = c.row.StartedAt, c.row.EndedAt

@@ -7,6 +7,12 @@
     "class": {
       "type": "string"
     },
+    "duration_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "ended_at": {
       "format": "date-time",
       "type": [
@@ -69,6 +75,7 @@
     "is_error",
     "exit_code",
     "is_async",
+    "duration_ms",
     "skill_loads"
   ],
   "type": "object"

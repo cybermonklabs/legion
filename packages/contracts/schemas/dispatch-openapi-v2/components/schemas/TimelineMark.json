@@ -5,6 +5,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "author": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "bucket": {
       "type": "integer"
     },
@@ -22,6 +28,9 @@
     },
     "label": {
       "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -30,7 +39,9 @@
     "bucket",
     "kind",
     "label",
-    "href"
+    "href",
+    "truncated",
+    "author"
   ],
   "type": "object"
 }

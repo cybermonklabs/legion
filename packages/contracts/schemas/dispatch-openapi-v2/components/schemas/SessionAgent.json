@@ -1,6 +1,22 @@
 {
   "additionalProperties": false,
   "properties": {
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineBucket"
+      },
+      "type": "array"
+    },
+    "activity_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "compactions": {
       "type": [
         "null",
@@ -26,6 +42,33 @@
     },
     "host_ref": {
       "type": "string"
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "now": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionNow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "now_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "role": {
       "type": [
@@ -58,7 +101,12 @@
     "started_at",
     "ended_at",
     "compactions",
-    "compactions_unknown"
+    "compactions_unknown",
+    "last_event_at",
+    "now",
+    "now_unknown",
+    "activity",
+    "activity_unknown"
   ],
   "type": "object"
 }
