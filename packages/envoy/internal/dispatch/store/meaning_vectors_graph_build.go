@@ -374,6 +374,18 @@ func (p *graphPass) graphGaveWay() error {
 	return nil
 }
 
+type graphBudgetAcquireProbe struct{}
+
+func (s *Store) noteGraphBudgetAcquireStop(ctx context.Context, stage, graph string, wait time.Duration, err error) {
+	if ctx.Value(graphBudgetAcquireProbe{}) == nil {
+		return
+	}
+	stat := s.Pool.Stat()
+	slog.Info("GRAPH_BUDGET_ACQUIRE_STOP", "stage", stage, "graph", graph, "wait", wait, "clock_ns", s.clk().Now().UnixNano(),
+		"acquired", stat.AcquiredConns(), "idle", stat.IdleConns(), "constructing", stat.ConstructingConns(),
+		"max", stat.MaxConns(), "canceled", stat.CanceledAcquireCount(), "error", err)
+}
+
 func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- graphReturn) (graphLaunch, error) {
 	if err := p.graphGaveWay(); err != nil {
 		return graphLaunch{}, err
@@ -433,6 +445,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			p.s.noteGraphBudgetAcquireStop(ctx, "build-session", build.Index, p.s.lockTimeout(), err)
 			return graphLaunch{stop: graphStopConnection}, nil
 		}
 		return graphLaunch{}, fmt.Errorf("take a connection for meaning graph %s: %w", build.Index, err)

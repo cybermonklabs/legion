@@ -135,7 +135,7 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		built, err := s.BuildMeaningVectorIndexes(ctx, budget)
+		built, err := s.BuildMeaningVectorIndexes(context.WithValue(ctx, graphBudgetAcquireProbe{}, true), budget)
 		done <- result{built, err}
 	}()
 	testwait.Until(t, "the first graph to wait for the snapshot and the second for the writer", func() (bool, bool) {
@@ -155,6 +155,7 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 	})
 	phaseRead := fake.Now().Add(graphPhaseRead)
 	fake.AwaitArmedAt(t, "the scheduler's first phase reading", phaseRead)
+	t.Logf("GRAPH_BUDGET_FAKE_TICK from_ns=%d to_ns=%d", fake.Now().UnixNano(), phaseRead.UnixNano())
 	fake.Set(phaseRead)
 	fake.AwaitArmedAt(t, "the scheduler to finish its phase reading and reconsider pending graphs", phaseRead.Add(graphPhaseRead))
 	testwait.Until(t, "every launched graph build to enter its command or end", func() (bool, bool) {

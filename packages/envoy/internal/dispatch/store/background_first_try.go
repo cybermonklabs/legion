@@ -187,6 +187,7 @@ func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partiti
 	})
 	switch {
 	case errors.Is(err, ErrStepWaited) && !opened:
+		s.noteGraphBudgetAcquireStop(ctx, "first-try", graph, meaningGraphFirstTryWait, err)
 		return false, errFirstTryNoConnection
 	case errors.Is(err, ErrStepWaited):
 		return false, errMeaningVectorProjectBusy
