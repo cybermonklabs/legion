@@ -350,13 +350,18 @@ func TestAParentApprovalConfirmsNoHiddenParentToAnUnlistedPersonsToken(t *testin
 func TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{})
+	const limited = "limited@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", "")
+	ofALimitedMember := rig.Token(func(answer *ciphertoken.Introspection) { answer.Person = limited })
+	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, ofALimitedMember, apitest.PassOf(apitest.ProbeCheck)))
 	apitest.AccessWrite(t, rig.Database, "make "+apitest.SpecResultsProject+" private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, apitest.SpecResultsProject, model.ProjectPrivate,
 			model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
 		return err
 	})
-	token := rig.Token(nil)
-	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+	for _, token := range []string{rig.Token(nil), ofALimitedMember} {
+		apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, token, apitest.PassOf(apitest.ProbeCheck)))
+	}
 }
 
 func TestAPrivateProjectsDaemonWritesInItForAPersonWhoDoesNotSeeIt(t *testing.T) {
