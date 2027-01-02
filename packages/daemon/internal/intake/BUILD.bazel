@@ -37,7 +37,6 @@ go_library(
         "own_write_order.go",
         "position.go",
         "rank.go",
-        "reads.go",
         "recovery_barrier.go",
         "replay.go",
         "scoped_read.go",

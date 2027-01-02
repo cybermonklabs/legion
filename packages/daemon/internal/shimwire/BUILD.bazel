@@ -9,7 +9,6 @@ go_library(
         "launcheragent.go",
         "reader.go",
         "shimargv.go",
-        "totals.go",
         "workspace_answer.go",
         "writer.go",
     ],
