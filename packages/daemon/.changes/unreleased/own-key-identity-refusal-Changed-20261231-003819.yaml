@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon's `dispatch_token_broker` trade and its pane registration refuse
+  `AGENT_SECRETS_MACHINE_IDENTITY=pane` or `device-login` with the true reason: each proves its
+  trade with a key of its own, which those identities do not take. Before, they called a device
+  login one that only the TypeScript client trades, and a pane no identity at all, though the Go
+  client now trades both.
+time: 2026-12-31T00:38:19Z

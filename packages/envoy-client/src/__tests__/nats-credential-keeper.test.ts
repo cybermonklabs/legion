@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { DEVICE_LOGIN_FILE_NAMED } from "@legion/cipher-client/device-login-file";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import { projectedToken } from "@legion/cipher-client/projected-token";
@@ -162,6 +163,30 @@ describe("keepNatsCredential", () => {
         inFlight -= 1;
       }
     }) as typeof fetch;
+    const realOpen = fsPromises.open;
+    const opens = spyOn(fsPromises, "open").mockImplementation((async (
+      ...args: Parameters<typeof fsPromises.open>
+    ) => {
+      inFlight += 1;
+      let handle: fsPromises.FileHandle;
+      try {
+        handle = await realOpen(...args);
+      } catch (error) {
+        inFlight -= 1;
+        throw error;
+      }
+      const realClose = handle.close.bind(handle);
+      let open = true;
+      handle.close = async () => {
+        try {
+          await realClose();
+        } finally {
+          if (open) inFlight -= 1;
+          open = false;
+        }
+      };
+      return handle;
+    }) as typeof fsPromises.open);
 
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
     try {
@@ -229,6 +254,7 @@ describe("keepNatsCredential", () => {
       }
     } finally {
       globalThis.fetch = realFetch;
+      opens.mockRestore();
     }
   });
 

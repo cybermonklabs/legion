@@ -118,6 +118,7 @@ var bucketClient = func() *http.Client {
 func bucketFillClient(base *http.Client, stream CacheStream) *http.Client {
 	record := stream.tlsTimeouts
 	record.Client, record.Start = "legion", stream.Start
+	record.Environ = os.Environ
 	if record.Stderr == nil {
 		record.Stderr = os.Stderr
 	}

@@ -116,6 +116,7 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 
 func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 	t.Parallel()
+	const iamCredentialsURL = "http://127.0.0.2:1"
 	securityTokenService := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"invalid_grant","error_description":"the subject token is not this provider's"}`, http.StatusBadRequest)
 	})
@@ -131,7 +132,7 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 		Subject: &PoolIdentity{
 			Subject: NewProjectedToken(external), Audience: "//iam.googleapis.com/example",
 			ServiceAccount: "example-fleet@example-project.iam.gserviceaccount.com", TokenAudience: "example-client",
-			SecurityTokenServiceURL: securityTokenService + "/v1/token", IAMCredentialsURL: "http://127.0.0.1:1",
+			SecurityTokenServiceURL: securityTokenService + "/v1/token", IAMCredentialsURL: iamCredentialsURL,
 			HTTP: &http.Client{Transport: ownTransport(t)},
 		},
 		HTTP: &http.Client{Transport: ownTransport(t)},
@@ -140,8 +141,9 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	_, err = client.Token(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "security token service") {
-		t.Fatalf("Token = %v, want a refusal naming the security token service", err)
+	if err == nil || !strings.Contains(err.Error(), securityTokenService+"/v1/token") || !strings.Contains(err.Error(), "invalid_grant") ||
+		strings.Contains(err.Error(), "generateIdToken") || strings.Contains(err.Error(), iamCredentialsURL) {
+		t.Fatalf("Token = %v, want a refusal naming the security token service's address and code, and not IAM Credentials", err)
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client traded at the broker with no identity token minted")

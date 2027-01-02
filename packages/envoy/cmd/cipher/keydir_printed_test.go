@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,6 +81,28 @@ func TestKeyPemInTheKeyDirIsNamedByItsSettingNeverItsPath(t *testing.T) {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and a compact JWS", code, stdout, stderr)
 		}
 	})
+}
+
+// Not parallel: the signer chain reads the process environment.
+func TestPaneKeyDirectoryDoesNotStandForALauncherEnrollment(t *testing.T) {
+	useBareEnvironment(t)
+	broker := newChainBroker(t, nil)
+	dir := newKeyDir(t)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", dir)
+	if err := os.Remove(filepath.Join(dir, enrollmentFile)); err != nil {
+		t.Fatal("remove the fixture enrollment")
+	}
+	_, _, launcherErr := describeSource(cipheraddr.New(broker.server.URL), dir, nil)
+	if !errors.Is(launcherErr, os.ErrNotExist) {
+		t.Fatal("the launcher control did not report a missing file")
+	}
+	t.Setenv(cipherclient.IdentityVar, cipherclient.IdentityPane)
+	name, _, err := describeSource(cipheraddr.New(broker.server.URL), dir, nil)
+	var refusal *settingError
+	if name != "machine" || !errors.As(err, &refusal) || errors.Is(err, os.ErrNotExist) {
+		t.Errorf("pane selected source %q and returned a setting error (%t) and missing file (%t), want a machine setting error",
+			name, errors.As(err, &refusal), errors.Is(err, os.ErrNotExist))
+	}
 }
 
 func TestKeygenNamesKeyPemByItsFlagNeverItsPath(t *testing.T) {
