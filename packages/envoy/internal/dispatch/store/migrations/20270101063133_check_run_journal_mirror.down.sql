@@ -5,12 +5,10 @@
 lock table public.merge_window_verdicts, public.merge_window_post_attempts,
   public.check_run_verdicts, public.check_run_post_attempts in access exclusive mode nowait;
 
-drop trigger merge_window_verdicts_journal_lock on public.merge_window_verdicts;
 drop trigger merge_window_verdicts_mirror on public.merge_window_verdicts;
 drop trigger merge_window_post_attempts_journal_lock on public.merge_window_post_attempts;
 drop trigger merge_window_post_attempts_number on public.merge_window_post_attempts;
 drop trigger merge_window_post_attempts_mirror on public.merge_window_post_attempts;
-drop trigger check_run_verdicts_journal_lock on public.check_run_verdicts;
 drop trigger check_run_verdicts_mirror on public.check_run_verdicts;
 drop trigger check_run_post_attempts_journal_lock on public.check_run_post_attempts;
 drop trigger check_run_post_attempts_mirror on public.check_run_post_attempts;

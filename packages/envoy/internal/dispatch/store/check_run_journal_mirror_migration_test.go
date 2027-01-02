@@ -6,9 +6,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const checkRunJournalMirrorVersion = 20270101063133
@@ -187,7 +190,7 @@ func TestAnAttemptCountsOnceInTheTwoJournalsTogether(t *testing.T) {
 	}
 }
 
-func TestTheFirstJournalWriteOfATransactionWaitsForAnyOther(t *testing.T) {
+func TestAWriteOfAnAttemptWaitsForAnyOther(t *testing.T) {
 	t.Parallel()
 	store := oldJournal(t)
 	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
@@ -195,10 +198,10 @@ func TestTheFirstJournalWriteOfATransactionWaitsForAnyOther(t *testing.T) {
 	}
 	ctx := t.Context()
 	writes := map[string]string{
-		"merge_window_verdicts":      `update merge_window_verdicts set title = 'x' where head_sha = 'none'`,
-		"merge_window_post_attempts": `delete from merge_window_post_attempts where id = -1`,
-		"check_run_verdicts":         `delete from check_run_verdicts where head_sha = 'none'`,
-		"check_run_post_attempts":    `update check_run_post_attempts set unresolved = false where id = -1`,
+		"the release before's deletion": `delete from merge_window_post_attempts where id = -1`,
+		"the release before's receipt":  `update merge_window_post_attempts set received_run_id = 7, observe_after = null where id = -1`,
+		"this release's reservation":    `insert into check_run_post_attempts (installation, attempted_at, check_name) values ('installation:3', now(), 'merge-window')`,
+		"this release's observation":    `update check_run_post_attempts set unresolved = false, observe_after = now() where id = -1`,
 	}
 	for first, holds := range writes {
 		for second, waits := range writes {
@@ -228,6 +231,69 @@ func TestTheFirstJournalWriteOfATransactionWaitsForAnyOther(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A build stores GitHub's answer in two statements. A stall between them ends no transaction, and
+// another process at the journal's lock does not hold the answer up.
+func TestTheAnswerToAPostWaitsForNoLockAndOutlastsAStall(t *testing.T) {
+	t.Parallel()
+	store := oldJournal(t)
+	if err := store.migrate(t.Context(), migrationsThrough(t, checkRunJournalMirrorVersion)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	for _, statement := range []string{`delete from check_run_post_attempts where id = -1`, `set local idle_in_transaction_session_timeout = 0`} {
+		if _, err := holder.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const attempt = `(select id from merge_window_post_attempts where head_sha = 'unanswered')`
+	for _, answer := range []struct{ name, first, second, want string }{
+		{"the release before stores a run",
+			`insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, posted_at)
+				values ('o/q', 'unanswered', 51, 'failure', 'Held', now())
+				on conflict (repo, head_sha) do update set check_run_id = excluded.check_run_id, confirmed = excluded.confirmed`,
+			`update merge_window_post_attempts set unresolved = false where id = ` + attempt, "51 true false"},
+		{"this release stores a run",
+			`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, posted_at)
+				values ('o/q', 'unanswered', 'merge-window', 52, 'failure', 'Held', now())
+				on conflict (repo, head_sha, check_name) do update set check_run_id = excluded.check_run_id, confirmed = excluded.confirmed`,
+			`update check_run_post_attempts set unresolved = false where id = ` + attempt, "52 true false"},
+		{"the release before stores a refusal",
+			`update merge_window_post_attempts set unresolved = false where id = ` + attempt,
+			`update merge_window_verdicts set confirmed = false where repo = 'o/q' and head_sha = 'unanswered'`, "52 false false"},
+		{"this release stores a refusal",
+			`update check_run_post_attempts set unresolved = false where id = ` + attempt,
+			`update check_run_verdicts set confirmed = true where repo = 'o/q' and head_sha = 'unanswered' and check_name = 'merge-window'`, "52 true false"},
+	} {
+		tx, err := store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		for _, statement := range []string{`set local lock_timeout = '500ms'`, answer.first} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: %s: %v", answer.name, statement, err)
+			}
+		}
+		testwait.Span(t, 1300*time.Millisecond, "the process has to stall for longer than the second after which the journal's lock ends a transaction")
+		if _, err := tx.Exec(ctx, answer.second); err != nil {
+			t.Fatalf("%s, after the stall: %v", answer.name, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("%s: %v", answer.name, err)
+		}
+		if got := journalText(t, store, `select v.check_run_id || ' ' || v.confirmed || ' ' || a.unresolved from check_run_verdicts v
+			join check_run_post_attempts a using (repo, head_sha, check_name) where v.head_sha = 'unanswered'`); got != answer.want {
+			t.Errorf("%s: the journal holds %s, want %s", answer.name, got, answer.want)
+		}
+		requireJournalsEqual(t, store, answer.name)
 	}
 }
 

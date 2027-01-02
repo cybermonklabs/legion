@@ -206,12 +206,7 @@ func (p *CheckPublisher) token(e *Evaluator, m *member) (string, time.Time, erro
 		return "", failure.until, failure.err
 	}
 	var err error
-	if p.appID == 0 {
-		p.appID = e.GitHub.AppID()
-		if p.appID == 0 {
-			p.appID, _, err = e.GitHub.AppIdentity(m.ctx)
-		}
-	}
+	p.appID, err = e.appID(m.ctx)
 	var token string
 	if err == nil {
 		token, err = e.repoToken(m.ctx, m.owner, m.name, m.repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)

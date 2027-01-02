@@ -94,6 +94,7 @@ type Evaluator struct {
 	rulesFailures    map[string]mintFailure
 	botInputs        map[string]string
 	botJudgements    map[string]int64
+	namedApp         int64
 	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
@@ -445,7 +446,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, appID: e.GitHub.AppID(), all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	p.refresh = func() time.Time {
 		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
 		return wake
@@ -453,7 +454,33 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
+	if p.left > 0 {
+		var err error
+		if p.appID, err = e.appID(m.ctx); err != nil {
+			log.Error("dispatch: merge window: read the App's id", "error", err)
+		}
+	}
 	return p, time.Time{}
+}
+
+func (e *Evaluator) appID(ctx context.Context) (int64, error) {
+	if id := e.GitHub.AppID(); id != 0 {
+		return id, nil
+	}
+	e.mu.Lock()
+	id := e.namedApp
+	e.mu.Unlock()
+	if id != 0 {
+		return id, nil
+	}
+	id, _, err := e.GitHub.AppIdentity(ctx)
+	if err != nil {
+		return 0, err
+	}
+	e.mu.Lock()
+	e.namedApp = id
+	e.mu.Unlock()
+	return id, nil
 }
 
 func (e *Evaluator) readOnlyContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
