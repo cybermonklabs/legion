@@ -78,7 +78,6 @@ func contentSQLTables() []string {
 			names = append(names, name)
 		}
 	}
-	names = slices.AppendSeq(names, maps.Keys(droppedAfterLeaving))
 	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})
@@ -341,6 +340,7 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
+	"comment_thread_follows": {GeneratorMarks: GeneratorMarks{onePlan: true, primaryKeyRead: true}, Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: from{secondProjectOf(commentOf("comment_id"))}, EachTarget: true, KeysOfParent: true, Surface: "content", Activated: true, Leaving: "20270102034217_thread_follows_leave_the_key_fill"},
 	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
@@ -348,7 +348,11 @@ var droppedTables = RowSecurityList{
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
-	maps.Copy(classes, droppedTables)
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 

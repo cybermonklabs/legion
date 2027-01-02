@@ -62,6 +62,7 @@ func TestTheGeneratorRefusesALeaveThatItCannotRender(t *testing.T) {
 				}
 			}
 		}},
+		{"messages", "more steps in the key fill than one", func(RowSecurityList) {}},
 		{"message_deliveries", "more steps in the key fill than one", func(RowSecurityList) {}},
 		{"session_titles", "more steps in the key fill than one", func(RowSecurityList) {}},
 	} {

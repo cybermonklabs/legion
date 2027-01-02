@@ -454,6 +454,12 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		where done_at is null and (table_name = any($1::text[]) or table_name = any($2::text[]) and to_regclass('public.' || table_name) is null)`, leaving, retired); err != nil {
 		return fmt.Errorf("end the key fill of the tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
+	const ofLeaving = `exists (select from unnest($1::text[]) gone where starts_with(line, '` + waitsForRowOf + `' || gone || ', ('))`
+	if _, err := s.Pool.Exec(ctx, `update key_fill_control set waits_for = (
+			select string_agg(line, E'\n' order by place) from unnest(string_to_array(waits_for, E'\n')) with ordinality held(line, place) where not `+ofLeaving+`)
+		where exists (select from unnest(string_to_array(waits_for, E'\n')) line where `+ofLeaving+`)`, leaving); err != nil {
+		return fmt.Errorf("drop the rows that the key fill waits for in tables that left it: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
 	return nil
 }
 
