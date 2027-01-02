@@ -70,28 +70,49 @@ func pastAskRows(t *testing.T, response *httptest.ResponseRecorder) []map[string
 // issue that does not exist, or was made after that time, the old list is empty, and the new one says 404.
 func TestEachCallerReadsTheAsksOfAnIssueAtAPastTimeAsInTheOldList(t *testing.T) {
 	t.Parallel()
-	requireEachCallerReadsAsInTheOldList(t, pastAskList{
-		of: "issue", old: "/api/v1/issues/$issue/asks", now: "/api/v2/issues/$issue/asks",
-		missing: apitest.DriveProject + "-9999", refusal: "404 ISSUE_NOT_FOUND", emptyWhereMissing: true,
-		create: func(t *testing.T, w *callerfixture.CallerWorld, project, named string) string {
-			t.Helper()
-			return apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": named}).Key
-		},
-	})
+	requireEachCallerReadsAsInTheOldList(t, asksOfAnIssue("/api/v2/issues/$issue/asks?state=all"))
+}
+
+// TestEachCallerReadsTheAsksOfAnIssueInTheListOfAsksAtAPastTime is the same for issue= of the list of asks.
+func TestEachCallerReadsTheAsksOfAnIssueInTheListOfAsksAtAPastTime(t *testing.T) {
+	t.Parallel()
+	requireEachCallerReadsAsInTheOldList(t, asksOfAnIssue("/api/v2/asks?issue=$issue"))
 }
 
 // TestEachCallerReadsTheAsksOfADocumentAtAPastTimeAsInTheOldList is the same for the list of the asks of
 // a project's document. Of one that does not exist, or was made after that time, both lists say 404.
 func TestEachCallerReadsTheAsksOfADocumentAtAPastTimeAsInTheOldList(t *testing.T) {
 	t.Parallel()
-	requireEachCallerReadsAsInTheOldList(t, pastAskList{
-		of: "document", old: "/api/v1/artifacts/$document/asks", now: "/api/v2/artifacts/$document/asks",
+	requireEachCallerReadsAsInTheOldList(t, asksOfADocument("/api/v2/artifacts/$document/asks?state=all"))
+}
+
+// TestEachCallerReadsTheAsksOfADocumentInTheListOfAsksAtAPastTime is the same for artifact= of the list of
+// asks.
+func TestEachCallerReadsTheAsksOfADocumentInTheListOfAsksAtAPastTime(t *testing.T) {
+	t.Parallel()
+	requireEachCallerReadsAsInTheOldList(t, asksOfADocument("/api/v2/asks?artifact=$document"))
+}
+
+func asksOfAnIssue(now string) pastAskList {
+	return pastAskList{
+		of: "issue", old: "/api/v1/issues/$issue/asks", now: now,
+		missing: apitest.DriveProject + "-9999", refusal: "404 ISSUE_NOT_FOUND", emptyWhereMissing: true,
+		create: func(t *testing.T, w *callerfixture.CallerWorld, project, named string) string {
+			t.Helper()
+			return apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": named}).Key
+		},
+	}
+}
+
+func asksOfADocument(now string) pastAskList {
+	return pastAskList{
+		of: "document", old: "/api/v1/artifacts/$document/asks", now: now,
 		missing: apitest.MissingDocument, refusal: "404 ARTIFACT_NOT_FOUND",
 		create: func(t *testing.T, w *callerfixture.CallerWorld, project, named string) string {
 			t.Helper()
 			return testserver.CreateProjectDocument(t, w.Handler, project, named+".md", "# Plan\n").ID
 		},
-	})
+	}
 }
 
 func requireEachCallerReadsAsInTheOldList(t *testing.T, list pastAskList) {
@@ -124,14 +145,14 @@ func requireEachCallerReadsAsInTheOldList(t *testing.T, list pastAskList) {
 				for _, way := range ways {
 					read := func(address, id string) (*httptest.ResponseRecorder, string) {
 						t.Helper()
-						response := sendReplaced(t, w, caller, address+"?state=all"+way, map[string]string{list.of: id}, "")
+						response := sendReplaced(t, w, caller, address+way, map[string]string{list.of: id}, "")
 						reply := callerfixture.CallerReplyOf(t, "the read", response.Code, response.Header(), strings.NewReader(response.Body.String()), "").String()
 						brief, _, _ := strings.Cut(reply, ",")
 						return response, brief
 					}
 					answers := map[string]*httptest.ResponseRecorder{}
 					for thing, asked := range things {
-						old, was := read(list.old, asked.id)
+						old, was := read(list.old+"?state=all", asked.id)
 						now, is := read(list.now, asked.id)
 						answers[thing] = now
 						what := fmt.Sprintf("%s reads the asks of %s, %s%s", caller.Id, list.of, thing, way)
@@ -183,5 +204,89 @@ func requireRowsOfTheOldList(t *testing.T, what string, was, is []map[string]any
 			t.Errorf("%s: ask %d is %v in the old list and %v in the new one, want %s", what, index, was[index]["id"], is[index]["id"], id)
 		}
 		apitest.RequireSameMembers(t, what+", ask "+id, was[index], is[index], apitest.AddedToAskRows)
+	}
+}
+
+// TestEachCallerReadsTheAsksOfADocumentOfAnIssueAsInTheOldList sends each kind of caller to artifact= of the
+// list of asks with an issue's document, and to document= of the issue's old list. Both answer the asks on
+// the document, or both refuse. At a past time artifact= refuses such a document by name.
+func TestEachCallerReadsTheAsksOfADocumentOfAnIssueAsInTheOldList(t *testing.T) {
+	t.Parallel()
+	for name, server := range map[string]callerfixture.CallerServer{"private projects": {}, "public projects": {Public: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := callerfixture.NewCallerReads(t, server, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+			type specAsked struct{ issue, document, ask string }
+			askedIn := func(project string) specAsked {
+				t.Helper()
+				made := apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+					"project": project, "title": "Asked about its spec", "spec": "The quick brown fox", "force": true,
+				}, "alice")
+				issue := apitest.DecodeBody[struct {
+					Key      string `json:"key"`
+					Document string `json:"primary_artifact_id"`
+				}](t, made)
+				ask := func(body map[string]any) string {
+					t.Helper()
+					return apitest.DecodeBody[model.Ask](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", body, "alice")).ID
+				}
+				ask(map[string]any{"question": "Is it about the issue?", "asked_of": "alice"})
+				return specAsked{issue.Key, issue.Document, ask(map[string]any{
+					"question": "Is it about the spec?", "asked_of": "alice", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
+				})}
+			}
+			places := map[string]specAsked{replacedPresent: askedIn(apitest.DriveProject), replacedElsewhere: askedIn(callerfixture.CallerOtherProject)}
+			cut := apitest.DatabaseCut(t, w.Database)
+			w.Cut = cut.String()
+			apitest.AwaitDatabasePast(t, w.Database, cut.Time())
+			w.Privatize(t)
+			listed, hidden := map[string]int{}, 0
+			for _, caller := range callerfixture.CapturedCallers() {
+				if caller.Only != nil {
+					continue
+				}
+				for thing, asked := range places {
+					read := func(address string) *httptest.ResponseRecorder {
+						t.Helper()
+						return sendReplaced(t, w, caller, address, map[string]string{"issue": asked.issue, "document": asked.document}, "")
+					}
+					old, now := read("/api/v1/issues/$issue/asks?state=all&document=$document"), read("/api/v2/asks?artifact=$document")
+					past := read("/api/v2/asks?artifact=$document&as_of=" + w.Cut)
+					what := fmt.Sprintf("%s reads the asks of the spec of an issue, %s", caller.Id, thing)
+					wantNow, wantPast := old.Code, old.Code
+					if old.Code == http.StatusOK {
+						wantPast = http.StatusBadRequest
+						if caller.Id == "read-only-cut" {
+							wantNow = http.StatusBadRequest
+						}
+					}
+					if now.Code != wantNow || past.Code != wantPast {
+						t.Errorf("%s: the old list answers %d %s, artifact= %d %s, and at a past time %d %s, want %d and %d", what, old.Code,
+							apitest.CutBody(old.Body.String()), now.Code, apitest.CutBody(now.Body.String()), past.Code, apitest.CutBody(past.Body.String()), wantNow, wantPast)
+						continue
+					}
+					for _, refused := range []*httptest.ResponseRecorder{now, past} {
+						if refused.Code == http.StatusBadRequest {
+							apitest.RequireRefused(t, refused, http.StatusBadRequest, "AS_OF_NOT_SERVED", "artifact")
+						}
+					}
+					switch now.Code {
+					case http.StatusOK:
+						requireRowsOfTheOldList(t, what, pastAskRows(t, old), pastAskRows(t, now), []string{asked.ask})
+						listed[caller.Id]++
+					case http.StatusNotFound:
+						hidden++
+					}
+				}
+			}
+			for _, id := range []string{"cookie", "session-own", "read-only", restrictedMember} {
+				if listed[id] == 0 {
+					t.Errorf("%s is shown no ask of a spec, so its refusals prove nothing", id)
+				}
+			}
+			if hidden == 0 && !server.Public {
+				t.Error("no read was refused as of a document that does not exist, want some")
+			}
+		})
 	}
 }

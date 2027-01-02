@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -183,6 +184,8 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
+	// Rest counts those that Filter.Behind keeps.
+	Rest int
 	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
 	// and for the other cases.
 	Viewer *model.Viewer
@@ -367,6 +370,12 @@ func OpenQuestions(key, spec string) Case {
 
 // Filter narrows Across. A zero field narrows nothing.
 type Filter struct {
+	// Issue and Artifact are what the asks stand on. Under one of them State is that of the ask alone, so
+	// an open ask of a closed issue is open.
+	Issue, Artifact string
+	// Document is a document of Issue, and narrows its asks to those of the document's blocks and quotes,
+	// with the sources of the questions that it copied.
+	Document string
 	State    string
 	Projects []string
 	// WaitsOn is a login that the asks wait on.
@@ -378,19 +387,39 @@ type Filter struct {
 	IDs []string
 	// Created orders by the time of the ask alone, and Descending the other way round.
 	Created, Descending bool
+	// Behind is the condition of the asks of a page and of all later ones, with its arguments, of which the
+	// first is $first. Answer.Rest counts them. Nil is a list that is paged by an offset.
+	Behind func(first int) (condition string, arguments []any)
 }
+
+// ByCreation is the order of a Filter that is Created.
+var ByCreation = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{SQL: "a.created_at", Type: keyset.Time}, {SQL: "a.id", Type: keyset.UUID},
+}}
 
 // Across reads the asks of every project that the reader finds in a list. An open one is open by
 // its row and by the graph, on an issue that is open too. credential is the request's. The case is
 // Resolved. At a past time a filter of the open asks names one project or one session.
 func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
-		s.terms, s.listed = append(s.terms, s.sees(credential)), true
-		if filter.State == rows.StateOpen {
+		s.terms, s.listed, s.behind = append(s.terms, s.sees(credential)), true, filter.Behind
+		if filter.State == rows.StateOpen && filter.Issue == "" && filter.Artifact == "" {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
 			s.openAtCut(filter)
 		} else {
 			s.inState(filter.State)
+		}
+		if filter.Issue != "" {
+			s.where(`a.issue_key = `+s.arg(filter.Issue), rows.IssueKey)
+		}
+		if filter.Artifact != "" {
+			s.where(`a.artifact_id = `+s.arg(filter.Artifact), rows.ArtifactID)
+		}
+		if filter.Document != "" {
+			held := s.arg(filter.Document)
+			s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.kind = 'doc')`)
+			s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)))`, rows.BlockArtifactID, rows.Anchor)
 		}
 		if len(filter.Projects) > 0 {
 			s.where(`a.project_key = any(`+s.arg(filter.Projects)+`::text[])`, rows.ProjectKey)
@@ -469,6 +498,7 @@ type statement struct {
 	resolved   bool
 	open       bool
 	cut        *time.Time
+	behind     func(first int) (condition string, arguments []any)
 }
 
 func (s *statement) with() string {
@@ -562,7 +592,14 @@ func (s *statement) count(b *pgx.Batch, answer *Answer) {
 		count(*) filter (where a.node_open and a.turn = 'human'),
 		count(*) filter (where a.node_open and a.turn = 'agent')`
 	}
-	b.Queue(s.with()+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
+	arguments := slices.Clone(s.args)
+	if s.behind != nil {
+		condition, more := s.behind(len(arguments) + 1)
+		counted += `,
+		count(*) filter (where ` + condition + `)`
+		arguments, into = append(arguments, more...), append(into, &answer.Rest)
+	}
+	b.Queue(s.with()+`select `+counted+s.from(columns)+s.filter(), arguments...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
@@ -616,6 +653,10 @@ func (s *statement) paged(page *Page) string {
 }
 
 func (s *statement) resolve(page *Page) {
+	if s.behind != nil {
+		condition, arguments := s.behind(len(s.args) + 1)
+		s.args, s.conditions = append(s.args, arguments...), append(s.conditions, condition)
+	}
 	found := s.from(append(slices.Clone(s.reads), rows.ID, rows.IssueKey)) + s.filter()
 	s.terms = append(s.terms, `picked as materialized (select a.id, a.issue_key`+found+s.paged(page)+`)`, subjectsOf(`picked`, `true`), refs.IssuePriorityTerms)
 	s.join(refs.IssuePriorityJoinOn(`a.issue_key`))

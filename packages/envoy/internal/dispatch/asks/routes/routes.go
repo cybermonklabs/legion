@@ -70,6 +70,8 @@ type Kit interface {
 	// RequireRead refuses a caller who may not read the ask that the path names, as it refuses with
 	// missing an ask that is not there.
 	RequireRead(r *http.Request, missing error) error
+	// RequirePlace refuses the issue or the document that a list names, as RequireRead does an ask.
+	RequirePlace(r *http.Request, issue, artifact string) (Place, error)
 
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
@@ -99,6 +101,14 @@ type Kit interface {
 	// Stream is the request and the source that answer r with a stream of what read finds. The time
 	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
 	Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source)
+}
+
+// Place is an issue or a document that a list of asks names.
+type Place struct {
+	// Held refuses, in the list's own snapshot, a place that was not there at the list's time.
+	Held asking.Held
+	// Issue is the issue that a document stands on, or nil.
+	Issue *string
 }
 
 // Caller is who sent a request. Credential is not nil: a caller without one holds nothing.

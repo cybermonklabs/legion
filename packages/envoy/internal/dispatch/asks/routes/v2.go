@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -110,6 +112,10 @@ func NoAsk(id string) *apicode.Refused { return askops.NoAsk(id) }
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
 func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error) {
+	placed := in.Issue != "" || in.Artifact != ""
+	if err := refusePlace(in); err != nil {
+		return AskListV2{}, err
+	}
 	if err := refuseListAtCut(r.Context(), in); err != nil {
 		return AskListV2{}, err
 	}
@@ -122,10 +128,35 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 		return AskListV2{}, err
 	}
 	sort, descending := strings.CutPrefix(in.Sort, "-")
+	if placed && !in.Address().Query().Has("sort") {
+		sort = "created_at"
+	}
 	list := asking.List{Page: asks.Page(in.Query()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
-		State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
+		Issue: in.Issue, Artifact: in.Artifact, State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
 		Created: sort == "created_at", Descending: descending,
 	}}
+	if placed {
+		list.Filter.State = cmp.Or(list.Filter.State, asks.StateAll)
+		place, err := h.Kit.RequirePlace(r, in.Issue, in.Artifact)
+		if err != nil {
+			return AskListV2{}, err
+		}
+		if place.Issue != nil {
+			if err := apiform.RefuseFormAtCut(r.Context(), true, "artifact",
+				"the asks of one document of an issue are read at the present only, and the list of the issue at a past time names the document of each"); err != nil {
+				return AskListV2{}, err
+			}
+			list.Filter.Issue, list.Filter.Artifact, list.Filter.Document = *place.Issue, "", in.Artifact
+		}
+		list.Show.Held = place.Held
+	}
+	paged, err := pageByCreation(r.Context(), in, list.Filter)
+	if err != nil {
+		return AskListV2{}, err
+	}
+	if paged != nil {
+		list.Filter.Behind = paged.Behind
+	}
 	if in.Source != "" {
 		source, err := h.source(r.Context(), caller, in.Source)
 		if err != nil {
@@ -163,12 +194,70 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
 	if list.Source == nil {
 		answer.Page = routing.NewPage(rows, listed.Total, in.Query())
+		if paged != nil {
+			answer.Next, err = nextPage(*paged, in.Offset, listed)
+		}
 	} else {
 		fillQuestions(&answer, rows, listed)
 		answer.Page = routing.PageOf(answer.Items, in.Query())
 		answer.Count = answer.Total
 	}
-	return answer, nil
+	return answer, err
+}
+
+var oldestFirst, newestFirst = resource.PagedBy(asks.ByCreation), resource.PagedBy(asks.ByCreation.Reversed())
+
+func pageByCreation(ctx context.Context, in *askops.ListInput, filter asks.Filter) (*resource.PlacePage, error) {
+	if !filter.Created || in.Source != "" {
+		if in.PageToken.Set {
+			return nil, apicode.Refuse(apicode.InvalidQuery, "page_token: only a list in the order of created_at goes on behind a place; send sort=created_at, or page by offset")
+		}
+		return nil, nil
+	}
+	paging := oldestFirst
+	if filter.Descending {
+		paging = newestFirst
+	}
+	request, given := routing.RequestOf(ctx)
+	if !given {
+		return nil, errors.New("the list of asks has no request to open its page for")
+	}
+	opened, err := request.OpenPage(nil, paging.Orders()[0], in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	page, err := paging.Open(opened)
+	return &page, err
+}
+
+func nextPage(page resource.PlacePage, offset int, listed asking.Listed) (*askops.NextPage, error) {
+	places := make([]keyset.Place, 0, len(listed.Asks)+1)
+	for _, ask := range listed.Asks {
+		id, err := uuid.Parse(ask.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read the place of ask %s: %w", ask.ID, err)
+		}
+		places = append(places, keyset.Place{keyset.IntegerValue(ask.CreatedAt.UnixMicro()), keyset.UUIDValue(id)})
+	}
+	if listed.Rest > offset+len(listed.Asks) {
+		places = append(places, nil)
+	}
+	_, next := keyset.Cut(page.Page, places, func(place keyset.Place) keyset.Place { return place })
+	return &askops.NextPage{Address: next}, nil
+}
+
+func refusePlace(in *askops.ListInput) error {
+	switch {
+	case in.Issue == "" && in.Artifact == "":
+		return nil
+	case in.Issue != "" && in.Artifact != "":
+		return apicode.Refuse(apicode.InvalidQuery, "issue, artifact: a list is of one issue or of one document; send one of them")
+	case in.Source != "":
+		return apicode.Refuse(apicode.InvalidQuery, "source: the questions of a document are read without issue and artifact; send source alone")
+	case in.Address().Query().Has("sort") && strings.TrimPrefix(in.Sort, "-") == "priority":
+		return apicode.Refuse(apicode.InvalidQuery, "sort: the asks of an issue or a document are in the order of created_at; send sort=created_at, sort=-created_at or no sort")
+	}
+	return nil
 }
 
 func given[T any](sent routing.Optional[T]) *T {
