@@ -652,8 +652,6 @@ var askStateFields = []payloadField{
 	field("urgency", textValue, "urgency"),
 	field("anchor", jsonbValue, "anchor"),
 	field("state", textValue, "state"),
-	field("answer", jsonbValue, "answer"),
-	field("resolution", jsonbValue, "resolution"),
 	field("edited_at", timeValue, "edited_at"),
 	field("approval", jsonbValue, "approval"),
 	field("block_id", textValue, "block_id"),
@@ -661,6 +659,11 @@ var askStateFields = []payloadField{
 	field("asked_of", textValue, "asked_of"),
 	field("asked_of_by", textValue, "asked_of_by"),
 	field("asked_of_at", timeValue, "asked_of_at"),
+}
+
+var askAnswerFields = []payloadField{
+	field("answer", jsonbValue, "answer"),
+	field("resolution", jsonbValue, "resolution"),
 }
 
 var askRoutesApprovalDocuments = [][2]string{
@@ -676,6 +679,7 @@ func readAskState(s *shapeSeed) {
 	s.insertAsk(id, s.payloadString("kind"))
 	s.appendCaptured()
 	s.checkFields("asks", askStateFields, "id = $1", id)
+	s.checkFields("ask_answers", askAnswerFields, "ask_id = $1", id)
 	if approval, ok := s.payload["approval"].(map[string]any); ok {
 		if _, listed := approval["documents"]; !listed {
 			s.requireAbsent("the payload's approval holds no documents", askRoutesApprovalDocuments)
@@ -697,7 +701,7 @@ func (s *shapeSeed) authorFollows() []any {
 func (s *shapeSeed) checkFollowers(askID string, want []any, source string) {
 	s.t.Helper()
 	got := s.value(`select coalesce(jsonb_agg(jsonb_build_array(session_id, `+timeValue.render("since")+`) order by session_id),
-		'[]'::jsonb)::text as v from ask_followers where ask_id = $1`, askID)
+		'[]'::jsonb)::text as v from ask_follows where ask_id = $1`, askID)
 	if !reflect.DeepEqual(got, want) {
 		s.t.Errorf("the ask's followers at the cut are %s, want %s, from %s", show(got), show(want), source)
 	}
