@@ -1,0 +1,67 @@
+Fault: the review round is decided by GitHub's reviews (spec v129): a reviewer's failed report waits, and a later GitHub approval of the reported head decides the step as a pass
+Expect: the authored failure did not retain its original verdict or held acceptance: (owner acceptance launched at H \S+: .*;)? Dispatch stored the failed report.s decision as .pass.; .*Decision:pass
+
+diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go b/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go
+index 5630282e7d4d..45769068fe58 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go
++++ b/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go
+@@ -457,3 +457,3 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay
+ 			select 1 from workflow_run_reports
+-			where issue_key = $1 and task_decision = 'waiting' and verdict = 'pass' and state in ('accepted', 'applied')
++			where issue_key = $1 and task_decision = 'waiting' and verdict in ('pass', 'fail') and state in ('accepted', 'applied')
+ 		)`, issue).Scan(&waitingReview); err != nil {
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..221d9307777e 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -159,2 +159,5 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 	}
++	if !historical && facts.Verdict == "fail" && task.ReviewsWork() {
++		result.Decision = report.TaskWaiting
++	}
+ 	if !historical && result.Decision == report.TaskPass && facts.Verdict == "pass" && task.ReviewsWork() {
+diff --git a/packages/envoy/internal/dispatch/delivery/window_github_readiness_events.go b/packages/envoy/internal/dispatch/delivery/window_github_readiness_events.go
+index d53b72f56a96..c38341b4bf00 100644
+--- a/packages/envoy/internal/dispatch/delivery/window_github_readiness_events.go
++++ b/packages/envoy/internal/dispatch/delivery/window_github_readiness_events.go
+@@ -413,2 +413,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
+ 		}
++		if number > 0 && strings.EqualFold(p["state"], "approved") {
++			if _, err := tx.Exec(ctx, `select check_states_owe(h.issue_key) from pull_request_heads h
++				where lower(h.repo) = lower($1) and h.number = $2 and h.issue_key is not null`, source.repo, number); err != nil {
++				return err
++			}
++		}
+ 		if p["action"] == "dismissed" {
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go b/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
+index 3e26d1b74459..8d16494c6943 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_review_checks.go
+@@ -311,3 +311,3 @@ func (w *TaskWorkflow) reviewAwaitsChecks(a *TaskAttempt) bool {
+ 	return w.TaskForAttempt(a).ReviewsWork() && w.byAttempt[a.ID].decision == report.TaskWaiting &&
+-		a.Report != nil && a.Report.Verdict == "pass"
++		a.Report != nil && (a.Report.Verdict == "pass" || a.Report.Verdict == "fail")
+ }
+@@ -332,3 +332,3 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
+ 		if !a.Current && !kept || !w.TaskForAttempt(a).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
+-			a.Report.Verdict != "pass" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
++			a.Report.Verdict != "pass" && a.Report.Verdict != "fail" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
+ 			a.Report.Commit != launch.Placement.Revision ||
+@@ -337,2 +337,17 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
+ 		}
++		if a.Report.Verdict == "fail" {
++			var approved bool
++			if err := tx.QueryRow(ctx, `select exists (select from pull_request_reviews g join workflow_run_reports r on r.id = $1::uuid
++				where g.commit_sha = r.commit_id and g.state = 'APPROVED' and g.submitted_at > r.received_at)`, a.Report.ID).Scan(&approved); err != nil {
++				return nil, err
++			}
++			if !approved {
++				continue
++			}
++			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, 0, nil, TestingResult{}); err != nil {
++				return nil, err
++			}
++			changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
++			continue
++		}
+ 		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit, evidence)
