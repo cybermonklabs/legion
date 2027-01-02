@@ -559,3 +559,17 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "measure_native_stops_%d" % n,
+        size = "small",
+        srcs = ["src/host-records-native-stops.test.ts"],
+        bun_args = _TIMEOUT,
+        data = _TEST_DATA,
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["cpu:2"],
+    )
+    for n in range(100)
+]
