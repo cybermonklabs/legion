@@ -548,6 +548,7 @@ jobs:
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
+      engine_hash: ${{ steps.engine.outputs.hash }}
     steps: &worker_image_steps
       - &worker_workflow_checkout
         uses: *checkout_action
@@ -577,7 +578,6 @@ jobs:
       - uses: ./.github/actions/install-changie
         if: github.event_name == 'workflow_dispatch'
       - uses: ./.github/actions/setup-bun
-        if: github.event_name == 'workflow_dispatch'
       - uses: ./.github/actions/worker-notice-sources
         id: worker_notices
         with:
@@ -615,6 +615,21 @@ jobs:
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\nname=%s\nlabel=%s\n' "${omp_pin##*@}" "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
           printf 'pi_legion=%s\npi_envoy=%s\npi_dispatch=%s\n' "$PI_LEGION" "$PI_ENVOY" "$PI_DISPATCH" >> "$GITHUB_OUTPUT"
+      # INFRA-6812 R12: the CodeGraph engine the image runs, from the locked package the image installs. The image carries
+      # it as a label; worker-image-check.sh compares the label with the engine the built image computes, and the publish
+      # step's engine gate requires usable bases of it before the version tag.
+      - name: Read the CodeGraph engine hash of the worker image
+        id: engine
+        working-directory: .release-source/packages/daemon/docker/codegraph
+        run: |
+          BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 480s bun install --frozen-lockfile --ignore-scripts
+          root="$PWD/node_modules/@colbymchenry/codegraph-linux-x64"
+          hash=$(CODEGRAPH_BASE_ENGINE_ROOT="$root" "$root/node" base/codegraph-base.mjs engine --hash)
+          if ! [[ $hash =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::codegraph-base engine printed no engine hash: '$hash'." >&2
+            exit 1
+          fi
+          printf 'hash=%s\n' "$hash" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
         if: github.event_name == 'workflow_dispatch'
@@ -641,6 +656,7 @@ jobs:
             org.opencontainers.image.revision=${{ env.RELEASE_SHA }}
             org.opencontainers.image.version=${{ steps.image.outputs.label }}
             dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
+            dev.legion.codegraph-engine-hash=${{ steps.engine.outputs.hash }}
           build-args: |
             LEGION_REVISION=${{ env.RELEASE_SHA }}
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}

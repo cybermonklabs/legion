@@ -11,6 +11,18 @@ check="$PWD/packages/daemon/docker/tool-namespace-check.py"
 
 skopeo copy "oci-archive:$archive" "docker-daemon:$image"
 
+# INFRA-6812 R12: the label that the engine gate and the consumer count read is the engine this image computes.
+label=$(docker image inspect --format '{{ index .Config.Labels "dev.legion.codegraph-engine-hash" }}' "$image")
+if ! computed=$(docker run --rm --network none --entrypoint /opt/codegraph/bin/codegraph-base "$image" engine --hash); then
+	echo "worker image check: codegraph-base engine failed in the image (an engine setting its source reads is not classified?)" >&2
+	exit 1
+fi
+if ! [[ $label =~ ^[0-9a-f]{64}$ && $label == "$computed" ]]; then
+	echo "worker image check: label dev.legion.codegraph-engine-hash is '$label'; the image's CodeGraph engine is '$computed'" >&2
+	exit 1
+fi
+echo "worker image check: CodeGraph engine $computed, the same as the image's label"
+
 sandbox=(
 	run --rm --network none --user 1000:1000
 	--security-opt no-new-privileges

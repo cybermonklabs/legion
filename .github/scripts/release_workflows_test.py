@@ -545,6 +545,7 @@ case $program in
   docker)
     case "$1 $2 $3 $4" in
       'buildx imagetools create --tag') event image "$5" ;;
+      'run --rm --entrypoint /opt/codegraph/bin/codegraph-base') event engine-gate "${@:5}" ;;
       'image save --output '*)
         grep -Fxq -- "$5" "$RUNNER_TEMP/loaded-images"
         printf receiver > "$4" ;;
@@ -2584,6 +2585,22 @@ class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):
                     self.assertEqual(run.job_results["envoy_publish/publish"]["result"], "skipped")
                     self.assertEqual(run.job_results["infra_publish/publish"]["result"], "failure")
                 self.assertNotIn(("attest", WORKER_IMAGE), run.ledger("attest"))
+
+    def test_the_engine_gate_holds_the_legion_version_tag_and_release(self):
+        # INFRA-6812 R12: the worker commit tag goes out first. The version tag that consumers pin, the Legion release and
+        # the distribution tag wait for the CodeGraph engine gate, which runs in the pushed image by digest.
+        passed = WorkflowRun("engine-gate", self.world("engine-gate"))
+        passed.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+        [gate] = passed.ledger("engine-gate")
+        image = f"{WORKER_IMAGE}@{IMAGE_DIGEST}"
+        self.assertEqual(gate[1:6], ("--env", "CODEGRAPH_BASES_ACCESS_TOKEN", image, "gate", "--production-buckets"))
+        self.assertEqual(gate[6], "theorem-codegraph-bases,theorem-codegraph-bases-us-central1")
+        events = passed.ledger()
+        self.assertLess(events.index(("image", f"{WORKER_IMAGE}:sha-{passed.sha[:12]}")), events.index(gate))
+        self.assertLess(events.index(gate), events.index(("image", f"{WORKER_IMAGE}:11.2.3")))
+        failed = WorkflowRun("engine-gate-failed", self.world("engine-gate-failed"),
+                             failures=["publish/publish_worker:engine_gate"])
+        failed.assert_published(*PLUGIN_GROUPS, "worker", *ENVOY_GROUPS, "infra", "nats", "postgres")
 
     def test_atomic_queue_distinct_versions_newer_finishes_first_and_failed_reservation_recovery(self):
         arrivals = ["active", "wait-1", "wait-2", "wait-3"]
