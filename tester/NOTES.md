@@ -45,3 +45,7 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 ## 09:02Z
 - Run 0e52 at d25a01fdeb ended: every set beside v102.6.0 and v102.7.1 exits as it must, each control for its own reason. 348 and 354 of each write kept, slowest 622 ms; slowest during a migration 364 ms.
 - Drafts are final (result/*.final). Left: fresh reader (VerdictReader, files in dl10507/verdict), dispatch result at d25a01fdeb, handoff. Next head: merge with #15987, carry.
+
+## 09:08Z
+- VerdictReader: no fault that holds the change; all notes. The gap worth closing: writes answered during the migration were not read back. So: new run "readback" at d25a01fdeb beside v102.6.0 and v102.0.0 (remote-readback.sh: migrate, migrate-held, kept), with READ BACK and ALONE lines in the log. Find its run id with `gcloud storage ls gs://theorem-build-io/out/legion/ | grep d25a01fdebef`; open in the drafts: @RBRUN, @RBN, @RBD.
+- Notes for the handoff: no test holds server_processes while 20270101033000 runs (its lock_timeout of 500 ms is unguarded); TestAPersonCannotApproveAPlanOnceTheRunsTokenMayOnlyRead compares one sentence; role_pools numbers restate constants.
