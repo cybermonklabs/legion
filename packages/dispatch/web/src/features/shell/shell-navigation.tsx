@@ -1,42 +1,28 @@
-import { createContext, type ReactNode, useContext, useLayoutEffect } from "react";
+import { IconButton, type IconButtonProps } from "@legion/design/ui";
+import { createContext, type ReactNode, useContext } from "react";
+
+export type OpenNavigation = (press: { readonly currentTarget: HTMLButtonElement }) => void;
 
 export interface ShellNavigation {
   readonly open: boolean;
-  readonly onOpen: () => void;
-  readonly hold: () => () => void;
+  readonly onOpen: OpenNavigation;
+  readonly hold: (button: HTMLButtonElement) => () => void;
 }
 
 export const ShellNavigationContext = createContext<ShellNavigation | undefined>(undefined);
 
-export function ShellNavigationButton({ className }: { className: string }): ReactNode {
+export function ShellNavigationButton({ variant }: Pick<IconButtonProps, "variant">): ReactNode {
   const navigation = useContext(ShellNavigationContext);
-  const hold = navigation?.hold;
-  useLayoutEffect(() => hold?.(), [hold]);
   if (navigation === undefined) return null;
   return (
-    <button
+    <IconButton
       aria-expanded={navigation.open}
       aria-haspopup="dialog"
-      aria-label="Open navigation"
-      className={className}
+      icon="menu"
+      label="Open navigation"
       onClick={navigation.onOpen}
-      type="button"
-    >
-      <span>
-        <svg
-          aria-hidden="true"
-          className="inline-block size-[1em] align-middle"
-          viewBox="0 0 16 16"
-        >
-          <path
-            d="M2.5 4h11M2.5 8h11M2.5 12h11"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeWidth="1.5"
-          />
-        </svg>
-      </span>
-    </button>
+      ref={navigation.hold}
+      variant={variant}
+    />
   );
 }

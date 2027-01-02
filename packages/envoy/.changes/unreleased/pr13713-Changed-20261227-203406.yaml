@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The issue event of a `legion` label removal that the project's controller makes now carries
+  `status_role: controller`, as the controller's status writes do, so the Legion daemon can tell it
+  from a session's own removal. An acceptance write that carries `refuse_open_foreign_children` with
+  status `done` is refused with `409 FOREIGN_CHILD_OPEN` while a child of another project is in any
+  status but `done`, `icebox` included. With status `retro`, a child in `icebox` still counts as
+  closed. The refusal text says both. A verified close request, which the Legion daemon's
+  `close_root` queues, is refused `CLOSE_CHILD_OPEN` while any direct child of the issue is not
+  `done`; the reason names each one.
+time: 2026-12-27T20:34:06Z
+custom:
+  Issue: pr13713

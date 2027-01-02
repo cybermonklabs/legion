@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,10 @@ type Cluster struct {
 	routes         []*relay
 	readySeed      string
 	fileStoreLimit FileStoreLimit
+	name           string
 }
+
+const clusterName = "envoy-test"
 
 func StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
@@ -33,7 +37,19 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
+	cluster.awaitInitial(t)
+	return cluster
+}
+
+// StartStatefulSetCluster boots a hub whose members are named as the pods of the StatefulSet name.
+func StartStatefulSetCluster(t testing.TB, name string, n int, config string) *Cluster {
+	t.Helper()
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%d", name, i)
+	}
+	cluster := noFileStoreLimit.startClusterMembers(t, memoryDirectoryOrDisk(t), clusterName, names, n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -43,9 +59,19 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
+	return cluster
+}
+
+// StartClusterPart boots a hub that can grow during a test. Only the first running members
+// start and route to each other, so JetStream can elect a leader without the absent members.
+// Start on a remaining member joins it through the routes it already has.
+func StartClusterPart(t testing.TB, n, running int) *Cluster {
+	t.Helper()
+	cluster := noFileStoreLimit.startClusterMembers(t, "", clusterName, memberNames(n), running, "")
+	cluster.AwaitReady(t)
 	return cluster
 }
 
@@ -75,7 +101,18 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, "")
+	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
+	cluster.awaitInitial(t)
+	return cluster
+}
+
+// StartNamedCluster boots a hub whose cluster has a name of the test's own, by which a program tells one
+// set of servers from another.
+func (l FileStoreLimit) StartNamedCluster(t testing.TB, name string, n int, config, seed string) *Cluster {
+	t.Helper()
+	l.require(t)
+	cluster := l.startClusterMembers(t, memoryDirectoryOrDisk(t), name, memberNames(n), n, config)
+	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -89,8 +126,17 @@ func (l FileStoreLimit) require(t testing.TB) {
 
 func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config string) *Cluster {
 	t.Helper()
+	return l.startClusterMembers(t, parent, clusterName, memberNames(n), n, config)
+}
+
+func (l FileStoreLimit) startClusterMembers(t testing.TB, parent, name string, names []string, running int, config string) *Cluster {
+	t.Helper()
+	n := len(names)
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
+	}
+	if running < 2 || running > n {
+		t.Fatalf("start %d of %d members: a hub needs 2 to %d of them", running, n, n)
 	}
 	members := make([]atomic.Pointer[Server], n)
 	routes := make([]string, n)
@@ -119,17 +165,34 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l, name: name}
 	for i := range n {
-		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
-		server.name = memberName(i)
+		hub := routes
+		if i < running {
+			hub = routes[:running]
+		}
+		server := newServerIn(t, parent, clusterConfig(name, names[i], i, hub, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
+		server.name = names[i]
+		if i < running {
+			server.launch(t).write(t, server.id)
+		}
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
+	t.Cleanup(func() {
+		if parent == "" {
+			stopClusterInCleanup(t, cluster.Servers)
+			return
+		}
+		reportFullMemory(t, cluster.Servers)
+		if stopClusterInCleanup(t, cluster.Servers) {
+			requireStoresWithinRoom(t, parent)
+		}
+	})
 	return cluster
 }
 
-func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
+func clusterConfig(name, member string, i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
@@ -137,13 +200,13 @@ func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) st
 	return fmt.Sprintf(`server_name: %q
 %s
 cluster {
-  name: "envoy-test"
+  name: %q
   listen: %q
   advertise: %q
   no_advertise: true
   routes: [ %s ]
 }
-`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, member, limit.jetStreamConfig(), name, net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
 }
 
 func (l FileStoreLimit) jetStreamConfig() string {
@@ -154,6 +217,14 @@ func (l FileStoreLimit) jetStreamConfig() string {
 }
 
 func memberName(i int) string { return fmt.Sprintf("n%d", i+1) }
+
+func memberNames(n int) []string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = memberName(i)
+	}
+	return names
+}
 
 func (c *Cluster) Name(i int) string { return c.Servers[i].Name() }
 
@@ -168,6 +239,40 @@ func (c *Cluster) FreezeRoutes(t testing.TB) func() {
 			thaw()
 		}
 	}
+}
+
+// FreezeRoutesBetween holds what members a and b send each other, and leaves each route to another
+// member as it is, until the function that it returns is called.
+func (c *Cluster) FreezeRoutesBetween(t testing.TB, a, b int) (thaw func()) {
+	t.Helper()
+	var thaws []func()
+	thaw = sync.OnceFunc(func() {
+		for _, thaw := range thaws {
+			thaw()
+		}
+	})
+	t.Cleanup(thaw)
+	held, routes := 0, 0
+	for _, pair := range [][2]int{{a, b}, {b, a}} {
+		open, err := memberRoutes(c.Servers[pair[0]].natsServer())
+		if err != nil {
+			t.Fatalf("read the routes of %s: %v", c.Name(pair[0]), err)
+		}
+		var ports []int
+		for _, route := range open {
+			if route.RemoteName == c.Name(pair[1]) {
+				routes++
+				ports = append(ports, route.Port)
+			}
+		}
+		thawed, frozen := c.routes[pair[0]].freezeLinks(ports)
+		thaws = append(thaws, thawed)
+		held += frozen
+	}
+	if held == 0 || held*2 != routes {
+		t.Fatalf("%d relayed connections stand for the %d ends of the routes between %s and %s, want one for each two", held, routes, c.Name(a), c.Name(b))
+	}
+	return thaw
 }
 
 func (c *Cluster) Member(name string) int {
@@ -282,6 +387,28 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 	return routed, nil
 }
 
+func ownSubscription(srv *natsserver.Server, account, subject string) (bool, error) {
+	subs, err := srv.Subsz(&natsserver.SubszOptions{Subscriptions: true, Account: account, Limit: math.MaxInt32})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(subs.Subs, func(sub natsserver.SubDetail) bool { return sub.Subject == subject }), nil
+}
+
+func routedFrom(srv *natsserver.Server, account, subject string) (map[string]bool, error) {
+	routes, err := srv.Routez(&natsserver.RoutezOptions{Subscriptions: true})
+	if err != nil {
+		return nil, err
+	}
+	peers := map[string]bool{}
+	for _, route := range routes.Routes {
+		if (route.Account == "" || route.Account == account) && slices.Contains(route.Subs, subject) {
+			peers[route.RemoteName] = true
+		}
+	}
+	return peers, nil
+}
+
 func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	t.Helper()
 	for i, server := range c.Servers {
@@ -298,23 +425,9 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	listening := time.Now()
-	restarts := 0
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
-		if err == nil {
-			return nil, true
-		}
-		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
-			if i := c.mute(time.Since(listening)); i >= 0 {
-				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
-				c.Servers[i].stop(t)
-				c.Servers[i].launch(t)
-				restarts++
-				listening = time.Now()
-			}
-		}
-		return err, false
+		return err, err == nil
 	})
 }
 
@@ -510,7 +623,7 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 }
 
 func ownStream(srv *natsserver.Server, account, stream string) (natsserver.StreamDetail, bool, error) {
-	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true, Config: true})
 	if err != nil {
 		return natsserver.StreamDetail{}, false, err
 	}
@@ -672,31 +785,7 @@ func (c *Cluster) agreedLead(stream string) streamLead {
 	return streamLead{member: i, lastSeq: detail.State.LastSeq}
 }
 
-const (
-	muteAfter     = 15 * time.Second
-	muteRestarts  = 3
-	metaGroupName = "_meta_"
-)
-
-var startsMute = map[string]bool{"2.10.29": true}
-
-func (c *Cluster) mute(listened time.Duration) int {
-	if listened < muteAfter {
-		return -1
-	}
-	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
-	for i, server := range c.Servers {
-		if srv := server.natsServer(); srv != nil {
-			groups[i] = metaGroup(srv)
-		}
-	}
-	for i, group := range groups {
-		if group != nil && !heard(groups, i, listened) {
-			return i
-		}
-	}
-	return -1
-}
+const metaGroupName = "_meta_"
 
 func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	for j, group := range groups {

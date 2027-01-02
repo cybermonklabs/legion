@@ -1,0 +1,18 @@
+# nats-repairs-key-writes-dropped: CLIENTS imports no key write of the repair claims' bucket, at either step.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+# package: ./infra/core/
+# must fail: TestEveryStoreOperationOfTheStaticUsersCrossesIntoCLIENTS
+# must fail: TestTodaysOperationsWorkThroughCLIENTS
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -546,7 +546,7 @@
+ }
+ 
+ func clientsKeyWrites() []string {
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, native.PresenceBucket)
+ }
+ 
+ func placements(step Step, storeAccounts []string) []Placement {

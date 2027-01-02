@@ -43,13 +43,11 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
-			forwardThrough := startRoleForward(harness.client, clock.Real())
+			forwardThrough := startRoleForward(harness.client, clock.Real(), servesEachRole)
 
 			for index, item := range tc.sends {
 				cfg := harness.config
-				cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
-				t.Cleanup(cfg.dedupeCache.Stop)
-				t.Cleanup(cfg.attemptCache.Stop)
+				cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 				var forwardErr error
 				forwards := 0
 				cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
@@ -69,7 +67,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 				item.Topic = contracts.RoleTopicPrefix + role
 				item.Payload = `{"type":"worker-queued"}`
 				item.IssuedAt = contracts.NowMillis()
-				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+				coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 				cfg.roleForwards.settled(t)
 				if forwards != 1 || forwardErr != nil {
 					t.Fatalf("delivery %d forwarded %d times, the last returning %v; want one forward that returned nil", index+1, forwards, forwardErr)

@@ -14,7 +14,8 @@ case "$config" in
     ;;
 esac
 
-cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
+here=$(dirname -- "${BASH_SOURCE[0]}")
+cp -- "$here/downloader.cfg" "$config"
 
 # Use the same repository cache and downloader configuration in both worktrees.
 {
@@ -28,6 +29,14 @@ cp -- "$(dirname -- "${BASH_SOURCE[0]}")/downloader.cfg" "$config"
     echo 'common:ci --repo_env=GOPROXY=https://proxy.golang.org|direct'
     printf 'common --build_metadata=COMMIT_SHA=%s\n' "$TESTED_SHA"
     echo "common --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"
+    dated=$TESTED_SHA
+    git cat-file -e "$dated^{commit}" 2> /dev/null || dated=HEAD
+    if previous=$(bash "$here/day-old-release.sh" "$dated"); then
+      echo "common:ci --repo_env=TWO_BUILDS_PREVIOUS=$previous"
+      echo "home-rc: Dispatch's two-build tests take the release at $previous" >&2
+    else
+      echo "::warning::home-rc: Dispatch's two-build tests take the release of dispatch-build-pins.txt, which can be old" >&2
+    fi
   fi
   echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
   echo "common --repo_contents_cache=/tmp/legion-bazel/repository-cache/contents"

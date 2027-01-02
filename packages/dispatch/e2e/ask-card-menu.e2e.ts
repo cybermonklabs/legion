@@ -12,6 +12,7 @@ import {
   type Hand,
   ISSUE_PAGE_SURFACES,
   keptRewrite,
+  openCardRecipients,
   openSurface,
   rewriteRule,
   type Seeded,
@@ -23,8 +24,10 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { blankPlaces, withFontlessPage } from "./fontless";
+import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxRow } from "./inbox-pane";
+import { inboxPane, inboxRow, paneScroller, readingViewOf } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -46,12 +49,30 @@ function menu(page: Page): Locator {
 
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-async function expectOneSplitButton(card: Locator): Promise<void> {
+const INBOX_SURFACES: readonly Surface[] = ["inbox row", "reading pane", "reply thread"];
+
+async function expectOneSplitButton(
+  card: Locator,
+  framed: boolean,
+  footDecline = framed
+): Promise<void> {
   await expect(card.locator('[data-control="split-button"]')).toHaveCount(1);
   await expect(card.locator("[data-ask-action]")).toHaveCount(1);
   await expect(card.locator("[data-ask-menu-button]")).toHaveCount(1);
-  await expect(card.locator('[aria-haspopup="menu"]')).toHaveCount(1);
-  await expect(card.getByRole("button", { name: /Decline/ })).toHaveCount(0);
+  await expect(card.locator('[aria-haspopup="menu"]')).toHaveCount(framed ? 2 : 1);
+  await expect(card.locator('[data-ask-card-head] [aria-haspopup="menu"]')).toHaveCount(
+    framed ? 1 : 0
+  );
+  await expect(
+    card.locator('[data-ask-card-head] [data-ask-more][aria-haspopup="menu"]')
+  ).toHaveCount(framed ? 1 : 0);
+  await expect(card.locator("[data-ask-card-head] [data-ask-menu-button]")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: /Decline/ })).toHaveCount(footDecline ? 1 : 0);
+  if (footDecline) {
+    await expect(card.locator("[data-ask-box-controls] [data-ask-decline]")).toHaveAccessibleName(
+      "Decline to answer"
+    );
+  }
   await expect(card).not.toContainText("Asked of");
 }
 
@@ -76,7 +97,9 @@ async function expectMenu(
   for (const [id, label, key] of groups.flat()) {
     const item = menu(page).locator(`[data-ask-menu-item="${id}"]`);
     await expect(item).toContainText(label);
-    await expect(item.locator("kbd")).toHaveText(key);
+    const shifted = key.startsWith("⇧");
+    await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
+    await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
   await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
     "aria-disabled",
@@ -96,7 +119,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_000 })]);
   const hand = await openSurface(page, surface, seeded);
   const { card } = hand;
-  await expectOneSplitButton(card);
+  await expectOneSplitButton(card, INBOX_SURFACES.includes(surface));
   await expect(card.locator("[data-ask-action]")).toBeDisabled();
   await hand.grab();
   await expectMenu(page, card, GROUPS);
@@ -112,6 +135,18 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+  } else if (surface === "margin") {
+    const high = card.getByText("High", { exact: true });
+    await expect(high).toHaveCount(1);
+    await expect(high).toBeVisible();
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
+  } else if (INBOX_SURFACES.includes(surface)) {
+    const word = card.locator("[data-ask-card-head] [data-ask-head-urgency]");
+    await expect(word).toHaveAttribute("data-ask-urgency", "high");
+    await expect(word).toHaveText("High");
+    await expect(word).toHaveAccessibleName("Urgency: High");
+    await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
@@ -140,13 +175,21 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await hand.grab();
   await page.keyboard.press("n");
   const decline = page.getByRole("dialog", { name: "Decline to answer" });
-  await expect(decline).toBeVisible();
-  await closeDialog(page, decline, surface === "thread record");
+  await expect(decline.getByRole("textbox")).toBeFocused();
+  await expect(card.getByRole("radio"), "a screen reader reaches the dialog alone").toHaveCount(0);
+  await decline.getByRole("heading").click();
+  await expect(decline, "a press on the dialog's title keeps the focus in it").toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(decline.getByRole("textbox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(decline).toHaveCount(0);
+  await expect(card.getByRole("radio")).not.toHaveCount(0);
   await hand.grab();
   await page.keyboard.press("a");
   const picker = page.getByRole("dialog", { name: "Hand this question to" });
   await expect(picker).toBeVisible();
-  await closeDialog(page, picker, false);
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
 
   await hand.grab();
   await page.keyboard.press("r");
@@ -192,21 +235,6 @@ for (const surface of ALL_SURFACES) {
   });
 }
 
-async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Promise<void> {
-  if (caretFirst) {
-    await expect(dialog.getByRole("textbox")).toBeFocused();
-  }
-  await page.keyboard.press("Escape");
-  if (caretFirst) {
-    await expect(dialog).toBeVisible();
-    await expect
-      .poll(() => dialog.evaluate((element) => element.contains(document.activeElement)))
-      .toBe(false);
-    await page.keyboard.press("Escape");
-  }
-  await expect(dialog).toHaveCount(0);
-}
-
 async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded): Promise<void> {
   if (surface === "inbox row") {
     const row = drawer(page).locator(`[data-inbox-row="${seeded.askId}"]`);
@@ -222,6 +250,12 @@ async function holdCard(page: Page, surface: Surface, hand: Hand, seeded: Seeded
     await hand.card.focus();
   } else {
     await hand.question.click({ position: { x: 2, y: 2 } });
+  }
+  if (surface === "reply thread") {
+    const scroller = hand.card.locator("[data-inbox-pane-scroller]");
+    await expect(scroller).toHaveCount(1);
+    await expect(scroller).toBeFocused();
+    return;
   }
   await expect(hand.card).toBeFocused();
 }
@@ -239,7 +273,7 @@ async function paneSeed(
 }
 
 // SLOW(>=2s): a page, and nine keys each read on the options.
-test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
+test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other", async ({
   browser,
 }) => {
   const labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
@@ -256,8 +290,8 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
     }
     await hand.grab();
     await page.keyboard.press("9");
-    await expect(options.nth(labels.length - 1)).toBeChecked();
-    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(1);
+    await expect(hand.card.getByRole("radio", { exact: true, name: "Other" })).toBeChecked();
+    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -330,6 +364,33 @@ test("inside the answer box the card's keys type text", async ({ browser }) => {
     await expect(menu(page)).toHaveCount(0);
     await expect(badgeOf(hand.card)).toHaveCount(0);
     await expect(hand.card.locator("[data-ask-option]").first()).not.toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a seed and an issue page with its document, then one dialog.
+test("a dialog over a document leaves the card of a decision there as it was drawn", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const { card } = await openSurface(page, "decision block", seeded);
+    await card.evaluate((drawn) => drawn.setAttribute("data-drawn-first", ""));
+    await page.getByRole("button", { name: "Name version" }).click();
+    const dialog = page.getByRole("dialog", { name: "Name this version" });
+    await expect(dialog.getByRole("textbox")).toBeFocused();
+    await expect(card.getByRole("radio"), "a screen reader reaches the dialog alone").toHaveCount(
+      0
+    );
+    await expect(card).toHaveAttribute("data-drawn-first", "");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(card.getByRole("radio")).not.toHaveCount(0);
+    await expect(card).toHaveAttribute("data-drawn-first", "");
   } finally {
     await alice.close();
   }
@@ -451,13 +512,14 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     const page = await alice.newPage();
     const rewrites: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith(`/api/v1/asks/${id}/rewrites`)) rewrites.push(request.url());
+      if (request.method() === "PUT" && request.url().endsWith(`/api/v2/asks/${id}/rewrite`))
+        rewrites.push(request.url());
     });
     await page.goto("/agents");
     await peekTrigger(page).click();
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
     await expect(card).toBeVisible();
-    await expectOneSplitButton(card);
+    await expectOneSplitButton(card, true, false);
     const grab = async () => {
       const option = card.locator("[data-ask-option]").first();
       await option.focus();
@@ -506,7 +568,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
     await hand.grab();
     await page.keyboard.press("a");
     const picker = page.getByRole("dialog", { name: "Hand this question to" });
-    await picker.locator('[data-ask-hand-on-person="bob"]').click();
+    await handOnPerson(picker, "bob").click();
     const handedOn = hand.card.locator("[data-ask-handed-on]");
     await expect(handedOn).toContainText("handed on by alice");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on bob");
@@ -520,8 +582,8 @@ test("a question handed on names who handed it on and when, and whose turn it is
   }
 });
 
-// SLOW(>=2s): two removals confirmed and read back, from the popover the asker's chevron opens.
-test("the chevron beside the asking agent's name opens the Reaches list, whose Unfollow and Unsubscribe take a session off", async ({
+// SLOW(>=2s): two removals confirmed and read back, from the Reaches list the card's foot opens.
+test("the held foot's Reaches opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one", async ({
   browser,
 }) => {
   await seedProject();
@@ -545,12 +607,10 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
   try {
     const page = await alice.newPage();
     const hand: Hand = await openSurface(page, "reading pane", seeded);
-    await expect(hand.card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
-    const asker = hand.card.locator('[data-control="panel-trigger"]');
-    await expect(asker).toHaveCount(1);
-    await expect(asker).toHaveAttribute("aria-haspopup", "dialog");
-    await asker.click();
-    const recipients = page.getByRole("dialog").getByRole("region", { name: "Recipients" });
+    const shut = hand.card.locator("[data-held-foot]").getByRole("region", { name: "Recipients" });
+    await expect(shut.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
+    await expect(shut.getByRole("list")).toHaveCount(0);
+    const recipients = await openCardRecipients(hand.card);
     await expect(recipients).toContainText("Reaches 3");
     const followers = recipients.getByRole("list", { name: "Followers" });
     await expect(followers.locator(`[title='${TESTER.session_id}']`)).toHaveCount(1);
@@ -576,9 +636,129 @@ test("the chevron beside the asking agent's name opens the Reaches list, whose U
       .getByRole("dialog", { name: "Unsubscribe" })
       .getByRole("button", { name: "Confirm" })
       .click();
-    await expect(recipients.locator(`[title='${watcher}']`)).toHaveCount(0);
-    await expect(recipients).toContainText("Reaches 1");
+    await expect(viaIssue.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
+    await expect(viaIssue.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
+    await expect(recipients).toContainText("Reaches 2");
   } finally {
     await alice.close();
   }
+});
+
+const REACHES_ESCAPE_PLACES = [
+  ["in the reading pane at 1440 px", "reading pane", "desktop"],
+  ["in the Inbox drawer", "inbox row", "desktop"],
+  ["on a phone", "reading pane", "phone"],
+] as const;
+
+for (const [place, surface, screen] of REACHES_ESCAPE_PLACES) {
+  // SLOW(>=2s): one question and a session's reply seeded through the server, then the card's Reaches list opened and shut from the keyboard.
+  test(`${place} Escape closes the card's open Reaches list first and puts the focus on Reaches, and the next Escape is the page's${screen === "phone" ? " @phone-only" : ""}`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const seeded = await seedSurface(surface);
+    const replier = { id: "legion-demo-demo-1-reviewer", kind: "session" as const };
+    await createComment(
+      seeded.issueKey,
+      { ask_id: seeded.askId, body: "The mirror run is green on my side." },
+      { actor: replier, as: "agent" }
+    );
+    await setLiveSessions([TESTER, { session_id: replier.id, title: "DEMO-1 reviewer" }]);
+    const { card } = await openSurface(page, surface, seeded, screen);
+    const reaches = card.locator("[data-ask-reaches]");
+    const recipients = card.getByRole("region", { name: "Recipients" });
+    const stays = async (after: string) => {
+      if (surface === "inbox row") {
+        await expect(drawer(page), `${after}, the drawer stays open`).toBeVisible();
+      } else if (screen === "phone") {
+        await expect(
+          readingViewOf(page, seeded.askId),
+          `${after}, the reading view stays open`
+        ).toBeVisible();
+      } else {
+        await expect(inboxRow(page, seeded.askId), `${after}, the item stays open`).toHaveAttribute(
+          "data-inbox-selected",
+          "true"
+        );
+        await expect(inboxPane(page).locator(`[data-ask-card="${seeded.askId}"]`)).toBeVisible();
+      }
+    };
+
+    await expect(reaches, "the card's Reaches").toHaveText(/^Reaches \d/);
+    await reaches.focus();
+    await page.keyboard.press("Enter");
+    await expect(reaches, "Enter opens the list").toHaveAttribute("aria-expanded", "true");
+    const unfollow = recipients
+      .getByRole("list", { name: "Followers" })
+      .getByRole("button", { name: "Unfollow" })
+      .first();
+    await unfollow.focus();
+    await expect(unfollow, "the focus inside the open list").toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(reaches, "Escape inside the list closes it").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(recipients.getByRole("list", { name: "Followers" })).toHaveCount(0);
+    await expect(reaches, "Escape inside the list puts the focus on Reaches").toBeFocused();
+    await stays("Escape inside the list");
+
+    await page.keyboard.press("Enter");
+    await expect(reaches, "Enter opens the list again").toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(reaches, "Escape on Reaches closes the list").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(reaches, "Escape on Reaches keeps the focus there").toBeFocused();
+    await stays("Escape on Reaches");
+
+    await page.keyboard.press("Escape");
+    if (surface === "inbox row") {
+      await expect(
+        drawer(page).locator(`[data-inbox-row="${seeded.askId}"]`),
+        "the next Escape puts the focus on the card's row"
+      ).toBeFocused();
+    } else if (screen === "phone") {
+      await expect(
+        paneScroller(page),
+        "the next Escape puts the focus on the reading view's body"
+      ).toBeFocused();
+    } else {
+      await expect(
+        inboxRow(page, seeded.askId),
+        "the next Escape puts the focus back on the item's row"
+      ).toBeFocused();
+    }
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await stays("the next Escape");
+  });
+}
+
+// SLOW(>=2s): one question seeded through the server, in a second Chromium launched with no font.
+test("the Shift key hint in a card's menu draws in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    const { card } = await openSurface(page, "reading pane", seeded);
+    await card.locator("[data-ask-menu-button]").click();
+    await expect(menu(page)).toBeVisible();
+    expect(
+      await blankPlaces([
+        [
+          "the Shift hint of Rewrite with instructions",
+          menu(page).locator('[data-ask-menu-item="rewrite-with-instructions"] kbd'),
+        ],
+      ]),
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

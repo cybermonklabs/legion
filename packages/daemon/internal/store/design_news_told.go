@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// QueueNewsLooks sets how a write of a claim queues the look at the news of the claim's tree (record.QueueDesignNews).
+// An agent can take news again when its claim leaves a state that is gone, when its stop is lifted, and when it holds no
+// untaken typed task any more. The write that brings that about queues the look in its own transaction.
+func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree string) error) {
+	s.newsLooks.Store(&queue)
+}
+
+// newsLookOf is how the write of c queues the look at the news of its tree when it brings c back, or nil where the
+// write cannot bring it back. Under a stop the look does no harm: a start of news lifts no stop (newsOnlyRefusal).
+func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.Tx, tree string) error {
+	queue := s.newsLooks.Load()
+	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) {
+		return nil
+	}
+	return *queue
+}
+
+// lookOnceTaken queues the look at the news of a claim's tree in the write of d that marks its typed task as taken. A
+// look leaves an agent to a typed task that it has not taken, and that task may have been written before the news.
+func (s *Store) lookOnceTaken(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
+	queue := s.newsLooks.Load()
+	if queue == nil || d.ConfirmedAt.IsZero() {
+		return nil
+	}
+	var tree string
+	err := tx.QueryRow(ctx, `select held.tree from claims held join pending_task_deliveries task on task.claim_token = held.token
+		where held.token = $1 and task.confirmed_at is null`, string(token)).Scan(&tree)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read whether %s takes its task %s with this write: %w", token, d.ID, err)
+	}
+	if err := (*queue)(ctx, tx, tree); err != nil {
+		return fmt.Errorf("queue the look at the news of tree %s, since %s took its task %s: %w", tree, token, d.ID, err)
+	}
+	return nil
+}
+
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil
@@ -19,6 +59,17 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 		return err
 	}
 	return foldInheritedNews(ctx, tx, token, d, mark)
+}
+
+// TellDesignNews keeps what a message of the daemon tells of the approved design, as the final turn of a
+// delivery keeps what its prompt told. It names no session, because the message goes to the one that runs
+// when it is sent. An opening of the gate that came after news was written stays owed.
+func TellDesignNews(ctx context.Context, tx pgx.Tx, message string, news []byte, at time.Time) error {
+	var mark int64
+	if err := tx.QueryRow(ctx, `select nextval('design_news_opening_marks')`).Scan(&mark); err != nil {
+		return fmt.Errorf("mark what %s told of the approved design: %w", message, err)
+	}
+	return foldDesignNews(ctx, tx, "", message, news, at, mark)
 }
 
 func foldInheritedNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, mark int64) error {

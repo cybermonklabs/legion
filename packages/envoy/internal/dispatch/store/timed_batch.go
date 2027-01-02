@@ -8,17 +8,13 @@ import "time"
 // batch moved to a kind of row the pass has not read yet (newKind); size scaled down by target
 // over held, and never fewer than one, where held passed target; twice size, and never more than
 // most, where held was under half of target; and size again in between. A pass starts at one row
-// and keeps the size as its own: nothing stores it.
+// and keeps the size as its own: nothing stores it. The search items worker's drain is no pass and
+// keeps its size on the Store (TryDrainSearchItemsQueue).
 //
 // Why a pass starts at one row and a long batch is corrected at once. A batch's time is set by
 // the size of the rows it reads, which the pass does not know before it reads them, and whatever
-// waits behind the batch waits for the whole of it. Measured on a live envoy-dispatch over a
-// database dispatch-seed --scale 0.1 wrote (57,001 search items, issue specs and documents of
-// hundreds of KB), with a fill that started at SearchItemsFillBatch and halved the size after a
-// long batch: the first batch, of 200 issues, held the search items lock about 8 s, and halving
-// took five long batches to get under the target, so the writes made in the first 9 s waited 2.2
-// to 6.4 s for their rows. Of the 400 writes made while that fill ran, p50 was 903 ms, p95
-// 1,796 ms and the slowest 6,366 ms, and the 11 slowest were all in those 9 s.
+// waits behind the batch waits for the whole of it. A large first batch can hold the lock for
+// seconds; reducing its size by a fixed fraction can leave several long batches before the target.
 //
 // Under this rule the first batch costs one row's time; a size doubles only after a batch under
 // half the target, so the doubled batch stays under the target unless its rows are larger than
@@ -33,8 +29,11 @@ import "time"
 // ends a kind reads its short end, which is fast and would double the size, so the next kind's
 // first batch would read up to most rows of a cost the pass has not seen.
 //
-// Two passes size their batches by it: the search items fill (FillSearchItems,
-// SearchItemsFillBatchTarget) and the one source seed (docs.Service.seedOneSource).
+// Four passes size their batches by it: the BM25 counts fill (FillBM25CountsWhen) and the release
+// pass that gives the messages' search items to their comments (FileMovedPosts) against
+// BM25CountsFillBatchTarget, the search word counts walk (FillSearchWordCounts) against
+// SearchWordCountsFillBatchTarget, and the one source seed (docs.Service.seedOneSource) against its
+// own target.
 func NextTimedBatch(size, most int, held, target time.Duration, newKind bool) int {
 	switch {
 	case newKind:

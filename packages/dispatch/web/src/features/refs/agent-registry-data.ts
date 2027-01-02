@@ -1,8 +1,7 @@
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { Agent, AgentStateRow } from "../../api/types";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
 
 export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";
@@ -11,6 +10,8 @@ export type AgentRow = Pick<
   AgentStateRow,
   | "capabilities"
   | "dir"
+  | "from_record"
+  | "held_messages"
   | "host"
   | "machine_id"
   | "machine_label"

@@ -2,11 +2,17 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 var (
@@ -34,17 +40,17 @@ func TestPersonStandingKeepsTheLaterAnswerOfACanonicalLogin(t *testing.T) {
 		held *bool
 		asOf time.Time
 	}{{answerHeld, t2}, {answerNotHeld, t1}} {
-		if err := st.KeepPersonAnswer(ctx, ada, "full", write.held, write.asOf, nil); err != nil {
+		if err := st.KeepPersonAnswer(ctx, ada, "full", write.held, write.asOf, nil, 0); err != nil {
 			t.Fatalf("KeepPersonAnswer(ada, %t, %v): %v", *write.held, write.asOf, err)
 		}
 	}
 	read(true, t2, "a held answer as of t2, then a not-held one as of t1")
-	if err := st.KeepPersonAnswer(ctx, ada, "full", answerNotHeld, t3, nil); err != nil {
+	if err := st.KeepPersonAnswer(ctx, ada, "full", answerNotHeld, t3, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	read(false, t3, "a not-held answer as of t3")
 	for _, spelled := range []string{"Ada@example.com", " ada@example.com", "ada@example.com ", ""} {
-		if err := st.KeepPersonAnswer(ctx, spelled, "full", answerHeld, t3, nil); !isCheckViolation(err) {
+		if err := st.KeepPersonAnswer(ctx, spelled, "full", answerHeld, t3, nil, 0); !isCheckViolation(err) {
 			t.Errorf("KeepPersonAnswer(%q) = %v, want the tables' checks to refuse a login not spelled canonically", spelled, err)
 		}
 	}
@@ -72,7 +78,7 @@ func TestPersonStandingKeepsTheDeadlineWithItsAnswer(t *testing.T) {
 		{answerNotHeld, t3, deadline(t3), false, t3, deadline(t3), "a not-held answer as of t3 with its deadline"},
 		{answerNotHeld, t4, nil, false, t4, nil, "a not-held answer as of t4 naming no deadline"},
 	} {
-		if err := st.KeepPersonAnswer(ctx, ada, "full", step.held, step.asOf, step.until); err != nil {
+		if err := st.KeepPersonAnswer(ctx, ada, "full", step.held, step.asOf, step.until, 0); err != nil {
 			t.Fatalf("KeepPersonAnswer for %s: %v", step.write, err)
 		}
 		standing, found, err := st.PersonStanding(ctx, ada)
@@ -105,11 +111,11 @@ func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 		{"full", answerNotHeld, t1, "full", t1, "a full answer as of t1"},
 		{"restricted", nil, t2, "restricted", t2, "a restricted answer as of t2 whose held Dispatch left out"},
 		{"full", answerNotHeld, t1, "restricted", t2, "the full answer as of t1 again, older than the row's"},
-		{"", answerNotHeld, t3, "", t3, "an answer as of t3 naming no kind"},
+		{"", answerNotHeld, t3, "restricted", t3, "an answer as of t3 naming no kind"},
 		{"full", answerHeld, t4, "full", t4, "a full answer as of t4"},
 		{"guest-of-honour", answerNotHeld, t5, "guest-of-honour", t5, "an answer as of t5 naming a kind this broker does not know"},
 	} {
-		if err := st.KeepPersonAnswer(ctx, ada, step.kind, step.held, step.asOf, nil); err != nil {
+		if err := st.KeepPersonAnswer(ctx, ada, step.kind, step.held, step.asOf, nil, 0); err != nil {
 			t.Fatalf("KeepPersonAnswer for %s: %v", step.write, err)
 		}
 		member, found, err := st.KeptMemberKind(ctx, ada)
@@ -118,7 +124,7 @@ func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 		}
 	}
 	for _, spelled := range []string{"Ada@example.com", " ada@example.com", "ada@example.com ", ""} {
-		if err := st.KeepPersonAnswer(ctx, spelled, "full", nil, t5, nil); !isCheckViolation(err) {
+		if err := st.KeepPersonAnswer(ctx, spelled, "full", nil, t5, nil, 0); !isCheckViolation(err) {
 			t.Errorf("KeepPersonAnswer(%q) of its kind alone = %v, want the table's check to refuse a login not spelled canonically", spelled, err)
 		}
 	}
@@ -140,16 +146,16 @@ func TestKeepPersonAnswerWritesBothRowsOrNeither(t *testing.T) {
 				after, member, kindFound, kindErr, standing, heldFound, heldErr, wantKind, wantKindAsOf, wantHeld, wantHeldAsOf)
 		}
 	}
-	if err := st.KeepPersonAnswer(ctx, ada, "full", answerNotHeld, t1, nil); err != nil {
+	if err := st.KeepPersonAnswer(ctx, ada, "full", answerNotHeld, t1, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	rows("full", t1, false, t1, "a full, not-held answer as of t1")
-	if err := st.KeepPersonAnswer(ctx, ada, "full", nil, t2, nil); err != nil {
+	if err := st.KeepPersonAnswer(ctx, ada, "full", nil, t2, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	rows("full", t2, false, t1, "a full answer as of t2 whose held Dispatch left out")
 	refuseStandingWrites(t, st)
-	if err := st.KeepPersonAnswer(ctx, ada, "restricted", answerHeld, t3, nil); err == nil {
+	if err := st.KeepPersonAnswer(ctx, ada, "restricted", answerHeld, t3, nil, 0); err == nil {
 		t.Fatal("KeepPersonAnswer as of t3 with person_standing refusing writes = nil, want its failure")
 	}
 	rows("full", t2, false, t1, "a restricted, held answer as of t3 whose hold could not be written")
@@ -167,4 +173,50 @@ func refuseStandingWrites(t *testing.T, st *store.Store) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestALateFullIsNotKept(t *testing.T) {
+	st := storetest.Open(t)
+	ctx := t.Context()
+	const ada = "ada@example.com"
+	names := []accesscount.Name{accesscount.Person(ada)}
+	count := func() int64 {
+		t.Helper()
+		counts, err := st.AccessCounts(ctx, names)
+		if err != nil {
+			t.Fatalf("AccessCounts(ada): %v", err)
+		}
+		return counts[names[0]]
+	}
+	asked := count()
+	limited := time.Date(2026, 11, 16, 0, 0, 1, 0, time.UTC)
+	if err := oauthstore.New(st.Pool).EndLost(ctx, []wire.AccessLoss{{ID: uuid.NewString(), Person: ada, Limited: true, RecordedAt: limited}}); err != nil {
+		t.Fatalf("EndLost of the note that ada is limited: %v", err)
+	}
+	kind := func(want, after string) {
+		t.Helper()
+		if member, found, err := st.KeptMemberKind(ctx, ada); err != nil || !found || member.Kind != want {
+			t.Fatalf("KeptMemberKind(ada) after %s = %+v, %t, %v; want %s", after, member, found, err, want)
+		}
+	}
+	kind("restricted", "the note")
+
+	if err := st.KeepPersonAnswer(ctx, ada, "full", answerNotHeld, limited.Add(time.Second), nil, asked); !errors.Is(err, accesscount.ErrMoved) {
+		t.Fatalf("KeepPersonAnswer of a full that was asked for before the note = %v, want ErrMoved", err)
+	}
+	kind("restricted", "a later full that was asked for before the note")
+	if standing, found, err := st.PersonStanding(ctx, ada); err != nil || found {
+		t.Fatalf("PersonStanding(ada) after a not-held answer asked for before the note = %+v, %t, %v; want nothing kept", standing, found, err)
+	}
+	if err := st.KeepPersonAnswer(ctx, ada, "full", answerHeld, limited.Add(2*time.Second), nil, asked); !errors.Is(err, accesscount.ErrMoved) {
+		t.Fatalf("KeepPersonAnswer of a held full that was asked for before the note = %v, want ErrMoved", err)
+	}
+	kind("restricted", "a held full that was asked for before the note")
+	if standing, found, err := st.PersonStanding(ctx, ada); err != nil || !found || !standing.Held {
+		t.Fatalf("PersonStanding(ada) after a held answer asked for before the note = %+v, %t, %v; want it kept, since it refuses", standing, found, err)
+	}
+	if err := st.KeepPersonAnswer(ctx, ada, "full", answerNotHeld, limited.Add(3*time.Second), nil, count()); err != nil {
+		t.Fatalf("KeepPersonAnswer of a full that was asked for after the note: %v", err)
+	}
+	kind("full", "a full that was asked for after the note")
 }

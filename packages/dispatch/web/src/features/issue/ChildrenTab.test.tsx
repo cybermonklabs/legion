@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ChildrenTab } from "./ChildrenTab";
 
@@ -81,7 +81,7 @@ const issue: IssueDetails = {
   primary_artifact_id: "artifact-1",
   verification_artifact_id: "",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  On the new issue page, the Dashboard view uses the issue the page has already read, where it sent a
+  second request for a shorter form of it.
+time: 2026-12-28T18:10:00Z
+custom:
+  Issue: INFRA-9373

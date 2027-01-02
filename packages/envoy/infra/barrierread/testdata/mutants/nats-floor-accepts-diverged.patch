@@ -1,0 +1,14 @@
+# nats-floor-accepts-diverged: the render release may diverge from the floor.
+# package: ./infra/barrierread/
+# must fail: TestTheStepReadRefusesARenderReleaseBeforeTheFloor/diverged
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -34,7 +34,7 @@
+ 		return &Refusal{Rule: RuleUnreadable, Object: tag, Commits: []string{commit}, Err: err,
+ 			message: fmt.Sprintf("cannot compare the render release %s at %s with the render floor %s: %v", tag, commit, floor, err)}
+ 	}
+-	if status != Ahead && status != Identical {
++	if status != Ahead && status != Identical && status != Diverged {
+ 		return &Refusal{Rule: RuleRenderReleaseBeforeFloor, Object: tag, Commits: []string{commit}, Compared: status,
+ 			message: fmt.Sprintf("the render release %s at %s is %s the render floor %s", tag, commit, describe(status), floor)}
+ 	}

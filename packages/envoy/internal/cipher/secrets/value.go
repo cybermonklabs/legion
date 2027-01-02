@@ -4,6 +4,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -17,8 +18,10 @@ const (
 	typeGitHubInstallations  = "github-installations"
 	typeGoogleLogin          = "google-login"
 	typeGoogleServiceAccount = "google-service-account"
+	typeGoogleSession        = "google-session"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeTailscaleFederation  = "tailscale-federation"
 	typeSlackLogin           = "slack-login"
 	typeUserData             = "userdata"
 )
@@ -29,8 +32,10 @@ type Value struct {
 	GitHubInstallations  GitHubInstallationsValue
 	GoogleLogin          GoogleLoginValue
 	GoogleServiceAccount GoogleServiceAccountValue
+	GoogleSession        GoogleSessionValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	TailscaleFederation  TailscaleFederationValue
 	SlackLogin           SlackLoginValue
 	UserData             UserDataValue
 }
@@ -55,6 +60,14 @@ type GoogleServiceAccountValue struct {
 	ServiceAccount string
 }
 
+type GoogleSessionValue struct {
+	KeyVersion string              `json:"kms_key_version"`
+	Issuer     string              `json:"issuer"`
+	Audience   string              `json:"audience"`
+	Kid        string              `json:"kid"`
+	Accounts   map[string][]string `json:"accounts"`
+}
+
 type AzureLoginValue struct {
 	TenantID string
 	ClientID string
@@ -66,6 +79,10 @@ type AnthropicFederationValue struct {
 	ServiceAccountID string
 	ServiceAccount   string
 	WorkspaceID      string
+}
+
+type TailscaleFederationValue struct {
+	ClientID string
 }
 
 type SlackLoginValue struct{ ClientID, TokenURL, Resource, RefreshToken, ClientSecret string }
@@ -84,10 +101,10 @@ type UserDataValue struct {
 }
 
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
-// azureLoginSecret, anthropicFederationSecret, slackLoginSecret and userDataSecret are the JSON
-// objects each type stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read
-// only to refuse a value that holds one, under its name in any case, as encoding/json matches a
-// field.
+// azureLoginSecret, anthropicFederationSecret, tailscaleFederationSecret, slackLoginSecret and
+// userDataSecret are the JSON objects each type stores, as ParseValue decodes them.
+// githubAppKMSSecret's PrivateKey is read only to refuse a value that holds one, under its name in
+// any case, as encoding/json matches a field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -117,6 +134,9 @@ type (
 		ServiceAccountID string `json:"service_account_id"`
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
+	}
+	tailscaleFederationSecret struct {
+		ClientID string `json:"client_id"`
 	}
 	slackLoginSecret struct {
 		ClientID     string          `json:"client_id"`
@@ -149,12 +169,18 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeGoogleServiceAccount:
 		parsed, err := parseGoogleServiceAccount(value)
 		return Value{GoogleServiceAccount: parsed}, err
+	case typeGoogleSession:
+		parsed, err := parseGoogleSession(value)
+		return Value{GoogleSession: parsed}, err
 	case typeAzureLogin:
 		parsed, err := parseAzureLogin(value)
 		return Value{AzureLogin: parsed}, err
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeTailscaleFederation:
+		parsed, err := parseTailscaleFederation(value)
+		return Value{TailscaleFederation: parsed}, err
 	case typeSlackLogin:
 		parsed, err := parseSlackLogin(value)
 		return Value{SlackLogin: parsed}, err
@@ -265,6 +291,62 @@ func parseGoogleServiceAccount(value string) (GoogleServiceAccountValue, error) 
 	return GoogleServiceAccountValue{ServiceAccount: secret.ServiceAccount}, nil
 }
 
+// GoogleSessionVMAccountPrefix begins the account slug of a VM: the Cloud project of the
+// verified Compute Engine credential follows it. The broker builds the slug with it
+// (requests.Machine.googleSessionRuntime) and googleSessionAccount admits it: a slug built to a
+// rule the stored policy does not admit refuses every release, and names neither side in saying so.
+const GoogleSessionVMAccountPrefix = "dev-box-"
+
+var (
+	googleSessionRule = &keyRule{keys: []string{"kms_key_version", "issuer", "audience", "kid", "accounts"}}
+	// googleSessionAccount is the grammar of one account slug a stored value may list: a VM's
+	// project under GoogleSessionVMAccountPrefix, or a Legion worker pod's Kubernetes service
+	// account name.
+	googleSessionAccount = regexp.MustCompile(`^(` + GoogleSessionVMAccountPrefix + `[a-z0-9]+(-[a-z0-9]+)*|legion-[a-z0-9]+(-[a-z0-9]+)*-worker)$`)
+	// googleSessionService is the grammar of a broker service a stored value lists accounts for.
+	// It is googleSessionOwner itself rather than a copy of it, and on purpose: a session that
+	// acts for no person is minted an assertion owned by its service's own name (googlesession.go),
+	// so a service name this admitted and that refused could be listed and never minted for.
+	googleSessionService = googleSessionOwner
+)
+
+func parseGoogleSession(value string) (GoogleSessionValue, error) {
+	refuse := func(why string) (GoogleSessionValue, error) {
+		return GoogleSessionValue{}, fmt.Errorf("%w: decode Google session secret: %s", ErrMintStoredValue, why)
+	}
+	var parsed GoogleSessionValue
+	if json.Unmarshal([]byte(value), &parsed) != nil {
+		return refuse("expected one JSON object of kms_key_version, issuer, audience, kid and accounts")
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), googleSessionRule); why != "" {
+		return refuse(why)
+	}
+	if !ValidKMSKeyVersion(parsed.KeyVersion) {
+		return refuse("kms_key_version must be a full Cloud KMS key version name")
+	}
+	issuer, err := url.Parse(parsed.Issuer)
+	if err != nil || issuer.Scheme != "https" || issuer.Hostname() == "" || issuer.User != nil || issuer.RawQuery != "" || issuer.ForceQuery || strings.Contains(parsed.Issuer, "#") {
+		return refuse("issuer must be an HTTPS URL without user information, a query or a fragment")
+	}
+	if strings.TrimSpace(parsed.Audience) == "" || strings.TrimSpace(parsed.Kid) == "" {
+		return refuse("audience and kid must both be set")
+	}
+	if len(parsed.Accounts) == 0 {
+		return refuse("accounts must list the Google account slugs of at least one broker service")
+	}
+	for service, accounts := range parsed.Accounts {
+		if !googleSessionService.MatchString(service) || len(accounts) == 0 {
+			return refuse("accounts must give each broker service a nonempty list of account slugs")
+		}
+		for _, account := range accounts {
+			if !googleSessionAccount.MatchString(account) {
+				return refuse("account slugs must be " + GoogleSessionVMAccountPrefix + "<project> or legion-<project>-worker")
+			}
+		}
+	}
+	return parsed, nil
+}
+
 func parseAzureLogin(value string) (AzureLoginValue, error) {
 	var secret azureLoginSecret
 	if json.Unmarshal([]byte(value), &secret) != nil || strings.TrimSpace(secret.TenantID) == "" || strings.TrimSpace(secret.ClientID) == "" {
@@ -301,6 +383,33 @@ func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 		OrganizationID: secret.OrganizationID, FederationRuleID: secret.FederationRuleID,
 		ServiceAccountID: secret.ServiceAccountID, ServiceAccount: secret.ServiceAccount, WorkspaceID: secret.WorkspaceID,
 	}, nil
+}
+
+var (
+	tailscaleFederationRule = &keyRule{keys: []string{"client_id"}}
+	tailscaleClientID       = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+)
+
+// tailscaleKeyPrefix opens each secret Tailscale issues, an OAuth client's among them:
+// https://tailscale.com/docs/reference/key-prefixes
+const tailscaleKeyPrefix = "tskey-"
+
+func ValidTailscaleClientID(id string) bool {
+	return tailscaleClientID.MatchString(id) && !strings.HasPrefix(id, tailscaleKeyPrefix)
+}
+
+func parseTailscaleFederation(value string) (TailscaleFederationValue, error) {
+	var secret tailscaleFederationSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: decode Tailscale federation secret: not one JSON object of client_id", ErrMintStoredValue)
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), tailscaleFederationRule); why != "" {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: Tailscale federation secret holds client_id alone, as written, and once: %s", ErrMintStoredValue, why)
+	}
+	if !ValidTailscaleClientID(secret.ClientID) {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: Tailscale federation secret must name its federated identity's client id, which is no tskey- key, in client_id", ErrMintStoredValue)
+	}
+	return TailscaleFederationValue{ClientID: secret.ClientID}, nil
 }
 
 var userDataBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$`)

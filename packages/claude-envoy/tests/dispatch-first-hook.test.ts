@@ -1,13 +1,26 @@
-import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { cp, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { shippedSkills } from "../scripts/build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const hookEntry = join(packageRoot, "hooks", "session-hook.ts")
+let pluginRoot = ""
+
+beforeAll(async () => {
+  pluginRoot = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-plugin-"))
+  for (const [name, source] of shippedSkills("claude-envoy")) {
+    await cp(source, join(pluginRoot, "skills", name), { recursive: true, dereference: true })
+  }
+})
+
+afterAll(async () => {
+  await rm(pluginRoot, { recursive: true, force: true })
+})
 const sessionStart = {
   session_id: "s-1",
   source: "startup",
@@ -40,7 +53,7 @@ const withDispatch = { DISPATCH_URL: "http://127.0.0.1:9", DISPATCH_TOKEN }
 test("with Dispatch configured, puts the plugin's dispatch-first skill into the session as SessionStart context", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-"))
   try {
-    const result = await runHook({ HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, ...withDispatch })
+    const result = await runHook({ HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot, ...withDispatch })
 
     expect(result.exitCode).toBe(0)
     const output = JSON.parse(result.stdout)
@@ -58,7 +71,7 @@ test("a daemon role under profile omitted gets the dispatch-first skill", async 
   try {
     const result = await runHook({
       HOME: home,
-      CLAUDE_PLUGIN_ROOT: packageRoot,
+      CLAUDE_PLUGIN_ROOT: pluginRoot,
       ...withDispatch,
       LEGION_ROLE: "tester",
       LEGION_BOOT_TOKEN_FILE: "/launch/boot-token",
@@ -71,7 +84,7 @@ test("a daemon role under profile omitted gets the dispatch-first skill", async 
     ).toBe(true)
     const ordinary = await runHook({
       HOME: home,
-      CLAUDE_PLUGIN_ROOT: packageRoot,
+      CLAUDE_PLUGIN_ROOT: pluginRoot,
       ...withDispatch,
     })
     expect(ordinary.exitCode).toBe(0)
@@ -87,7 +100,7 @@ test("a subagent gets the skill under its own SubagentStart event", async () => 
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-subagent-"))
   try {
     const result = await runHook(
-      { HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, ...withDispatch },
+      { HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot, ...withDispatch },
       {
         session_id: "s-1",
         hook_event_name: "SubagentStart",
@@ -108,7 +121,7 @@ test("a subagent gets the skill under its own SubagentStart event", async () => 
 test("adds nothing when Dispatch is not configured", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-off-"))
   try {
-    const result = await runHook({ HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot })
+    const result = await runHook({ HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot })
 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toBe("")
@@ -135,7 +148,7 @@ test("a mode hooks.json does not name fails the hook naming the modes", async ()
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-session-hook-mode-"))
   try {
     const result = await runHook(
-      { HOME: home, CLAUDE_PLUGIN_ROOT: packageRoot, ...withDispatch },
+      { HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot, ...withDispatch },
       sessionStart,
       "dispatch_first",
     )

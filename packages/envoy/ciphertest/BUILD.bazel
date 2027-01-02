@@ -2,16 +2,25 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "ciphertest",
+    testonly = True,  # keep
     srcs = [
         "account_session.go",
+        "broker_reads.go",
         "brokertest.go",
+        "contract.go",
+        "sign.go",
     ],
     importpath = "github.com/sjawhar/envoy/ciphertest",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/cipherfake/accountsession",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/ciphertest/brokercontract",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipherclient/accountsessiontest",
-        "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dpopproof",
     ],
 )

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFile, symlink } from "node:fs/promises";
 import * as path from "node:path";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import {
   type Cleanup,
   call,
@@ -11,8 +12,10 @@ import {
   type ToolResult,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { PANE_ROW_GUARD_MS, toolNames } from "../test/phase-stall-pane";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -24,13 +27,28 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, COLD_PANE_GUARD_MS);
 
 async function toolsPane(
   run: { readonly binary: string; readonly nats: string },
   pane: { readonly role: Role; readonly root: boolean },
-  replies: readonly Reply[]
+  replies: readonly Reply[],
+  env: Readonly<Record<string, string>> = {}
 ): Promise<LegionPane> {
   const { role, root } = pane;
   const issue = root ? TREE : "TOOLS-2";
@@ -47,6 +65,7 @@ async function toolsPane(
       env: {
         JJ_USER: "Legion Test",
         JJ_EMAIL: "legion-test@example.invalid",
+        ...env,
       },
       prepare: async ({ workspace, bin }) => {
         const scratch = path.dirname(workspace);
@@ -94,6 +113,7 @@ async function expectEverySucceeded(pane: LegionPane, count: number): Promise<To
 test.skipIf(skip)(
   "a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await toolsPane(setup(), { role: "architect", root: true }, [
       [call("bash", { command: "jj log" })],
       [call("bash", { command: "cat /proc/self/cgroup" })],
@@ -109,6 +129,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a reviewer writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await toolsPane(setup(), { role: "reviewer", root: false }, SCRATCH_TURNS);
     await expectEverySucceeded(pane, 4);
   },
@@ -118,8 +139,53 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a merger writes, reads and edits a file; jj undo --help runs",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await toolsPane(setup(), { role: "merger", root: false }, SCRATCH_TURNS);
     await expectEverySucceeded(pane, 4);
   },
   COLD_PANE_GUARD_MS
+);
+
+const CLAIMED_PANES: readonly { readonly role: Role; readonly root: boolean }[] = [
+  { role: "architect", root: true },
+  { role: "reviewer", root: false },
+];
+
+async function firstTurnTools(
+  pane: { readonly role: Role; readonly root: boolean },
+  env: Readonly<Record<string, string>>
+): Promise<string[]> {
+  const started = await toolsPane(setup(), pane, [[{ type: "text", text: "Done." }]], env);
+  expect(started.requests.map((request) => request.path)).toContain("/legion/v1/claims/register");
+  const [first] = started.turns();
+  if (first === undefined) throw new Error(`the ${pane.role} pane sent no model request`);
+  return toolNames(first);
+}
+
+test.skipIf(skip)(
+  "beside the launcher, a root architect and a reviewer register their claim and are offered no legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    for (const pane of CLAIMED_PANES) {
+      const tools = await firstTurnTools(pane, {
+        [LAUNCHER_SOCKET_VARIABLE]: "/run/legion-launcher/agent.sock",
+      });
+      expect(tools).toContain("bash");
+      expect(tools).not.toContain("legion");
+    }
+  },
+  60_000
+);
+
+test.skipIf(skip)(
+  "control: with no launcher, the same root architect and reviewer are offered the legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    for (const pane of CLAIMED_PANES) {
+      const tools = await firstTurnTools(pane, {});
+      expect(tools).toContain("bash");
+      expect(tools).toContain("legion");
+    }
+  },
+  60_000
 );

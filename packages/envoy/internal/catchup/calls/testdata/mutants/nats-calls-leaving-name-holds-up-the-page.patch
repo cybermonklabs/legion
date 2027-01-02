@@ -1,0 +1,13 @@
+# nats-calls-leaving-name-holds-up-the-page: a page reads a finished mailbox until the second look has taken its name out.
+# package: ./internal/catchup/calls/
+# must fail: TestAFinishedNameHoldsUpNothingInItsMinute
+--- a/packages/envoy/internal/catchup/calls/mail.go
++++ b/packages/envoy/internal/catchup/calls/mail.go
+@@ -219,6 +219,7 @@
+ 			if found[i].finished, found[i].onlyAsked, err = each.finished(m.settings.Clock.Now().UnixMilli()); err != nil {
+ 				return nil, err
+ 			}
++			found[i].finished = found[i].finished && at.Record.Leaving == nil
+ 		}
+ 		return found, nil
+ 	})

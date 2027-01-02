@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  When requests run under row security, a search whose results hold asks no longer reads every ask once for each ask in its results to find where that ask's snippet comes from. It now finds each ask by its id through the index, so such a search does not slow down as the number of asks grows. The answers do not change.
+time: 2027-01-01T14:10:40Z
+custom:
+  Issue: INFRA-8556

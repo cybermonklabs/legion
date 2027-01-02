@@ -8,6 +8,7 @@ go_library(
         "inprocess.go",
         "leakcheck.go",
         "nats.go",
+        "refusingproxy.go",
         "serverlock.go",
         "serverlock_flock.go",
         "serverlock_linux.go",

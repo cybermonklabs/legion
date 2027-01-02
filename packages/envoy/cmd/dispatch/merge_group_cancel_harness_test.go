@@ -14,13 +14,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -175,7 +178,7 @@ var groupCancelProcesses = []string{"p1", "p2"}
 type groupCancelHarness struct {
 	github    *groupCancelGitHub
 	database  *store.Store
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	names     []string
 	processes map[string]*dispatchProcess
 }
@@ -215,7 +218,7 @@ func startGroupCancelRun(t *testing.T, enabled bool, names ...string) *groupCanc
 	publisher := connectEventPublisher(t, natsURL)
 	run.publisher = publisher
 	testwait.Until(t, "a process to bind the delivery intake", func() (withOutput[string], bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return readWith(err.Error(), run.outputs()), false
 		}
@@ -284,7 +287,7 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	if len(started) != 1 || !groupCancelHolds(started[0], want) {
 		t.Errorf("%s logged the cancel's start as %v, want one line holding %v", name, started, want)
 	}
-	if strings.Contains(output, `msg="dispatch: merge window on"`) {
+	if h.processes[name].loggedLine(logLine("dispatch: merge window on")) {
 		t.Errorf("%s logged the merge window on", name)
 	}
 }
@@ -353,7 +356,7 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 
 func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
 	t.Helper()
-	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
+	testwait.Until(t, "an outcome line for each of the events", func() (withOutput[string], bool) {
 		logged := map[string]bool{}
 		for _, name := range groupCancelProcesses {
 			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {
@@ -362,10 +365,10 @@ func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancel
 		}
 		for event := range want {
 			if !logged[event.delivery] {
-				return false
+				return readWith("no line of "+event.delivery, h.outputs()), false
 			}
 		}
-		return true
+		return readWith("a line of each", h.outputs()), true
 	})
 }
 
@@ -549,34 +552,28 @@ func groupCancelHolds(line, want map[string]string) bool {
 
 func groupCancelLines(output, msg string) []map[string]string {
 	var lines []map[string]string
-	for line := range strings.Lines(output) {
-		if !strings.HasPrefix(line, "time=") {
+	for _, line := range dispatchlog.ServerLines(output) {
+		if line.Message != msg {
 			continue
 		}
-		if fields := groupCancelLogFields(strings.TrimRight(line, "\n")); fields["msg"] == msg {
-			lines = append(lines, fields)
+		fields := map[string]string{"level": line.Level}
+		for name, value := range line.Attrs {
+			switch value := value.(type) {
+			case map[string]any:
+				for key := range value {
+					fields[name+"."+key], _ = dispatchlog.Line{Attrs: value}.Field(key)
+				}
+			case []any:
+				items := make([]string, len(value))
+				for i, item := range value {
+					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
+				}
+				fields[name] = "[" + strings.Join(items, " ") + "]"
+			default:
+				fields[name], _ = line.Field(name)
+			}
 		}
+		lines = append(lines, fields)
 	}
 	return lines
-}
-
-func groupCancelLogFields(line string) map[string]string {
-	fields := map[string]string{}
-	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
-		key, value, ok := strings.Cut(rest, "=")
-		if !ok || key == "" || strings.Contains(key, " ") {
-			break
-		}
-		if strings.HasPrefix(value, `"`) {
-			quoted, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				break
-			}
-			fields[key], _ = strconv.Unquote(quoted)
-			rest = value[len(quoted):]
-			continue
-		}
-		fields[key], rest, _ = strings.Cut(value, " ")
-	}
-	return fields
 }

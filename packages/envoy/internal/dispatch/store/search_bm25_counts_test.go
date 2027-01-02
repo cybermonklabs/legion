@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -59,10 +60,10 @@ func TestSearchItemBM25CountsFollowWorkerUpdates(t *testing.T) {
 // writer's transaction changes the text and holds; the fill's batch reads the old text and waits
 // on the row; the writer commits; the fill's write must then count the committed text.
 //
-// Control: the fill's write as it stood at 6aeef5e5, which counted the text in the same statement
-// that waits for the row (bm25CountsCountedWhereItLocks), keeps the old text's counts under the
-// current stamp (PostgreSQL re-checks the newest row version for the lock but not the counts a
-// function of the row already computed), which no later fill repairs, and fails the same check.
+// Control: a write that counts the text in the same statement that waits for the row
+// (bm25CountsCountedWhereItLocks) keeps the old text's counts under the current stamp (PostgreSQL
+// re-checks the newest row version for the lock but not the counts a function of the row already
+// computed), which no later fill repairs, and fails the same check.
 func TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	requireCommitted := func(tb testing.TB, name string, lexemes []string, current bool) {
@@ -152,10 +153,13 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
 	seedSearchItemsProject(t, db)
-	seedSearchItemsIssue(t, db, 1, "First orchard"+strings.Repeat(" filler", 700))
-	seedSearchItemsIssue(t, db, 2, "Second orchard"+strings.Repeat(" filler", 700))
+	seedSearchItemsIssue(t, db, 1, "The comments' issue")
+	for _, body := range []string{"First orchard", "Second orchard"} {
+		seedSearchItemsExec(t, db, "a long comment", `insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2)`,
+			searchItemsAlice, body+strings.Repeat(" filler", 700))
+	}
 	drainSearchItems(t, db)
-	seedSearchItemsExec(t, db, "short row after long rows", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search) values ('message', 'short', now(), 'message', 'short', 'small', ''::tsvector)`)
+	seedSearchItemsExec(t, db, "short row after long rows", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search) values ('issue', 'zz-short', now(), 'issue', 'zz-short', 'small', ''::tsvector)`)
 	seedSearchItemsExec(t, db, "rows stored before the counts", `delete from search_items_bm25_terms`)
 	restartBM25CountsFill(t, db, false)
 	first, err := db.fillBM25CountsBatch(ctx, 1)
@@ -199,8 +203,8 @@ func TestBM25CountsBackfillResumesCommittedBatches(t *testing.T) {
 	}
 	var shortNone bool
 	var lastKind, lastID string
-	if err := db.Pool.QueryRow(ctx, `select not exists (select from search_items_bm25_terms where kind = 'message' and id = 'short'), f.kind, f.id
-		from search_items_bm25_terms_fill f`).Scan(&shortNone, &lastKind, &lastID); err != nil || !shortNone || lastKind != "message" || lastID != "short" {
+	if err := db.Pool.QueryRow(ctx, `select not exists (select from search_items_bm25_terms where kind = 'issue' and id = 'zz-short'), f.kind, f.id
+		from search_items_bm25_terms_fill f`).Scan(&shortNone, &lastKind, &lastID); err != nil || !shortNone || lastKind != "issue" || lastID != "zz-short" {
 		t.Fatalf("short row without counts=%v cursor=(%q,%q) error=%v", shortNone, lastKind, lastID, err)
 	}
 }
@@ -373,22 +377,82 @@ func TestBM25CountsFillStartsNewKindWithOneLongRow(t *testing.T) {
 	}
 }
 
+type withoutNestedLoops struct{ explaintest.Beginner }
+
+func (db withoutNestedLoops) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.Beginner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `set local enable_nestloop = off`); err != nil {
+		return nil, errors.Join(err, tx.Rollback(context.WithoutCancel(ctx)))
+	}
+	return tx, nil
+}
+
+const bm25CountsFillScanThatJoins = `
+	select s.kind, s.id, $3 or c.stamp is null
+	  from search_items s
+	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 where (s.kind, s.id) > ($1, $2)
+	 order by s.kind, s.id
+	 limit $4`
+
+// A join lets the planner read the counts from their first row up to the cursor in every batch, which
+// makes the pass quadratic in the number of long items. The planner takes such a plan only on tables
+// far larger than a test's, so the test forbids the nested loop that it would take here instead.
+func TestBM25CountsFillReadsTheCountsOfItsOwnBatchAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsExec(t, db, "comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'comment', lpad(i::text, 4, '0'), now(), 'comment', i::text, 'small', ''::tsvector from generate_series(1, 5000) i`)
+	seedSearchItemsExec(t, db, "counts of each comment", `insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
+		select kind, id, '{small}', '{1}', 1, 'a stamp' from search_items`)
+	seedSearchItemsExec(t, db, "statistics", `analyze search_items, search_items_bm25_terms`)
+	check := func(tb testing.TB, statement string) {
+		plan := explaintest.ExplainBuffered(tb, ctx, withoutNestedLoops{db.Pool},
+			explaintest.Statement{SQL: statement, Args: []any{"comment", "4000", false, BM25CountsFillBatch}}, "force_custom_plan", "json")
+		var read float64
+		for _, scan := range explaintest.ScanReads(tb, plan) {
+			if scan.Relation == "search_items_bm25_terms" {
+				read += scan.RowsRead
+			}
+		}
+		if read < 1 || read > BM25CountsFillBatch {
+			tb.Errorf("a batch of %d items read %.0f rows of counts, want one for each item at most:\n%s", BM25CountsFillBatch, read, plan)
+		}
+	}
+	check(t, bm25CountsFillScanQuery)
+	explaintest.RequireControlFails(t, "a batch that joins the counts", "the control",
+		"a batch that looks up its own items from one that reads the counts from the beginning", nil,
+		func(tb testing.TB) { check(tb, bm25CountsFillScanThatJoins) })
+}
+
 func TestNextBM25CountsFillBatchUsesActualWrites(t *testing.T) {
 	t.Parallel()
-	cheap := searchItemsFillBatchResult{held: time.Millisecond}
+	cheap := bm25CountsFillBatchResult{held: time.Millisecond}
 	if got := nextBM25CountsFillBatch(200, cheap); got != 1 {
 		t.Fatalf("no writes: next batch = %d, want 1", got)
 	}
-	if old := NextTimedBatch(200, SearchItemsFillBatch, cheap.held, SearchItemsFillBatchTarget, false); old != 200 {
+	if old := NextTimedBatch(200, BM25CountsFillBatch, cheap.held, BM25CountsFillBatchTarget, false); old != 200 {
 		t.Fatalf("control: original sizing = %d, want 200", old)
 	}
-	sparse := searchItemsFillBatchResult{written: 1, held: time.Millisecond}
+	sparse := bm25CountsFillBatchResult{written: 1, held: time.Millisecond}
 	if got := nextBM25CountsFillBatch(200, sparse); got != 2 {
 		t.Fatalf("one write: next batch = %d, want 2", got)
 	}
-	boundary := searchItemsFillBatchResult{written: 20, held: time.Millisecond, newKind: true}
+	long := bm25CountsFillBatchResult{written: 100, held: 2 * BM25CountsFillBatchTarget}
+	if got := nextBM25CountsFillBatch(200, long); got != 50 {
+		t.Fatalf("100 writes held twice the target: next batch = %d, want 50", got)
+	}
+	boundary := bm25CountsFillBatchResult{written: 20, held: time.Millisecond, newKind: true}
 	if got := nextBM25CountsFillBatch(20, boundary); got != 1 {
 		t.Fatalf("new kind: next batch = %d, want 1", got)
+	}
+	steady := bm25CountsFillBatchResult{written: 100, held: (BM25CountsFillBatchTarget + SearchWordCountsFillBatchTarget) / 2}
+	if got := nextBM25CountsFillBatch(100, steady); got != 100 {
+		t.Fatalf("a batch that held the lock %s: next batch = %d, want 100", steady.held, got)
 	}
 	t.Log("control: original sizing kept 200 after a short-only batch; new sizing reset to one")
 }
@@ -410,8 +474,7 @@ func TestBM25CountsRefuseNullElements(t *testing.T) {
 	}
 	for _, write := range malformed {
 		_, err := db.Pool.Exec(ctx, write.update, id)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "search_items_bm25_terms_elements" {
+		if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "search_items_bm25_terms_elements" {
 			t.Fatalf("%s: error %v; want the check search_items_bm25_terms_elements to refuse it", write.name, err)
 		}
 	}
@@ -575,8 +638,8 @@ func TestBM25CountsFollowCountsUnawareWriter(t *testing.T) {
 // text at or below the threshold. The insert trigger reads the threshold where the write function
 // and the fill do (search_items_bm25_min_bytes): lowered, an insert past it has counts.
 //
-// Control: the insert trigger as it stood at 428aa5e7, with a fixed WHEN of 4,096 bytes, gives an
-// insert of 2,048 bytes under the lowered threshold no counts, and fails the same check.
+// Control: an insert trigger with a fixed WHEN of 4,096 bytes gives an insert of 2,048 bytes under
+// the lowered threshold no counts, and fails the same check.
 func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

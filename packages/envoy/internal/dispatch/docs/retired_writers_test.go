@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -103,7 +104,7 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 		t.Helper()
 		var rows int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from block_refs where artifact_id = $1 and block_id = $2 and kind = $3`,
-			document, block, refs.TupleShaped).Scan(&rows); err != nil {
+			document, block, graphstore.TupleShaped).Scan(&rows); err != nil {
 			t.Fatalf("count the shaped rows of block %s of %s: %v", block, document, err)
 		}
 		return rows

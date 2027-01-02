@@ -20,6 +20,8 @@ LABEL = "//pkg:budget_test"
 MOVED = "//pkg:moved_test"
 SHORT = "//pkg:short_deadline"
 SHARDED = "//pkg:sharded_test"
+TAKER = "//pkg:taker_a_test"
+SECOND_TAKER = "//pkg:taker_b_test"
 BASE = "a" * 40
 
 
@@ -69,6 +71,7 @@ def rule(
     deadline=None,
     tags=(),
     shards=1,
+    kind="sh_test",
 ):
     attrs = [
         {"name": name, "stringValue": value}
@@ -77,16 +80,13 @@ def rule(
     ]
     if deadline is not None:
         tags = (*tags, f"deadline:{deadline}")
-    attrs.extend(
-        (
-            {"name": "tags", "stringListValue": list(tags)},
-            {"name": "shard_count", "intValue": shards},
-        )
-    )
+    attrs.append({"name": "tags", "stringListValue": list(tags)})
+    if shards is not None:
+        attrs.append({"name": "shard_count", "intValue": shards})
     return json.dumps(
         {
             "type": "RULE",
-            "rule": {"name": label, "ruleClass": "sh_test", "attribute": attrs},
+            "rule": {"name": label, "ruleClass": kind, "attribute": attrs},
         }
     )
 
@@ -197,6 +197,232 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(deadline=180, shards=1)], row(), base=(rule(deadline=180, shards=0),)
         )
 
+    def test_a_moved_row_keeps_the_shard_count_of_its_source(self):
+        sharded = (rule(deadline=180, shards=4),)
+        self.check([rule(MOVED, deadline=180, shards=4)], row(MOVED, moved_from=LABEL), base=sharded)
+        self.check(
+            [rule(MOVED, deadline=180, shards=5)],
+            row(MOVED, moved_from=LABEL),
+            base=sharded,
+            errors=(f"{MOVED}: shard_count rose from 4 to 5",),
+        )
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        replacement = "//pkg:replacement_test"
+        old_test = rule(deadline=180, shards=4)
+        replacement_test = rule(replacement, deadline=180, shards=4)
+        new_test = rule(MOVED, size="small", shards=4)
+        historical_row = row(MOVED, size="small", timeout="short", deadline=None, moved_from=LABEL)
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+
+        self.base_list.write_text(row() + row(replacement))
+        first_move = historical_row + row(replacement)
+        self.check([new_test, replacement_test], first_move, base=[old_test, replacement_test])
+
+        self.base_list.write_text(first_move)
+        second_move = historical_row + row(moved_from=replacement)
+        self.check([old_test], second_move, base=[new_test, replacement_test])
+
+        self.base_list.write_text(second_move)
+        errors = (f"{MOVED}: shard_count rose from 1 to 4",)
+        with self.subTest(source="kept"):
+            self.check([old_test, new_test], second_move, base=[old_test], errors=errors)
+        with self.subTest(source="moved again"):
+            self.check(
+                [new_test, rule(SHARDED, deadline=180, shards=4)],
+                historical_row + row(SHARDED, moved_from=LABEL),
+                base=[old_test],
+                errors=errors,
+            )
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        self.check(
+            [rule(MOVED, deadline=180, shards=4), rule(SHARDED, deadline=180, shards=4)],
+            row(MOVED, moved_from=LABEL) + row(SHARDED, moved_from=LABEL),
+            base=[rule(deadline=180, shards=4)],
+            errors=(
+                f"{SHARDED}: from {LABEL}: source already moved to {MOVED}",
+                f"{SHARDED}: shard_count rose from 1 to 4",
+            ),
+        )
+
+    def use_sharded_base(self):
+        """List SHARDED (medium, moderate, 120 s) at the change base for the rest of the test."""
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(row(SHARDED, deadline=120))
+
+    def test_a_new_single_shard_target_takes_one_shard_its_source_gives_up(self):
+        self.use_sharded_base()
+        self.check(
+            [rule(SHARDED, deadline=120, shards=23), rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            summary="compared 2 exceptions",
+        )
+
+    def test_a_new_budget_that_names_no_source_fails_beside_a_dropped_shard(self):
+        self.use_sharded_base()
+        listed = row(SHARDED, deadline=120)
+        for name, rows, error in (
+            ("no row", listed, f"{TAKER}: unlisted test budget (medium, moderate, 120)"),
+            ("no from", listed + row(TAKER, deadline=120), f"{TAKER}: exception added after the change base"),
+        ):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=23), rule(TAKER, deadline=120)],
+                    rows,
+                    base=[rule(SHARDED, deadline=120, shards=24)],
+                    errors=(error,),
+                )
+
+    def test_a_source_whose_shard_count_did_not_drop_gives_no_shard(self):
+        self.use_sharded_base()
+        self.check(
+            [rule(SHARDED, deadline=120, shards=24), rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(
+                (
+                    f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                    "and its shard_count did not drop (24 at the change base, 24 in this tree)"
+                ),
+            ),
+        )
+
+    def test_a_source_that_drops_from_one_shard_to_none_set_gives_no_shard(self):
+        self.use_sharded_base()
+        for name, shards in (("zero", 0), ("omitted", None)):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=shards), rule(TAKER, deadline=120)],
+                    row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+                    base=[rule(SHARDED, deadline=120, shards=1)],
+                    errors=(
+                        (
+                            f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                            "and its shard_count did not drop (1 at the change base, 1 in this tree)"
+                        ),
+                    ),
+                )
+
+    def test_a_source_gives_no_more_shards_than_its_shard_count_drops(self):
+        self.use_sharded_base()
+        takers = [rule(TAKER, deadline=120), rule(SECOND_TAKER, deadline=120)]
+        rows = (
+            row(SHARDED, deadline=120)
+            + row(TAKER, deadline=120, moved_from=SHARDED)
+            + row(SECOND_TAKER, deadline=120, moved_from=SHARDED)
+        )
+        base = [rule(SHARDED, deadline=120, shards=24)]
+        self.check(
+            [rule(SHARDED, deadline=120, shards=23), *takers],
+            rows,
+            base=base,
+            errors=(
+                (
+                    f"{SECOND_TAKER}: from {SHARDED}: source still has a head exception, "
+                    f"and it gave up 1 shard, which {TAKER} takes"
+                ),
+            ),
+        )
+        self.check([rule(SHARDED, deadline=120, shards=22), *takers], rows, base=base)
+
+    def test_a_taker_whose_budget_is_refused_leaves_the_shard_to_the_next(self):
+        self.use_sharded_base()
+        self.check(
+            [
+                rule(SHARDED, deadline=120, shards=23),
+                rule(TAKER, size="large", timeout="moderate", deadline=120),
+                rule(SECOND_TAKER, deadline=120),
+            ],
+            row(SHARDED, deadline=120)
+            + row(TAKER, size="large", deadline=120, moved_from=SHARDED)
+            + row(SECOND_TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(f"{TAKER}: size rose from medium to large",),
+        )
+
+    def test_a_test_that_takes_a_shard_keeps_its_sources_size_timeout_and_deadline(self):
+        self.use_sharded_base()
+        for name, taker, listed, error in (
+            (
+                "larger size",
+                rule(TAKER, size="large", timeout="moderate", deadline=120),
+                row(TAKER, size="large", deadline=120, moved_from=SHARDED),
+                f"{TAKER}: size rose from medium to large",
+            ),
+            (
+                "longer timeout",
+                rule(TAKER, timeout="long", deadline=120),
+                row(TAKER, timeout="long", deadline=120, moved_from=SHARDED),
+                f"{TAKER}: timeout rose from moderate to long",
+            ),
+            (
+                "higher deadline",
+                rule(TAKER, deadline=180),
+                row(TAKER, deadline=180, moved_from=SHARDED),
+                f"{TAKER}: deadline rose from 120 to 180",
+            ),
+            (
+                "no deadline",
+                rule(TAKER),
+                row(TAKER, deadline=None, moved_from=SHARDED),
+                f"{TAKER}: removing deadline 120 raises the cap to 300",
+            ),
+            (
+                "smaller size",
+                rule(TAKER, size="small", timeout="moderate", deadline=120),
+                row(TAKER, size="small", deadline=120, moved_from=SHARDED),
+                (
+                    f"{TAKER}: from {SHARDED}: a test that takes a shard keeps the size and timeout "
+                    "of its source (medium, moderate), not (small, moderate)"
+                ),
+            ),
+            (
+                "two shards",
+                rule(TAKER, deadline=120, shards=2),
+                row(TAKER, deadline=120, moved_from=SHARDED),
+                f"{TAKER}: shard_count rose from 1 to 2",
+            ),
+        ):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=23), taker],
+                    row(SHARDED, deadline=120) + listed,
+                    base=[rule(SHARDED, deadline=120, shards=24)],
+                    errors=(error,),
+                )
+
+    def test_only_a_new_test_takes_a_shard(self):
+        self.use_sharded_base()
+        self.check(
+            [rule(SHARDED, deadline=120, shards=23), rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24), rule(TAKER, size="small")],
+            errors=(
+                (
+                    f"{TAKER}: from {SHARDED}: source still has a head exception, and {TAKER} "
+                    "runs at the change base: only a new test takes a shard its source gives up"
+                ),
+            ),
+        )
+
+    def test_a_source_that_no_longer_runs_gives_no_shard(self):
+        self.use_sharded_base()
+        result = self.check(
+            [rule(TAKER, deadline=120)],
+            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+            base=[rule(SHARDED, deadline=120, shards=24)],
+            errors=(
+                (
+                    f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                    "and it is no runnable test both at the change base and in this tree"
+                ),
+            ),
+        )
+        self.assertEqual(len(result.warnings), 1, result.warnings)
+        self.assertIn(f"{SHARDED}: stale exception", result.warnings[0])
+
     def test_rows_must_match_head(self):
         self.check(
             [rule(deadline=180)],
@@ -273,6 +499,36 @@ class SizeRatchetTest(unittest.TestCase):
             row(MOVED, deadline=None),
             errors=("exception added after the change base",),
         )
+
+    def test_other_targets_cannot_add_or_raise_an_exception(self):
+        original = "//packages/envoy/scripts:e2e_refill"
+        old_rule = rule(original, size="small", shards=7)
+        old_row = row(original, size="small", timeout="short", deadline=None)
+        self.base_list.write_text(old_row)
+        self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
+        budget = dict(size="small", timeout="eternal", deadline=3600)
+        for other in ("//pkg:other_test", "//pkg:other_test_shard_0"):
+            with self.subTest(other=other):
+                graph = [old_rule, rule(other, tags=("manual",), shards=0, **budget)]
+                self.check(graph, old_row, base=[old_rule], errors=(f"{other}: unlisted test budget",))
+                self.check(graph, old_row + row(other, **budget), base=[old_rule],
+                           errors=(f"{other}: exception added after the change base",))
+        self.check([rule(original, tags=("manual",), shards=0, **budget)], old_row, base=[old_rule],
+                   errors=("timeout rose from short to eternal", "exception disagrees with target"))
+
+    def test_a_service_test_owns_the_budget_of_its_manual_service(self):
+        label = "//pkg:ordinary_service"
+        inner = rule(label, size="small", timeout="eternal", deadline=3600,
+                     tags=("manual", "ci-service-inner"), shards=0)
+        outer = json.loads(rule("//pkg:ordinary_wrapper", size="small", deadline=60, kind="timed_service_test"))
+        outer["rule"]["attribute"].append({"name": "service", "stringValue": label})
+        self.check([*BASE_RULES, inner, json.dumps(outer)], row() + row(SHORT, deadline=30))
+
+    def test_an_unwrapped_manual_inner_test_needs_a_budget(self):
+        label = "//pkg:unwrapped_inner_test"
+        inner = rule(label, size="small", timeout="eternal", tags=("manual", "ci-inner"))
+        self.check([*BASE_RULES, inner], row() + row(SHORT, deadline=30),
+                   errors=(f"{label}: unlisted test budget",))
 
     def test_a_finding_the_base_already_has_is_the_bases(self):
         inherited = [
@@ -777,6 +1033,8 @@ class SizeRatchetTest(unittest.TestCase):
             finding = f"{LABEL}: unlisted test budget (medium, moderate, 180)"
             self.assertTrue(any(finding in problem for problem in result.errors), result.errors)
             self.assertEqual(result.warnings, [])
+            self.assertEqual(result.base, os.environ["LEGION_BASE_SHA"])
+            self.assertIs(result.base_graph, base)
             query.assert_called_once()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):
@@ -835,12 +1093,14 @@ class SizeRatchetTest(unittest.TestCase):
                     row(deadline=181).encode(), "head"
                 )
                 problems = []
+                caps = size_ratchet.limits(empty / size_ratchet.RC)
                 size_ratchet.compare(
                     raised,
                     {LABEL: raised[LABEL].budget},
+                    {LABEL: 0},
                     before,
-                    size_ratchet.limits(empty / size_ratchet.RC),
+                    caps,
                     problems,
-                    {LABEL: before[LABEL].budget},
+                    size_ratchet.Earlier(before, {LABEL: before[LABEL].budget}, {LABEL: 0}, caps),
                 )
                 self.assertEqual(problems, [f"{LABEL}: deadline rose from 180 to 181"])

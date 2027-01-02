@@ -20,6 +20,9 @@ go_library(
         "remedy.go",
         "signinauthority.go",
         "signinstore.go",
+        "signinstore_other.go",
+        "signinstore_unix.go",
+        "signinstore_windows.go",
         "source.go",
         "testhooks.go",  # keep
         "tokenfile.go",
@@ -29,6 +32,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/clock",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -44,13 +49,52 @@ go_library(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/serverwait",
+        "//packages/envoy/listenerwire/native",
         "@com_github_coreos_go_oidc_v3//oidc",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_googleapis_enterprise_certificate_proxy//client/util",
         "@com_google_cloud_go_auth//credentials",
         "@org_golang_x_oauth2//:oauth2",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 go_test(
@@ -60,6 +104,7 @@ go_test(
         "accountsession_policy_retry_test.go",
         "accountsession_test.go",
         "airlock_placeholder_test.go",
+        "authority_test.go",
         "compact_test.go",
         "connproof_test.go",
         "detect_test.go",
@@ -75,6 +120,7 @@ go_test(
         "issuer_ended_test.go",
         "lifetimebound_test.go",
         "machine_identities_test.go",
+        "mailpath_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
         "pool_printed_test.go",
@@ -82,6 +128,7 @@ go_test(
         "printed_test.go",
         "projected_test.go",
         "projects_test.go",
+        "proxiedlocalhost_test.go",
         "refusal_test.go",
         "registration_test.go",
         "renewal_test.go",
@@ -90,6 +137,7 @@ go_test(
         "signinstore_test.go",
         "stub_test.go",
         "testhooks_test.go",
+        "timeouts_test.go",
         "tokenfile_test.go",
         "tokentransport_test.go",
         "urlcredential_test.go",
@@ -101,12 +149,13 @@ go_test(
     embedsrcs = ["testhooks.go"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherfake/accountsession",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
@@ -116,10 +165,13 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_auth//credentials",
+        "@org_golang_x_net//http/httpproxy",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

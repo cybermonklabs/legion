@@ -1,0 +1,3561 @@
+{
+  "orders": [
+    {
+      "name": "a claim is held with an epoch that was over before it went, another session takes the role, and an older claim can still win",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "connection",
+        "claim served",
+        "release served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a look overtakes a claim by force, and the program ends",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "take",
+        "handled",
+        "receipt served",
+        "release",
+        "ends soon",
+        "read served",
+        "claim arrives"
+      ]
+    },
+    {
+      "name": "an older claim answers after the end has begun",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "take",
+        "handled",
+        "receipt served",
+        "release",
+        "ends soon",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a claim is told to wait for longer than the host may go without a word",
+      "events": ["want", "claim told to wait long"]
+    },
+    {
+      "name": "a role is let go while its claim is told to wait",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim answer lost",
+        "time",
+        "release",
+        "claim told to wait"
+      ]
+    },
+    {
+      "name": "a new wish waits for no look that has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "beat",
+        "read lost",
+        "time",
+        "read lost",
+        "want"
+      ]
+    },
+    {
+      "name": "a look and a question go beside a claim that is told to wait",
+      "events": ["want", "claim told to wait", "ask"]
+    },
+    {
+      "name": "the read after a superseded goes beside an open look",
+      "events": ["want", "claim served", "handled", "beat", "other takes", "receipt served"]
+    },
+    {
+      "name": "the host releases from inside a word, and no claim by force goes",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "take",
+        "releases inside the next word",
+        "claim served"
+      ]
+    },
+    {
+      "name": "the program ends inside a word, and no claim goes",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "take",
+        "ends inside the next word",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a look names another holder than the last lost",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other takes",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "a question goes beside a release that waits for the host",
+      "events": ["want", "claim served", "release", "ask"]
+    },
+    {
+      "name": "a new wish waits for no read that is told to wait",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "push",
+        "want",
+        "read told to wait"
+      ]
+    },
+    {
+      "name": "a claim that wins is told to wait, and the host lets the role go",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "beat",
+        "read served",
+        "claim arrives",
+        "claim told to wait",
+        "release"
+      ]
+    },
+    {
+      "name": "a claim of a new connection wins unheard, and the release is superseded",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "claim answer lost",
+        "release",
+        "time",
+        "release served"
+      ]
+    },
+    {
+      "name": "a slow grant names the epoch that claim_again has ended",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection",
+        "claim arrives",
+        "leases are lost",
+        "receipt served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a claim is told to wait, the role is let go, and the connection breaks",
+      "events": [
+        "want",
+        "claim told to wait",
+        "release",
+        "read served",
+        "connection",
+        "a second",
+        "connection"
+      ]
+    },
+    {
+      "name": "a new connection during the end brings no claim",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "connection",
+        "ends",
+        "connection"
+      ]
+    },
+    {
+      "name": "new rights during the end bring no claim",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "rights go",
+        "rights come",
+        "leases are lost",
+        "ends",
+        "rights go",
+        "rights come"
+      ]
+    },
+    {
+      "name": "the read that settles an older claim leaves the newer one out",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim answer lost",
+        "time",
+        "release",
+        "rights go",
+        "time",
+        "ends soon"
+      ]
+    },
+    {
+      "name": "a role let go on a new connection is not looked for in a circle",
+      "events": ["want", "release", "connection"]
+    },
+    {
+      "name": "the first try of a release frees the place of its second",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim answer lost",
+        "time",
+        "release",
+        "claim served",
+        "want",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 8: a refusal that is older than a superseded does not say who has the role",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection",
+        "release",
+        "other takes",
+        "take",
+        "read lost"
+      ]
+    },
+    {
+      "name": "a look goes at a heartbeat while the claims after new rights are told to wait",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "other takes",
+        "take",
+        "claim told to wait long",
+        "rights go",
+        "rights come"
+      ]
+    },
+    {
+      "name": "a look goes on a new connection though a claim is due, where that is told to wait",
+      "events": ["want", "claim told to wait long", "connection"]
+    },
+    {
+      "name": "K21, first run: a wish after an older claim whose answer is slow",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "claim arrives",
+        "other takes",
+        "other releases",
+        "want",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K21, second run: by force",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "claim arrives",
+        "other takes",
+        "take",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K21, third run: the older claim is refused late",
+      "events": ["other takes", "want", "claim arrives", "other releases", "want", "claim served"]
+    },
+    {
+      "name": "K21, fourth run: the host claims twice before the slow answer comes",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "claim arrives",
+        "other takes",
+        "other releases",
+        "want",
+        "want",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K21, fifth run: the late answer to a read still names this session",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "take blind",
+        "read arrives",
+        "other takes",
+        "take",
+        "read served"
+      ]
+    },
+    {
+      "name": "K21, sixth run: a wish for a role that the library believes to hold",
+      "events": ["want", "claim arrives", "claim served", "other takes", "other releases", "want"]
+    },
+    {
+      "name": "K4, third run: a claim by force without an epoch is lost beside an old epoch",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "other takes",
+        "other releases",
+        "take blind",
+        "read served",
+        "claim lost",
+        "time"
+      ]
+    },
+    {
+      "name": "K4: the read before a claim by force names this process, so a soft claim ends the wish",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "take blind",
+        "read arrives",
+        "read served"
+      ]
+    },
+    {
+      "name": "A1: the rights refuse a role that the host has handed back",
+      "events": ["want", "claim arrives", "claim answer lost", "rights go", "hand back"]
+    },
+    {
+      "name": "A1: the heartbeat's read brings the refusal",
+      "events": [
+        "want",
+        "hand back",
+        "rights go",
+        "read arrives",
+        "read served",
+        "old claim arrives"
+      ]
+    },
+    {
+      "name": "A1: the host hands the role back after the refusal",
+      "events": [
+        "want",
+        "rights go",
+        "claim arrives",
+        "claim served",
+        "hand back",
+        "old claim arrives"
+      ]
+    },
+    {
+      "name": "K20, third run: a page brings the refusal of a claim by force",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "other takes",
+        "take",
+        "rights go",
+        "rights come"
+      ]
+    },
+    {
+      "name": "K20: an older claim by force after a newer wish",
+      "events": ["want", "claim arrives", "claim served", "rights go", "want", "rights come"]
+    },
+    {
+      "name": "section 2: the wish is refused after the word lost for an older epoch",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "other takes",
+        "push",
+        "want",
+        "read lost"
+      ]
+    },
+    {
+      "name": "K8: a read finds the hold, and a later wish names no session",
+      "events": [
+        "want after another session",
+        "claim arrives",
+        "claim answer lost",
+        "release",
+        "time",
+        "read arrives",
+        "read served",
+        "want"
+      ]
+    },
+    {
+      "name": "K8: a claim after the word lost still names the session before, until the first hold",
+      "events": [
+        "other takes",
+        "want after another session",
+        "claim arrives",
+        "claim served",
+        "want"
+      ]
+    },
+    {
+      "name": "K8: and one after a release of a role that was never held",
+      "events": ["want after another session", "claim lost", "release", "want"]
+    },
+    {
+      "name": "rule 11: the looks end for a role that was handed back",
+      "events": ["want", "claim arrives", "claim served", "hand back"]
+    },
+    {
+      "name": "K8: a hold that is found after a refusal ends the naming",
+      "events": [
+        "want after another session",
+        "claim arrives",
+        "claim answer lost",
+        "rights go",
+        "claim arrives",
+        "claim served",
+        "read arrives",
+        "read served",
+        "release arrives",
+        "release served",
+        "rights come",
+        "want"
+      ]
+    },
+    {
+      "name": "K2: a role that is pending anew after a release starts with 5 seconds",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim arrives",
+        "claim served",
+        "time",
+        "claim arrives",
+        "claim served",
+        "time",
+        "claim arrives",
+        "claim served",
+        "release",
+        "want",
+        "claim arrives",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K20: the rights come back while a read is open",
+      "events": ["want", "claim arrives", "claim served", "other takes", "rights go", "rights come"]
+    },
+    {
+      "name": "K20: the rights come back while a refused claim by force without an epoch is open",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "take blind",
+        "other takes",
+        "rights go",
+        "rights come"
+      ]
+    },
+    {
+      "name": "K20: the rights come back while that claim is open for a role that another session has",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "other takes",
+        "push",
+        "rights go",
+        "read arrives",
+        "read served",
+        "take blind",
+        "rights come"
+      ]
+    },
+    {
+      "name": "section 2: a holder is told after a loss that named none",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "claim lost",
+        "time",
+        "other takes",
+        "push",
+        "want",
+        "time",
+        "claim arrives",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 8: the host hears who has the role, also where it has asked again",
+      "events": ["want", "claim arrives", "claim served", "other takes", "push", "want"]
+    },
+    {
+      "name": "rule 8: a late grant does not bring back an epoch that has ended",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "claim arrives",
+        "other takes",
+        "push",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 8: the read before a claim by force is answered after the epoch has ended",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "take blind",
+        "read arrives",
+        "other takes",
+        "push",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3, second run: the answer to the library's own claim is lost, and a page says superseded",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "connection",
+        "claim arrives",
+        "claim answer lost"
+      ]
+    },
+    {
+      "name": "K3, second run: the claim after the read that names this session is lost as well",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "connection",
+        "claim arrives",
+        "claim answer lost"
+      ]
+    },
+    {
+      "name": "K3, second run: and the answers to two such claims in a row",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "connection",
+        "claim arrives",
+        "claim answer lost",
+        "time",
+        "claim arrives",
+        "claim answer lost"
+      ]
+    },
+    {
+      "name": "K8: a hold ends the naming for good, also where the host names the session before again",
+      "events": ["want", "claim arrives", "claim served", "want after another session"]
+    },
+    {
+      "name": "C5: an older read brings back an epoch that has ended, once the host has given the role up",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "beat",
+        "read arrives",
+        "other takes",
+        "push",
+        "release",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 8: the wish of a claim that gives way to the read is asked again",
+      "events": ["want", "claim arrives", "claim served", "other takes", "want", "push"]
+    },
+    {
+      "name": "E3, fifth run: a release, a wish and a release before the first one has gone out",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "release",
+        "want",
+        "release"
+      ]
+    },
+    {
+      "name": "E3: a claim by force without an epoch before the release has gone out",
+      "events": ["want", "claim arrives", "claim served", "connection", "release", "take blind"]
+    },
+    {
+      "name": "E3: a release while the claim that follows no_lease is open",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read arrives",
+        "read served",
+        "release"
+      ]
+    },
+    {
+      "name": "A1: a wish before the release of a refused epoch has gone out",
+      "events": ["want", "claim arrives", "claim served", "rights go", "want"]
+    },
+    {
+      "name": "the rights come back before the release of a refused epoch has gone out",
+      "events": ["want", "claim arrives", "claim served", "rights go", "rights come"]
+    },
+    {
+      "name": "E3: a release while the claim after no_lease has won, and its answer is lost",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read arrives",
+        "read served",
+        "claim arrives",
+        "claim answer lost",
+        "release",
+        "time"
+      ]
+    },
+    {
+      "name": "E3: a release after a read has named a new epoch, and the claim for it is told to wait",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read arrives",
+        "read served",
+        "claim arrives",
+        "claim answer lost",
+        "rights go",
+        "rights come",
+        "claim arrives",
+        "claim served",
+        "release"
+      ]
+    },
+    {
+      "name": "K4: the role was pending, and a soft claim for a wish by force is then refused without a name",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim served",
+        "take blind",
+        "hidden session holds"
+      ]
+    },
+    {
+      "name": "K4: a claim by force without an epoch is refused in its own name, and the next soft claim without a name",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "ask",
+        "claim refused in its own name"
+      ]
+    },
+    {
+      "name": "K4: an earlier process of this session is named for a claim by force without an epoch, and the next refusal has no name",
+      "events": [
+        "take blind",
+        "read served",
+        "earlier process holds",
+        "claim arrives",
+        "hidden session holds"
+      ]
+    },
+    {
+      "name": "K4: a session that has handed the role back is named for a claim by force without an epoch, and the next refusal has no name",
+      "events": [
+        "take blind",
+        "read served",
+        "other takes",
+        "other hands back",
+        "claim served",
+        "hidden session holds"
+      ]
+    },
+    {
+      "name": "K4: an earlier try is refused without a name once the claim by force is out, and that claim wins",
+      "events": [
+        "want",
+        "claim served",
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "time",
+        "claim arrives",
+        "claim newest served"
+      ]
+    },
+    {
+      "name": "rule 2: a refusal without a name comes after a message was handled, and the next hold is released without its receipt",
+      "events": [
+        "want",
+        "claim served",
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "handled",
+        "claim refused without a name",
+        "release"
+      ]
+    },
+    {
+      "name": "rule 15: a look is out when a claim is told to wait, and one further look goes at once and settles that claim",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection",
+        "release",
+        "other takes",
+        "receipt served",
+        "claim told to wait"
+      ]
+    },
+    {
+      "name": "a release after a read has named the epoch of a claim whose answer was lost, and the next claim is told to wait",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "claim arrives",
+        "claim answer lost",
+        "time",
+        "read arrives",
+        "read served",
+        "claim told to wait",
+        "release"
+      ]
+    },
+    {
+      "name": "E3: a release that went out is not repeated once its epoch is known as lost",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "release",
+        "time",
+        "handled",
+        "receipt served",
+        "time"
+      ]
+    },
+    {
+      "name": "an epoch that has ended is not held again by a slow answer, though the host wants the role again after its release",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "connection",
+        "claim arrives",
+        "other takes",
+        "release",
+        "handled",
+        "receipt served",
+        "want",
+        "claim served"
+      ]
+    },
+    {
+      "name": "E1: rights that come back during an ending keep the role as one that is held",
+      "events": ["want", "claim arrives", "claim served", "rights go", "ends", "rights come"]
+    },
+    {
+      "name": "rule 8: new rights claim no role that has passed on while the read is told to wait",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "other takes",
+        "push",
+        "read told to wait",
+        "rights go",
+        "rights come",
+        "other releases"
+      ]
+    },
+    {
+      "name": "E1: a claim that is slower than the read of the end still counts",
+      "events": [
+        "want",
+        "claim arrives",
+        "claim served",
+        "leases are lost",
+        "push",
+        "ends",
+        "claim arrives",
+        "claim served"
+      ]
+    },
+    {
+      "name": "section 2: no mail of a role that the host wants again comes before it hears held",
+      "events": [
+        "want",
+        "claim served",
+        "put off",
+        "release",
+        "release told to wait",
+        "want",
+        "claim lost",
+        "time"
+      ]
+    },
+    {
+      "name": "section 2: nor does a late grant for a role that the host wants again bring mail before it",
+      "events": ["want", "time", "release", "claim served", "want"]
+    },
+    {
+      "name": "rule 11: a claim and a page that are refused bring one look",
+      "events": [
+        "want",
+        "claim served",
+        "pages are slow",
+        "rights go",
+        "claim served",
+        "release served",
+        "a page comes",
+        "read served"
+      ]
+    },
+    {
+      "name": "A1: a hand-back after the refusal counts, also once the host wants the role",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release told to wait",
+        "hand back",
+        "want"
+      ]
+    },
+    {
+      "name": "section 2: two wishes in one moment bring one lost",
+      "events": ["want", "want", "other takes"]
+    },
+    {
+      "name": "P14: a role that the rights refuse is not silent while the connection is away",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release served",
+        "read served",
+        "connection breaks",
+        "time"
+      ]
+    },
+    {
+      "name": "E3: a claim by force with the epoch that the session holds is a soft one",
+      "events": ["want", "claim served", "take what it holds"]
+    },
+    {
+      "name": "A1: rights that come back at once bring no mail before held",
+      "events": ["want", "claim served", "put off", "rights go", "rights come", "time"]
+    },
+    {
+      "name": "rule 16: a role that the host wants again is not released at the end, though a release had no answer",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "time",
+        "want",
+        "ends"
+      ]
+    },
+    {
+      "name": "E3, fourth run: a receipt goes first on a new connection, also after a release that had no answer",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release",
+        "handled",
+        "rights come"
+      ]
+    },
+    {
+      "name": "section 2: a wish that a refusal ended is asked again once the rights are back, though a look names the holder first",
+      "events": ["want", "claim served", "ask", "other takes", "rights go", "rights come"]
+    },
+    {
+      "name": "section 2: the same, with a new connection after it",
+      "events": ["want", "claim served", "other takes", "rights go", "rights come", "connection"]
+    },
+    {
+      "name": "A1: a hand-back after the refusal keeps its mode, also where the host wants the role again before the release goes",
+      "events": ["want", "claim served", "take blind", "rights go", "hand back", "want"]
+    },
+    {
+      "name": "A8: a claim that is refused after the look for the refusal went out brings no second look at once",
+      "events": ["want", "claim served", "rights go", "time", "release served"]
+    },
+    {
+      "name": "C9: a look ends the hold the host knows while a newer wish waits",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "claim told to wait long",
+        "other takes",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "C9: a newer empty epoch ends the hold while the newer wish goes on",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "claim told to wait long",
+        "other takes",
+        "other releases",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 11: a newer unwanted epoch is looked for while an older release has no answer",
+      "events": [
+        "want",
+        "time",
+        "claim newest served",
+        "handled",
+        "release",
+        "time",
+        "time",
+        "release arrives",
+        "claim arrives",
+        "beat",
+        "time",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "A8: the older look cannot answer the refusal of a later claim",
+      "events": [
+        "want",
+        "rights go",
+        "claim served",
+        "read arrives",
+        "want",
+        "time",
+        "claim served",
+        "old claim arrives",
+        "read served"
+      ]
+    },
+    {
+      "name": "K20: new rights bring a soft claim and no loss left over from a refusal",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release arrives",
+        "time",
+        "time",
+        "other takes",
+        "other releases",
+        "read served",
+        "rights come"
+      ]
+    },
+    {
+      "name": "section 2: a named release pause preserves the presence end's share",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "release",
+        "time",
+        "release told to wait",
+        "leases are lost",
+        "claim arrives",
+        "ends",
+        "read served"
+      ]
+    },
+    {
+      "name": "E5: an unknown epoch recovers when the connection returns in end's share",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "connection breaks",
+        "release",
+        "ends",
+        "the last share",
+        "connection",
+        "read served"
+      ]
+    },
+    {
+      "name": "K2, second run: the repeat of a pending role's claim is refused after a look, and the process lets go",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim served",
+        "time",
+        "ask",
+        "time",
+        "read served",
+        "claim served",
+        "earlier process ends"
+      ]
+    },
+    {
+      "name": "K3, fourth run: the claim after claim_again is refused after a look that found nobody",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "receipt served",
+        "ask",
+        "time",
+        "read served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K3, fifth run: the claim after no_lease is answered with the epoch that is over",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read served",
+        "an old lease comes back",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K3, sixth run: only a look names the epoch that is over, after the word lost",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3, seventh run: and the host claims by force",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "take blind",
+        "read served",
+        "release served"
+      ]
+    },
+    {
+      "name": "K4, fourth run: the claim by force is told to wait, and a look names another session",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "other takes",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K4, fifth run: a soft claim is told to wait before it",
+      "events": [
+        "want",
+        "claim told to wait",
+        "take blind",
+        "read served",
+        "other takes",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K4, sixth run: a look from before the word names the other session",
+      "events": ["want", "claim told to wait", "other takes", "beat", "take blind", "read served"]
+    },
+    {
+      "name": "K4, seventh run: a claim by force that names an epoch waits, and a third session takes the role",
+      "events": ["other takes", "take", "claim told to wait", "other takes", "beat", "read served"]
+    },
+    {
+      "name": "K4, eighth run: the other session takes the role after the last look",
+      "events": [
+        "want",
+        "claim told to wait",
+        "take blind",
+        "read served",
+        "beat",
+        "read served",
+        "other takes"
+      ]
+    },
+    {
+      "name": "rule 10: a claim by force has no answer, and the looks after it name an epoch that is over",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "take blind",
+        "read served",
+        "claim lost",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "K13, ninth run: a slow grant, and a look that names another session",
+      "events": [
+        "want",
+        "claim arrives",
+        "other takes",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, tenth run: and that session has let the role go",
+      "events": [
+        "want",
+        "claim arrives",
+        "other takes",
+        "other releases",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read arrives",
+        "other takes",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "K13, eleventh run: and after its answer",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, twelfth run: a slow grant, and a look that names another process of the session",
+      "events": [
+        "want",
+        "claim arrives",
+        "leases are lost",
+        "earlier process holds",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, thirteenth run: a slow grant after a superseded, and the look has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "want",
+        "claim arrives",
+        "other takes",
+        "receipt served",
+        "read lost",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, fourteenth run: a slow refusal in the name of a session that has let the role go",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "claim arrives",
+        "other releases",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K14, fourth run: the claim for a held role is refused after a look that confirmed the hold",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "ask",
+        "time",
+        "read served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K14, fourth run, played again: the look went out before the host's word, and the claim's repeat is refused",
+      "events": [
+        "want",
+        "claim served",
+        "ask",
+        "want",
+        "read served",
+        "other takes",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K14, fifth run: the look before a claim by force names this session, and the soft claim after it is lost",
+      "events": [
+        "want",
+        "claim answer lost",
+        "take blind",
+        "time",
+        "read served",
+        "claim lost",
+        "other takes",
+        "push",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 10: the host asks again before the library's own claim is answered with an epoch that is over",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read served",
+        "an old lease comes back",
+        "want"
+      ]
+    },
+    {
+      "name": "rule 13: a claim by force waits longer than the host may go without a word",
+      "events": ["want", "take blind", "claim told to wait long"]
+    },
+    {
+      "name": "rule 8: a look from before a claim is answered after that claim has named an epoch that is over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "beat",
+        "read arrives",
+        "other takes",
+        "want",
+        "time",
+        "an old lease comes back",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K4: a look from before the word repeats the holder known by then, and nobody has the role",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "beat",
+        "read arrives",
+        "other takes",
+        "want",
+        "time",
+        "other releases",
+        "take blind"
+      ]
+    },
+    {
+      "name": "K4: the rights go while the library looks before a claim by force",
+      "events": ["want", "claim served", "take blind", "rights go"]
+    },
+    {
+      "name": "rule 8: the program ends after no_lease, and a restore has brought the lease back",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read served",
+        "an old lease comes back",
+        "handled",
+        "ends soon"
+      ]
+    },
+    {
+      "name": "K4: the host claims by force twice, and each time a look goes first",
+      "events": ["take blind", "take blind"]
+    },
+    {
+      "name": "section 2: the role is lost to another session, and a look finds it with another process of this one",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other releases",
+        "earlier process holds"
+      ]
+    },
+    {
+      "name": "rule 8: a look that went out after a claim is answered after that claim has named an epoch that is over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read arrives",
+        "other takes",
+        "an old lease comes back",
+        "claim served",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 8: the answer to the release of an epoch that is over is lost, and the host claims by force",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "take blind",
+        "read served",
+        "release answer lost"
+      ]
+    },
+    {
+      "name": "K2: another process of this session has the role while the claim is told to wait",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "beat",
+        "read arrives",
+        "other takes",
+        "want",
+        "time",
+        "other releases",
+        "earlier process holds",
+        "claim told to wait long"
+      ]
+    },
+    {
+      "name": "rule 13: the library's own claim is told to wait for long, its epoch ends, and the host claims by force",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "push",
+        "leases are lost",
+        "claim told to wait long",
+        "take blind"
+      ]
+    },
+    {
+      "name": "K4: the host hears of a loss without a name before the look for its claim by force names the holder",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "time",
+        "claim newest arrives",
+        "other takes",
+        "take blind",
+        "connection",
+        "time"
+      ]
+    },
+    {
+      "name": "K3: this session holds the role, and a look names another session with a lower epoch",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: and the claim after that look is refused in its own name",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "beat",
+        "read served",
+        "claim refused in its own name"
+      ]
+    },
+    {
+      "name": "K3: this session holds the role, and a look names nobody with a lower epoch",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "other releases",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: this session holds the role, and a look names another process of it with a lower epoch",
+      "events": [
+        "earlier process holds",
+        "earlier process ends",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: this session holds the role, and a look names its own lower epoch",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read served",
+        "claim served",
+        "the lease before comes back",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: the host then claims by force with the epoch of that session, and the claim is told to wait",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "take",
+        "claim told to wait",
+        "ask",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: the host then claims by force without an epoch, and the look names that session",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "take blind",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: the host then claims by force without an epoch, and the look names nobody",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "other releases",
+        "take blind",
+        "read served"
+      ]
+    },
+    {
+      "name": "K3: a claim after a look with a higher epoch is held with a lower one",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 2: a later epoch is known, the host claims by force, and the look names another session with a lower one",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other takes",
+        "beat",
+        "read served",
+        "the lease before comes back",
+        "take blind",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a refusal has named one session, and a later look names another with a lower epoch",
+      "events": [
+        "other takes",
+        "other takes",
+        "ask",
+        "read served",
+        "other takes",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "the lease before comes back",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "K7: the role is handed back and claimed by force, and another session takes it while the claim is on its way",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "hand back",
+        "release served",
+        "take blind",
+        "read served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K4: the role is released and claimed by force, and another session takes it while the claim is on its way",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "take blind",
+        "read served",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K10: a claim beside a hold is refused in its own name, and no wish waits",
+      "events": ["want", "claim served", "connection", "claim refused in its own name"]
+    },
+    {
+      "name": "K10: a claim beside a hold is refused in its own name, and a wish waits",
+      "events": ["want", "claim served", "want", "claim refused in its own name"]
+    },
+    {
+      "name": "K15: the host asks again after a superseded, hears lost without a name, and its claim is refused",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "other takes",
+        "receipt served",
+        "want",
+        "read lost",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 10: the epoch ends while the look before a claim by force is out",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "take blind",
+        "read arrives",
+        "leases are lost",
+        "receipt served",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 10: an old release has to wait, and a look names another session",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim served",
+        "release told to wait long",
+        "other takes",
+        "beat",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 10: a look ends the wait of an old release and the claim by force",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "take blind",
+        "read served",
+        "release told to wait long",
+        "other takes",
+        "beat",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 10: an old release is carried out though it has to wait, and a look names nobody",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim served",
+        "release told to wait long and carried out",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 10: and the host claims by force",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "take blind",
+        "read served",
+        "release told to wait long and carried out",
+        "beat",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 10: an old release has to wait, and the leases are lost",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim served",
+        "release told to wait long",
+        "leases are lost",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 11: an old release has to wait for longer than the 12 minutes",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim served",
+        "release told to wait long"
+      ]
+    },
+    {
+      "name": "rule 12: an old release has to wait beside a hold after new rights",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other releases",
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "rights go",
+        "claim lost",
+        "rights come",
+        "claim served",
+        "the lease before comes back",
+        "the lease before comes back",
+        "beat",
+        "claim served",
+        "release told to wait long",
+        "beat"
+      ]
+    },
+    {
+      "name": "rule 12: a late held names an old epoch beside a newer hold, and new rights come",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim arrives",
+        "time",
+        "claim newest served",
+        "release told to wait long and carried out",
+        "beat",
+        "read served",
+        "claim newest served",
+        "claim served",
+        "handled",
+        "receipt served",
+        "rights go",
+        "claim lost",
+        "rights come",
+        "claim served",
+        "beat"
+      ]
+    },
+    {
+      "name": "rule 8: a late held names an old epoch beside a newer hold, and the host lets the role go",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "an old lease comes back",
+        "want",
+        "claim arrives",
+        "time",
+        "claim newest served",
+        "release served",
+        "claim newest served",
+        "claim served",
+        "release"
+      ]
+    },
+    {
+      "name": "K13, 19: a look that went out after the claim says nobody, and the claim is refused for the holder before",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "claim arrives",
+        "other releases",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K13, 19: a look that went out before the claim says nobody, and the claim is refused for the holder before",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "ask",
+        "want",
+        "time",
+        "claim arrives",
+        "other releases",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lost lease back after the looks are over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lease back after the looks are over, while the rights refuse the role",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a released lease back after the looks are over",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings a lost lease back after the looks are over, and the host wants the role again",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "a quarter of an hour",
+        "an old lease comes back",
+        "want"
+      ]
+    },
+    {
+      "name": "K2: the role is pending again just after the host has claimed it by force",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim served",
+        "take",
+        "claim arrives",
+        "the lease before comes back"
+      ]
+    },
+    {
+      "name": "rule 5: the host asks who has the role after the looks are over, and that read has no answer",
+      "events": [
+        "other takes",
+        "want",
+        "claim arrives",
+        "time",
+        "a quarter of an hour",
+        "ask",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 11: new rights refuse the role after the looks are over, and one more look goes",
+      "events": ["want", "a quarter of an hour", "take blind", "rights go"]
+    },
+    {
+      "name": "rule 11: a restore brings an older lease back beside a hold after the looks are over, and the host lets the role go",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "push",
+        "a quarter of an hour",
+        "the lease before comes back",
+        "release"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is answered with a new epoch while the release of the old one has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "push",
+        "the lease before comes back",
+        "read served",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 5: the host has let the role go, asks who has it after the looks are over, and that read has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "release",
+        "a quarter of an hour",
+        "ask",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 11: a restore brings the lease of the hold before back after the looks are over, and the host lets the role go",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "beat",
+        "read served",
+        "an old lease comes back",
+        "a quarter of an hour",
+        "the lease before comes back",
+        "release"
+      ]
+    },
+    {
+      "name": "rule 5: the host has let the role go, asks who has it after the looks are over, and that read is lost",
+      "events": ["want", "time", "release", "a quarter of an hour", "ask", "read lost"]
+    },
+    {
+      "name": "rule 5: the host has let the role go, asks who has it after the looks are over, and that read is told to wait",
+      "events": ["want", "time", "release", "a quarter of an hour", "ask", "read told to wait"]
+    },
+    {
+      "name": "a look confirms a hold, and the host's claim for it has no answer",
+      "events": [
+        "want",
+        "claim answer lost",
+        "ask",
+        "time",
+        "read served",
+        "claim answer lost",
+        "other takes",
+        "push",
+        "read served",
+        "time"
+      ]
+    },
+    {
+      "name": "a claim waits for longer than the looks after a claim go on",
+      "events": ["want", "claim told to wait long"]
+    },
+    {
+      "name": "an older refusal comes before the look for a claim by force",
+      "events": [
+        "other takes",
+        "want",
+        "claim arrives",
+        "take blind",
+        "other releases",
+        "claim served"
+      ]
+    },
+    {
+      "name": "the rights come back, and another session has taken the role",
+      "events": ["want", "claim served", "rights go", "other takes", "rights come"]
+    },
+    {
+      "name": "a look says nobody while the claim for a held role is out",
+      "events": [
+        "want",
+        "claim served",
+        "ask",
+        "want",
+        "other takes",
+        "other releases",
+        "read served"
+      ]
+    },
+    {
+      "name": "a claim waits, and a look names another session",
+      "events": ["want", "claim told to wait long", "other takes", "beat", "read served"]
+    },
+    {
+      "name": "a claim waits, and a look names another process of this session",
+      "events": ["want", "claim told to wait long", "earlier process holds", "beat", "read served"]
+    },
+    {
+      "name": "a claim by force waits, and a look names a later holder",
+      "events": [
+        "other takes",
+        "take",
+        "claim told to wait long",
+        "other takes",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "a release is answered superseded",
+      "events": ["want", "claim served", "release", "other takes"]
+    },
+    {
+      "name": "a restore brings a lease back before the host lets the role go",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "release"
+      ]
+    },
+    {
+      "name": "each claim is refused in this session's own name",
+      "events": [
+        "want",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time",
+        "claim refused in its own name",
+        "time"
+      ]
+    },
+    {
+      "name": "a claim is refused for another process after a look has named another session",
+      "events": [
+        "earlier process holds",
+        "ask",
+        "want",
+        "time",
+        "claim arrives",
+        "other takes",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a slow grant is over, and the session that has the role has gone",
+      "events": [
+        "want",
+        "claim arrives",
+        "other takes",
+        "other goes away",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a slow grant is over, and the session that has the role has handed it back",
+      "events": [
+        "want",
+        "claim arrives",
+        "other takes",
+        "other hands back",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a hold is over, and the session that has the role has gone",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "other goes away",
+        "want",
+        "claim told to wait",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "a claim by force is refused for a later holder that has gone",
+      "events": ["other takes", "take", "other takes", "other goes away", "claim served"]
+    },
+    {
+      "name": "a claim by force is refused for another process of this session",
+      "events": ["other takes", "take", "other releases", "earlier process holds", "claim served"]
+    },
+    {
+      "name": "a claim by force is refused without a name",
+      "events": ["other takes", "take", "other takes", "claim refused without a name"]
+    },
+    {
+      "name": "another session has handed the role back",
+      "events": ["other takes", "other hands back", "want", "claim served"]
+    },
+    {
+      "name": "the host lets a role go that stands still without a connection",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "connection breaks",
+        "time",
+        "release",
+        "a second"
+      ]
+    },
+    {
+      "name": "the host lets a role go that stands still behind its release",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release told to wait long",
+        "a quarter of an hour",
+        "want",
+        "release"
+      ]
+    },
+    {
+      "name": "the last session of the program has handed the role back",
+      "events": ["last session holds", "other hands back", "want", "claim served"]
+    },
+    {
+      "name": "the host lets a role go inside the lost of its hold, and the new holder has handed it back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "want",
+        "releases inside the next word",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "a claim by force waits, and a look names its epoch",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other takes",
+        "take",
+        "claim told to wait long",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "a look under rights that do not reach the role names this session",
+      "events": ["want", "claim served", "ask", "rights go", "rights come", "rights go"]
+    },
+    {
+      "name": "another session hands the role back while a look is on its way",
+      "events": [
+        "other takes",
+        "ask",
+        "read arrives",
+        "other hands back",
+        "want",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "the same, and a third session takes the role before the old refusal comes",
+      "events": [
+        "other takes",
+        "ask",
+        "read arrives",
+        "other hands back",
+        "want",
+        "time",
+        "claim arrives",
+        "other takes",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "another session hands the role back after a look, and its epoch was known",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "time",
+        "ask",
+        "time",
+        "read arrives",
+        "other hands back",
+        "read served",
+        "claim newest served"
+      ]
+    },
+    {
+      "name": "an earlier process holds the role, and a claim by force is refused in the session's own name",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim served",
+        "take",
+        "claim refused in its own name"
+      ]
+    },
+    {
+      "name": "a role is pending with an earlier process, and another session takes it and hands it back",
+      "events": [
+        "earlier process holds",
+        "want",
+        "claim served",
+        "other takes",
+        "other hands back",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "an older claim is answered held before the newer one is refused, and the pages are slow",
+      "events": [
+        "want",
+        "claim arrives",
+        "want",
+        "time",
+        "pages are slow",
+        "other takes",
+        "other hands back",
+        "claim served",
+        "claim newest served"
+      ]
+    },
+    {
+      "name": "the same, and nobody has the role by then",
+      "events": [
+        "want",
+        "claim arrives",
+        "want",
+        "time",
+        "pages are slow",
+        "other takes",
+        "other hands back",
+        "claim newest arrives",
+        "other releases",
+        "claim served",
+        "claim newest served"
+      ]
+    },
+    {
+      "name": "a look from before the hand-back is answered after the refusals that name it",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "time",
+        "ask",
+        "time",
+        "read arrives",
+        "other hands back",
+        "claim served",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "the same, and a claim is told to wait",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "time",
+        "ask",
+        "time",
+        "read arrives",
+        "other hands back",
+        "claim told to wait long",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "a look names the keeper while the last claim is still on its way",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "time",
+        "ask",
+        "time",
+        "read arrives",
+        "other hands back",
+        "time",
+        "claim told to wait long",
+        "read served"
+      ]
+    },
+    {
+      "name": "an older look and the refusal of a claim by force name two sessions",
+      "events": [
+        "other takes",
+        "ask",
+        "read arrives",
+        "other hands back",
+        "want",
+        "time",
+        "take",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "an older look is answered after the refusal of an earlier try, and the claim waits",
+      "events": [
+        "other takes",
+        "ask",
+        "read served",
+        "want",
+        "time",
+        "ask",
+        "time",
+        "read arrives",
+        "other hands back",
+        "claim served",
+        "claim told to wait long"
+      ]
+    },
+    {
+      "name": "the newest claim is served first, and its refusal names the keeper",
+      "events": [
+        "other takes",
+        "want",
+        "claim arrives",
+        "time",
+        "time",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "nobody has said who has the role, and the wish goes on after an older held",
+      "events": [
+        "want",
+        "claim arrives",
+        "want",
+        "time",
+        "pages are slow",
+        "other takes",
+        "other hands back",
+        "claim served",
+        "other takes",
+        "a page comes",
+        "read lost"
+      ]
+    },
+    {
+      "name": "nobody has said who has the role, and the last claim is answered held for the epoch before",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "time",
+        "claim newest arrives",
+        "other takes",
+        "other hands back",
+        "push",
+        "time"
+      ]
+    },
+    {
+      "name": "a third session takes the role, and only an earlier try has seen it hand the role back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "beat",
+        "read arrives",
+        "other takes",
+        "want",
+        "time",
+        "time",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "a third session takes the role after a look, and only the older claim has seen it hand the role back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read arrives",
+        "other takes",
+        "read served",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "a third session takes the role, a look is slow, and only the older claim has seen the hand-back",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "want",
+        "ask",
+        "time",
+        "read arrives",
+        "other takes",
+        "time",
+        "claim newest arrives",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "an earlier try ends the hold, nobody says who has the role, and the last one is answered held",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "time",
+        "claim newest arrives",
+        "other takes",
+        "other hands back",
+        "claim served",
+        "time"
+      ]
+    },
+    {
+      "name": "a look names the keeper, and then an earlier try says that the role is handed back",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "time",
+        "claim newest arrives",
+        "other takes",
+        "push",
+        "read served",
+        "other hands back"
+      ]
+    },
+    {
+      "name": "the newer epoch's release is lost, the older one's is done, and the host asks again",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "want",
+        "claim arrives",
+        "release",
+        "time",
+        "release lost",
+        "claim served",
+        "time",
+        "release served",
+        "want"
+      ]
+    },
+    {
+      "name": "the newer epoch's release has no answer, the older one's is done, and the host asks again",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "want",
+        "claim arrives",
+        "release",
+        "time",
+        "release answer lost",
+        "claim served",
+        "time",
+        "release served",
+        "want"
+      ]
+    },
+    {
+      "name": "the rights are other ones that do not reach the role, and a look names an earlier process",
+      "events": [
+        "earlier process holds",
+        "want",
+        "rights go",
+        "claim served",
+        "rights come",
+        "rights go",
+        "claim told to wait",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "the rights reach the role again, a look names an earlier process, and the claim is told to wait",
+      "events": [
+        "earlier process holds",
+        "want",
+        "rights go",
+        "claim served",
+        "rights come",
+        "claim told to wait",
+        "beat",
+        "read served"
+      ]
+    },
+    {
+      "name": "the release for a first restore is done after the look that follows a second one",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "an old lease comes back",
+        "ask",
+        "read served",
+        "release arrives",
+        "an old lease comes back",
+        "time",
+        "a second",
+        "ask",
+        "time",
+        "read served",
+        "release served"
+      ]
+    },
+    {
+      "name": "the release after the 12 minutes is done after a look that follows a restore",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "a quarter of an hour",
+        "release",
+        "release arrives",
+        "an old lease comes back",
+        "time",
+        "a second",
+        "ask",
+        "time",
+        "read served",
+        "release served"
+      ]
+    },
+    {
+      "name": "rule 13: a role that the rights do not reach stands still for two minutes once the host has asked for it again without a connection",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "connection breaks",
+        "want",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 13: a role that the rights do not reach stands still for two minutes once the host has asked for it again and its claim has to wait",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "want",
+        "claim told to wait long",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 5: a read without an answer goes again by its own pauses, and no slow look goes beside it",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "a quarter of an hour",
+        "take blind",
+        "handled",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "beat"
+      ]
+    },
+    {
+      "name": "K18: a release has gone without the receipt after ten seconds, the host says it again, and the repeat goes when rule 5 lets it",
+      "events": ["want", "claim served", "handled", "release", "time", "time", "release", "time"]
+    },
+    {
+      "name": "rule 16: a lease that no answer has named comes back after the looks, no claim can still win, and the program ends without a question",
+      "events": [
+        "want",
+        "claim answer lost",
+        "other takes",
+        "time",
+        "claim served",
+        "a quarter of an hour",
+        "release",
+        "an old lease comes back",
+        "ends"
+      ]
+    },
+    {
+      "name": "a new connection comes in the moment in which a slow look has gone out, and the look goes again",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "a quarter of an hour",
+        "a slow look",
+        "connection"
+      ]
+    },
+    {
+      "name": "rule 15: a look from before a claim was told to wait names the session before, and that claim has won",
+      "events": [
+        "other takes",
+        "want",
+        "claim told to wait",
+        "ask",
+        "time",
+        "time",
+        "time",
+        "time",
+        "time",
+        "read arrives",
+        "other releases",
+        "claim arrives",
+        "claim told to wait",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim from the connection before is on its way, a look names another session, and that claim wins",
+      "events": [
+        "other takes",
+        "want",
+        "connection",
+        "claim told to wait",
+        "ask",
+        "read served",
+        "other releases",
+        "old claim arrives",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim from the word before is on its way, a look names another session, and that claim wins",
+      "events": [
+        "other takes",
+        "want",
+        "want",
+        "connection",
+        "claim told to wait",
+        "ask",
+        "read served",
+        "other releases",
+        "old claim arrives",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused in another session's name, and the first one wins",
+      "events": [
+        "other takes",
+        "want",
+        "connection",
+        "claim served",
+        "other releases",
+        "old claim arrives",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name, and the first one wins",
+      "events": [
+        "other takes",
+        "want",
+        "connection",
+        "claim refused without a name",
+        "other releases",
+        "old claim arrives",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim by force without an epoch is on its way, a look names another session, and that claim wins",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "other takes",
+        "connection",
+        "read served",
+        "other releases",
+        "old claim arrives",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim by force with an epoch is on its way, a look names a newer one, and that claim wins",
+      "events": [
+        "other takes",
+        "take",
+        "other releases",
+        "other takes",
+        "connection",
+        "claim told to wait",
+        "ask",
+        "read served",
+        "other releases",
+        "old claim arrives",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused, and the other session keeps the role",
+      "events": ["other takes", "want", "connection", "claim served", "time", "read served"]
+    },
+    {
+      "name": "rule 2: a claim by force without an epoch is on its way, a look names another session, and it keeps the role",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "other takes",
+        "connection",
+        "read served",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim without an answer goes again after 5 seconds and is refused",
+      "events": ["other takes", "want", "time", "claim served"]
+    },
+    {
+      "name": "rule 2: a claim is on its way, and the next one is not allowed",
+      "events": ["other takes", "want", "connection", "rights go", "claim served"]
+    },
+    {
+      "name": "rule 2: a slow held names an epoch that is over, and a later claim waits",
+      "events": [
+        "want",
+        "claim arrives",
+        "other takes",
+        "ask",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the host knows the role as lost to one session, and the next claim is refused in the name of another",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other takes",
+        "release",
+        "want",
+        "connection",
+        "claim served",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused, and the look after its 5 seconds names an epoch of this process that is over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other takes",
+        "want",
+        "connection",
+        "claim served",
+        "an old lease comes back",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name, and the look after its 5 seconds names an epoch of this process that is over",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "push",
+        "read served",
+        "other takes",
+        "want",
+        "connection",
+        "claim refused without a name",
+        "an old lease comes back",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a look takes a hold while a claim from the word before is on its way, and that claim is refused after the host has heard lost",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "release",
+        "other takes",
+        "take blind",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused, and the look after its 5 seconds is told to wait",
+      "events": ["other takes", "want", "connection", "claim served", "time", "read told to wait"]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the old hold is lost to one session, and a look names another before its 5 seconds are over",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "connection",
+        "other takes",
+        "claim told to wait long",
+        "ask",
+        "read served",
+        "other takes",
+        "ask",
+        "read served",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the old hold is lost to one session, a look names another, and the look after its 5 seconds names an epoch of this process that is over",
+      "events": [
+        "want",
+        "claim served",
+        "want",
+        "connection",
+        "other takes",
+        "claim told to wait long",
+        "ask",
+        "read served",
+        "other takes",
+        "ask",
+        "read served",
+        "an old lease comes back",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "a slow look names the session before, and a claim from before that look wins",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "want",
+        "time",
+        "a second",
+        "claim told to wait long",
+        "push",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "read served",
+        "other releases",
+        "claim answer lost"
+      ]
+    },
+    {
+      "name": "the same, and the message of the hold before is handled",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "other takes",
+        "want",
+        "time",
+        "a second",
+        "claim told to wait",
+        "push",
+        "a second",
+        "a second",
+        "a second",
+        "a second",
+        "read served",
+        "other releases",
+        "claim answer lost"
+      ]
+    },
+    {
+      "name": "the newer epoch's release has no answer, and the older one's is carried out and told to wait",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "want",
+        "claim arrives",
+        "release",
+        "time",
+        "release lost",
+        "claim served",
+        "time",
+        "want",
+        "release told to wait long and carried out"
+      ]
+    },
+    {
+      "name": "a receipt under the newer epoch is superseded while the older one's release has no answer",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "want",
+        "claim arrives",
+        "release",
+        "time",
+        "release lost",
+        "claim served",
+        "time",
+        "handled",
+        "release lost"
+      ]
+    },
+    {
+      "name": "the rights are back after a look at an earlier process, and its role is pending from the claim's answer on",
+      "events": [
+        "earlier process holds",
+        "want",
+        "rights go",
+        "claim served",
+        "rights come",
+        "rights go",
+        "claim told to wait",
+        "rights come",
+        "a second"
+      ]
+    },
+    {
+      "name": "the look for a claim by force finds an earlier process before an answer has shown the rights",
+      "events": [
+        "earlier process holds",
+        "want",
+        "rights go",
+        "claim served",
+        "rights come",
+        "rights go",
+        "claim told to wait",
+        "take blind",
+        "read told to wait"
+      ]
+    },
+    {
+      "name": "rule 13: the host asks again a second after the connection has broken, and a look that finds nobody is no step of its role",
+      "events": ["take blind", "connection breaks", "a second", "take blind", "time"]
+    },
+    {
+      "name": "rule 12: a claim is refused in this session's own name after new rights, and the next heartbeat claims again",
+      "events": [
+        "want",
+        "claim served",
+        "pages are slow",
+        "rights go",
+        "rights come",
+        "claim refused in its own name"
+      ]
+    },
+    {
+      "name": "rule 10: a claim has just followed a refusal in this session's own name, and the one behind a look that finds nobody waits",
+      "events": [
+        "want",
+        "claim served",
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim refused in its own name",
+        "claim refused without a name",
+        "ask",
+        "an old lease comes back"
+      ]
+    },
+    {
+      "name": "rule 10: a claim has just followed no_lease, and the one behind a refusal in this session's own name waits",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "claim lost",
+        "time",
+        "read served",
+        "claim served",
+        "other releases",
+        "connection",
+        "read served",
+        "claim refused in its own name"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused, and the look that was out by then names the same session after the 5 seconds",
+      "events": [
+        "want",
+        "claim served",
+        "leases are lost",
+        "ask",
+        "read served",
+        "want",
+        "other takes",
+        "connection",
+        "ask",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 11: a claim has won and is told to wait longer than the 12 minutes, and no heartbeat comes before it goes",
+      "events": ["want", "claim arrives", "claim told to wait long", "time", "time"]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name, and the look after its 5 seconds finds no lease once the host has heard lost",
+      "events": [
+        "want",
+        "claim served",
+        "hidden session holds",
+        "ask",
+        "read served",
+        "want",
+        "connection",
+        "ask",
+        "time"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name while the look after its 5 seconds is out, that look finds no lease, and one soft claim goes",
+      "events": ["hidden session holds", "want", "connection", "ask", "time"]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused in another session's name while the look after its 5 seconds is out, its lease is gone by then, and one soft claim goes",
+      "events": [
+        "other takes",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "leases are lost",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: a claim is on its way, the next one is refused without a name before the look goes, that look finds no lease, and one soft claim goes",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "claim served",
+        "time",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: after such a look the next claim is cut off too, and every round waits for the 5 seconds of its look",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: the host hears lost with another session for its old hold and asks again, its next claim is refused without a name while the look is out, that look finds no lease, and one soft claim goes",
+      "events": [
+        "want",
+        "claim served",
+        "other takes",
+        "want",
+        "connection",
+        "claim served",
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "rule 2: the soft claim after such a look goes again, a later look finds no lease, and the refusal of the repeat ends the wish",
+      "events": [
+        "hidden session holds",
+        "want",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served",
+        "time",
+        "ask",
+        "time",
+        "read served",
+        "claim served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "rule 2: a look has shown the hold of a claim without an answer, another session takes the role, and a refusal less than 5 seconds after that claim ends no wish",
+      "events": [
+        "want",
+        "claim arrives",
+        "ask",
+        "connection",
+        "read served",
+        "other takes",
+        "claim newest served",
+        "want",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K4: a claim by force finds no lease, and its soft claim goes before the look for the host's question",
+      "events": ["take blind", "ask", "read served", "other takes", "claim served"]
+    },
+    {
+      "name": "K4: the soft claim of a wish by force is cut off, and on the new connection the look for the host's question goes before it",
+      "events": ["take blind", "read served", "connection breaks", "ask", "connection", "time"]
+    },
+    {
+      "name": "K4: a claim by force that names an epoch has no answer, and after a later no_lease the refusal without a name brings one without an epoch",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "take blind",
+        "read served",
+        "time",
+        "read served",
+        "ask",
+        "hidden session holds",
+        "connection"
+      ]
+    },
+    {
+      "name": "K4: a claim by force that names an epoch has no answer, the next refusal is held back, and after a later no_lease the one without a name brings a claim without an epoch",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "take blind",
+        "read served",
+        "time",
+        "read served",
+        "hidden session holds",
+        "connection",
+        "ask",
+        "time",
+        "claim served",
+        "read served"
+      ]
+    },
+    {
+      "name": "K4: a claim by force that names an epoch has no answer, the next look names that epoch too, and the refusal without a name ends the wish",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "receipt served",
+        "release",
+        "release served",
+        "take blind",
+        "read served",
+        "time",
+        "read served",
+        "hidden session holds",
+        "claim served"
+      ]
+    },
+    {
+      "name": "a read gives an epoch while the soft half of a claim by force waits, and a session that is not shown takes the role after it",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "other takes",
+        "other releases",
+        "ask",
+        "read served",
+        "hidden session holds",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "an answer to a question from before a claim by force names a holder, and the wish stays one by force",
+      "events": [
+        "other takes",
+        "ask",
+        "take blind",
+        "read served",
+        "other releases",
+        "read served",
+        "claim lost",
+        "time",
+        "read served",
+        "claim lost",
+        "hidden session holds",
+        "ask"
+      ]
+    }
+  ],
+  "endings": [
+    {
+      "name": "a soft claim has won, its answer is lost, and the host has let the role go",
+      "events": ["want", "claim arrives", "claim answer lost", "release", "ends"]
+    },
+    {
+      "name": "a slow claim wins after the leases are lost, and what is owed is superseded",
+      "events": [
+        "want",
+        "time",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "ends"
+      ]
+    },
+    {
+      "name": "a slow claim wins after the leases are lost, and what is owed is superseded, after the newest claim",
+      "events": [
+        "want",
+        "time",
+        "claim newest served",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "ends"
+      ]
+    },
+    {
+      "name": "a slow claim wins after the leases are lost, and the host lets the role go",
+      "events": [
+        "want",
+        "time",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "release",
+        "ends"
+      ]
+    },
+    {
+      "name": "a slow claim wins after the leases are lost, and the host lets the role go, after the newest claim",
+      "events": [
+        "want",
+        "time",
+        "claim newest served",
+        "handled",
+        "leases are lost",
+        "claim arrives",
+        "receipt served",
+        "release",
+        "ends"
+      ]
+    },
+    {
+      "name": "the read of the end overtakes a claim that wins right after it",
+      "events": ["want", "release", "ends", "read served", "claim arrives"]
+    },
+    {
+      "name": "the claim of a new connection is slow, and the read names the epoch before",
+      "events": [
+        "want",
+        "claim served",
+        "connection",
+        "release",
+        "ends",
+        "read served",
+        "claim arrives"
+      ]
+    },
+    {
+      "name": "nobody has the role, and the host still wants it",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "leases are lost",
+        "beat",
+        "read served",
+        "claim lost",
+        "ends"
+      ]
+    },
+    {
+      "name": "new rights come in the end, and the role is let go",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection",
+        "release",
+        "ends",
+        "rights go",
+        "rights come"
+      ]
+    },
+    {
+      "name": "the connection comes back only in the share of the end",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection breaks",
+        "release",
+        "ends",
+        "the last share",
+        "connection"
+      ]
+    },
+    {
+      "name": "the same, and the claim before the break has won another epoch unheard",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "connection",
+        "leases are lost",
+        "claim arrives",
+        "connection breaks",
+        "release",
+        "ends",
+        "the last share",
+        "connection"
+      ]
+    }
+  ]
+}

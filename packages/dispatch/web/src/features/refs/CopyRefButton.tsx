@@ -23,7 +23,7 @@ export function CopyRefButton({
 }): ReactNode {
   const reference = buildDispatchReference(route);
   return (
-    <span className="contents" data-copy-ref="">
+    <span className="contents" data-copy-ref={reference}>
       <CopyButton
         className={className}
         copiedMark={copiedMark}

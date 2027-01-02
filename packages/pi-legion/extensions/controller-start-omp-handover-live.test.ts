@@ -29,7 +29,21 @@ const { startDispatchController } = createDispatchFixture({
   server: () => dispatchServer(),
 });
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, COLD_PANE_GUARD_MS);
 const handoverDirectories = useDispatchCliDirectories();
 const outageDirectories = useDispatchCliDirectories();
@@ -108,7 +122,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let unavailable = true;
-    let threadPath: string | undefined;
+    let storedPaths: ReadonlySet<string> = new Set();
     let refusedCalls = 0;
     const { session, live, listener, controller, taken } = await startDispatchController(
       outageDirectories,
@@ -119,7 +133,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
             port: 0,
             fetch(request) {
               const url = new URL(request.url);
-              if (unavailable && request.method === "GET" && url.pathname === threadPath) {
+              if (unavailable && request.method === "GET" && storedPaths.has(url.pathname)) {
                 refusedCalls += 1;
                 return Response.json(
                   { code: "UNAVAILABLE", message: "Dispatch restarting" },
@@ -141,7 +155,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       `/api/v1/agents/${controller}/messages`,
       { body: words, delivery: "steer" }
     );
-    threadPath = `/api/v1/messages/${sent.id}`;
+    storedPaths = new Set([`/api/v1/messages/${sent.id}`, `/api/v1/comments/${sent.id}`]);
     const frame = await session.until(
       "Dispatch's stored delivery",
       () => listener.held(controller)[0]

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -167,100 +166,6 @@ func messageMarked(t *testing.T, pool *pgxpool.Pool) []string {
 	return tokens
 }
 
-func settlement(head string, failing ...string) intake.PullRequestChecks {
-	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, Generation: 1,
-		Snapshot: head + "-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: failing}
-}
-
-type listedCheck struct {
-	name, word string
-	run, app   int64
-}
-
-type listedStatus struct{ context, state string }
-
-func readListed(t *testing.T, text string) (checks []listedCheck, checksLeft int, statuses []listedStatus, statusesLeft int) {
-	t.Helper()
-	entries := func(list string, parenthesis bool) (names, rests []string, after string) {
-		for {
-			quoted, err := strconv.QuotedPrefix(list)
-			if err != nil {
-				return names, rests, list
-			}
-			name, err := strconv.Unquote(quoted)
-			if err != nil {
-				t.Fatalf("unquote the listed name %s: %v", quoted, err)
-			}
-			rest := list[len(quoted):]
-			end := strings.IndexAny(rest, ",;.")
-			if parenthesis {
-				end = strings.Index(rest, ")") + 1
-			}
-			if end <= 0 {
-				end = len(rest)
-			}
-			names, rests = append(names, name), append(rests, strings.TrimSpace(rest[:end]))
-			next, more := strings.CutPrefix(rest[end:], ", ")
-			if !more {
-				return names, rests, rest[end:]
-			}
-			list = next
-		}
-	}
-	left := func(after string) int {
-		var n int
-		if _, err := fmt.Sscanf(after, listedLeftOut, &n); err != nil {
-			return 0
-		}
-		return n
-	}
-	_, list, found := strings.Cut(text, listedChecksLead)
-	if !found && !strings.Contains(text, listedNoChecks) {
-		t.Fatalf("the text %q lists no check runs", text)
-	}
-	if found {
-		names, rests, after := entries(list, true)
-		for i, name := range names {
-			word, about, ok := strings.Cut(rests[i], " (")
-			if !ok {
-				t.Fatalf("the listed check %q reads %q, want its word and its parenthesis", name, rests[i])
-			}
-			check := listedCheck{name: name, word: word}
-			for part := range strings.SplitSeq(strings.TrimSuffix(about, ")"), ", ") {
-				var err error
-				switch {
-				case strings.HasPrefix(part, listedRun):
-					check.run, err = strconv.ParseInt(strings.TrimPrefix(part, listedRun), 10, 64)
-				case strings.HasPrefix(part, listedApp):
-					check.app, err = strconv.ParseInt(strings.TrimPrefix(part, listedApp), 10, 64)
-				case part == listedNoApp:
-				default:
-					t.Fatalf("the listed check %q has the part %q", name, part)
-				}
-				if err != nil {
-					t.Fatalf("the listed check %q has the part %q: %v", name, part, err)
-				}
-			}
-			checks = append(checks, check)
-		}
-		checksLeft = left(after)
-	}
-	if _, list, found := strings.Cut(text, listedStatusesLead); found {
-		names, rests, after := entries(list, false)
-		for i, name := range names {
-			statuses = append(statuses, listedStatus{context: name, state: rests[i]})
-		}
-		statusesLeft = left(after)
-	}
-	return checks, checksLeft, statuses, statusesLeft
-}
-
-func laterSettlement(head string, generation int64, failing ...string) intake.PullRequestChecks {
-	fact := settlement(head, failing...)
-	fact.Generation, fact.Snapshot = generation, fmt.Sprintf("%s-snapshot-%d", head, generation)
-	return fact
-}
-
 func TestAnAgentMessageForAnotherDaemonsSessionMarksNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -270,6 +175,36 @@ func TestAnAgentMessageForAnotherDaemonsSessionMarksNothing(t *testing.T) {
 	}
 	if marked := messageMarked(t, rig.pool); len(marked) != 0 {
 		t.Fatalf("claims marked for a message = %v, want none for another daemon's session", marked)
+	}
+}
+
+func TestAMessageToASessionTheDaemonDoesNotKnowLeavesNoProcessedEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		wake      intake.ListenerWake
+		noPods    bool
+		processed bool
+	}{
+		{"a message to an unclaimed session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "unclaimed-session"}, false, false},
+		{"control: a message to a claimed session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer"}, false, true},
+		{"a message to an unclaimed role, which no other project's daemon takes", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(wakeToken(t, claim.RoleTester))}, false, true},
+		{"a message to a session, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer"}, true, false},
+		{"a message on a followed topic, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer"}, true, false},
+		{"a message to a role, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(wakeToken(t, claim.RoleImplementer))}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			if tc.noPods {
+				rig.engine.cfg.Pods = nil
+			}
+			tc.wake.At, tc.wake.Report = wakeAt, "report-unclaimed"
+			rig.apply("the-wake", tc.wake)
+			if processed := processedEvent(t, rig.pool, "the-wake"); processed != tc.processed {
+				t.Errorf("processed_events holds the wake: %t, want %t", processed, tc.processed)
+			}
+		})
 	}
 }
 
@@ -318,7 +253,9 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 	}
 	setArchitectState := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
 		t.Helper()
-		if _, err := pool.Exec(context.Background(), `update claims set state = $1 where token = $2`, string(state), architect(t)); err != nil {
+		stored, exhausted := storedClaimState(state)
+		if _, err := pool.Exec(context.Background(), `update claims set state = $1, exhausted_at = case when $3 then now() end where token = $2`,
+			stored, architect(t), exhausted); err != nil {
 			t.Fatalf("move the architect's claim to %s: %v", state, err)
 		}
 	}
@@ -333,6 +270,7 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 			supervise.StateWorking:       false,
 			supervise.StateIdle:          false,
 			supervise.StateFailed:        false,
+			supervise.StateExhausted:     false,
 		}
 		for _, state := range supervise.States() {
 			want, ok := wakes[state]
@@ -428,10 +366,14 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		r := newRetroRig(t)
 		r.engine.cfg.Pods = wakePods(t, r.pool)
 		r.root(t, phase.Admitted)
-		r.runTo(t, "LEGION-208", phase.Implementing)
+		startRetroFixtureRun(t, r, "LEGION-208")
 		r.person(t, "LEGION-208", "done")
 		lingering(t, r.pool, "LEGION-208")
-		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, string(state), "session-architect")
+		stored, exhausted := storedClaimState(state)
+		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, stored, "session-architect")
+		if exhausted {
+			execSQL(t, r.pool, `update claims set exhausted_at = now() where issue = 'LEGION-208' and role = 'architect'`)
+		}
 		return r
 	}
 	architectStarts := func(t *testing.T, r *retroRig) []outboxRow {
@@ -523,11 +465,6 @@ func TestTheOpenStepOfAPhaseIsItsWorkersAndNoneIsTheArchitects(t *testing.T) {
 	}
 }
 
-func setWakeIssuePhase(t *testing.T, pool *pgxpool.Pool, p phase.Phase) {
-	t.Helper()
-	seedAt(t, pool, *issueRecord(t, pool, "LEGION-208"), p)
-}
-
 func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload->>'role' from outbox where kind = 'role_message' order by id`)
@@ -549,51 +486,9 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 	return tokens
 }
 
-func oneWake(t *testing.T, pool *pgxpool.Pool, role claim.Role, kind string, names ...string) {
-	t.Helper()
-	oneWakeOf(t, pool, "LEGION-208", role, kind, names...)
-}
-func oneWakeOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, kind string, names ...string) record.SuperviseRequest {
-	t.Helper()
-	if all := wakeStarts(t, pool); len(all) != 1 {
-		t.Fatalf("supervise start rows = %+v, want the one wake of %s's %s", all, issue, role)
+func storedClaimState(state supervise.ClaimState) (string, bool) {
+	if state == supervise.StateExhausted {
+		return string(supervise.StateFailed), true
 	}
-	starts := superviseRowsOf(t, pool, issue, "start")
-	if len(starts) != 1 {
-		t.Fatalf("start rows of %s = %+v, want the one wake of its %s", issue, starts, role)
-	}
-	start := starts[0]
-	if start.Role != role || start.WakeKind != kind {
-		t.Fatalf("the wake started %s of %s with kind %q, want %s with kind %q", start.Role, issue, start.WakeKind, role, kind)
-	}
-	for _, name := range names {
-		if !strings.Contains(start.Task, name) {
-			t.Fatalf("the woken role's task = %q, want it to name %q", start.Task, name)
-		}
-	}
-	if resumes := podResumesOf(t, pool, issue); len(resumes) != 1 || resumes[0] != [2]string{string(role), kind} {
-		t.Fatalf("pod resumes of %s = %v, want the one %s wake of its %s", issue, resumes, kind, role)
-	}
-	return start
-}
-
-func podResumesOf(t *testing.T, pool *pgxpool.Pool, issue string) [][2]string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = $1 order by id`, issue)
-	if err != nil {
-		t.Fatalf("read the pod resumes: %v", err)
-	}
-	defer rows.Close()
-	var resumes [][2]string
-	for rows.Next() {
-		var role, kind string
-		if err := rows.Scan(&role, &kind); err != nil {
-			t.Fatalf("read a pod resume: %v", err)
-		}
-		resumes = append(resumes, [2]string{role, kind})
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the pod resumes: %v", err)
-	}
-	return resumes
+	return string(state), false
 }

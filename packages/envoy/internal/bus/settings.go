@@ -13,6 +13,33 @@ const (
 	SessionMaxAgeEnvVar  = "ENVOY_SESSION_MAX_AGE"
 )
 
+// StreamsOperatorMadeEnvVar is the setting of a program whose streams and buckets other steps
+// make: set to 1, the program's start reads every stream and bucket it needs and makes none,
+// stopping, naming the store and the step that makes it, when one is missing (MissingStore), but
+// a missing copied bucket (CopiedBuckets), which is ErrBucketMissing here as everywhere, since
+// `envoy-infra buckets create` makes it; its client runs no keeper, a
+// bucket's age is left as its maker set it (SetKeyValueMaxAge, ClearKeyValueMaxAge), and the
+// retention switch sends no stream update (switchRetention). The topology Job makes each store
+// of its table (topology.Declared), and the hub's session listener, which runs with the setting
+// unset, makes the others at its start. Unset, the start makes and reconciles its streams. The bus
+// reads it from the connect's environment (WithEnvironment), as it reads the NATS credential, so
+// every program connecting through it takes it; ParseStreamsOperatorMade reads the value.
+const StreamsOperatorMadeEnvVar = "ENVOY_STREAMS_OPERATOR_MADE"
+
+// ParseStreamsOperatorMade reads StreamsOperatorMadeEnvVar: "1" is on, and unset, blank or "0"
+// off. Anything else is refused naming the variable and the value, so a "true" never reads as off
+// and has the start make its streams.
+func ParseStreamsOperatorMade(raw string) (bool, error) {
+	switch value := strings.TrimSpace(raw); value {
+	case "", "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: want 1, or 0 or unset", StreamsOperatorMadeEnvVar, value)
+	}
+}
+
 const MaxReplicas = 5
 
 const (
@@ -35,6 +62,28 @@ func ParseListenerRole(value string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("invalid %s %q: want %s, or leave it unset", ListenerRoleEnvVar, value, ListenerRoleHost)
+	}
+}
+
+// NoSessionConsumerGrantEnvVar says, set to true, that envoy-listener's NATS user holds none of the
+// session consumers' calls and no read of their selection bucket, as Dispatch's user
+// (natsgrant.Dispatch) and the entry of the listener beside it (natsgrant.DispatchListener) hold none,
+// so the listener sends none of them: every one would be refused, and the hub and the listener would
+// each log the refusal at ERROR. Neither grant holds a hand-over of the role service, so the listener
+// takes none. It lives here because the listener's parse (internal/config) and envoy-infra's rendering
+// (github.com/sjawhar/envoy/infra), which may not compile a listener package, name the same variable.
+const NoSessionConsumerGrantEnvVar = "ENVOY_NO_SESSION_CONSUMER_GRANT"
+
+// ParseNoSessionConsumerGrant reads NoSessionConsumerGrantEnvVar exactly: unset, empty or false is
+// false, true is true, and anything else is refused naming the variable and the value.
+func ParseNoSessionConsumerGrant(value string) (bool, error) {
+	switch value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", NoSessionConsumerGrantEnvVar, value)
 	}
 }
 

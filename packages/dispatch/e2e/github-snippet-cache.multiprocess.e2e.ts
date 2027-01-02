@@ -40,14 +40,13 @@ import {
   authorizationRevoked,
   failApplicationUntilReleased,
   installationEvent,
-  intakeConsumers,
+  intakeConsumer,
   notificationBlackout,
   postDelivery,
   reconnectListeners,
   repositoryEvent,
   repositoryTopic,
   republishWithoutDedupe,
-  stackBusConnection,
   storedEnvelope,
   waitForApplied,
   waitForIntakeAck,
@@ -68,6 +67,7 @@ import {
   type Source,
   seedSources,
   snippetAnswersHandled,
+  snippetRepository,
   snippetRequests,
   snippetUpstreams,
   tenToTwelve,
@@ -77,8 +77,10 @@ import {
   withReads,
 } from "./github-snippet-sources";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
+import { processRequest } from "./process-hooks";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
+import { stackBusConnection } from "./stack-bus";
 import { expect, test } from "./test";
 import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 
@@ -460,9 +462,15 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
   const query = { blob: blobOf("main", source.paths[0]), from: 10, to: 12 };
   const claimed = await holdFakeGithub({ kind: "repository", limit: 1, repo: source.repo });
   try {
-    const held = readSnippet(page.context(), source.repo, query, { process: "a" });
+    const held = readSnippet(page.context(), source.repo, query, {
+      process: "a",
+      version: 1,
+    });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
-    await ageGithubState({ kind: "read_claim", repository: source.repo });
+    const ended = await processRequest("a", "POST", "/api/v1/github/_test/age", {
+      kind: "read_claim",
+    });
+    expect(ended.status, `ending Dispatch A's claim: ${ended.body}`).toBe(204);
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);
@@ -501,15 +509,12 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
   }
 });
 
-async function validityAcrossHits(
-  context: BrowserContext,
-  source: Source,
-  version: 1 | 2,
-  apart: number
-) {
+const pastTheSameMillisecond = 10;
+
+async function validityAcrossHits(context: BrowserContext, source: Source, version: 1 | 2) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
-  await sleep(apart);
+  await sleep(pastTheSameMillisecond);
   const second = await readThroughBoth(context, source.repo, query, version);
   return {
     first: first.map((read) => read.validityMs ?? -1),
@@ -548,7 +553,7 @@ test("visibility expires at twenty-four hours with and without event coverage", 
     });
     const decided = await githubAuthority({ kind: "visibility", repository: source.repo });
     const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
+    const hits = await validityAcrossHits(page.context(), source, version);
     for (const validity of [...hits.first, ...hits.second]) {
       expect(
         validity,
@@ -627,7 +632,7 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
       repository: source.repo,
     });
     const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
+    const hits = await validityAcrossHits(page.context(), source, version);
     expect(
       Math.max(...hits.second),
       "the proof's validity after a second hit, which counts down"
@@ -800,17 +805,16 @@ test("browser gets only remaining lifetime", async ({ page }) => {
       await page.clock.fastForward(minutes(58));
       await expect((await redrawComment(page, drawn)).locator(figure)).toHaveCount(1);
       expect(asked.length, "reads of a kept answer inside its remaining hour").toBe(1);
-      await page.clock.fastForward(minutes(3));
       const gate = Promise.withResolvers<void>();
       let held = 0;
-      const sourceRoute = (url: URL) =>
-        url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
+      const sourceRoute = (url: URL) => snippetRepository(url) === source.repo;
       const hold = async (route: Route) => {
         held += 1;
         await gate.promise;
         await route.fallback();
       };
       await page.route(sourceRoute, hold);
+      await page.clock.fastForward(minutes(3));
       const card = await redrawComment(page, drawn);
       const drawnWhileHeld = await watchDrawsOf(page, href);
       try {
@@ -838,14 +842,17 @@ test("browser gets only remaining lifetime", async ({ page }) => {
 
 function answerThrough(route: Route, version: 1 | 2) {
   const url = new URL(route.request().url());
-  if (version === 2) url.pathname = url.pathname.replace(/^\/api\/v1\//, "/api/v2/");
+  if (version === 1) {
+    url.pathname = `/api/v1/repositories/${url.searchParams.get("repo")}/snippet`;
+    url.searchParams.delete("repo");
+  }
   return route.fetch({ url: url.href });
 }
 
 async function readThrough(page: Page, repo: string, version: 1 | 2): Promise<void> {
-  if (version === 2) {
+  if (version === 1) {
     await page.route(
-      (url) => url.pathname.endsWith(`/repositories/${repo}/snippet`),
+      (url) => snippetRepository(url) === repo,
       async (route) => route.fulfill({ response: await answerThrough(route, version) })
     );
   }
@@ -855,10 +862,9 @@ async function forwardedVersions(repo: string): Promise<string[]> {
   const response = await fetch(`${dispatchOrigin()}/_proxy/requests`);
   expect(response.status, "GET /_proxy/requests").toBe(200);
   const forwarded = (await response.json()) as { path: string }[];
-  return forwarded.flatMap(({ path }) => {
-    const read = /^\/api\/(v[12])\/repositories\/([^?]+)\/snippet\?/.exec(path);
-    return read !== null && read[2] === repo ? [read[1] ?? ""] : [];
-  });
+  return forwarded
+    .filter(({ path }) => snippetRepository(new URL(path, dispatchOrigin())) === repo)
+    .map(({ path }) => path.split("/")[2] ?? "");
 }
 
 async function expectForwardedThrough(repo: string, version: 1 | 2, count: number): Promise<void> {
@@ -913,7 +919,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     await test.step(`an answer with no validity through /api/v${version}`, async () => {
       await readThrough(page, bare.repo, version);
       await page.route(
-        (url) => url.pathname.endsWith(`/repositories/${bare.repo}/snippet`),
+        (url) => snippetRepository(url) === bare.repo,
         async (route) => {
           const response = await answerThrough(route, version);
           const headers = Object.fromEntries(
@@ -925,8 +931,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         }
       );
       const asked = snippetRequests(page, bare.repo);
-      const answered = page.waitForResponse((response) =>
-        response.url().includes(`/repositories/${bare.repo}/snippet`)
+      const answered = page.waitForResponse(
+        (response) => snippetRepository(new URL(response.url())) === bare.repo
       );
       const drawn = await drawLinks(page, own[0] ?? "", [linkOf(bare)], "unchecked");
       await answered;
@@ -945,7 +951,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     await test.step(`an answer whose remaining authority ran out on its way through /api/v${version}`, async () => {
       await expectBoth(page.context(), late, version, "lines", "the late source's warm decision");
       let interval: number | null = null;
-      const lateRoute = (url: URL) => url.pathname.endsWith(`/repositories/${late.repo}/snippet`);
+      const lateRoute = (url: URL) => snippetRepository(url) === late.repo;
       await readThrough(page, late.repo, version);
       await page.route(lateRoute, async (route) => {
         await ageGithubState({
@@ -960,8 +966,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         await route.fulfill({ response });
       });
       const asked = snippetRequests(page, late.repo);
-      const answered = page.waitForResponse((response) =>
-        response.url().includes(`/repositories/${late.repo}/snippet`)
+      const answered = page.waitForResponse(
+        (response) => snippetRepository(new URL(response.url())) === late.repo
       );
       const href = linkOf(late);
       const drawn = await drawLinks(page, own[1] ?? "", [href], "unchecked");
@@ -997,8 +1003,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       const inFlightReads = snippetRequests(page, inFlight.repo);
       const fetched = Promise.withResolvers<unknown>();
       const gate = Promise.withResolvers<void>();
-      const inFlightRoute = (url: URL) =>
-        url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`);
+      const inFlightRoute = (url: URL) => snippetRepository(url) === inFlight.repo;
       await page.route(inFlightRoute, async (route) => {
         const response = await answerThrough(route, version);
         fetched.resolve(await response.json());
@@ -1032,8 +1037,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       ).toBeGreaterThan(BigInt(before.connection_generation));
       await changeFakeGithubUser(alice.login, withReads(alice, []));
       await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-      const delivered = page.waitForResponse((response) =>
-        response.url().includes(`/repositories/${inFlight.repo}/snippet`)
+      const delivered = page.waitForResponse(
+        (response) => snippetRepository(new URL(response.url())) === inFlight.repo
       );
       gate.resolve();
       await delivered;
@@ -1232,7 +1237,7 @@ async function disconnectListener(
     locked = true;
     await sql(
       `create function ${gate}() returns event_trigger language plpgsql as $$ begin ` +
-        "if current_setting('application_name') not like 'dispatch-%' then " +
+        "if current_setting('application_name') !~ '^dispatch-|-github-graphql-' then " +
         "perform set_config('lock_timeout', '30s', true); " +
         `perform pg_advisory_lock_shared(${key}); perform pg_advisory_unlock_shared(${key}); ` +
         "end if; end $$",
@@ -1316,7 +1321,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       const bobCounter = await previewCounter(bobSource.repo);
       const appCounter = await previewCounter(publicSource.repo);
       const before = await fakeGithubOAuth();
-      const lines = await bothLines(page.context(), aliceSource, 1);
+      const lines = await bothLines(page.context(), aliceSource, 2);
       const aliceArrivals = (await counter.reads()).filter((read) => read.user_id === alice.id);
       expect(aliceArrivals.length, "requests made for Alice's proof").toBeGreaterThan(0);
       const answered = aliceArrivals.some((read) => read.outcome === "answered");
@@ -1889,8 +1894,7 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
       const gate = Promise.withResolvers<void>();
       const heldServed = Promise.withResolvers<void>();
       let first = true;
-      const sourceRoute = (url: URL) =>
-        url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
+      const sourceRoute = (url: URL) => snippetRepository(url) === source.repo;
       const hold = async (route: Route) => {
         const response = await answerThrough(route, version);
         if (!first || new URL(route.request().url()).searchParams.get("from") !== "13") {
@@ -2006,7 +2010,7 @@ test("missed notification and reconnect use durable invalidation", async ({ page
       .toBe(true);
     const [connected, target] = listeners;
     if (connected === undefined || target === undefined) throw new Error("two listeners");
-    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 1)));
+    await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 2)));
     const generation = await githubAuthority({ kind: "generation", repository: source.repo });
     const outage = await disconnectListener(target, connected);
     try {
@@ -2274,17 +2278,17 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         timeout: 60_000,
       })
       .toBeGreaterThan(0);
-    for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(
-        info.ack_floor.stream_seq,
-        `${info.name}'s acknowledgment while the write fails`
-      ).toBeLessThan(stored.seq);
-    }
+    const failing = await intakeConsumer(nc, stored.stream, subject);
+    expect(
+      failing.ack_floor.stream_seq,
+      `${failing.name}'s acknowledgment while the write fails`
+    ).toBeLessThan(stored.seq);
     expect(await appliedEffects(delivery), "effects of the delivery while its write fails").toBe(0);
 
-    const beforeRestart = await failure.attempts();
+    let attemptsAtLastStop = 0;
     for (const target of ["a", "b"] as const) {
       await stopProcess(target);
+      attemptsAtLastStop = await failure.attempts();
       await startProcess(target);
     }
     await expect
@@ -2292,13 +2296,12 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         message: "durable writes the redelivery reached after both restarts",
         timeout: 120_000,
       })
-      .toBeGreaterThan(beforeRestart);
-    for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(
-        info.ack_floor.stream_seq,
-        `${info.name}'s acknowledgment after the restarts`
-      ).toBeLessThan(stored.seq);
-    }
+      .toBeGreaterThan(attemptsAtLastStop);
+    const restarted = await intakeConsumer(nc, stored.stream, subject);
+    expect(
+      restarted.ack_floor.stream_seq,
+      `${restarted.name}'s acknowledgment after the restarts`
+    ).toBeLessThan(stored.seq);
     expect(
       await appliedEffects(delivery),
       "effects of the delivery while its write still fails"

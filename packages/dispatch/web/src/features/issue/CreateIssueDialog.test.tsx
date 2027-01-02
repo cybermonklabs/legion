@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
+import type { CreateIssueInput, Issue, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -6,16 +7,17 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { disarm } from "../../__tests__/armed-press";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
-import type { CreateIssueInput, Issue, Project } from "../../api/types";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import { pressIsArmedOwn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
 
@@ -73,7 +75,7 @@ interface RenderedDialog {
 
 function renderDialog(
   user: UserEvent,
-  create: (input: CreateIssueInput) => Promise<Issue>,
+  create: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>,
   path = "/",
   onClose = () => {},
   readProjects: () => Promise<Project[]> = () => Promise.resolve(projects)
@@ -202,9 +204,15 @@ test.each([
       await screen.findByRole("button", { name });
     }
     const pressed = screen.getByRole(role, { name });
+    disarm();
+    expect(pressIsArmedOwn(pressed)).toBe(false);
     await pressHeld(view.user, pressed, { name, press, sent: () => sent.length });
+    expect(pressIsArmedOwn(pressed)).toBe(true);
     expect(sent[0]?.force).toBe(force ? true : undefined);
-    if (role === "button") expect(pressed).toHaveTextContent("Creating…");
+    if (role === "button") {
+      expect(pressed).toHaveTextContent("Creating…");
+      expect(pressed).toHaveAttribute("aria-busy", "true");
+    }
   } finally {
     const input = sent[0];
     if (input !== undefined) {
@@ -389,6 +397,45 @@ test("a possible duplicate names the candidate and Create anyway forces the crea
     );
     expect(calls.map((call) => call.force)).toEqual([undefined, true]);
   } finally {
+    view.unmount();
+  }
+});
+
+test("Cancel closes the dialog and files nothing, and it is not held while a create is out", async () => {
+  const answer = Promise.withResolvers<Issue>();
+  const calls: CreateIssueInput[] = [];
+  let closed = 0;
+  const view = renderDialog(
+    userEvent.setup(),
+    async (input) => {
+      calls.push(input);
+      return answer.promise;
+    },
+    "/",
+    () => (closed += 1)
+  );
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Astrolabe calibration");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    await view.user.click(cancel);
+    expect(closed).toBe(1);
+    expect(calls).toEqual([]);
+
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("button", { name: "Creating…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(cancel).not.toHaveAttribute("aria-disabled");
+    expect(cancel).not.toHaveAttribute("aria-busy");
+    await view.user.click(cancel);
+    expect(closed).toBe(2);
+    expect(calls).toHaveLength(1);
+  } finally {
+    const input = calls[0];
+    if (input !== undefined) await act(async () => answer.resolve(issue(input, "CORE-2")));
     view.unmount();
   }
 });
@@ -613,6 +660,8 @@ test("Create refused by an empty draft keeps focus, sends nothing and says why",
     expect(calls).toEqual([]);
     expect(document.activeElement).toBe(create);
     expect(refusalOf(create)).toBe("Pick a project and write a title.");
+    expect(create).toHaveAttribute("title", "Pick a project and write a title.");
+    expect(screen.getAllByText("Pick a project and write a title.")).toHaveLength(1);
   } finally {
     view.unmount();
   }
@@ -644,6 +693,8 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
     expect(calls).toHaveLength(1);
     expect(document.activeElement).toBe(anyway);
     expect(refusalOf(anyway)).toBe("Pick a project and write a title.");
+    expect(anyway).toHaveAttribute("title", "Pick a project and write a title.");
+    expect(screen.getAllByText("Pick a project and write a title.")).toHaveLength(1);
   } finally {
     view.unmount();
   }
@@ -670,5 +721,84 @@ test("a create the reader stopped says Retry asks again under its key, not that 
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+test("a create in doubt gives Dispatch's last answer, and offers no Retry once Dispatch has refused it for good", async () => {
+  jest.useFakeTimers();
+  const endings = [
+    new NetworkError("/api/v1/issues", new TypeError("Failed to fetch")),
+    refusedBeforeKey(),
+    new ApiError(413, { code: "CAP_EXCEEDED", error: "the spec is too large" }),
+  ];
+  const view = renderDialog(userOnFakeClock(), async (_input, bounds) => {
+    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    throw endings.shift();
+  });
+  const unsure = "Dispatch has not confirmed the new issue: it may have been made.";
+  const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Flaky create");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    await tick(2_000);
+    expect(said()).toBe(
+      `${unsure} Dispatch's last answer: "This attempt was forbidden". With a Retry, it can be made twice.`
+    );
+
+    await view.user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(endings).toEqual([]);
+    expect(said()).toBe(`${unsure} Dispatch's last answer: "the spec is too large".`);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("a possible duplicate after a doubt says both, also while Create anyway is out, and what Create anyway ends with keeps the doubt", async () => {
+  jest.useFakeTimers();
+  const duplicate = "This looks like CORE-7 Flaky create.";
+  const forced = Promise.withResolvers<Issue>();
+  const answers = [
+    () => Promise.reject(new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))),
+    () => Promise.reject(refusedBeforeKey()),
+    () => Promise.reject(new ApiError(409, { code: "POSSIBLE_DUPLICATE", error: duplicate })),
+    () => forced.promise,
+  ];
+  const sent: CreateIssueInput[] = [];
+  const view = renderDialog(userOnFakeClock(), (input, bounds) => {
+    sent.push(input);
+    bounds.sent?.({ method: "POST", path: "/api/v1/issues" });
+    return answers.shift()?.() ?? Promise.reject(new Error("one create too many"));
+  });
+  const unsure = "Dispatch has not confirmed the new issue: it may have been made.";
+  try {
+    await projectPicked();
+    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
+    await view.user.paste("Flaky create");
+    await view.user.click(screen.getByRole("button", { name: "Create" }));
+    await tick(2_000);
+    await view.user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(sent).toHaveLength(3);
+    expect(screen.getByText(`${unsure} ${duplicate}`)).toBeInTheDocument();
+
+    await view.user.click(screen.getByRole("button", { name: "Create anyway" }));
+    await tick(0);
+    expect(sent.at(-1)).toMatchObject({ force: true });
+    expect(screen.getByText(`${unsure} ${duplicate}`)).toBeInTheDocument();
+
+    await act(async () => forced.reject(refusedBeforeKey()));
+    await tick(0);
+    expect(screen.getByRole("alert").textContent).toStartWith(
+      `${unsure} Dispatch's last answer: "This attempt was forbidden".`
+    );
+  } finally {
+    view.unmount();
+    realClock();
   }
 });

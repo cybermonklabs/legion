@@ -1,35 +1,19 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
+import type { Actor, Agent } from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, screen } from "@testing-library/react";
-import {
-  createElement,
-  Fragment,
-  type ReactNode,
-  StrictMode,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useState,
-} from "react";
-import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
+import { createElement, type ReactNode, StrictMode, useEffect, useMemo, useState } from "react";
+import { Route, Routes } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
 import { seedChunk } from "../../__tests__/registry-states";
-import type { Actor, Agent } from "../../api/types";
-import { type AgentText, useAgentText } from "../refs/AgentName";
-import {
-  AGENT_REGISTRY_POLL_MS,
-  type AgentRow,
-  DraftNaming,
-  namesValues,
-} from "../refs/agent-registry";
-import { readAgentStates } from "../refs/agent-registry-store";
+import { useAgentText } from "../refs/AgentName";
+import { AGENT_REGISTRY_POLL_MS, DraftNaming, namesValues } from "../refs/agent-registry";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
 import { type LineNames, oneLineCut, referenceStandIns, useIssueNames } from "./one-line";
-import { NODE_TYPE_NAMES } from "./page-words";
+import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 
 const widthOf = (text: string) => text.length * 7;
@@ -336,6 +320,36 @@ test("a plain line's names are kept while a registry poll names the deleted post
   } finally {
     names.unmount();
   }
+});
+
+test("a plain line draws a name the page still reads as its kind, and one it read as none as written", () => {
+  const block = "dispatch://KEY-1/spec#b-r1";
+  const issue = "dispatch://KEY-9";
+  const linesOf = (answered: Parameters<typeof publishedNames>[1]) => {
+    const names = renderHook(() => useIssueNames("KEY-1"), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(
+            ReferenceNamesProvider,
+            null,
+            createElement(Publisher, { published: publishedNames(new Map(), answered) }),
+            children
+          )
+        ),
+    });
+    try {
+      return [block, issue].map((reference) => line(names.result.current, reference));
+    } finally {
+      names.unmount();
+    }
+  };
+  expect(linesOf({ asked: [block, issue] })).toEqual([`See ${PRESET_NAMES.spec}.`, "See KEY-9."]);
+  expect(linesOf({ gone: new Set([block]), unnamed: new Set([issue]) })).toEqual([
+    `See ${block}.`,
+    `See ${issue}.`,
+  ]);
 });
 
 const CITED = "dispatch://CORE-1/comment/c-1";
@@ -717,68 +731,3 @@ test.each(
     }
   }
 );
-
-function RoutedLine({ text }: { readonly text: AgentText }): ReactNode {
-  const { pathname } = useLocation();
-  const drawn = pathname === "/agents" ? "s-3" : "s-1";
-  return createElement("p", { "data-testid": "routed" }, text.sessionText(drawn, undefined));
-}
-
-function RoutedHost(): ReactNode {
-  const text = useAgentText("routed line");
-  return createElement(RoutedLine, { text });
-}
-
-function NavigateInEffect({ to }: { readonly to: string }): ReactNode {
-  const navigate = useNavigate();
-  useEffect(() => {
-    navigate(to);
-  }, [navigate, to]);
-  return null;
-}
-
-function ReadStatesAtCommit({
-  answer,
-}: {
-  readonly answer: (reading: Promise<readonly AgentRow[]>) => void;
-}): ReactNode {
-  const client = useQueryClient();
-  const { pathname } = useLocation();
-  useLayoutEffect(() => {
-    if (pathname === "/agents") answer(readAgentStates(client, { sessions: ["s-9"] }));
-  }, [answer, client, pathname]);
-  return null;
-}
-
-test("a states read asked for while a navigation holds the page's cut answers every session it names", async () => {
-  const view = page(() => [session("s-1"), session("s-3"), session("s-9")]);
-  const asked: { reading?: Promise<readonly AgentRow[]> } = {};
-  const host = createElement(RoutedHost);
-  const atCommit = createElement(ReadStatesAtCommit, {
-    answer: (reading) => {
-      asked.reading = reading;
-    },
-  });
-  const mover = createElement(
-    Routes,
-    null,
-    createElement(Route, {
-      element: createElement(NavigateInEffect, { to: "/agents" }),
-      path: "/issues/CORE-1",
-    }),
-    createElement(Route, { element: null, path: "*" })
-  );
-  try {
-    await view.show(createElement(Fragment, null, host, atCommit));
-    expect(screen.getByTestId("routed").textContent).toBe("Title of s-1");
-    const before = view.reads.length;
-    await view.show(createElement(Fragment, null, host, atCommit, mover));
-    expect(asked.reading).toBeDefined();
-    const answered = (await asked.reading)?.map((row) => row.session_id);
-    const reads = view.reads.slice(before).map(({ sessions }) => sessions);
-    expect(answered, `states reads: ${JSON.stringify(reads)}`).toContain("s-9");
-    expect(reads.some((sessions) => sessions.includes("s-9"))).toBe(true);
-  } finally {
-    view.end();
-  }
-});

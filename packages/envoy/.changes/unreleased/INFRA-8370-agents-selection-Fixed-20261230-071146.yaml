@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On the Agents page, words that a reader selected stay selected when their agent moves to another group, so Quote reply still quotes them.
+time: 2026-12-30T07:11:46Z
+custom:
+  Issue: INFRA-8370

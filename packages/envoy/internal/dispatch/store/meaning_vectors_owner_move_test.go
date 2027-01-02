@@ -10,7 +10,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 	for _, control := range []bool{false, true} {
 		t.Run(map[bool]string{false: "queued repair", true: "disabled owner trigger control"}[control], func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := context.Background()
 			execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 			execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
@@ -93,3 +93,9 @@ func TestMeaningVectorSourceBeforeOwnerIsRepaired(t *testing.T) {
 		})
 	}
 }
+
+const itemProjects = `select concat_ws(' | ',
+	coalesce((select concat(subject_project, ' labelled ', coalesce(project_key, 'none')) from search_items where kind = $3 and id = $4), 'no row'),
+	(select coalesce(subject_project, 'none') from embeddings where kind = $1 and id = $2),
+	coalesce((select string_agg(concat(project_key, ' in ', tableoid::regclass, case when ` + ownerInPartition + ` then '' else ', hidden' end), '; ')
+		from meaning_vectors where kind = $1 and id = $2), 'no copy'))`

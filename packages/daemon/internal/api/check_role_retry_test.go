@@ -48,8 +48,8 @@ func TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor(t *testing.T) {
 			if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone}}); err == nil {
 				t.Fatal("the relaunches the runtime refused answered no error")
 			}
-			if failed := h.stored(token); failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures != 3 {
-				t.Fatalf("the tester before the reset = %s with budgets %+v, want it failed with its launch budget of 3 spent", failed.State, failed.Budgets)
+			if exhausted := h.stored(token); exhausted.State != supervise.StateExhausted || exhausted.Budgets.LaunchFailures != 3 {
+				t.Fatalf("the tester before the reset = %s with budgets %+v, want it exhausted with its launch budget of 3 spent", exhausted.State, exhausted.Budgets)
 			}
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, nil)
@@ -57,7 +57,7 @@ func TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor(t *testing.T) {
 			if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
 				t.Fatalf("%s = %d, want 200 or 202; body %s", door.name, recorder.Code, recorder.Body)
 			}
-			if after := h.stored(token); after.State == supervise.StateFailed || after.Budgets != (supervise.Budgets{}) {
+			if after := h.stored(token); supervise.IsGone(after.State) || after.Budgets != (supervise.Budgets{}) {
 				t.Fatalf("the tester after %s = %s with budgets %+v, want it relaunched with its whole budget", door.name, after.State, after.Budgets)
 			}
 		})

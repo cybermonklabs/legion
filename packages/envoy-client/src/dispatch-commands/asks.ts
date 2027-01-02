@@ -5,12 +5,19 @@ import type {
   CreateAskInput,
   EditAskInput,
   OpenAsk,
+  Suggestions,
 } from "@legion/contracts";
-import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
+import { ASK_URGENCIES, isIdPrefix, sleep } from "@legion/contracts";
 import { textHead } from "../ask-answer";
-import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import {
+  type AskOwner,
+  type AsOfRead,
+  type DispatchClient,
+  DispatchServiceError,
+} from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
+import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
@@ -21,11 +28,18 @@ import {
   renderAdvice,
 } from "./advice";
 import { leftOutWords } from "./as-of";
+import {
+  compareAsk,
+  notComparedLines,
+  repeatedAskResult,
+  type SaidOfComparison,
+} from "./ask-comparison";
 import { askQuestionWithRef } from "./check";
 import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  defined,
   optionalBoolean,
   optionalNumber,
   optionalString,
@@ -36,6 +50,8 @@ import {
   type ToolArguments,
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
+import { comparedByMeaning } from "./meaning-check";
+import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -53,22 +69,20 @@ function askUrgency(args: ToolArguments): AskUrgency | undefined {
 }
 const askHintLimit = 8;
 
-function openAskChoices(
-  asks: readonly Pick<AskWithTrees, "id" | "question">[],
-  owner: string
-): string {
+type AskChoice = Pick<AskWithTrees, "id"> & Partial<Pick<AskWithTrees, "question">>;
+
+function openAskChoices(asks: readonly AskChoice[], owner: string): string {
   if (asks.length === 0) return `${owner} holds no open ask.`;
-  const hints = asks.slice(0, askHintLimit).map((ask) => {
-    const question: string | undefined = ask.question;
-    return `${ask.id.slice(0, 8)}… ${question === undefined ? leftOutWords(undefined) : textHead(question)}`;
-  });
+  const hints = asks
+    .slice(0, askHintLimit)
+    .map(
+      ({ id, question }) =>
+        `${id.slice(0, 8)}… ${question === undefined ? leftOutWords(undefined) : textHead(question)}`
+    );
   return `The open asks of ${owner} are: ${hints.join(", ")}.`;
 }
 
-function askIDInputProblem(
-  asks: readonly Pick<AskWithTrees, "id" | "question">[],
-  owner: string
-): string {
+function askIDInputProblem(asks: readonly AskChoice[], owner: string): string {
   return `ask ids are uuids. Write the whole id, or at least its first 8 characters. ${openAskChoices(asks, owner)}`;
 }
 
@@ -116,11 +130,11 @@ async function replyToAskCandidates(
   owner: Owner,
   resolved: ResolvedArtifact | undefined
 ): Promise<{
-  readonly asks: readonly Pick<AskWithTrees, "id" | "question">[];
+  readonly asks: readonly AskChoice[];
   readonly owner: string;
 }> {
   if (owner.kind === "issue") {
-    const issue = resolved?.issue ?? (await client.getIssue(owner.issue));
+    const issue = await client.getIssue(owner.issue, ["open_asks"]);
     return { asks: issue.open_asks ?? [], owner: "this issue" };
   }
   if (resolved === undefined) throw new Error("project document is missing its resolved artifact");
@@ -277,6 +291,33 @@ export async function openAsksCommand(
   };
 }
 
+// The ask is already written here, so a check result this client cannot read returns no answers
+// instead of failing the command; relatedCheckLines reports that result itself.
+async function previousAnswers(
+  client: DispatchClient,
+  suggestions: Suggestions | null | undefined
+): Promise<Map<string, string[]>> {
+  try {
+    const answered = [
+      ...(suggestions?.related ?? []),
+      ...(suggestions?.other_projects ?? []),
+    ].filter((item) => item.kind === "ask" && item.ask?.state === "answered");
+    const reads = await Promise.allSettled(
+      answered.map(async (item) => {
+        const { id, state, answer } = (await client.getAsk(item.id)).ask;
+        return state === "answered" && answer !== null
+          ? [[id, askStateLines({ state, answer })] as const]
+          : [];
+      })
+    );
+    return new Map(reads.flatMap((read) => (read.status === "fulfilled" ? read.value : [])));
+  } catch {
+    return new Map();
+  }
+}
+
+const MEANING_CHECK_STARTS_WITHIN_MS = 11_000;
+
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -288,6 +329,8 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     resolveDocument,
     writePictures,
     issue,
+    newClient,
+    elapsedMs,
   } = context;
   const anchorArgs = asObject(args.anchor);
   const owner = documentOwner();
@@ -304,31 +347,76 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
   const anchored = anchorArgs && resolved ? anchor(resolved.artifact, anchorArgs) : undefined;
-  const question = await writePictures(resolved, askQuestionWithRef(args));
-  const askInput = {
-    question,
+  const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
+  const written = {
+    question: askQuestionWithRef(args),
     ...(Array.isArray(options)
       ? { options: options as NonNullable<CreateAskInput["options"]> }
       : {}),
     ...(multiple === undefined ? {} : { multiple }),
     ...(urgency === undefined ? {} : { urgency }),
     ...(anchored === undefined ? {} : { anchor: anchored }),
+    ...(under === undefined ? {} : { under }),
+    ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
-  const ask =
+  const target: AskOwner =
     resolved?.owner.kind === "project"
-      ? await client.artifactAsk(resolved.artifact.id, askInput)
-      : await client.ask(issue(), askInput);
+      ? { kind: "document", id: resolved.artifact.id }
+      : { kind: "issue", issue: await client.resolveIssue(issue()) };
+  let compared: SaidOfComparison;
+  let notMade: string | undefined;
+  if (optionalBoolean(args, "force") === true) {
+    compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
+  } else {
+    const comparison = await client.outsideDeadline(() =>
+      compareAsk(newClient(), target, written, input.sleep ?? sleep)
+    );
+    if (comparison.kind === "repeat") return repeatedAskResult(comparison);
+    compared = comparison.input;
+    notMade = comparison.notMade;
+  }
+  const askInput = {
+    ...written,
+    question: await writePictures(owner, written.question),
+    ...compared,
+  };
+  const ask =
+    target.kind === "document"
+      ? await client.artifactAsk(target.id, askInput)
+      : await client.ask(target.issue, askInput);
+  refuseUnplacedAsk(ask, under, respondsTo);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
       : resolved === undefined
         ? issueTopic(issue())
         : documentTopic(resolved.artifact);
-  const checkLines = relatedCheckLines(ask.advice?.suggestions, {
-    project: resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, ""),
+  const asked = waitsOnPerson(ask);
+  const askedLine = `Asked ${ask.id} on ${askOwner.label}${ask.under === undefined ? "" : ` under ${ask.under}`} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`;
+  const project = resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, "");
+  const advice =
+    elapsedMs() > MEANING_CHECK_STARTS_WITHIN_MS
+      ? ask.advice
+      : await comparedByMeaning(
+          context,
+          {
+            line: askedLine,
+            project,
+            issue: ask.issue_key,
+            document: resolved?.artifact.id,
+            checked: { text: ask.question },
+          },
+          ask.advice
+        );
+  const checkLines = relatedCheckLines(advice?.suggestions, {
+    project,
     text: stringArg(args, "question"),
     linkBase,
+    answers: await previousAnswers(client, advice?.suggestions),
   });
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
@@ -337,11 +425,11 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       legionRunsIssue: await legionRunsPostedIssue(client, input.tool, ask.issue_key, ask.advice),
     })
   );
-  const asked = waitsOnPerson(ask);
   return withWriteRecipients(
     {
       text: [
-        `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
+        askedLine,
+        ...notComparedLines(ask, compared, notMade),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,
@@ -350,7 +438,8 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       ].join("\n"),
       details: {
         ...(await followedAskDetails(client, ask, resolved?.artifact)),
-        ...(ask.advice === undefined ? {} : { advice: ask.advice }),
+        ...(ask.under === undefined ? {} : { under: ask.under }),
+        ...(advice === undefined ? {} : { advice }),
       },
     },
     ask
@@ -391,7 +480,7 @@ export async function resolveAskCommand(context: CommandContext): Promise<Dispat
   const kind = stringArg(args, "kind") as "retracted" | "resolved";
   const { id } = await resolveAskArgument(input.tool, args, client, hostSession);
   const ask = await client.resolveAsk(id, {
-    kind,
+    state: kind,
     reason: stringArg(args, "reason"),
     actor,
   });

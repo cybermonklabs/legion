@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `merge-bot-check verdict-time` checks the held label for each decision whose source event is in
+  the day, including unchanged verdicts. It checks the label state at the decision or a repair by
+  GitHub App 5341240 before a later decision closes the window. It gives UNKNOWN when the label
+  events and Dispatch journal allow both a met and a missed decision. This includes a repair that
+  could have landed after a decision missing from the journal and a pre-gap request that could
+  have landed during a peer-read gap. The output names the clock skew assumptions and counts the
+  definite label verdicts that depend on them.
+  Live runs collect up to eight pull requests concurrently and retry the same page after a
+  GitHub rate limit.
+time: 2026-12-25T13:21:54Z
+custom:
+    Issue: INFRA-7964

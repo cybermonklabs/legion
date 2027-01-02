@@ -309,6 +309,35 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 	}
 }
 
+// A transaction that holds the waiting reconcile may ask for a claim next that this one has locked, so this one does not
+// wait for it.
+func TestAQueueOfTheNewsDoesNotWaitForAnotherWriter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	root := issueFixture("LEGION-320")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, root, root.Phase)
+		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
+	})
+	writer, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = writer.Rollback(ctx) }()
+	must(t, QueueDesignNews(ctx, records, writer, root.Key, now))
+	var rows int
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `set local lock_timeout = '5s'`)
+		must(t, err)
+		must(t, QueueDesignNews(ctx, records, tx, root.Key, now))
+		must(t, tx.QueryRow(ctx, `select count(*) from outbox where kind = $1 and issue = $2`, string(OutboxKindDesignChanges), root.Key).Scan(&rows))
+	})
+	if rows != 2 {
+		t.Fatalf("%d reconciles wait after a queue beside a writer that holds the first, want two", rows)
+	}
+}
+
 func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

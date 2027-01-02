@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Turn on push notifications in Dispatch Settings on each device.
-  When an ask starts waiting for you, the device shows the issue title and question.
-  Tap the notification to open the ask.
-time: 2026-12-21T03:16:31Z
-custom:
-  Issue: INFRA-1159

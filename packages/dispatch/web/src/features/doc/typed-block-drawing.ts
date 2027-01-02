@@ -1,3 +1,4 @@
+import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "@legion/contracts";
 import {
   askOpenerAttributes,
   askOpenerLines,
@@ -5,8 +6,6 @@ import {
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
-
-import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import {
   URGENCY_LABELS,
   type UrgencyMarks,
@@ -50,20 +49,26 @@ function drawnAttributes(
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
 ): DrawnAttribute[] {
   return Object.entries(node.attrs).flatMap(([name, value]) => {
+    const definition = type?.attributes[name];
     if (
       name === BLOCK_IDENTITY_ATTRIBUTE ||
-      type?.attributes[name]?.server === true ||
+      definition?.server === true ||
       value === null ||
       value === undefined ||
       value === ""
     ) {
       return [];
     }
-    if (type?.attributes[name]?.kind !== "block[]") {
+    if (definition?.kind !== "block[]") {
       return [{ children: [attributeValue(value)], name }];
     }
     const pointers =
-      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value)) ?? [];
+      parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value), {
+        type: node.type.name,
+        attribute: name,
+        attrs: node.attrs,
+        issueTreeCreatableSince: definition.issue_tree_creatable_since,
+      }) ?? [];
     return pointers.length === 0
       ? []
       : [
@@ -352,6 +357,12 @@ export interface AskBlockHost {
   readonly node: ProseMirrorNode;
   readonly header: HTMLElement;
   readonly footer: HTMLElement;
+  readonly witness?: DocumentWitness | undefined;
+}
+
+export interface DocumentWitness {
+  contains(snapshot: string): boolean;
+  subscribe(listener: () => void): () => void;
 }
 
 type AskBlockStamps = UrgencyMarks & {
@@ -372,7 +383,7 @@ function askBlockShell(facts: AskBlockFacts): AskBlockShell {
   return {
     contentClass: malformed ? textMutedOnSurfaceMuted : textPrimaryOnSurface,
     foldsOptions: !malformed,
-    frameClass: `proof-typed-block proof-typed-block-ask my-5 rounded-xl border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${urgencyAccent(facts.urgency, "main")} ${urgencyTint(facts.urgency)}`,
+    frameClass: `proof-typed-block proof-typed-block-ask my-6 rounded-lg border border-l-4 px-4 pt-3 pb-4 shadow-sm ${borderDefault} ${urgencyAccent(facts.urgency, "main")} ${urgencyTint(facts.urgency)}`,
     stamps: {
       "data-dispatch-ask-urgency": facts.urgency,
       "data-dispatch-ask-state": facts.state,
@@ -387,9 +398,25 @@ export function renderAskBlockShell(node: ProseMirrorNode): DOMOutputSpec {
   return [
     "section",
     { class: shell.frameClass, [TYPED_BLOCK_TYPE_ATTRIBUTE]: "ask", ...shell.stamps },
-    ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-header": "" }],
+    [
+      "div",
+      {
+        class: "not-prose",
+        contenteditable: "false",
+        "data-dispatch-ask-header": "",
+        "data-quote-skip": "",
+      },
+    ],
     ["div", { class: shell.contentClass, "data-proof-block-content": "" }, 0],
-    ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-footer": "" }],
+    [
+      "div",
+      {
+        class: "not-prose",
+        contenteditable: "false",
+        "data-dispatch-ask-footer": "",
+        "data-quote-skip": "",
+      },
+    ],
   ];
 }
 

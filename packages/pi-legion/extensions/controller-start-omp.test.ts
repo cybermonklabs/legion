@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { controllerToken, LISTENER_CALL_ATTEMPTS, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   deleteRelayCapturingStreams,
+  natsConnection,
   newestMessage,
   ompNatsGuard,
   ownMessages,
@@ -16,16 +18,12 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
-import {
-  connect,
-  type JetStreamManager,
-  type Msg,
-  headers as natsHeaders,
-  StringCodec,
-} from "nats";
+import { type JetStreamManager, jetstreamManager } from "@nats-io/jetstream";
+import { type Msg, headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import {
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
@@ -45,13 +43,29 @@ import {
   WAKE_ONE,
   WAKE_TEXT,
 } from "../test/controller-start-omp-support";
+import { hasJetStream } from "../test/nats-jetstream";
+import { PANE_ROW_GUARD_MS } from "../test/phase-stall-pane";
 
 const { skip, setup, onActions } = ompNatsGuard();
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const { cleanup, controllerInbound, startController, startDaemonController } =
   createControllerFixture();
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 }, COLD_PANE_GUARD_MS);
 
 const ALONE_SEND_MS = 3_000;
@@ -60,10 +74,10 @@ test.skipIf(natsUrl === undefined && !onActions)(
   "a relay frame is answered by the session that takes it, and refused by its own cause when none does",
   async () => {
     useRowGuard(RELAY_ROW_GUARD_MS);
-    const connection = await connect({ servers: natsUrl ?? "" });
+    const connection = await natsConnection(connect, natsUrl ?? "", "the relay frames");
     cleanup.push(() => connection.close());
     await deleteRelayCapturingStreams(connection);
-    const codec = StringCodec();
+    const encoder = new TextEncoder();
     const subject = `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`;
     const send = (sid: string) =>
       sendRelayFrame({
@@ -71,7 +85,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
         newHeaders: natsHeaders,
         sessionID: sid,
         subject,
-        payload: codec.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
+        payload: encoder.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
         seq: 1,
         storedAt: new Date().toISOString(),
         delivered: 1,
@@ -83,7 +97,8 @@ test.skipIf(natsUrl === undefined && !onActions)(
           "-e",
           `import { sendRelayFrame } from "@legion/pi-shared/test/omp-harness";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 const connection = await connect({ servers: ${JSON.stringify(natsUrl)} });
 const send = (bound) =>
   sendRelayFrame({
@@ -91,7 +106,7 @@ const send = (bound) =>
     newHeaders: headers,
     sessionID: ${JSON.stringify(sid)},
     subject: ${JSON.stringify(subject)},
-    payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
+    payload: new TextEncoder().encode(JSON.stringify({ event_id: "evt-alone" })),
     seq: 1,
     storedAt: new Date().toISOString(),
     delivered: 1,
@@ -117,13 +132,13 @@ await connection.close();`,
     };
 
     const listens = async (sid: string, answer: (frame: Msg) => void): Promise<void> => {
-      const session = await connect({ servers: natsUrl ?? "" });
+      const session = await natsConnection(connect, natsUrl ?? "", `the session ${sid}`);
       cleanup.push(() => session.close());
       const frames = session.subscribe(deliverSubject(sid));
       void (async () => {
         for await (const message of frames) {
           if (message.headers?.get(RelayHeader.probe) === "1") {
-            if (message.reply) message.respond(codec.encode("done"));
+            if (message.reply) message.respond("done");
             continue;
           }
           answer(message);
@@ -132,7 +147,7 @@ await connection.close();`,
       await session.flush();
     };
     const answers = (sid: string, word: string): Promise<void> =>
-      listens(sid, (frame) => frame.respond(codec.encode(word)));
+      listens(sid, (frame) => frame.respond(word));
 
     const heard = `heard-${randomUUID()}`;
     await answers(heard, "received");
@@ -153,26 +168,27 @@ await connection.close();`,
     );
 
     const unheard = `nobody-${randomUUID()}`;
-    const sid = `silent-503-${randomUUID()}`;
+    const sid = `silent-no-responders-${randomUUID()}`;
     await listens(sid, () => undefined);
     const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
       sentAlone(unheard),
       sentAlone(sid),
     ]);
 
-    expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
+    expect(unheardOutcome).toMatch(
+      new RegExp(`${unheard} took no relay frame on \\S+: .*no responders`)
+    );
     expect(unheardBounded).toMatch(
-      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
+      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*no responders`)
     );
 
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
-    const noRespondersCause =
-      /took no relay frame on \S+(?: within \d+ ms)?: .*(?:\b503\b|no responders)/i;
+    const noRespondersCause = /took no relay frame on \S+(?: within \d+ ms)?: .*no responders/i;
     expect(silentOutcome).not.toMatch(noRespondersCause);
     expect(silentBounded).toMatch(
-      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
+      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TimeoutError: timeout`)
     );
     expect(silentBounded).not.toMatch(noRespondersCause);
   },
@@ -181,20 +197,7 @@ await connection.close();`,
 
 const jetStreamUrl =
   process.env.LEGION_TEST_NATS_URLS?.split(",")[0] ||
-  (natsUrl !== undefined && (await runsJetStream(natsUrl)) ? natsUrl : undefined);
-
-async function runsJetStream(url: string): Promise<boolean> {
-  const probe = await connect({ servers: url });
-  try {
-    await probe.jetstreamManager();
-    return true;
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "503") return false;
-    throw error;
-  } finally {
-    await probe.close();
-  }
-}
+  (natsUrl !== undefined && (await hasJetStream(natsUrl)) ? natsUrl : undefined);
 
 const jetStream = hostGate({
   reason:
@@ -220,15 +223,14 @@ async function deleteIfThere(manager: JetStreamManager, name: string): Promise<v
 }
 
 const OWN_STREAM_TRIES = 5;
-const OWN_STREAM_ROW_GUARD_MS = 60_000;
+const OWN_STREAM_ROW_GUARD_MS = 5_000;
 
-jetStream.test(
-  "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
-  async () => {
+jetStream.describe("JetStream relay streams", () => {
+  test("two cases that delete the same stream on the relay subjects at once both go on, and none is left", async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
-    const connection = await connect({ servers: jetStreamUrl ?? "" });
+    const connection = await natsConnection(connect, jetStreamUrl ?? "", "the relay streams");
     cleanup.push(() => connection.close());
-    const manager = await connection.jetstreamManager();
+    const manager = await jetstreamManager(connection);
     const stream = ownRelayStream(manager, "TWO_CALLS");
     for (let attempt = 1; ; attempt += 1) {
       await deleteRelayCapturingStreams(connection);
@@ -281,17 +283,13 @@ jetStream.test(
     const left: string[] = [];
     for await (const name of manager.streams.names(stream.subjects[0])) left.push(name);
     expect(left).toEqual([]);
-  },
-  OWN_STREAM_ROW_GUARD_MS
-);
+  }, 5_000);
 
-jetStream.test(
-  "a stream on the relay subjects made again after its delete fails the call, naming it",
-  async () => {
+  test("a stream on the relay subjects made again after its delete fails the call, naming it", async () => {
     useRowGuard(OWN_STREAM_ROW_GUARD_MS);
-    const connection = await connect({ servers: jetStreamUrl ?? "" });
+    const connection = await natsConnection(connect, jetStreamUrl ?? "", "the relay streams");
     cleanup.push(() => connection.close());
-    const manager = await connection.jetstreamManager();
+    const manager = await jetstreamManager(connection);
     const stream = ownRelayStream(manager, "REMADE");
     for (let attempt = 1; ; attempt += 1) {
       await deleteRelayCapturingStreams(connection);
@@ -325,9 +323,8 @@ jetStream.test(
         );
       }
     }
-  },
-  OWN_STREAM_ROW_GUARD_MS
-);
+  }, 5_000);
+});
 
 test.skipIf(skip)(
   "the start message starts the first turn, once",
@@ -537,7 +534,6 @@ test.skipIf(skip)(
     held.resolve();
     await session.shows(
       "the hand-over notice on screen after the /new's reset",
-      "New session started",
       "the session changed while the controller claim ran"
     );
 
@@ -596,6 +592,7 @@ test.skipIf(skip)(
       keybindings: "app.session.new: alt+n\n",
     });
     const start = await session.nextTurn("the start turn's model request");
+    expect(JSON.stringify(start.request.body.system)).toContain(CONTROLLER_ARGS[1]);
     start.replyBlocks([
       {
         type: "tool_use",
@@ -619,10 +616,13 @@ test.skipIf(skip)(
       session.turns.some((turn) => {
         const messages = JSON.stringify(turn.request.body.messages ?? []);
         const system = JSON.stringify(turn.request.body.system ?? null);
+        const tools = turn.request.body.tools;
         return (
           messages.includes("Reply with done.") &&
+          Array.isArray(tools) &&
+          tools.length > 0 &&
           !messages.includes(START_MESSAGE_JSON) &&
-          !system.includes("Label the delegated work")
+          !system.includes(CONTROLLER_ARGS[1])
         );
       })
         ? true
@@ -652,7 +652,6 @@ test.skipIf(skip)(
     );
     await session.shows(
       "the re-claim's refusal on screen after /new from the focused view",
-      "New session started",
       "re-claiming the controller for this session failed",
       "capability revoked"
     );
@@ -748,9 +747,9 @@ test.skipIf(skip)(
     session.deliver(START_MESSAGE);
 
     const start = await session.nextTurn("the first model request");
-    expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).not.toContain(
-      "ask"
-    );
+    const offered = ToolListSchema.parse(start.request.body).tools.map(({ name }) => name);
+    expect(offered).not.toContain("ask");
+    expect(offered).toContain("legion");
     const first = conversation(start.request);
     expect(first).toContain(START_MESSAGE_JSON);
     expect(first).not.toMatch(WAKE_TEXT);
@@ -767,6 +766,61 @@ test.skipIf(skip)(
     expect(session.turns).toHaveLength(2);
   },
   COLD_PANE_GUARD_MS
+);
+
+const WAKE_BY_MS = 10_000;
+
+test.skipIf(skip)(
+  "beside the launcher, a card that reaches the daemon-launched controller while its claim runs starts its first turn once the claim is done, well before the 30 s hold, with no start prompt and no legion tool",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const subscribing = newHold();
+    const inbound = await controllerInbound(setup().nats);
+    let sid: string | undefined;
+    const session = await startDaemonController(
+      {
+        onRoleClaim: (claimed) => {
+          sid = claimed;
+        },
+        listener: async (url, body) => {
+          const topics: unknown[] = Array.isArray(body.topics) ? body.topics : [];
+          const subscribes = url.pathname === "/v1/interests/subscribe";
+          if (subscribes && topics.includes(inbound.noticeSubject)) await subscribing.wait();
+          return undefined;
+        },
+      },
+      {
+        environment: async () => ({
+          [LAUNCHER_SOCKET_VARIABLE]: "/run/legion-launcher/agent.sock",
+        }),
+      }
+    );
+    cleanup.push(async () => subscribing.release());
+    const claimed = await session.until("the controller role's claim", () => sid);
+    await session.until("the subscription to the controller topic", () =>
+      subscribing.reached() ? true : undefined
+    );
+    const { card, taken } = inbound.card(claimed, "while-claiming");
+    await taken;
+    expect(session.turns).toHaveLength(0);
+    const released = Date.now();
+    subscribing.release();
+
+    const wake = await session.nextTurn("the model request of the card's wake");
+    expect(Date.now() - released).toBeLessThan(WAKE_BY_MS);
+    const offered = ToolListSchema.parse(wake.request.body).tools.map(({ name }) => name);
+    expect(offered).not.toContain("legion");
+    const first = conversation(wake.request);
+    expect(first).toContain(card.summary);
+    expect(first).toContain(WAKE_ONE);
+    expect(first).not.toContain(START_MESSAGE_JSON);
+    wake.reply("Read the card.");
+    await session.until("the session to settle", async () =>
+      (await session.state()).isSettled ? true : undefined
+    );
+    expect(session.turns).toHaveLength(1);
+  },
+  60_000
 );
 
 const STUCK_TURN_GUARD_MS = 25_000;

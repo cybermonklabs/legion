@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -17,7 +16,7 @@ func TestAWaitingCheckersPodIsNotTornDownBetweenLooks(t *testing.T) {
 	rig := newIdleRig(t)
 	checker := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
 	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: checker, Project: "legion", Tree: rig.issue.Tree,
-		Issue: rig.issue.Key, Role: claim.RoleTester, TreeEpoch: 1, Generation: 1,
+		Issue: rig.issue.Key, Role: claim.RoleTester, Generation: 1,
 		State: supervise.StateQueued, Session: "ses-checker"}); err != nil {
 		t.Fatalf("store the waiting checker: %v", err)
 	}
@@ -28,7 +27,6 @@ func TestAWaitingCheckersPodIsNotTornDownBetweenLooks(t *testing.T) {
 	putProductionCheck(t, rig.pool, rig.issues, check)
 	before := readCheckOpenedAt(t, rig.pool, rig.issues, check)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661"})
 
 	if err := rig.machine.Handle(ctx, supervise.StreamTurnStart{Claim: rig.token}); err != nil {
 		t.Fatalf("start the independent role's turn: %v", err)

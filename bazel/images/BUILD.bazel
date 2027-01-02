@@ -28,7 +28,6 @@ harness_test(
     src = "fetch-notice.test.sh",
     data = [
         "fetch-notice.sh",
-        "//:.github/scripts/ci-log-guard.sh",
         "//:.github/scripts/ci-retry.sh",
         "//bazel/sh:test-lib.sh",
     ],

@@ -1,21 +1,31 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-
-# gazelle:build_tags natslive
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:exclude testdata
 
 go_library(
     name = "topology",
     srcs = [
-        "fixed_infra-9512.go",
+        "catchup_names.go",
+        "catchup_old_mail.go",
+        "fanout_names.go",
+        "fanout_stores.go",
         "intake.go",
-        "stored_record_bytes.go",
+        "lacking_servers.go",
+        "leftovers.go",
+        "mailboxes.go",
+        "request_info.go",
+        "role_mail.go",
+        "role_service_stores.go",
+        "server_sets.go",
+        "session_records.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/consumernames",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -26,28 +36,52 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
-        "fixed_infra-9512_live_test.go",
-        "fixed_infra-9512_test.go",
+        "catchup_old_mail_test.go",
+        "fanout_slice_test.go",
+        "fanout_stores_test.go",
+        "lacking_servers_test.go",
+        "role_mail_test.go",
+        "server_sets_test.go",
         "topology_test.go",
+        "webhook_handled_test.go",
     ],
     deps = [
         ":topology",
+        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
     ],
 )
 
 # keep
-go_tagged_test(
-    name = "topology_natslive_test",
+go_control_run_test(
+    name = "control_fanout_ttl_disabled",
     size = "small",
-    of = "topology_test",
-    deadline = 60,
-    tag = "natslive",
+    timeout = "short",
+    filter = "TestFanoutRows/settings",
+    library = ":topology",
+    message = "a row and the end of a behind mark name their time to live",
+    patch = "faults/fanout-ttl-disabled.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/topology/faults/"],
+    runs = [":control_fanout_ttl_disabled"],
 )
 
 exports_files(

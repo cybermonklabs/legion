@@ -107,17 +107,12 @@ func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnsw
 	}
 
 	rig.fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"the earlier grant to be revoked once the store says the mint committed", func() bool {
-			_, err := rig.grants.Redeem(earlier.GrantID)
-			return errors.Is(err, credential.ErrUnavailable)
-		})
-	status := rig.h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: earlier.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
-	refused(t, status, http.StatusForbidden, "GRANT_UNAVAILABLE")
-	if len(rig.statuses.writes) != 0 {
-		t.Fatalf("Dispatch writes = %+v, want none from a revoked controller grant", rig.statuses.writes)
+	awaitConfirmedMint(t, rig.log)
+	if _, err := rig.grants.Redeem(earlier.GrantID); !errors.Is(err, credential.ErrUnavailable) {
+		t.Fatalf("the earlier grant after the store answers = %v, want it revoked", err)
 	}
+	refused(t, rig.h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: earlier.GrantID, Issue: "LEGION-208"}, nil), http.StatusForbidden, "GRANT_UNAVAILABLE")
 	if got := rig.generation(t); got != 2 {
 		t.Fatalf("the controller generation = %d, want 2: no second mint ran", got)
 	}
@@ -145,10 +140,7 @@ func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing
 	operator := controllerGrant(t, rig.h)
 
 	rig.fault.Refuse(false)
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
-		"mint A's hook once the store says it committed", func() bool {
-			return len(rig.log.lines("api: minted a controller capability; the previous controller's registration and grants are revoked", "generation=2")) == 1
-		})
+	awaitConfirmedMint(t, rig.log)
 	for _, held := range []struct {
 		name string
 		id   string
@@ -157,9 +149,16 @@ func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing
 			t.Errorf("%s after mint A's late hook = %v, want it to stand", held.name, err)
 		}
 	}
-	status := rig.h.request(http.MethodPost, "/legion/v1/issues/status",
-		IssueStatusRequest{GrantID: current.GrantID, Issue: "LEGION-208", Status: "backlog", ExpectedSequence: 7}, nil)
-	if status.Code != http.StatusOK {
-		t.Fatalf("issue status with the newer session's grant = %d; body %s", status.Code, status.Body)
+	refused(t, rig.h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: current.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
+}
+
+func awaitConfirmedMint(t *testing.T, log *lockedLog) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 10*time.Second, time.Second))
+	defer cancel()
+	lines := log.waitLines(t, ctx, "api: minted a controller capability; the previous controller's registration and grants are revoked", "generation=2")
+	if len(lines) != 1 {
+		t.Fatalf("mint A's hook logged %d confirmations, want one: %q", len(lines), lines)
 	}
 }

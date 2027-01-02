@@ -46,13 +46,23 @@ function leafRows(root: Element): LeafRow[] {
       ),
     ].map((leaf) => {
       const marks: string[] = [];
+      const ownLink =
+        leaf.tagName === "IMG" &&
+        leaf.hasAttribute("data-link") &&
+        leaf.parentElement?.tagName === "A" &&
+        leaf.parentElement.childElementCount === 1
+          ? leaf.parentElement
+          : null;
       for (
         let ancestor = leaf.parentElement;
         ancestor !== null && ancestor !== paragraph;
         ancestor = ancestor.parentElement
       ) {
         const tag = ancestor.tagName.toLowerCase();
-        if (tag === "strong" || tag === "em" || tag === "del" || tag === "a") {
+        if (
+          ancestor !== ownLink &&
+          (tag === "strong" || tag === "em" || tag === "del" || tag === "a")
+        ) {
           marks.push(tag);
         }
       }

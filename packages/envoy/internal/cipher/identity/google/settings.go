@@ -66,7 +66,7 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // account is pinned.
 
 func LoadConfig(getenv func(string) string) (Config, error) {
-	return loadConfigWithPilot(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
+	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
 }
 
 func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
@@ -176,8 +176,8 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 }
 
 func (c Config) Check() error {
-	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 && c.ActorPilot == nil {
-		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
+	if c.Audience != "" && !c.NamedAsCaller && len(c.ServicesByAccount) == 0 {
+		return fmt.Errorf("BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS or BROKER_NATS_HOLD_READERS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES; with none, no Google identity token for that audience could ever be accepted")
 	}
 	return nil
 }
@@ -195,11 +195,7 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 			mentions = append(mentions, identity.Mention{Variable: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", Service: entry.Service, Job: entry.Job})
 			continue
 		}
-		setting := "BROKER_VM_EXCHANGE_ACCOUNTS"
-		if c.ActorPilot != nil && c.ActorPilot.Account == entry.Account {
-			setting = actorPilotSetting
-		}
-		mentions = append(mentions, identity.Mention{Variable: setting, Person: entry.Person, Service: entry.Service})
+		mentions = append(mentions, identity.Mention{Variable: "BROKER_VM_EXCHANGE_ACCOUNTS", Person: entry.Person, Service: entry.Service})
 	}
 	return mentions
 }
@@ -370,7 +366,7 @@ func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	return c
 }
 
-func (c Config) Exchanges() bool { return c.exchangeAudience() != "" }
+func (c Config) Exchanges() bool { return c.Audience != "" }
 
 func (c Config) ExchangeFields() []any {
 	jobs := 0
@@ -385,7 +381,7 @@ func (c Config) ExchangeFields() []any {
 func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }
 
 func (c Config) LogSettings() {
-	if audience := c.exchangeAudience(); audience != "" {
+	if audience := c.Audience; audience != "" {
 		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", audience,
 			"services", strings.Join(c.Services(), ","), "fleets", len(c.Machines))
 	}

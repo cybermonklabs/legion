@@ -1,16 +1,25 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "versions",
     srcs = [
         "delta.go",
+        "nohooks.go",
+        "pass.go",
+        "plan.go",
+        "repack_check.go",
         "task_runs.go",
+        "testhooks.go",
         "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pmezard_go_difflib//difflib",
@@ -19,16 +28,29 @@ go_library(
 
 go_test(
     name = "versions_test",
-    srcs = ["versions_test.go"],
+    srcs = [
+        "export_hooks_test.go",
+        "export_test.go",
+        "pass_hooks_test.go",
+        "pass_test.go",
+        "plan_test.go",
+        "repack_check_test.go",
+        "text_runs_test.go",
+        "versions_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/versions/versions_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
-    services = ["postgres"],
+    embed = [":versions"],
+    services = ["postgres_dispatch"],
     deps = [
-        ":versions",
+        "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions/versionstest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],

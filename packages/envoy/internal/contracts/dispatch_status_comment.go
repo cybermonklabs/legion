@@ -114,24 +114,18 @@ func DispatchStatusCommentProjects(body string) []string {
 	return projects
 }
 
-func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
+func projectDispatchCommentEvent(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (bool, error) {
 	var author struct{ Kind, ID string }
 	changed := false
 	if json.Unmarshal(payload["author"], &author) == nil && IsDispatchStatusCommentActor(author.Kind, author.ID) {
 		changed = redactDispatchStatusCommentPayload(payload, sees)
 	}
 	replyChanged, err := redactDispatchReplyBlock(payload, sees, seesUnknownReplySource)
-	if err != nil {
-		return nil, err
-	}
-	if !changed && !replyChanged {
-		return nil, nil
-	}
-	return json.Marshal(payload)
+	return changed || replyChanged, err
 }
 
 func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees func(project string) bool) bool {
-	changed := redactEventReferences(payload, sees)
+	changed := false
 	var body string
 	if json.Unmarshal(payload["body"], &body) == nil {
 		if projected, redacted := RedactDispatchStatusComment(body, sees); redacted {
@@ -143,7 +137,15 @@ func redactDispatchStatusCommentPayload(payload map[string]json.RawMessage, sees
 }
 
 // ReplyBlockProjectsField lists the source projects on new events. A present empty list
-// identifies a source that needs no extra project. An older event has no list.
+// identifies a source that needs no extra project. An older event has no list, and neither has
+// the frame in which a direct post is delivered, whose payload names a session in
+// direct_session_id.
+//
+// A payload that names such a session and has no list keeps its quote. A direct post can quote
+// only a post of its own conversation, and the quoted post was judged before the payload comes
+// here: the listener reads its projects in the event's ProtectedProjectsField. The listeners of
+// earlier releases empty a comment's block that has no list, so the frame names the block as a
+// message's.
 const ReplyBlockProjectsField = "reply_block_projects"
 
 func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(string) bool, seesUnknownSource func() bool) (bool, error) {
@@ -165,17 +167,22 @@ func redactDispatchReplyBlock(payload map[string]json.RawMessage, sees func(stri
 		if !slices.ContainsFunc(projects, func(project string) bool { return !sees(project) }) {
 			return false, nil
 		}
-	} else if seesUnknownSource != nil && seesUnknownSource() {
+	} else if namesDirectSession(payload) || seesUnknownSource != nil && seesUnknownSource() {
 		return false, nil
 	}
 	delete(payload, ReplyBlockProjectsField)
 	block["text"] = json.RawMessage(`""`)
 	delete(block, "quote")
 	delete(block, "occurrence")
-	projected, err := json.Marshal(block)
+	projected, err := EncodeInStoredOrder(raw, block)
 	if err != nil {
 		return false, err
 	}
 	payload["reply_block"] = projected
 	return true, nil
+}
+
+func namesDirectSession(payload map[string]json.RawMessage) bool {
+	var session string
+	return json.Unmarshal(payload["direct_session_id"], &session) == nil && session != ""
 }

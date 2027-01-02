@@ -2,7 +2,7 @@
   "schema": "pmdoc/task-form-paste/v1",
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "schema_defaults": {
-    "rule": "requirement kind/under/supports/about/base/removes and plan_task attests/size/skills/docs/issue/pull_request/workspace and check branches/statement/procedure/runner/selector/job/time_limit/base/removes and component name/kind/under/joins/base/removes and conclusion statement/difference/no_statement absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "requirement kind/under/supports/about/base/removes and plan_task attests/size/skills/docs/issue/pull_request/workspace/role/agent/model/fixes_defect and check branches/statement/procedure/runner/selector/job/time_limit/base/removes and component name/kind/under/joins/base/removes and conclusion statement/difference/no_statement absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
     "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
   },
@@ -192,20 +192,7 @@
     },
     {
       "name": "task-after-empty-ordered",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-after-empty-paragraph",
@@ -317,66 +304,15 @@
     },
     {
       "name": "task-form-blank-empty-ordered-first-item-checked",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.1.attrs.label",
-          "before": "•",
-          "after": "2."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.1.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-blank-ordered-start-2-checked",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "2."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-blank-ordered-start-2-unchecked",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "2."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-checked-aligned-table",
@@ -418,20 +354,7 @@
     },
     {
       "name": "task-form-checked-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-checked-quote",
@@ -853,18 +776,6 @@
           "path": "content.0.content.0.content.1.attrs.id",
           "before": "",
           "after": "h"
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
         }
       ]
     },
@@ -975,20 +886,7 @@
     },
     {
       "name": "task-form-unchecked-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-unchecked-quote",
@@ -1038,20 +936,7 @@
     },
     {
       "name": "task-form-upper-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-form-upper-quote",
@@ -1145,20 +1030,7 @@
     },
     {
       "name": "task-literal-box-checked-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-literal-box-checked-quote",
@@ -1219,20 +1091,7 @@
     },
     {
       "name": "task-literal-box-unchecked-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.1.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "task-literal-box-unchecked-quote",
@@ -1260,18 +1119,6 @@
           "path": "content.13.content.0.content.0.content.0.text",
           "before": " b",
           "after": "b"
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.27.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.27.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
         }
       ]
     },
@@ -1453,18 +1300,6 @@
           "path": "content.0.content.0.content.2.attrs.id",
           "before": "",
           "after": "h"
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
         }
       ]
     },
@@ -1476,18 +1311,6 @@
           "path": "content.0.content.0.content.2.attrs.id",
           "before": "",
           "after": "h"
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.label",
-          "before": "•",
-          "after": "10."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
         }
       ]
     },
@@ -1859,20 +1682,7 @@
     },
     {
       "name": "next-line-checked-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.2.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.2.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "next-line-checked-quote",
@@ -1922,20 +1732,7 @@
     },
     {
       "name": "next-line-unchecked-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.2.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.2.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "next-line-unchecked-quote",
@@ -1985,20 +1782,7 @@
     },
     {
       "name": "next-line-upper-ordered-list",
-      "differences": [
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.2.content.0.attrs.label",
-          "before": "•",
-          "after": "1."
-        },
-        {
-          "transform": "Slice.maxOpen, replaceSelection",
-          "path": "content.0.content.0.content.2.content.0.attrs.listType",
-          "before": "bullet",
-          "after": "ordered"
-        }
-      ]
+      "differences": []
     },
     {
       "name": "next-line-upper-quote",

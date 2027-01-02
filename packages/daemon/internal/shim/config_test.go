@@ -60,6 +60,36 @@ func TestParseAddressAcceptsTheListenersTwoFamiliesOnly(t *testing.T) {
 	}
 }
 
+// TestParseAddressTakesAWorkerStreamOverWSS holds the worker stream of an actor's role: the address
+// the launcher's transport takes, wss://<host>:<port>/stream, and no other WSS address.
+func TestParseAddressTakesAWorkerStreamOverWSS(t *testing.T) {
+	for _, value := range []string{"wss://legion.legion.example:443/stream", "wss://127.0.0.1:13371/stream"} {
+		network, address, err := shim.ParseAddress(value)
+		if err != nil || network != "wss" || address != value {
+			t.Errorf("ParseAddress(%q) = %q, %q, %v; want wss and the address as given", value, network, address, err)
+		}
+	}
+	for _, value := range []string{
+		"wss://legion.legion.example/stream",
+		"wss://legion.legion.example:443/legion/v1/worker",
+		"wss://legion.legion.example:443",
+		"wss://legion.legion.example:0/stream",
+		"wss://user@legion.legion.example:443/stream",
+		"wss://legion.legion.example:443/stream?x=1",
+		"wss://legion.legion.example:443/stream#frag",
+		"ws://legion.legion.example:443/stream",
+	} {
+		_, _, err := shim.ParseAddress(value)
+		if err == nil {
+			t.Errorf("ParseAddress(%q) accepted an address the worker stream's transport refuses", value)
+			continue
+		}
+		if !strings.Contains(err.Error(), "--connect") || !strings.Contains(err.Error(), value) {
+			t.Errorf("ParseAddress(%q) = %v; the refusal must name --connect and the value", value, err)
+		}
+	}
+}
+
 func TestReadBootTokenRefusesAnUnreadableOrBlankFile(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "token")

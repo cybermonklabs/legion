@@ -5,11 +5,10 @@ import * as P from "./palette";
 import {
   badgeBlocking,
   calloutDangerBg,
-  calloutWarningBg,
   focusVisibleRing,
-  pageInkText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
+  secondaryButtonText,
 } from "./shell-classes";
 
 export type ColorPair = Readonly<Record<"light" | "dark", Swatch>>;
@@ -66,9 +65,6 @@ export const THEME_COLORS = {
   "badge-info": pair(P.SKY_100, P.SKY_950),
   "badge-info-ink": pair(P.SKY_800, P.SKY_300),
   "badge-info-raised": pair(P.SKY_100, P.SKY_900),
-  "badge-info-hover": pair(P.SKY_200, P.SKY_900),
-  "badge-info-outline": pair(P.SKY_300, P.SKY_800),
-  "badge-info-edge": pair(P.SKY_200, P.SKY_800),
   danger: pair(P.ROSE_700, P.ROSE_400),
   "danger-hover": pair(P.ROSE_900, P.ROSE_300),
   "danger-hover-line": pair(P.ROSE_300, P.ROSE_800),
@@ -78,7 +74,6 @@ export const THEME_COLORS = {
   "badge-danger": pair(P.ROSE_100, P.ROSE_950),
   "badge-danger-ink": pair(P.ROSE_800, P.ROSE_300),
   "badge-danger-raised": pair(P.ROSE_100, P.ROSE_900),
-  "badge-danger-hover": pair(P.ROSE_200, P.ROSE_900),
   "diff-removed-ink": pair(P.ROSE_950, P.ROSE_100),
   "dot-danger": pair(P.ROSE_500, P.ROSE_400),
   "code-error": pair(P.WHITE, P.ROSE_950),
@@ -89,7 +84,6 @@ export const THEME_COLORS = {
   "callout-warning-line": pair(P.AMBER_200, P.AMBER_900),
   "callout-warning-title": pair(P.AMBER_950, P.AMBER_300),
   "badge-warning": pair(P.AMBER_100, P.AMBER_950),
-  "badge-warning-raised": pair(P.AMBER_100, P.AMBER_900),
   "search-hit-ink": pair(P.AMBER_950, P.AMBER_100),
   "dot-warning": pair(P.AMBER_500, P.AMBER_400),
   success: pair(P.EMERALD_700, P.EMERALD_400),
@@ -123,16 +117,16 @@ export const THEME_COLORS = {
   "selection-bar": pair(P.NEUTRAL_900),
   "selection-bar-ink": pair(P.NEUTRAL_100),
   "selection-bar-key-ink": pair(P.NEUTRAL_300),
-  "status-triage": pair(P.SKY_100),
-  "status-icebox": pair(P.SKY_200),
-  "status-backlog": pair(P.SKY_300),
-  "status-todo": pair(P.SKY_400),
-  "status-in-progress": pair(P.SKY_500),
-  "status-testing": pair(P.SKY_700),
-  "status-needs-review": pair(P.SKY_800),
-  "status-retro": pair(P.SKY_900),
-  "status-done": pair(P.SKY_950),
-  "status-ink": pair(P.SKY_950),
+  "status-triage": pair(P.SLATE_200),
+  "status-icebox": pair(P.SLATE_300),
+  "status-backlog": pair(P.SLATE_400),
+  "status-todo": pair(P.SLATE_500),
+  "status-in-progress": pair(P.AMBER_200),
+  "status-testing": pair(P.AMBER_300),
+  "status-needs-review": pair(P.AMBER_400),
+  "status-retro": pair(P.AMBER_500),
+  "status-done": pair(P.EMERALD_700),
+  "status-ink": pair(P.SLATE_900),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
 export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
@@ -179,17 +173,13 @@ export const CARD_HOVER_ACCENT = THEME_COLORS["accent-soft"];
 export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
 
 export const borderStrongHover = "hover:border-line-strong";
-export const focusBorder = "focus:border-focus";
 export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 export const focusWithinRing = "focus-within:ring-focus";
-export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
 export const controlHoverBorder = "hover:border-accent";
-export const forcedColorsPressedOutline =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
 registerText("focus ring on surface", FOCUS_ACCENT, SURFACE, 3);
@@ -203,10 +193,10 @@ export const SUCCESS_TEXT = THEME_COLORS.success;
 export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 
 export const dangerHoverText = "hover:text-danger-hover";
-export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
-export const successHoverText = "hover:text-success-hover";
 export const hoverToDangerText = "hover:text-danger";
+
+export const chipRemoveButton = `font-medium ${secondaryButtonText} ${hoverToDangerText} refused:cursor-not-allowed refused:opacity-50`;
 
 registerText("link on surface", LINK, SURFACE);
 registerText("link hover on surface", LINK_HOVER, SURFACE);
@@ -233,26 +223,26 @@ const ISSUE_STATUS_SCALE: Record<IssueStatus, readonly [string, ColorPair, Color
     THEME_COLORS["status-backlog"],
     THEME_COLORS["status-ink"],
   ],
-  todo: ["bg-status-todo text-status-ink", THEME_COLORS["status-todo"], THEME_COLORS["status-ink"]],
+  todo: ["bg-status-todo text-on-accent", THEME_COLORS["status-todo"], THEME_COLORS["on-accent"]],
   in_progress: [
     "bg-status-in-progress text-status-ink",
     THEME_COLORS["status-in-progress"],
     THEME_COLORS["status-ink"],
   ],
   testing: [
-    "bg-status-testing text-on-accent",
+    "bg-status-testing text-status-ink",
     THEME_COLORS["status-testing"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   needs_review: [
-    "bg-status-needs-review text-on-accent",
+    "bg-status-needs-review text-status-ink",
     THEME_COLORS["status-needs-review"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   retro: [
-    "bg-status-retro text-on-accent",
+    "bg-status-retro text-status-ink",
     THEME_COLORS["status-retro"],
-    THEME_COLORS["on-accent"],
+    THEME_COLORS["status-ink"],
   ],
   done: ["bg-status-done text-on-accent", THEME_COLORS["status-done"], THEME_COLORS["on-accent"]],
 };
@@ -322,6 +312,31 @@ export const calloutInfoBorder = "border-callout-info-line";
 export const calloutInfoBg = "bg-callout-info";
 export const calloutInfoTitleText = "text-callout-info-title";
 export const inlineWarningText = "text-warning-ink";
+export const askAnswerBand = {
+  main: {
+    approved: {
+      band: "border-callout-success-line bg-callout-success",
+      mark: "bg-success text-callout-success",
+    },
+    changes: {
+      band: "border-callout-warning-line bg-surface-muted",
+      mark: "bg-warning-line text-callout-warning",
+    },
+    ink: "text-ink-primary",
+    neutral: { band: "border-line bg-surface-muted", mark: "bg-ink-secondary text-surface-muted" },
+    quiet: "text-ink-muted-strong",
+  },
+  page: {
+    approved: { band: "border-page-hair bg-page-pane", mark: "bg-page-passed text-page-paper" },
+    changes: {
+      band: "border-page-waiting bg-page-pane",
+      mark: "bg-page-waiting-text text-page-paper",
+    },
+    ink: "text-page-ink",
+    neutral: { band: "border-page-hair bg-page-pane", mark: "bg-page-ink text-page-paper" },
+    quiet: "text-page-quiet",
+  },
+} as const;
 
 registerText("danger callout text", CALLOUT_DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("warning callout text", CALLOUT_WARNING_TEXT, CALLOUT_WARNING_BG);
@@ -350,6 +365,15 @@ registerText("link on callout-info", LINK, CALLOUT_INFO_BG);
 registerText("primary text on selected card", TEXT_PRIMARY, SELECTED_CARD_BG);
 registerText("option description text on selected card", TEXT_OPTION_DESCRIPTION, SELECTED_CARD_BG);
 registerText("link text on selected card", LINK, SELECTED_CARD_BG);
+registerText(
+  "muted text (surface-muted shade) on success callout",
+  TEXT_MUTED_ON_SURFACE_MUTED,
+  CALLOUT_SUCCESS_BG
+);
+registerText("answer mark on success", CALLOUT_SUCCESS_BG, SUCCESS_TEXT, 3);
+registerText("answer mark on warning line", CALLOUT_WARNING_BG, THEME_COLORS["warning-line"], 3);
+registerText("amber answer mark on surface-muted", THEME_COLORS["warning-line"], SURFACE_MUTED, 3);
+registerText("answer mark on secondary text", SURFACE_MUTED, TEXT_SECONDARY, 3);
 registerText(
   "option description text on surface-recessed",
   TEXT_OPTION_DESCRIPTION,
@@ -437,24 +461,12 @@ export const badgePrimary = {
   bg: "bg-badge-info",
   text: "text-badge-info-ink",
 };
-export const badgePrimaryHoverBg = "hover:bg-badge-info-hover";
-export const badgeBlockingHoverBg = "hover:bg-badge-danger-hover";
-registerText(
-  "primary badge text on its hover",
-  BADGE_PRIMARY_TEXT,
-  THEME_COLORS["badge-info-hover"]
-);
-registerText(
-  "blocking badge text on its hover",
-  BADGE_BLOCKING_TEXT,
-  THEME_COLORS["badge-danger-hover"]
-);
 
-export const priorityBadge = [badgeBlocking, badgeHigh, badgeLow, badgeLow] as const;
+export const priorityBadge = [badgeLow, badgeLow, badgeLow, badgeLow] as const;
 
 export const askUrgencyBlockingBorder = "border-l-dot-danger";
-export const askUrgencyHighBorder = "border-l-dot-warning";
-export const askUrgencyMedBorder = "border-l-accent";
+export const askUrgencyHighBorder = "border-l-ink-disabled";
+export const askUrgencyMedBorder = "border-l-ink-disabled";
 export const askUrgencyLowBorder = "border-l-ink-disabled";
 export const askUrgencyAccent = {
   blocking: askUrgencyBlockingBorder,
@@ -464,18 +476,16 @@ export const askUrgencyAccent = {
 } as const;
 export const askBlockTint = {
   blocking: calloutDangerBg,
-  high: calloutWarningBg,
+  high: surfaceRecessedBg,
   low: surfaceRecessedBg,
-  med: calloutInfoBg,
+  med: surfaceRecessedBg,
 } as const;
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
-export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
-export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
 export const askBlockPill = {
   blocking: { bg: "bg-badge-danger-raised", text: badgeBlocking.text },
-  high: { bg: "bg-badge-warning-raised", text: badgeHigh.text },
+  high: badgeLow,
   low: badgeLow,
-  med: { bg: "bg-badge-info-raised", text: badgeMed.text },
+  med: badgeLow,
 } as const;
 
 registerText("primary text on danger callout", TEXT_PRIMARY, CALLOUT_DANGER_BG);
@@ -487,18 +497,11 @@ registerText(
   CALLOUT_DANGER_BG
 );
 registerText(
-  "muted text (surface-muted shade) on warning callout",
-  TEXT_MUTED_ON_SURFACE_MUTED,
-  CALLOUT_WARNING_BG
-);
-registerText(
   "muted text (surface-muted shade) on surface-recessed",
   TEXT_MUTED_ON_SURFACE_MUTED,
   SURFACE_RECESSED
 );
 registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOCKING_BG);
-registerText("decision pill: high", BADGE_HIGH_TEXT, ASK_BLOCK_PILL_HIGH_BG);
-registerText("decision pill: med", BADGE_MED_TEXT, ASK_BLOCK_PILL_MED_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);
@@ -508,22 +511,8 @@ export const statusPill = {
   bg: "bg-surface-muted",
   text: "text-status-pill-ink",
 };
-export const statusPillDot = "bg-ink-muted";
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
-
-export const approvalPill = {
-  approved: "border-success text-success",
-  awaiting: "border-warning-line text-warning-ink",
-  changes_requested: "border-danger text-danger",
-  draft: "border-dashed border-line-strong text-ink-secondary",
-  stale: "border-warning-line text-warning-ink",
-} as const;
-
-registerText("approved approval pill", SUCCESS_TEXT, SURFACE);
-registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
-registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
-registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
 
 registerText("urgency:blocking badge", BADGE_BLOCKING_TEXT, BADGE_BLOCKING_BG);
 registerText("urgency:high badge", BADGE_HIGH_TEXT, BADGE_HIGH_BG);
@@ -568,9 +557,6 @@ registerText(
   PRIMARY_BUTTON_DISABLED_BG
 );
 
-export const secondaryButtonGroupHoverBorder = "group-not-refused:group-hover:border-accent";
-export const secondaryButtonGroupDisabledText = "group-refused:text-ink-disabled";
-
 export const splitButtonLiveFrame = "border-primary";
 export const splitButtonRefusedFrame = "border-line-strong bg-surface";
 export const splitButtonRule = "bg-split-button-rule";
@@ -584,10 +570,6 @@ registerText(
   TEXT_SECONDARY,
   SURFACE_MUTED
 );
-export const badgePrimaryOutline =
-  "border border-badge-info-outline text-badge-info-ink hover:bg-callout-info";
-registerText("primary outline badge text on surface", BADGE_PRIMARY_TEXT, SURFACE);
-export const badgePrimaryEdge = "border-badge-info-edge";
 
 export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
 export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";
@@ -608,9 +590,6 @@ registerText(
   THEME_COLORS["selection-bar-key-ink"],
   THEME_COLORS["selection-bar"]
 );
-
-export const growingField =
-  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
 
 registerText("rail primary text", THEME_COLORS["rail-ink"], THEME_COLORS.rail);
 registerText("rail secondary text", THEME_COLORS["rail-ink-secondary"], THEME_COLORS.rail);
@@ -647,7 +626,7 @@ export const PAGE_COLORS = {
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
   "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
   "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
@@ -664,6 +643,7 @@ export const PAGE_COLORS = {
   "page-question": pair(P.PAGE_QUESTION, P.BLUE_400),
   "page-question-tint": pair(P.PAGE_QUESTION_TINT, P.BLUE_950),
   "page-quiet": pair(P.PAGE_QUIET, P.SLATE_400),
+  "page-selected": pair(P.PAGE_SELECTED, P.SLATE_900),
   "page-statement": pair(P.PAGE_STATEMENT, P.TEAL_400),
   "page-statement-tint": pair(P.PAGE_STATEMENT_TINT, P.TEAL_950),
   "page-step": pair(P.PAGE_STEP, P.AMBER_400),
@@ -691,15 +671,11 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
-export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-export const pageAvatar = "bg-page-ink text-page-paper";
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 export const pageRowBorder = "border-page-line";
@@ -707,10 +683,19 @@ export const pageRowHoverBg = "hover:bg-page-mark";
 export const pageFailedText = "text-page-failed";
 export const pageDecisionText = "text-page-decision";
 
+export const dsCardFrame = "border-page-line bg-page-pane";
+export const dsCardHead = `${pageMarkBg}`;
+export const dsGhostHoverOnHead = "not-refused:hover:bg-page-hair";
+export const dsGhostRefused = "refused:cursor-not-allowed refused:text-ink-disabled";
+export const dsStrokePaper = "stroke-page-paper";
+export const dsRedText = `${pageFailedText}`;
+export const dsOrangeText = "text-page-waiting-text";
+export const dsLinkText = "text-page-question";
+
 export const pageWordsText = "text-page-words";
 export const pageGuideLineBg = "bg-page-line";
 export const pageFocusedRow =
-  "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)]";
+  "bg-page-pane shadow-[0_0_0_1px_var(--color-page-hair),inset_3px_0_0_var(--color-page-muted)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid forced-colors:outline-[CanvasText]";
 export const pageOwnWordsRule = "shadow-[inset_2px_0_0_var(--color-page-ink)] pl-2.5";
 export const pageFoldedHalo = "shadow-[0_0_0_4px_var(--color-page-hair)]";
 export const pagePointRing = "outline-[1.5px] outline-offset-2 outline-page-quiet";
@@ -750,68 +735,58 @@ export const pageStateText = {
   waiting: "text-page-waiting-text",
 } as const;
 
+export const lineBoxLimit = "[--growing-limit:150px]";
+export const lineBoxFlush = `[--growing-pad:0px] [--growing-focus-offset:-1px] ${lineBoxLimit}`;
+export const overPageBoxLimit = "[--growing-limit:20dvh]";
+export const pageLineField = `min-w-0 flex-1 pb-0.5 text-sm leading-prose text-page-ink ${lineBoxLimit}`;
+
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
-  chipOff: {
-    ask: "border-page-question bg-page-paper text-page-question",
-    comment: "border-page-ink bg-page-paper text-page-ink",
-  },
-  chipOn: {
-    ask: "border-page-question bg-page-question text-page-paper",
-    comment: "border-page-ink bg-page-ink text-page-paper",
-  },
-  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
-  field:
-    "block max-h-[150px] min-h-[26px] min-w-0 flex-1 resize-none border-0 bg-transparent py-px text-[15px] leading-6 text-page-ink outline-none placeholder:truncate placeholder:text-page-quiet max-[761px]:group-focus-within:basis-full",
+  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink any-pointer-coarse:gap-2",
+  controls:
+    "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
+  field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-[22px] text-page-muted",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:mb-1 md:any-pointer-coarse:mb-2",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
-export const pageSend = `${pageSendBox} bg-page-ink`;
-export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
-
-export const pageComposerControl = "inline-flex items-center justify-center";
+export const pageSend = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing} bg-page-ink`;
 
 export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+  "relative -ml-1 before:absolute before:inset-0 before:rounded-md hover:before:bg-page-waiting-tint any-pointer-coarse:before:inset-y-1 md:any-pointer-coarse:before:inset-y-2 has-aria-pressed:font-semibold has-aria-pressed:text-page-ink has-aria-pressed:before:bg-page-waiting-tint";
 
-export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
-export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+export const pageMenu =
+  "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
+export const pageMenuItem = "cursor-default! rounded-[7px]! font-medium";
 
-/** The Plan view's Gantt chart (`features/issue-page/plan-filter/GanttChart.tsx`): a row's
- *  planned bar, the step's tint inside a solid rule of the step's colour; its actual bar, solid in
- *  the step's colour; its overrun from its planned end to now in the page's orange; the now line
- *  in the ink. An arrow between two rows is a stroke: the quiet grey, the step's colour while one
- *  of its rows holds the focus, and the page's orange, dashed, where the actual times break its
- *  order. The due mark is a dashed rule of the ink (`pageInkBorder`) and the axis's faint lines
- *  `pageGuideLineBg`. Each shape stands beside words that say what it shows - the row's facts,
- *  its actual times, its overrun and its warning, its reason, the head row's ticks, "Now" and
- *  "Due" - so none is the only thing that says it.
- *
- *  Forced colours force a background to the opposite of the text colour, so a shape drawn by its
- *  background alone would paint like the track it stands on, and every stroke alike. The actual
- *  bar and the now line take the system's text colour there, and the overrun and the warning
- *  arrow its highlight: system colours, which forced colours keep. The planned bar keeps its
- *  rule, which forced colours paint in the text colour. */
 export const pageGanttPlanned = "border-page-step bg-page-step-tint";
-export const pageGanttActual = "bg-page-step forced-colors:bg-[CanvasText]";
-export const pageGanttOverrun = "bg-page-waiting forced-colors:bg-[Highlight]";
 export const pageGanttNow = "bg-page-ink forced-colors:bg-[CanvasText]";
-export const pageGanttLink = "stroke-page-quiet";
-export const pageGanttLinkFocused = "stroke-page-step";
-export const pageGanttLinkWarning = "stroke-page-waiting forced-colors:stroke-[Highlight]";
+export const pageGanttLink = "stroke-page-quiet forced-colors:stroke-[CanvasText]";
+export const pageGanttLinkFocused = "stroke-page-step forced-colors:stroke-[CanvasText]";
+export const pageTimelineClosed = "bg-page-passed forced-colors:bg-[CanvasText]";
+export const pageTimelineDocument = "bg-page-muted forced-colors:bg-[CanvasText]";
+export const pageTimelineLate = "bg-page-failed forced-colors:bg-[Highlight]";
+export const pageTimelineExpected =
+  "border-[1.5px] border-solid border-page-muted bg-page-paper forced-colors:border-[CanvasText]";
+export const pageTimelineExpectedLate =
+  "border-[1.5px] border-solid border-page-failed bg-page-paper forced-colors:border-[Highlight]";
+export const pageTimelineMeter =
+  "bg-page-mark forced-colors:border forced-colors:border-[CanvasText]";
+export const pageTimelinePullOpen = "bg-page-decision forced-colors:bg-[LinkText]";
+export const pageTimelinePullWaits = "border border-page-decision forced-colors:border-[LinkText]";
+export const pageTimelineQuietLine = "bg-page-quiet forced-colors:bg-[CanvasText]";
+export const pageTimelineRun = "forced-colors:bg-[CanvasText]";
+export const pageTimelineSentBack =
+  "border-b-[3px] border-page-failed forced-colors:border-[Highlight]";
+export const pageTimelineUsed = "bg-page-step forced-colors:bg-[CanvasText]";
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {
@@ -822,6 +797,20 @@ registerText("page-paper text on page-ink", pageColor("page-paper"), pageColor("
 registerText("page-ink text on page-mark", pageColor("page-ink"), pageColor("page-mark"));
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-quiet twisty on page-mark", pageColor("page-quiet"), pageColor("page-mark"), 3);
+for (const ink of [
+  "page-ink",
+  "page-words",
+  "page-muted",
+  "page-quiet",
+  "page-check",
+  "page-decision",
+  "page-failed",
+  "page-question",
+  "page-statement",
+  "page-waiting-text",
+] as const) {
+  registerText(`${ink} text on page-selected`, pageColor(ink), pageColor("page-selected"));
+}
 for (const kind of [
   "page-agent",
   "page-check",
@@ -859,6 +848,7 @@ registerText(
   pageColor("page-ink"),
   pageColor("page-waiting-tint")
 );
+registerText("danger text on page-paper", DANGER_TEXT, pageColor("page-paper"));
 registerText(
   "page-waiting-text text on page-paper",
   pageColor("page-waiting-text"),
@@ -900,6 +890,12 @@ for (const ground of ["page-paper", "page-pane"] as const) {
 
 registerText("page-muted text on page-mark", pageColor("page-muted"), pageColor("page-mark"));
 registerText("page-muted text on page-hair", pageColor("page-muted"), pageColor("page-hair"));
+registerText(
+  "page answer mark on page-passed",
+  pageColor("page-paper"),
+  pageColor("page-passed"),
+  3
+);
 
 export const iconRailBg = "bg-icon-rail";
 export const iconRailText = "text-icon-rail-text";
@@ -912,8 +908,6 @@ registerText("icon rail current entry", THEME_COLORS["on-accent"], pageColor("ic
 registerText("icon rail text on hover", pageColor("icon-rail-text"), pageColor("icon-rail-active"));
 registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-rail"), 3);
 
-export const backdrop40 = "bg-backdrop/40";
-export const backdrop80 = "bg-backdrop/80";
 export const detailsBackdrop25 = "bg-details-scrim";
 
 export const bgTransparent = "bg-transparent";
@@ -931,10 +925,6 @@ export const referencePillBorder = "border-reference-line";
 export const newDividerLine = "bg-callout-info-line";
 
 export const progressBarFill = "bg-focus";
-
-export const switchOnBg = "bg-switch-on";
-export const switchOffBg = "bg-line-strong";
-export const switchThumbBg = "bg-on-accent";
 
 export const answerChart = {
   bar: "fill-focus",
@@ -966,7 +956,7 @@ registerText(
 );
 
 export const scrollFadeTrailing =
-  "[mask-image:linear-gradient(to_right,black_calc(100%-32px),transparent)]";
+  "[mask-image:linear-gradient(to_right,var(--color-white)_calc(100%-32px),transparent)]";
 
 export const STALE_BLOCK_BORDER = THEME_COLORS["warning-line"];
 export const staleBlockMark = "border-l-2 border-dashed border-l-warning-line pl-2";

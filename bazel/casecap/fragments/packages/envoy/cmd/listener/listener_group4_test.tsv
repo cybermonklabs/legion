@@ -3,11 +3,8 @@
 ["TestABucketStaysMissingThroughAFailedReadUntilAReadFindsIt"]	270
 ["TestAConfirmKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead"]	270
 ["TestADeliverysNoticeKeepsWhatItsClaimSaidWhenAnotherWalkTakesTheClaimOver"]	270
-["TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole"]	270
-["TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers"]	270
 ["TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce"]	270
 ["TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt"]	270
-["TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker"]	270
 ["TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone"]	270
 ["TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery"]	270
 ["TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate"]	270
@@ -75,6 +72,5 @@
 ["TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect"]	270
 ["TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent"]	270
 ["TestTheStartTimeGaugeIsTheProcessStart"]	270
-["TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable"]	270
 ["TestTheWarningCacheDropsEachAnswerPastItsAge"]	270
 ["TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane"]	270

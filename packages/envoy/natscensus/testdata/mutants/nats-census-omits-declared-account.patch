@@ -1,0 +1,15 @@
+# nats-census-omits-declared-account: the accounts read leave out the first declared account.
+# package: ./natscensus/
+# must fail: TestTheCensusOmitsNoDeclaredAccount
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -380,6 +380,9 @@
+ 	var quiet, loud error
+ 	twice := false
+ 	for i, account := range accounts {
++		if len(r.o.Accounts) > 0 && account == r.o.Accounts[0] {
++			continue
++		}
+ 		if unanswered, ok := errors.AsType[silent](errs[i]); ok {
+ 			quiet = cmp.Or(quiet, error(silent{fmt.Errorf("%w about the account %q", unanswered.error, account)}))
+ 			continue

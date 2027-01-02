@@ -12,7 +12,7 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 	for _, replacement := range []bool{false, true} {
 		t.Run(map[bool]string{false: "first copy", true: "re-embed"}[replacement], func(t *testing.T) {
 			t.Parallel()
-			db := openLabelTestStore(t)
+			db := openProjectMoveTestStore(t)
 			ctx := testwait.Context(t)
 			if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`); err != nil {
 				t.Fatal(err)

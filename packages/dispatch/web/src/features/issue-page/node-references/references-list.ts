@@ -4,19 +4,18 @@ import type {
   GraphEdge,
   GraphReferences,
   IssueAskRow,
-  MessageWithTrees,
   ReferenceTarget,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { LINE_FEED } from "../../decision-card/stored-reading";
 import { isBlockItemKind } from "../../refs/block-reference";
+import { edgeCase } from "../../refs/edge-names";
 import { listItemNumber } from "../../refs/markdown-engine";
 import { isPartyRoute } from "../../refs/party-references";
 import { citesPost } from "../../refs/post-citation";
-import type { DispatchReferenceRoute, PartyRoute } from "../../refs/routes";
 import { firstWordedBlock, wordsOf } from "../../refs/tree-fragment";
 import { drawnLine, firstLineOf } from "../first-line";
+import { kindWord } from "../node-row-chip";
 import type { LineNames } from "../one-line";
-import { NODE_REFERENCES_WORDS } from "../page-words";
 import {
   knownIssueKeys,
   plainReferenceWords,
@@ -46,12 +45,6 @@ export interface ReferenceRow {
 export interface IssueItemReads {
   readonly asks: readonly Pick<IssueAskRow, "id" | "question_tree">[] | undefined;
   readonly comments: readonly Pick<CommentWithTrees, "body_tree" | "id">[] | undefined;
-  readonly messages:
-    | readonly {
-        readonly message: Pick<MessageWithTrees, "body_tree" | "id">;
-        readonly replies: readonly Pick<MessageWithTrees, "body_tree" | "id">[] | null;
-      }[]
-    | undefined;
 }
 
 export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, string> {
@@ -61,10 +54,6 @@ export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, strin
   };
   for (const ask of reads.asks ?? []) add(ask.id, ask.question_tree);
   for (const comment of reads.comments ?? []) add(comment.id, comment.body_tree);
-  for (const thread of reads.messages ?? []) {
-    add(thread.message.id, thread.message.body_tree);
-    for (const reply of thread.replies ?? []) add(reply.id, reply.body_tree);
-  }
   return words;
 }
 
@@ -120,7 +109,7 @@ export function referenceRows(
       at: held?.at ?? edge.created_at,
       code: line.code,
       key,
-      kind: edge.kind,
+      kind: edgeCase(edge.kind, edge.node.kind),
       nodeKind,
       ref: item?.ref ?? edge.node.ref,
       source: edge.node.issue_key ?? edge.node.project,
@@ -191,30 +180,11 @@ function namedWords(
   for (const one of found) {
     written += whole.slice(at, one.start);
     if ((names.get(one.reference) ?? "").trim() === "" && !isPartyRoute(one.route)) {
-      written += unnamedWords(one.route);
+      written += kindWord(one.route, issue);
     } else {
       written += plainReferenceWords(one, { edited: known.edited, names }, issue);
     }
     at = one.end;
   }
   return `${written}${whole.slice(at)}`;
-}
-
-function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): string {
-  switch (route.kind) {
-    case "ask":
-    case "comment":
-    case "message":
-      return NODE_REFERENCES_WORDS.kinds[route.kind];
-    case "document":
-      return NODE_REFERENCES_WORDS.kinds[route.item?.kind ?? "artifact"];
-    case "agent-artifact":
-    case "artifact":
-    case "spec":
-      return NODE_REFERENCES_WORDS.kinds.artifact;
-    case "component":
-      return NODE_REFERENCES_WORDS.kinds.component;
-    default:
-      return route.key;
-  }
 }

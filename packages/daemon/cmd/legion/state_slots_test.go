@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -62,12 +61,13 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	return state, claims, nil
 }
 
-func (s slotsStateSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return s.State(ctx, tx)
+func (s slotsStateSource) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := s.State(ctx, tx)
+	return state, err
 }
 
-func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	return api.State{}, nil, nil
+func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, error) {
+	return api.State{}, nil
 }
 
 func (s slotsStateSource) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
@@ -105,7 +105,9 @@ func slotsLineMinute(at *time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04Z")
 }
 
-func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
+// The tick reads the slots for the daemon's log and sends the controller nothing: the controller gets only the
+// creation, close and priority-change feeds (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
+func TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_cmd_slots")
@@ -165,7 +167,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: projectToken, Tree: key, Issue: key, Role: role,
-			TreeEpoch: 1, Generation: 1, State: state, Session: "ses_" + string(token), LastTurnStart: start, LastTurnEnd: end}); err != nil {
+			Generation: 1, State: state, Session: "ses_" + string(token), LastTurnStart: start, LastTurnEnd: end}); err != nil {
 			t.Fatalf("record the %s claim of %s: %v", role, key, err)
 		}
 	}
@@ -256,18 +258,13 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		admit.Handlers(record.NewStore(), slotsProject, engine, admission)...); err != nil {
 		t.Fatalf("apply the tick: %v", err)
 	}
-	var row record.OutboxRow
-	if err := st.Pool().QueryRow(ctx, `select id, kind, issue, payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
-		string(record.OutboxKindControllerNotice), slotsProject, string(record.TickNotice)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-		t.Fatalf("read the tick notice: %v", err)
+	var ticks int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1 and payload->>'kind' = $2`,
+		string(record.OutboxKindControllerNotice), string(record.TickNotice)).Scan(&ticks); err != nil {
+		t.Fatalf("read the tick notices: %v", err)
 	}
-	decoded, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("the tick notice does not pass the validator: %v", err)
-	}
-	notice, ok := decoded.(record.ControllerNotice)
-	if !ok {
-		t.Fatalf("the tick notice decoded to %T", decoded)
+	if ticks != 0 {
+		t.Fatalf("the tick with a registered controller queued %d tick notices, want none: the tick sends the controller nothing", ticks)
 	}
 
 	const operatorToken = "operator-bearer-for-slots-tests"
@@ -297,13 +294,10 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		t.Fatalf("read legion state --json: %v", err)
 	}
 
-	jsonReading, tickReading := served.Admission.Slots, notice.Slots
+	jsonReading := served.Admission.Slots
 	lines := stateLines(text, "slots: ")
 	if jsonReading == nil {
 		t.Errorf("legion state --json carries no admission.slots")
-	}
-	if tickReading == nil {
-		t.Errorf("the tick notice carries no slots: %s", row.Payload)
 	}
 	if served.Admission.P0Holders == nil {
 		t.Errorf("legion state --json carries no admission.p0Holders")
@@ -328,12 +322,8 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
 	}
-	if got, stated := slotsReadingJSON(t, *tickReading, true), slotsReadingJSON(t, *jsonReading, true); got != stated {
-		t.Errorf("the tick notice's slots = %s and legion state --json's admission.slots = %s: one reading of one state", got, stated)
-	}
-	if got := *served.Admission.P0Holders; got != jsonReading.P0 || tickReading.P0 != jsonReading.P0 {
-		t.Errorf("the P0 holders are admission.p0Holders %d, the tick notice's slots.p0 %d and legion state --json's admission.slots.p0 %d: one count",
-			got, tickReading.P0, jsonReading.P0)
+	if got := *served.Admission.P0Holders; got != jsonReading.P0 {
+		t.Errorf("the P0 holders are admission.p0Holders %d and legion state --json's admission.slots.p0 %d: one count", got, jsonReading.P0)
 	}
 
 	line := lines[0]

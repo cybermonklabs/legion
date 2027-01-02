@@ -14,48 +14,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func TestStoredHeaderBlockReadsTheRawBlock(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	_, uri := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: public})
-	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
-	const stream = "HEADER_BLOCKS"
-	if _, err := client.JS().AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"blocks.>"}, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatalf("create %s: %v", stream, err)
-	}
-	ctx := testwait.Context(t)
-	planted := []byte("NATS/1.0\r\nNats-Msg-Id: planted\r\n\r\nNats-Stream: PLANTED\r\n\r\n")
-	testnats.PublishHeaderBlock(t, uri, seed, "blocks.planted", planted, []byte("planted"))
-	plantedSeq := testwait.Until(t, stream+" to store the message published with a planted empty line", func() (uint64, bool) {
-		info, err := client.JS().StreamInfo(stream)
-		if err != nil {
-			return 0, false
-		}
-		return info.State.LastSeq, info.State.LastSeq == 1
-	})
-	ack, err := client.JS().Publish("blocks.plain", []byte("plain"))
-	if err != nil {
-		t.Fatalf("publish a message with no headers: %v", err)
-	}
-
-	if block, err := client.StoredHeaderBlock(ctx, stream, plantedSeq); err != nil || !bytes.Equal(block, planted) {
-		t.Errorf("StoredHeaderBlock of the planted message = %q, %v; want %q", block, err, planted)
-	}
-	if block, err := client.StoredHeaderBlock(ctx, stream, ack.Sequence); err != nil || block == nil || len(block) != 0 {
-		t.Errorf("StoredHeaderBlock of a message with no headers = %#v, %v; want an empty block that is not nil", block, err)
-	}
-	if block, err := client.StoredHeaderBlock(ctx, stream, ack.Sequence+1); !errors.Is(err, ErrNoMessage) {
-		t.Errorf("StoredHeaderBlock past the stream's last message = %q, %v; want ErrNoMessage", block, err)
-	}
-}
-
 func TestStoredOperatorEndKeyCAS(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client := serverClient(t, uri)
-	const stream = "OPERATOR_END_KEYS"
+	const stream = "CONDITIONAL_WRITES"
 	js := client.JS()
-	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"ends.>"}, Storage: nats.FileStorage}); err != nil {
+	if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"writes.>"}, Storage: nats.FileStorage}); err != nil {
 		t.Fatalf("create %s: %v", stream, err)
 	}
 	ctx := testwait.Context(t)
@@ -68,7 +33,7 @@ func TestStoredOperatorEndKeyCAS(t *testing.T) {
 		{name: "leading_zeroes", zero: "0000", padding: strings.Repeat("0", 64)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			subject := "ends." + row.name + ".op"
+			subject := "writes." + row.name
 			publish := func(expectation string, data []byte) (*nats.PubAck, error) {
 				msg := nats.NewMsg(subject)
 				msg.Header.Set(nats.ExpectedLastSubjSeqHdr, expectation)
@@ -84,10 +49,11 @@ func TestStoredOperatorEndKeyCAS(t *testing.T) {
 				if current.Subject != subject || current.Sequence != revision || !bytes.Equal(current.Data, data) {
 					t.Fatalf("stored %s = subject %q, revision %d, data %q; want revision %d, data %q", subject, current.Subject, current.Sequence, current.Data, revision, data)
 				}
-				block, err := client.StoredHeaderBlock(ctx, stream, current.Sequence)
+				exact, err := ReadExactValue(ctx, JetStreamAPI{Requests: client.Connection()}, stream, current.Sequence)
 				if err != nil {
 					t.Fatalf("read the stored header block at revision %d: %v", current.Sequence, err)
 				}
+				block := exact.Value.Header
 				want := []byte("NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: " + expectation + "\r\n\r\n")
 				if !bytes.Equal(block, want) {
 					t.Fatalf("stored header block = %q, want %q", block, want)

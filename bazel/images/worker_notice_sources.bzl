@@ -1,14 +1,30 @@
 """Checksum-pinned source inputs for the worker's third-party notices."""
 
-def _docker_args(text):
-    args = {}
-    for line in text.splitlines():
-        if line.startswith("FROM "):
-            break
-        if line.startswith("ARG ") and "=" in line:
-            key, _, value = line.removeprefix("ARG ").partition("=")
-            args[key] = value.strip()
-    return args
+_NOTICE_PINS = {
+    "AGENT_BROWSER_VERSION": "0.45.0",
+    "AWS_CLI_VERSION": "2.38.4",
+    "BAZELISK_VERSION": "1.31.0",
+    "BAZEL_VERSION": "8.9.0",
+    "BUN_VERSION": "1.4.4",
+    "GH_STACK_TOOL": "github:github/gh-stack@0.3.0",
+    "GH_TOOL": "gh@2.98.0",
+    "GOPLS_VERSION": "0.23.0",
+    "GO_VERSION": "1.27.5",
+    "JJ_TOOL": "github:sjawhar/jj@0.48.0-sami.20261222-110855",
+    "KUBECTL_VERSION": "1.35.9",
+    "MISE_VERSION": "v2026.8.12",
+    "UV_VERSION": "0.13.5",
+    "WATCHMAN_TOOL": "github:facebook/watchman@2026.12.14.00",
+    "YQ_VERSION": "4.54.1",
+}
+
+_JSDELIVR_SOURCES = (
+    ("astral-sh/uv", "LICENSE-APACHE"),
+    ("bazelbuild/bazel", "LICENSE"),
+    ("github/gh-stack", "go.mod"),
+    ("kubernetes/kubernetes", "LICENSE"),
+    ("oven-sh/bun", "LICENSE.md"),
+)
 
 def _github_pin(pin):
     repo, _, version = pin.removeprefix("github:").partition("@")
@@ -16,44 +32,42 @@ def _github_pin(pin):
         fail("expected a GitHub tool pin, got %s" % pin)
     return (repo, "v" + version)
 
-def _download(ctx, url, output, sha256):
-    # ctx.download consults the repository cache before it reads a URL, so a URL that cannot be
-    # read makes this a lookup that never reaches the network: a warm cache stages offline.
+_FETCH_MAX_TIME = 30
+
+def _download(ctx, urls, output, sha256):
     if ctx.download(
         url = "file://%s" % ctx.path("cache-lookup-only"),
         output = output,
         sha256 = sha256,
-        canonical_id = url,
+        canonical_id = urls[0],
         allow_fail = True,
     ).success:
         return
     fetched = output + ".fetched"
+    attempt = len(urls) * (_FETCH_MAX_TIME + 10) + 5
     result = ctx.execute(
-        ["bash", ctx.path(ctx.attr._fetch), ctx.path(ctx.attr._retry), output, url, ctx.path(fetched)],
-        # fetch-notice.sh's five attempts: 5 x (40 + 5) s plus 150 s of waits.
-        timeout = 420,
+        ["sh", ctx.path(ctx.attr._fetch), str(_FETCH_MAX_TIME), ctx.path(fetched), output] + urls,
+        timeout = 5 * (attempt + 5) + 150 + 30,
         quiet = False,
     )
     if result.return_code:
-        fail("worker notice source did not download: " + url)
+        fail("worker notice source did not download from any of: " + " ".join(urls))
     ctx.download(
         url = "file://%s" % ctx.path(fetched),
         output = output,
         sha256 = sha256,
-        # A new ref must prove its bytes even when the old ref used the same digest.
-        canonical_id = url,
+        canonical_id = urls[0],
     )
     ctx.delete(fetched)
 
 def _worker_notice_sources_impl(ctx):
-    pins = _docker_args(ctx.read(ctx.attr.dockerfile))
-    ctx.watch(ctx.attr._fetch)
-    ctx.watch(ctx.attr._retry)
-    ctx.watch(ctx.path(ctx.attr._retry).dirname.get_child("ci-log-guard.sh"))
+    pins = _NOTICE_PINS
     cli_manifest = json.decode(ctx.read(ctx.attr.codegraph_install))
     cli_version = cli_manifest["dependencies"]["@colbymchenry/codegraph"]
     node = ctx.path(ctx.attr.codegraph_install).dirname.get_child("node_modules/@colbymchenry/codegraph-linux-x64/node")
     ctx.watch(node)
+    ctx.watch(ctx.attr._fetch)
+    ctx.watch(ctx.attr._retry)
     reported = ctx.execute([node, "--version"], timeout = 10)
     if reported.return_code:
         fail("cannot read the bundled Node version: %s" % reported.stderr)
@@ -88,8 +102,8 @@ def _worker_notice_sources_impl(ctx):
         ]),
         (_github_pin(ctx.read(ctx.attr.omp_pin).strip()), [
             ("LICENSE", "omp-LICENSE", "16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63"),
-            ("packages/coding-agent/THIRD-PARTY-NOTICES.txt", "omp-coding-agent-THIRD-PARTY-NOTICES.txt", "c8bdf2c6601a5af7dc96bf6e9ad0f49c459402a7606943c9ed64c1d81760ecc2"),
-            ("packages/natives/THIRD-PARTY-NOTICES.txt", "omp-natives-THIRD-PARTY-NOTICES.txt", "0c06e833121d4d82a8c656d165d8a44080a13cb3169914edcf66c95b8c9fe476"),
+            ("packages/coding-agent/THIRD-PARTY-NOTICES.txt", "omp-coding-agent-THIRD-PARTY-NOTICES.txt", "4273f92b841e470a7c515666390ec7a773c06e9a0121f7957c4a90a26cd551a0"),
+            ("packages/natives/THIRD-PARTY-NOTICES.txt", "omp-natives-THIRD-PARTY-NOTICES.txt", "1e74760fa93b350af411c17bb76d42309140de765a594a6b6f6cab0f8dd27f5d"),
         ]),
         (_github_pin(pins["WATCHMAN_TOOL"]), [
             (".github/workflows/linux.yml", "watchman-linux.yml", "4ed99db2160c12f6f92e4a6215aaef355ff9a263f0c24a6c06bb1184d3152340"),
@@ -134,15 +148,23 @@ def _worker_notice_sources_impl(ctx):
             ("pnpm-lock.yaml", "agent-browser-pnpm-lock.yaml", "ec845b230dfe9a24acb3a4bb8ca99c23c1c00cc8cc05e68fc68aac4930a85d29"),
         ]),
     ]
-    files = ["codegraph-node-version"]
-    ctx.file(files[0], node_version + "\n", executable = False)
+    files = ["codegraph-node-version", "worker-notice-pins"]
+    ctx.file("codegraph-node-version", node_version + "\n", executable = False)
+    ctx.file(
+        "worker-notice-pins",
+        "\n".join(["%s=%s" % (name, pins[name]) for name in sorted(pins)]) + "\n",
+        executable = False,
+    )
     for (repo, ref), entries in sources:
         for path, output, sha256 in entries:
             url = "https://raw.githubusercontent.com/%s/%s/%s" % (repo, ref, path)
             if len(sha256) != 64:
                 fail("worker notice source requires a SHA-256: " + url)
+            urls = [url]
+            if (repo, path) in _JSDELIVR_SOURCES:
+                urls.append("https://cdn.jsdelivr.net/gh/%s@%s/%s" % (repo, ref, path))
             files.append(output)
-            _download(ctx, url, output, sha256)
+            _download(ctx, urls, output, sha256)
     ctx.file("BUILD.bazel", """
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 pkg_files(
@@ -157,7 +179,6 @@ worker_notice_sources = repository_rule(
     implementation = _worker_notice_sources_impl,
     attrs = {
         "codegraph_install": attr.label(allow_single_file = True, mandatory = True),
-        "dockerfile": attr.label(allow_single_file = True, mandatory = True),
         "omp_pin": attr.label(allow_single_file = True, mandatory = True),
         "_fetch": attr.label(default = Label("//bazel/images:fetch-notice.sh"), allow_single_file = True),
         "_retry": attr.label(default = Label("//:.github/scripts/ci-retry.sh"), allow_single_file = True),

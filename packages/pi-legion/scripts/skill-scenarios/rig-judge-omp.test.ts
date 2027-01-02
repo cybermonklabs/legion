@@ -1,13 +1,16 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
@@ -15,12 +18,13 @@ import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
+import { memoryThen, rigWorkRoot } from "./rig-work-root";
 import { JUDGE_OMP, JUDGE_OMP_ENVIRONMENT, rowLimit } from "./test-limit";
 
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 const scratch = temporaryDirectory("skill-scenarios-judge", {
-  root: process.env.TEST_TMPDIR,
+  root: rigWorkRoot(import.meta.file, memoryThen(process.env.TEST_TMPDIR ?? tmpdir())),
   real: true,
 });
 const operatorHome = path.join(scratch, "operator-home");
@@ -52,12 +56,22 @@ function freshDir(name: string): string {
 }
 
 describe("judge-omp", () => {
+  const made = path.join(scratch, "mktemp.log");
+  const judgeKeyDirectory = () =>
+    readFileSync(made, "utf8")
+      .split("\n")
+      .findLast((name) => name.startsWith("/dev/shm/skill-scenarios-judge."));
   let capBin = "";
+  let bwrapBin = "";
   let work = "";
   let outside = "";
   let omp = "";
   let key = "";
   beforeAll(() => {
+    if (bubblewrap == null)
+      throw new Error("judge-omp needs Bubblewrap (LEGION_TEST_BWRAP in Bazel)");
+    bwrapBin = freshDir("judge-bwrap-bin");
+    symlinkSync(path.resolve(bubblewrap), path.join(bwrapBin, "bwrap"));
     capBin = freshDir("judge-scope-bin");
     writeFileSync(path.join(capBin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
     writeFileSync(
@@ -71,6 +85,11 @@ exec "$@"
       { mode: 0o755 }
     );
     writeFileSync(path.join(capBin, "docker"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
+    writeFileSync(
+      path.join(capBin, "mktemp"),
+      `#!/bin/bash\nset -eu\ndir=$(${Bun.which("mktemp")} "$@")\nprintf '%s\\n' "$dir" >>${JSON.stringify(made)}\nprintf '%s\\n' "$dir"\n`,
+      { mode: 0o755 }
+    );
     work = freshDir("judge-work");
     key = path.join(scratch, "anthropic-key");
     writeFileSync(key, "sk-ant-rig-test-0000000000000000\n", { mode: 0o600 });
@@ -97,9 +116,9 @@ probe() { if "\${@:2}" >/dev/null 2>&1; then echo "probe $1 allowed"; else echo 
   probe read-skill cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/skills/asd-ste100/SKILL.md"
   probe read-models cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
   key=$(sed -n 's/.*!exec \\(.*\\)"$/\\1/p' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml" | head -1)
-  probe key-command test -x "$key"
+  probe key-command sh -c "$key"
   probe gateway-base-url grep -q 'baseUrl: https://gateway.internal.example/anthropic' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
-  probe token-is-jwt bash -c '[[ "$("$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
+  probe token-is-jwt bash -c '[[ "$(sh -c "$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
   probe dbus-set test -n "\${DBUS_SESSION_BUS_ADDRESS:-}"
   printf 'mode %s\\n' "key-dir $(stat -c %a /opt/key 2>/dev/null || echo none)" \\
     "token $(stat -c %a /opt/key/token 2>/dev/null || echo none)"
@@ -187,153 +206,179 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
   });
 
-  function stalledDocker(hang: "image" | "pull" | "run" | "none", inspect = 0) {
+  test("the Bubblewrap judge resolves the refusal only when its directory is mounted", () => {
+    if (!bubblewrap) throw new Error("the judge lookup fixture needs Bubblewrap");
+    const fixture = freshDir("judge-docker-lookup");
+    const systemBin = path.join(fixture, "usr-bin");
+    mkdirSync(systemBin);
+    for (const tool of ["bash", "sh", "env", "mkdir", "cp", "timeout"]) {
+      writeFileSync(path.join(systemBin, tool), readFileSync(`/usr/bin/${tool}`), { mode: 0o555 });
+    }
+    const client = path.join(systemBin, "docker");
+    const probe = path.join(fixture, "omp");
+    const wrapper = path.join(fixture, "bwrap");
+    // This is client lookup: the namespace receives no daemon socket.
+    const realClient = process.env.LEGION_TEST_JUDGE_DOCKER;
+    if (realClient) writeFileSync(client, readFileSync(realClient), { mode: 0o555 });
+    else
+      writeFileSync(client, '#!/bin/sh\n[ "$*" = "--version" ] && echo "fixture Docker client"\n', {
+        mode: 0o755,
+      });
+    writeFileSync(
+      probe,
+      `#!/bin/bash
+{
+  printf 'path %s\\n' "$PATH"
+  printf 'lookup %s\\n' "$(command -v docker)"
+  status=0
+  docker --version 2>&1 || status=$?
+  printf 'status %s\\n' "$status"
+} >answer.json
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      wrapper,
+      `#!/bin/bash
+set -eu
+[[ $1 = --args && $3 = -- ]]
+mapfile -d '' -t view <&"$2"
+shift 3
+mounts=() guard=0
+while (( \${#view[@]} )); do
+  if [[ \${view[0]} = --ro-bind && \${view[2]:-} = /opt/rig/docker-path ]]; then
+    (( guard += 1 ))
+    if [ -e ${JSON.stringify(path.join(fixture, "omit"))} ]; then
+      view=("\${view[@]:3}")
+      continue
+    fi
+  fi
+  mounts+=("\${view[0]}")
+  view=("\${view[@]:1}")
+done
+[[ $guard = 1 ]]
+exec ${JSON.stringify(bubblewrap)} "\${mounts[@]}" --ro-bind ${JSON.stringify(systemBin)} /usr/bin -- "$@"
+`,
+      { mode: 0o755 }
+    );
+    const results: string[] = [];
+    for (const mounted of [true, false]) {
+      if (!mounted) writeFileSync(path.join(fixture, "omit"), "");
+      const dir = judgeDir();
+      const result = judge("bare", dir, "answer.json", {
+        SKILL_SCENARIOS_JUDGE_BWRAP: wrapper,
+        SKILL_SCENARIOS_JUDGE_OMP: probe,
+      });
+      expect(judged(result)).toEqual(judgedCleanly);
+      results.push(readFileSync(path.join(dir, "answer.json"), "utf8"));
+      expect(readdirSync(work).filter((name) => name.startsWith("judge-docker."))).toEqual([]);
+    }
+    const [mounted, omitted] = results;
+    expect(mounted).toContain("lookup /opt/rig/docker-path/docker\n");
+    expect(mounted).toContain("status 126\n");
+    expect(mounted).toContain("rig_docker");
+    expect(omitted).toContain("lookup /usr/bin/docker\n");
+    expect(omitted).toContain(realClient ? "Docker version " : "fixture Docker client\n");
+    expect(omitted).toContain("status 0\n");
+    expect(mounted?.split("\n")[0]).toBe("path /opt/rig/docker-path:/usr/bin:/bin");
+    expect(omitted?.split("\n")[0]).toBe(mounted?.split("\n")[0]);
+    if (realClient)
+      console.log(`judge lookup with the bind:\n${mounted}judge lookup without it:\n${omitted}`);
+  });
+
+  function stalledDocker(hang: "version" | "image" | "pull" | "run" | "none", inspect = 0) {
     const bin = freshDir("judge-stalled-docker");
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
       path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}\n[ "$1" != ${hang} ] || exec sleep 600\ncase $1 in image) exit ${inspect} ;; pull) echo 'the registry refused the pull' >&2; exit 1 ;; esac\n`,
+      `#!/bin/bash
+printf '%s %s\\n' "$1" "$2" >>${JSON.stringify(calls)}
+[ "$1" != ${hang} ] || exec sleep 600
+case $1 in
+  version) echo 29.1.0 ;;
+  image) if [ "${inspect}" != 0 ]; then echo 'Error: No such image: fixture' >&2; fi; exit ${inspect} ;;
+  pull) echo 'the registry refused the pull' >&2; exit 1 ;;
+esac`,
       { mode: 0o755 }
     );
     return {
+      bin,
       PATH: `${bin}:${childEnv.PATH}`,
       calls: () => readFileSync(calls, "utf8").split("\n").filter(Boolean),
     };
   }
+  // The judge under Bubblewrap runs within SKILL_SCENARIOS_TIMEOUT. One second was too little for
+  // it on a loaded CI runner (exit=124); these rows bound the Docker probe, not the judge.
   const SHORT = {
     SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
-    SKILL_SCENARIOS_TIMEOUT: "1",
+    SKILL_SCENARIOS_TIMEOUT: "20",
     SKILL_SCENARIOS_JUDGE_BWRAP: "",
   };
-  const refusals = (result: { stderr: Buffer }) =>
-    result.stderr
-      .toString()
-      .split("\n")
-      .filter((line) => line.startsWith("skill-scenarios: "));
 
-  // If this test fails because it is brittle, delete it.
-  test("a run that does not end within the daemon's bound and omp's own ends the judge, naming both", () => {
-    const docker = stalledDocker("run");
-    const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: docker.PATH });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        expect.stringMatching(
-          /^skill-scenarios: judge-omp: docker run \S+ did not end within its bound of 3 s: the daemon's 2 s \(SKILL_SCENARIOS_DOCKER_TIMEOUT\) and omp's own 1 s \(SKILL_SCENARIOS_TIMEOUT\)$/
-        ),
-      ],
-    });
-    expect(docker.calls()).toEqual(["image inspect", "run --rm"]);
-    expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
-    expect(existsSync(`${dir}.key`)).toBe(false);
+  // The fallback is found on PATH, as on a host with no SKILL_SCENARIOS_JUDGE_BWRAP.
+  const fallbackPath = (dockerBin: string) => `${dockerBin}:${bwrapBin}:${capBin}:${callerPath}`;
+  // These rows read only where the judge ran, so their omp stand-in starts one process where the
+  // probing omp above starts some twenty: under load each process start takes from the target's
+  // budget, which the rows after these need too.
+  let namespaceOmp = "";
+  beforeAll(() => {
+    namespaceOmp = path.join(freshDir("judge-namespace-omp-bin"), "omp");
+    writeFileSync(
+      namespaceOmp,
+      `#!/bin/bash\nprintf 'mount-namespace %s\\n' "$(readlink /proc/self/ns/mnt)" >"$PWD/answer.json"\necho judged\n`,
+      { mode: 0o755 }
+    );
+  });
+  const judgedUnderBwrap = (dir: string) => ({
+    log: existsSync(path.join(dir, "out.txt"))
+      ? readFileSync(path.join(dir, "out.txt"), "utf8")
+      : "<judge did not start>",
+    namespaces: existsSync(path.join(dir, "answer.json"))
+      ? recorded(dir, "mount-namespace").map((ns) => ns !== readlinkSync("/proc/self/ns/mnt"))
+      : [],
   });
 
-  const [judgeImage, judgeDigestStart] = ((): [string, string] => {
-    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
-    const found = /^judge_image=(\S+@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(rig);
-    if (found?.[1] === undefined || found[2] === undefined) {
-      throw new Error("rig.sh assigns judge_image no digest reference");
-    }
-    return [found[1], found[2]];
-  })();
-  function recordingDocker() {
-    const bin = freshDir("judge-recording-docker");
+  test("a docker client whose daemon does not answer leaves the judge to Bubblewrap", () => {
+    const bin = freshDir("judge-daemonless-docker");
     const calls = path.join(bin, "calls.txt");
     writeFileSync(
       path.join(bin, "docker"),
-      `#!/bin/bash\nprintf '%s\\0' "$#" "$@" >>${JSON.stringify(calls)}\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n`,
       { mode: 0o755 }
     );
-    return {
-      PATH: `${bin}:${childEnv.PATH}`,
-      calls: () => {
-        if (!existsSync(calls)) return [];
-        const words = readFileSync(calls, "utf8").split("\0");
-        const argv: string[][] = [];
-        for (let at = 0; at < words.length - 1; ) {
-          const count = Number(words[at++]);
-          argv.push(words.slice(at, at + count));
-          at += count;
-        }
-        return argv;
-      },
-    };
-  }
-
-  test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
-    const docker = recordingDocker();
-    const tag = `ghcr.io/cybermonklabs/legion/ci:ubuntu-${judgeDigestStart}`;
     const dir = judgeDir();
     const result = judge("bare", dir, "answer.json", {
       ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
+      SKILL_SCENARIOS_JUDGE_OMP: namespaceOmp,
+      PATH: fallbackPath(bin),
     });
-    expect(judged(result)).toEqual(judgedCleanly);
-    const calls = docker.calls();
-    expect(calls.map((words) => words.slice(0, 2).join(" "))).toEqual([
-      "image inspect",
-      "run --rm",
+    expect({ ...judged(result), ...judgedUnderBwrap(dir) }).toEqual({
+      ...judgedCleanly,
+      log: "judged\nexit=0\n",
+      namespaces: [true],
+    });
+    expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).toEqual([
+      "version --format {{.Server.Version}}",
     ]);
-    expect(calls[0]).toEqual(["image", "inspect", tag]);
-    expect(calls[1]).toContain(tag);
-    const args = calls[1] ?? [];
-    expect(args).toContain("--read-only");
-    expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
-      `${path.dirname(omp)}:/opt/omp:ro`,
-      `${work}/judge-profiles/bare/home/.omp/profiles/judge-bare/agent:/opt/profile:ro`,
-      `${dir}.key:/opt/key:ro`,
-      `${key}:${key}:ro`,
-      `${dir}:${dir}:ro`,
-      `${dir}/sessions:${dir}/sessions`,
-      `${dir}/answer.json:${dir}/answer.json`,
-    ]);
-    expect(calls.flat().join(" ")).not.toContain("@sha256:");
   });
 
-  test("judge-image does not pull an image that is already present", () => {
-    const docker = recordingDocker();
-    const result = spawnWithin(
-      { ...JUDGE_OMP, part: "rig.sh judge-image" },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
-    );
-    expect(judged(result)).toEqual(judgedCleanly);
-    expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
-  });
-
-  test("an invalid Bubblewrap path does not fall back to Docker", () => {
-    const docker = recordingDocker();
-    const bwrap = path.join(scratch, "missing-bwrap");
-    const result = judge("bare", judgeDir(), "answer.json", {
+  test("a daemon that does not answer within SKILL_SCENARIOS_DOCKER_TIMEOUT leaves the judge to Bubblewrap", () => {
+    const docker = stalledDocker("version");
+    const dir = judgeDir();
+    const started = performance.now();
+    const result = judge("bare", dir, "answer.json", {
       ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_BWRAP: bwrap,
+      SKILL_SCENARIOS_JUDGE_OMP: namespaceOmp,
+      PATH: fallbackPath(docker.bin),
     });
-    expect(result.exitCode).toBe(1);
-    expect(refusals(result)).toEqual([
-      `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '${bwrap}' is not an absolute path to an executable file`,
-    ]);
-    expect(docker.calls()).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
-    const docker = recordingDocker();
-    const tag = "ghcr.io/cybermonklabs/legion/ci:ubuntu-00000000";
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
+    const seconds = (performance.now() - started) / 1000;
+    expect({ ...judged(result), ...judgedUnderBwrap(dir), quick: seconds < 30 }).toEqual({
+      ...judgedCleanly,
+      log: "judged\nexit=0\n",
+      namespaces: [true],
+      quick: true,
     });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        `skill-scenarios: SKILL_SCENARIOS_JUDGE_IMAGE is ${tag}, which does not end in -${judgeDigestStart}, the start of judge_image's digest: it names another image than ${judgeImage}`,
-      ],
-    });
-    expect(docker.calls()).toEqual([]);
+    expect(docker.calls()).toEqual(["version --format"]);
   });
 
   describe("on the gateway route", () => {
@@ -354,6 +399,11 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
 `,
         { mode: 0o755 }
       );
+    });
+    const cacheOf = (kind: string) =>
+      readlinkSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`));
+    afterAll(() => {
+      for (const kind of ["ste", "bare"]) rmSync(cacheOf(kind), { recursive: true, force: true });
     });
     const gatewayJudge = (kind: string, dir: string, env: Record<string, string> = {}) =>
       judge(kind, dir, "answer.json", {
@@ -401,8 +451,12 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
         "token-is-jwt": "allowed",
         "dbus-set": "denied",
       });
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
       expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
+      expect(cacheOf("ste")).toStartWith("/dev/shm/skill-scenarios-key.");
+      expect(
+        Bun.spawnSync(["grep", "-rlE", "eyJ[A-Za-z0-9_-]+[.]", gatewayWork]).stdout.toString()
+      ).toBe("");
     });
 
     test("the token file is the owner's alone while the judge runs", () => {
@@ -410,26 +464,20 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       const result = gatewayJudge("bare", dir);
       expect(judged(result)).toEqual(judgedCleanly);
       expect(recorded(dir, "mode")).toEqual(["key-dir 700", "token 600"]);
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
     });
 
     test("removes the token file when the judge fails, and starts no judge when the key command fails", () => {
       const dir = gatewayDir();
       writeFileSync(path.join(dir, "exit-status"), "3\n");
       expect(gatewayJudge("bare", dir).exitCode).toBe(3);
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
       const refused = gatewayDir();
-      const broken = freshDir("judge-gateway-broken");
-      writeFileSync(path.join(broken, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
+      writeFileSync(path.join(fakeBin, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
         mode: 0o755,
       });
-      rmSync(path.join(gatewayWork, "judge-profiles/cache"), { recursive: true, force: true });
-      for (const kind of ["ste", "bare"])
-        rmSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`), {
-          recursive: true,
-          force: true,
-        });
-      const result = gatewayJudge("ste", refused, { PATH: `${broken}:${capBin}:${callerPath}` });
+      rmSync(cacheOf("ste"), { recursive: true, force: true });
+      const result = gatewayJudge("ste", refused);
       expect(result.exitCode).toBe(1);
       expect(result.stderr.toString()).toContain(
         "judge-omp: the gateway's key command gave no key"

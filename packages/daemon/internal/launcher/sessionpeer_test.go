@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -103,7 +104,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	pod := newGuardPod(t)
 	pod.addLauncher(exe, 0)
 	pod.add(
-		guardProcess{pid: peerInit, ppid: os.Getpid(), exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
+		guardProcess{pid: peerInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
 		guardProcess{pid: peerShim, ppid: peerInit, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: peerAgent, ppid: peerShim, exe: agent, args: []string{agent, "--mode", "rpc"}, ns: testerNamespace},
 		guardProcess{pid: peerRenewer, ppid: peerShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
@@ -116,7 +117,7 @@ func newPeerRig(t *testing.T) *peerRig {
 	)
 	return &peerRig{
 		pod:     pod,
-		manager: &manager{cfg: launcherFor(t, Config{peerProc: pod.proc}), role: "tester", child: &child{generation: 4, pid: peerInit}},
+		manager: &manager{cfg: launcherFor(t, Config{peerProc: pod.proc, selfPID: guardSelf}), role: "tester", child: &child{generation: 4, pid: peerInit}},
 		start:   shimwire.LauncherStart{ID: "start-4", Generation: 4, Argv: []string{exe, shimArgument}, AgentExecutable: link},
 		agent:   agent,
 	}
@@ -157,7 +158,7 @@ func TestTheSessionPeerCheckAdmitsTheLauncherAndTheAgentAlone(t *testing.T) {
 			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
 				t.Fatalf("the agent, pid %d, was refused after pid %d: %v", peerAgent, tc.pid, err)
 			}
-			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 				t.Fatalf("the launcher was refused: %v", err)
 			}
 			if err := check.admit(sessionproxy.Peer{PID: tc.pid}); err == nil {
@@ -202,6 +203,45 @@ func TestTheSessionPeerCheckKnowsAWrappedAgentOnlyOnceTheWrapperHasExeced(t *tes
 	}
 }
 
+// The launcher speaks to the agent program of a run over ACP itself, so role-init starts it with no shim
+// between them. Whatever else ends up under role-init is not the agent.
+func TestTheSessionPeerCheckOfARunOverACPAdmitsOhMyPiAlone(t *testing.T) {
+	t.Parallel()
+	for program, admits := range map[string]bool{
+		shimwire.AgentProgramOhMyPi: true, shimwire.AgentProgramClaudeCode: false, shimwire.AgentProgramCodex: false,
+	} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			r := newPeerRig(t)
+			r.start.Agent = &shimwire.LauncherAgentOrder{Program: program, Executable: r.start.AgentExecutable}
+			r.start.AgentExecutable = ""
+			wrapper := guardProcess{pid: peerAgent, ppid: peerInit, exe: "/usr/bin/dash",
+				args: []string{"/bin/sh", "-c", `make setup && exec "$@"`, "legion-start", r.agent, "acp"}, ns: testerNamespace}
+			r.pod.add(
+				guardProcess{pid: peerShim, ppid: peerInit, exe: "/usr/bin/git", args: []string{"git", "maintenance", "run"}, ns: testerNamespace},
+				wrapper,
+			)
+			check := r.check(t)
+			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || check.found {
+				t.Fatalf("the wrapper that has not started the agent yet was answered %v, and the check holds pid %d", err, check.pid)
+			}
+			wrapper.exe, wrapper.args = r.agent, []string{r.agent, "acp"}
+			r.pod.add(wrapper, guardProcess{pid: peerOrphanAgent, ppid: peerInit, exe: r.agent, args: []string{r.agent, "-p", "write a row"}, ns: testerNamespace})
+			for _, pid := range []int{peerOrphanAgent, peerAgentCopy, peerBroker, peerCommand, peerShim, peerInit} {
+				if err := check.admit(sessionproxy.Peer{PID: pid}); err == nil {
+					t.Errorf("pid %d was admitted, and the agent is pid %d", pid, peerAgent)
+				}
+			}
+			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); (err == nil) != admits {
+				t.Errorf("the agent program was answered %v, want it admitted: %t", err, admits)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
+				t.Errorf("the launcher was refused: %v", err)
+			}
+		})
+	}
+}
+
 const sessionPeerTestOMPWrapper = `#!/bin/sh
 # agent-session omp wrapper: installed entry point
 real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
@@ -213,7 +253,11 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	r := newPeerRig(t)
 	entry := filepath.Join(t.TempDir(), "omp")
 	backing := entry + ".real"
-	if err := testexec.WriteFile(backing, nil, 0o755); err != nil {
+	binary, err := os.ReadFile(launcherExe(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(backing, binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	r.start.AgentExecutable = entry
@@ -253,12 +297,12 @@ func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *test
 		t.Fatalf("newSessionPeer of a Claude Code start: %v", err)
 	}
 	for _, pid := range []int{peerAgent, peerBroker, peerShim, peerCommand} {
-		const want = "generation 4 is a Claude Code one, whose session only the launcher writes"
+		const want = "generation 4 does not run Oh My Pi, so only the launcher writes its session"
 		if err := check.admit(sessionproxy.Peer{PID: pid}); err == nil || err.Error() != want {
 			t.Errorf("pid %d was answered %v; want %q", pid, err, want)
 		}
 	}
-	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+	if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 		t.Errorf("the launcher was refused: %v", err)
 	}
 }
@@ -296,7 +340,7 @@ func TestTheSessionPeerCheckRefusesWithoutItsGenerationItsTableItsShimOrItsAgent
 			if check.found {
 				t.Fatalf("the check pinned pid %d on a refusal", check.pid)
 			}
-			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+			if err := check.admit(sessionproxy.Peer{PID: guardSelf}); err != nil {
 				t.Fatalf("the launcher was refused: %v", err)
 			}
 		})
@@ -418,7 +462,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 				t.Fatalf("the fake dialer saw %d dials before the resume lookup and %d after it; want more", before, after)
 			}
 			before = dialer.dials()
-			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup); !errors.Is(err, shimwire.SessionGone) {
+			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup, nil); !errors.Is(err, shimwire.SessionGone) {
 				t.Fatalf("the lookup of a session by its id answered %v; want the table's answer that it holds no such session", err)
 			}
 			if after := dialer.dials(); after <= before {
@@ -519,20 +563,27 @@ func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testi
 	t.Parallel()
 	useTraceScope(t, "1\n")
 	claude := []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()}
+	overACP := func(executable string) *shimwire.LauncherAgentOrder {
+		return &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: executable}
+	}
 	for _, tc := range []struct {
 		name  string
 		agent string
 		env   []string
+		order *shimwire.LauncherAgentOrder
 		want  string
 	}{
-		{"no agent executable", "", nil, "generation 4: an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none"},
-		{"a relative agent executable", "omp", nil, `generation 4: the agent's executable "omp" is not an absolute path`},
-		{"an absolute agent executable", testExecutable(t), nil, ""},
-		{"a Claude Code start", "", claude, ""},
+		{"no agent executable", "", nil, nil, "generation 4: an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none"},
+		{"a relative agent executable", "omp", nil, nil, `generation 4: the agent's executable "omp" is not an absolute path`},
+		{"an absolute agent executable", testExecutable(t), nil, nil, ""},
+		{"a Claude Code start", "", claude, nil, ""},
+		{"an order over ACP with no file", "", nil, overACP(""), "generation 4: an Oh My Pi order must name Oh My Pi's own file (agent.executable), and this one names none"},
+		{"an order over ACP with a relative file", "", nil, overACP("omp"), `generation 4: the agent's executable "omp" is not an absolute path`},
+		{"an order over ACP with an absolute file", "", nil, overACP(testExecutable(t)), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: tc.agent}, tc.env)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: tc.agent, Agent: tc.order}, tc.env)
 			if tc.want == "" {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy", err)
@@ -769,10 +820,17 @@ func writeFIFO(path, line string) error {
 type peerGeneration struct {
 	t *testing.T
 	*writerRig
-	exe string
+	exe, temp  string
+	generation uint64
+	overACP    bool
 }
 
 func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGeneration {
+	t.Helper()
+	return startPeerGenerationBy(t, microVM, false, env...)
+}
+
+func startPeerGenerationBy(t *testing.T, microVM, overACP bool, env ...string) *peerGeneration {
 	t.Helper()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
@@ -789,42 +847,130 @@ func startPeerGeneration(t *testing.T, microVM bool, env ...string) *peerGenerat
 			t.Fatal(err)
 		}
 	}
-	useRoleLayout(t, home, homeMounts, fixed)
-	g := &peerGeneration{t: t, writerRig: newWriterRig(t, writerDatabase, &sessionDialer{addr: echoUpstream(t)}), exe: exe}
+	temp := filepath.Join(scratch, "role-tmp")
+	useRoleLayout(t, home, homeMounts, fixed, temp)
+	database, dialer := writerDatabase, &sessionDialer{addr: echoUpstream(t)}
+	if overACP {
+		// The launcher itself keeps the claim of such a run in the database.
+		database, dialer = sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_peer"))
+		database.ImpersonateServiceAccount, database.WriterAudience = testServiceAccount, testWriterAudience
+		dialer.addr = echoOrDatabase(t, dialer.addr)
+	}
+	g := &peerGeneration{t: t, writerRig: newWriterRig(t, database, dialer), exe: exe, temp: temp, generation: 1, overACP: overACP}
 	g.m.cfg.MicroVM = microVM
 	t.Cleanup(g.m.stopActive)
 	plan, err := json.Marshal(peerPlan{
-		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), 1), ompsessions.DSNFileName),
+		DSNFile:  filepath.Join(generationDir(filepath.Join(fixed, RolePrivateDir), g.generation), ompsessions.DSNFileName),
 		RolesDir: g.rolesDir,
 		End:      reentryEnd(t),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := g.m.start(context.Background(), shimwire.LauncherStart{
-		ID: "start-1", Generation: 1, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
-	}, startMark{}); !got.OK {
+	start := shimwire.LauncherStart{
+		ID: "start-1", Generation: g.generation, Argv: []string{exe, shimArgument}, Env: append([]string{peerPlanEnv + "=" + string(plan)}, env...), AgentExecutable: exe,
+	}
+	if overACP {
+		g.orderOverACP(&start)
+	}
+	if got := g.m.start(context.Background(), start, startMark{}); !got.OK {
 		t.Fatalf("start = %#v; the launcher's log: %s", got, g.log.String())
 	}
 	g.said(peerAgentSaw)
 	return g
 }
 
+// echoOrDatabase gives the address of a listener that sends back what a connection says when it begins with the
+// stand-in agent's ping, and connects each other one to the database at address.
+func echoOrDatabase(t *testing.T, address string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				first := make([]byte, len("ping"))
+				if _, err := io.ReadFull(conn, first); err != nil {
+					return
+				}
+				said := io.MultiReader(bytes.NewReader(first), conn)
+				if string(first) == "ping" {
+					_, _ = io.Copy(conn, said)
+					return
+				}
+				database, err := net.Dial("tcp", address)
+				if err != nil {
+					return
+				}
+				defer func() { _ = database.Close() }()
+				go func() {
+					_, _ = io.Copy(conn, database)
+					_ = conn.Close()
+				}()
+				_, _ = io.Copy(database, said)
+			}()
+		}
+	}()
+	return listener.Addr().String()
+}
+
+// orderOverACP makes start the order of an Oh My Pi run over ACP. Its program is the agent's stand-in, which speaks
+// no ACP, so in place of the runner only the process is started and ended.
+func (g *peerGeneration) orderOverACP(start *shimwire.LauncherStart) {
+	start.Argv = append([]string{g.exe}, reentry(g.t, "TestSessionPeerStandInHelper")...)
+	start.Env = append(start.Env, peerStandInEnv+"=agent", "HOME=/tmp", "XDG_STATE_HOME="+g.t.TempDir(),
+		ompsessions.StorageVariable+"="+ompsessions.SQLStorage)
+	start.AgentExecutable = ""
+	start.Agent = &shimwire.LauncherAgentOrder{
+		Program: shimwire.AgentProgramOhMyPi, Role: "tester", RoleType: "tester", Directory: "/", Executable: g.exe,
+	}
+	g.m.cfg.runAgent = func(ctx context.Context, _ agentrun.Settings, program agentrun.Program, host agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
+		process, err := host.Start(ctx, agentrun.Command{Argv: start.Argv, Environment: program.Command().Environment, Directory: "/"})
+		if err != nil {
+			return err
+		}
+		<-ctx.Done()
+		end, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		return errors.Join(process.End(end), process.Close())
+	}
+}
+
 func (g *peerGeneration) roleTmp(name string) string {
-	return filepath.Join(g.rolesDir, RoleHomesDir, "tester", "tmp", name)
+	return filepath.Join(g.temp, "tester", "tmp", name)
 }
 
 func (g *peerGeneration) said(name string) string {
 	g.t.Helper()
-	var said string
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
-		body, err := os.ReadFile(g.roleTmp(name))
-		said = string(body)
-		return err == nil
-	}) {
-		g.t.Fatalf("%s was never written; the launcher's log: %s", name, g.log.String())
+	said, err := g.saidWithin(name, waitBound(g.t))
+	if err != nil {
+		g.t.Fatalf("%v; the launcher's log: %s", err, g.log.String())
 	}
 	return said
+}
+
+func (g *peerGeneration) saidWithin(name string, bound time.Duration) (string, error) {
+	return awaitMarker(bound, name, func() (string, bool) {
+		body, err := os.ReadFile(g.roleTmp(name))
+		return string(body), err == nil
+	}, func() (shimwire.LauncherExit, bool) { return generationExit(g.m, g.generation) })
+}
+
+func generationExit(m *manager, generation uint64) (shimwire.LauncherExit, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastExit == nil || m.lastExit.Generation != generation {
+		return shimwire.LauncherExit{}, false
+	}
+	return *m.lastExit, true
 }
 
 func (g *peerGeneration) release() {
@@ -841,6 +987,12 @@ func TestARealRolesAgentIsAdmittedAndItsChildIsRefused(t *testing.T) {
 	if !dumpableAsTheCheckReads(t, agent.PID) {
 		t.Errorf("the agent, pid %d, of a gVisor pod's generation is not dumpable; want it dumpable, as no preload made it otherwise", agent.PID)
 	}
+}
+
+func TestARealRunOverACPIsAdmittedAndItsChildIsRefused(t *testing.T) {
+	g := startPeerGenerationBy(t, false, true)
+	defer g.release()
+	g.requireAgentAdmittedAndChildRefused()
 }
 
 func dumpableAsTheCheckReads(t *testing.T, pid int) bool {
@@ -866,7 +1018,7 @@ func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Tab
 	if said := g.said(peerAgentSaw); said != "token=unreadable connect=admitted" {
 		t.Errorf("the agent saw %q; want the writer token unreadable and its connection admitted", said)
 	}
-	if dials := g.dialer.dials(); dials != 2 {
+	if dials := g.dialer.dials(); dials != 2 && !g.overACP {
 		t.Errorf("the fake dialer saw %d dials; want the proof dial and the agent's", dials)
 	}
 	g.m.mu.Lock()
@@ -880,9 +1032,12 @@ func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Tab
 	if !ok {
 		t.Fatalf("the role-init, pid %d, is not in the process table", roleInit)
 	}
-	shim := roleShim(table, init, g.exe)
+	shim := init
+	if !g.overACP {
+		shim = roleShim(table, init, g.exe)
+	}
 	if shim == nil || len(table.Children(shim.PID)) != 1 {
-		t.Fatalf("the role-init, pid %d, has no shim with one child", roleInit)
+		t.Fatalf("the role-init, pid %d, has no agent program that is its one child, or that of its shim", roleInit)
 	}
 	agent := table.Children(shim.PID)[0]
 	if len(table.Children(agent.PID)) != 1 {

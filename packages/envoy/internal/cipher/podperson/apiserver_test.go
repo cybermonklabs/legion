@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
@@ -26,6 +28,40 @@ func apiServer(t *testing.T, handle func(w http.ResponseWriter, r *http.Request)
 	}))
 	t.Cleanup(server.Close)
 	return &podperson.APIServer{URL: server.URL, HTTP: server.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerBearer})}
+}
+
+type slowTokens struct {
+	oauth2.TokenSource
+	takes time.Duration
+}
+
+func (s slowTokens) Token() (*oauth2.Token, error) {
+	time.Sleep(s.takes)
+	return s.TokenSource.Token()
+}
+
+func TestTheTimeOfEachCallCountsForItsRequest(t *testing.T) {
+	t.Parallel()
+	const eachPart = 20 * time.Millisecond
+	server := apiServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(eachPart)
+		http.Error(w, "no answer", http.StatusServiceUnavailable)
+	})
+	server.Source = slowTokens{server.Source, eachPart}
+	var counted, took time.Duration
+	answer.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		began := time.Now()
+		for range 2 {
+			if _, err := server.ReviewToken(r.Context(), adaToken, nil); !errors.Is(err, podperson.ErrClusterUnavailable) {
+				t.Errorf("ReviewToken = %v, want %v", err, podperson.ErrClusterUnavailable)
+			}
+		}
+		took = time.Since(began)
+		counted = answer.FromContext(r.Context()).PodClusterTime()
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
+	if counted < 4*eachPart || counted > took {
+		t.Errorf("two calls of %s each count %s for their request, want at least %s and no more than the %s that they took", 2*eachPart, counted, 4*eachPart, took)
+	}
 }
 
 func TestReviewTokenCreatesATokenReview(t *testing.T) {
@@ -115,6 +151,28 @@ func TestPodReadsTheNamedPod(t *testing.T) {
 	}
 	if _, err := server.Pod(t.Context(), "engineering", "gone-0"); !errors.Is(err, podperson.ErrPodNotFound) {
 		t.Fatalf("Pod(a pod the API server does not hold) = %v, want ErrPodNotFound", err)
+	}
+}
+
+func TestASandboxReadIsAbsentOnlyWhenTheAPIServerSaysNotFound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body string
+		want       error
+	}{
+		{name: "the API server's NotFound status", body: `{"kind":"Status","code":404,"reason":"NotFound"}`, want: podperson.ErrPodNotFound},
+		{name: "a route the API server does not serve", body: "404 page not found", want: podperson.ErrClusterUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := apiServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(row.body))
+			})
+			if _, err := server.Sandbox(t.Context(), "engineering", "ada-session"); !errors.Is(err, row.want) {
+				t.Fatalf("Sandbox(engineering/ada-session) answered 404 %q = %v, want %v", row.body, err, row.want)
+			}
+		})
 	}
 }
 

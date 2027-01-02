@@ -14,6 +14,16 @@ import { refPicker } from "./ref-picker";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
+
+async function leaveTheText(
+  page: Page,
+  editor: Locator,
+  key: (typeof keys)[number]
+): Promise<void> {
+  await page.keyboard.press("Control+m");
+  await page.keyboard.press(key);
+  await expect(editor, `Control+M and then ${key} did not leave the text`).not.toBeFocused();
+}
 const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
 const numbers = "4. First item\n5. **Second item**\n6. Third item\n7. Fourth item\n";
 
@@ -458,8 +468,8 @@ const nestedTable =
 for (const [text, key, next] of [
   ["Left header", "Tab", "Right header"],
   ["Right cell", "Shift+Tab", "Left cell"],
-  ["Right cell", "Tab", null],
-  ["Left header", "Shift+Tab", null],
+  ["Right cell", "Tab", "Right cell"],
+  ["Left header", "Shift+Tab", "Left header"],
 ] as const) {
   test(`table keys do not change list nesting: ${key} in ${text}`, async ({ page }) => {
     const editor = await openListSpec(page, nestedTable, text);
@@ -469,14 +479,12 @@ for (const [text, key, next] of [
     await expect
       .soft(editor.locator("th, td"))
       .toHaveText(["Left header", "Right header", "Left cell", "Right cell"]);
-    if (next === null) await expect(editor).not.toBeFocused();
-    else {
-      await expect(editor).toBeFocused();
-      const cell = await page.evaluate(
-        () => window.getSelection()?.anchorNode?.parentElement?.closest("th, td")?.textContent
-      );
-      expect(cell).toBe(next);
-    }
+    await expect(editor).toBeFocused();
+    const cell = await page.evaluate(
+      () => window.getSelection()?.anchorNode?.parentElement?.closest("th, td")?.textContent
+    );
+    expect(cell).toBe(next);
+    await leaveTheText(page, editor, key);
   });
 }
 
@@ -494,12 +502,15 @@ for (const [label, markdown, selector, text] of [
       await page.keyboard.press(key);
       expect.soft(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
       await expect.soft(editor.locator("li").nth(1).locator(selector)).toContainText(text);
-      await expect(editor).not.toBeFocused();
+      await expect(editor).toBeFocused();
+      await leaveTheText(page, editor, key);
     });
   }
 }
 
-test("plain blocks move focus and list boundaries keep focus", async ({ page }) => {
+test("plain blocks and list boundaries keep the focus, and Control+M leads out of a plain block", async ({
+  page,
+}) => {
   const spec = [
     "- Fourth item",
     "Plain paragraph",
@@ -520,7 +531,8 @@ test("plain blocks move focus and list boundaries keep focus", async ({ page }) 
       await placeCaret(page, "after", text);
       await page.keyboard.press(key);
       await expect.soft(block, key).toHaveText(text);
-      await expect.soft(editor, key).not.toBeFocused();
+      await expect.soft(editor, key).toBeFocused();
+      await leaveTheText(page, editor, key);
     }
 
     await selectEditorQuote(page, "Fourth itemPlain paragraphOrdered item");
@@ -746,7 +758,8 @@ for (const [key, option] of [
         ["Second option", null],
       ]);
       await expect.soft(decision.locator("li li")).toHaveCount(0);
-      await expect(editor).not.toBeFocused();
+      await expect(editor).toBeFocused();
+      await leaveTheText(page, editor, key);
       finished = true;
     } finally {
       if (!finished || testInfo.errors.length > 0) {
@@ -848,7 +861,7 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   const saved = page.waitForResponse(
     (answer) =>
       answer.request().method() === "PATCH" &&
-      answer.url().endsWith(`/api/v1/priorities/${priority.id}`)
+      answer.url().endsWith(`/api/v2/priorities/${priority.id}`)
   );
   await page.keyboard.press("Tab");
   const nested: Item[] = [

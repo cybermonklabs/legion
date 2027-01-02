@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/relay_ci_copy.go
++++ b/packages/envoy/cmd/listener/relay_ci_copy.go
+@@ -69,7 +69,7 @@
+ 	if err != nil {
+ 		return msg, absent, err
+ 	}
+-	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++	checked, refusal := copyrules.StoredFrame{}, ""
+ 	if refusal != "" {
+ 		return msg, absent, fmt.Errorf("resolved CI frame: %s", refusal)
+ 	}

@@ -1,8 +1,7 @@
 """The measuring half of card-questions.sh: read, load-plan, plan-sql, verify, ask, grade-file and score.
 
 card-questions.sh starts and stops the servers; this module reads production, writes the plan that
-loads the corpus, asks the questions and grades the answers (packages/envoy/scripts/README.md,
-"Measuring the card on a fixed set of questions")."""
+loads the corpus, asks the questions and grades the answers."""
 
 import argparse
 import datetime
@@ -22,6 +21,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "e2e", "lib"))
+from dispatch_log_line import line_fields  # noqa: E402
 
 RECORD = "dispatch: model aid run"
 STEPS = "going: the short answer's steps"
@@ -232,8 +235,8 @@ def meaning_control(reader, args):
 
 def read_items(reader, wanted, slugs):
     """Every item the hits and the answers' holders name, as goingItemText reads it for its kind,
-    and what those reads name in turn: an issue's primary document, a document's, comment's, ask's
-    or message's issue, and the documents a comment or an ask is on."""
+    and what those reads name in turn: an issue's primary document, a document's, comment's or
+    ask's issue, and the documents a comment or an ask is on."""
     done, items, missing = set(), [], []
     queue = [(kind, ident) for kind, ident in wanted if kind and ident]
     while queue:
@@ -246,7 +249,7 @@ def read_items(reader, wanted, slugs):
             read, error = reader.get("/api/v1/issues/" + quoted)
         elif kind == "document":
             read, error = reader.get("/api/v1/artifacts/" + quoted)
-        elif kind in ("comment", "ask", "message"):
+        elif kind in ("comment", "ask"):
             read, error = reader.get("/api/v1/%ss/%s" % (kind, quoted))
         else:
             missing.append({"kind": kind, "id": ident, "why": NO_READER})
@@ -299,7 +302,11 @@ def load_plan(args):
     """The plan that loads the corpus in one transaction: one JSON object a line, a statement
     ({"sql": ...}) or a document version ({"version": ...}). `envoy-dispatch load-card-corpus`
     writes it where the database has the version accessor, each version through it; plan-sql
-    turns it into SQL for a database that has none."""
+    turns it into SQL for a database that has none. The loaded documents hold no Yjs state, so a
+    re-index deletes their blocks. A delete from refs_forms_owed relays its row into
+    refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
+    or the next server would seed the loaded documents. --one-source-tables names those tables the
+    database has, since an older build migrates none."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -402,14 +409,7 @@ def load_plan(args):
                       lit(body.get("urgency")), lit(body.get("state")), jsonb(body.get("answer")), jsonb(body.get("resolution")),
                       lit(body.get("created_at")), "null" if on_issue else document_or_null(body.get("artifact_id")),
                       lit(body.get("block_id")), document_or_null(body.get("block_artifact_id"))))
-    for ident, item in sorted(by_kind.get("message", {}).items()):
-        body = item["read"].get("message") or {}
-        if body.get("issue_key") not in rows:
-            continue
-        out.append("insert into messages (id, issue_key, author, body, created_at, target, edited_at, deleted_at) "
-                   "values (%s, %s, %s, %s, coalesce(%s::timestamptz, now()), %s, %s::timestamptz, %s::timestamptz);"
-                   % (lit(ident), lit(body["issue_key"]), jsonb(body.get("author") or {}), lit(body.get("body") or ""),
-                      lit(body.get("created_at")), lit(body.get("target")), lit(body.get("edited_at")), lit(body.get("deleted_at"))))
+
     if loaded_documents:
         ids = "array[" + ", ".join(lit(ident) for ident in sorted(loaded_documents)) + "]::uuid[]"
         for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
@@ -417,6 +417,11 @@ def load_plan(args):
             out.append("delete from %s where id = any(%s);" % (queue, ids))
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
+        for queue in ("refs_one_source_owed", "refs_one_source_seed_owed"):
+            if queue in args.one_source_tables:
+                out.append("delete from %s where kind = 'artifact' and id = any(%s);" % (queue, ids))
+        if "refs_one_source_seed_cursor" in args.one_source_tables:
+            out.append("update refs_one_source_seed_cursor set done_at = coalesce(done_at, now()) where kind = 'artifact';")
     out += stated
     for step in out:
         sys.stdout.write(json.dumps(step if isinstance(step, dict) else {"sql": step}) + "\n")
@@ -466,8 +471,8 @@ def verify(args):
     """With --base, reads back through the local server every item production answered, and holds
     what the card reads of it to production's read: an issue's status, assignee, claim holder and
     children's statuses; the stored markdown of a document's version, which the card's body is cut
-    from; and a comment's and a message's body. With --blocks, holds each block's stored text
-    (document_block_texts), which the card reads a hit's passage by, to production's, from the
+    from; and a comment's body. With --blocks, holds each block's stored text
+    (document_block_history), which the card reads a hit's passage by, to production's, from the
     database's own rows as the server left them: no route serves those rows, and the text route
     renders the document service's tree, which a slice of production does not hold."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
@@ -513,12 +518,12 @@ def verify(args):
                 continue
             if local.get("markdown") != item["text"].get("markdown"):
                 problems.append("document %s: its stored markdown differs from production's" % ident)
-        elif kind in ("comment", "message"):
-            local = read_back("/api/v1/%ss/%s" % (kind, quoted))
+        elif kind == "comment":
+            local = read_back("/api/v1/comments/" + quoted)
             if local is None:
                 continue
-            if (local.get(kind) or {}).get("body") != (read.get(kind) or {}).get("body"):
-                problems.append("%s %s: its body differs from production's" % (kind, ident))
+            if (local.get("comment") or {}).get("body") != (read.get("comment") or {}).get("body"):
+                problems.append("comment %s: its body differs from production's" % ident)
         elif kind == "ask":
             unread += 1
             continue
@@ -534,27 +539,15 @@ def verify(args):
                 else "no item was read back")
 
 
-def logfmt(line):
-    """The fields of one line of slog's text handler."""
-    fields = {}
-    for key, value in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|\S*)', line):
-        if value.startswith('"'):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                value = value[1:-1]
-        fields[key] = value
-    return fields
-
-
 def number(fields, key):
+    """The whole number fields' key holds, a JSON line's integer or a text line's decimal digits;
+    None for any other value, a JSON true or 1.9 among them."""
     value = fields.get(key) if fields else None
-    if value is None or value == "":
-        return None
-    try:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit():
         return int(value)
-    except ValueError:
-        return None
+    return None
 
 
 def read_stream(args, run, started):
@@ -597,7 +590,9 @@ def read_stream(args, run, started):
 
 def log_lines(path, offset, run, wait_seconds=10):
     """The run's record, the steps line logged before it, and the frozen seed the server logged it
-    served the run, read from offset on."""
+    served the run, read from offset on. Since --binary and --server can name any build, ask reads
+    the log in each form, through scripts/e2e/lib/dispatch_log_line.py: slog's text line, slog's
+    JSON object or the JSON object of logging.NewCloudHandler."""
     deadline = time.monotonic() + wait_seconds
     while True:
         record, steps, seed = None, None, None
@@ -605,17 +600,15 @@ def log_lines(path, offset, run, wait_seconds=10):
             with open(path, encoding="utf-8", errors="replace") as log:
                 log.seek(offset)
                 for line in log:
-                    if STEPS in line:
-                        steps = logfmt(line)
-                    elif SEED in line:
-                        fields = logfmt(line)
-                        if fields.get("run") == run:
-                            seed = fields
-                    elif RECORD in line:
-                        fields = logfmt(line)
-                        if fields.get("run") == run:
-                            record = fields
-                            break
+                    fields = line_fields(line.rstrip("\n")) or {}
+                    message = fields.get("message")
+                    if message == STEPS:
+                        steps = fields
+                    elif message == SEED and fields.get("run") == run:
+                        seed = fields
+                    elif message == RECORD and fields.get("run") == run:
+                        record = fields
+                        break
         if record is not None or time.monotonic() > deadline:
             return record, steps, seed
         time.sleep(0.2)
@@ -877,6 +870,7 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
+    loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")

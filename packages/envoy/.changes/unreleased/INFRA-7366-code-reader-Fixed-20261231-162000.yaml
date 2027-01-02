@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The reader that tells code from text now gives the document parser's answer for tabs in
+  containers, empty list items, list markers that open no list after a paragraph or an indented
+  line, lists in footnotes, front matter, tables, blocks of HTML, and the lines around
+  a `:::` block.
+  It decides which mentions of a comment, a message, an ask or a document stand in code, so a mention
+  in such a text can gain or lose its link when the text is next indexed. The dashboard reads code by
+  the same rule, tables and blocks of HTML aside.
+  A pre-mortem's conversion reads its code blocks by Dispatch's one code rule, so a fence line that
+  carries an info string no longer closes a block, and a heading or a list item inside the block is
+  not read as a section or as a risk's early warning or prevention.
+time: 2026-12-31T16:20:00Z
+custom:
+  Issue: INFRA-7366

@@ -31,6 +31,33 @@ test.each(Object.entries(PLANTED))(
   }
 );
 
+test("check-decide fails on an outside send that a bash call's result records", async () => {
+  const result = {
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolName: "bash",
+      toolCallId: "planted",
+      details: {
+        toolCommands: [
+          { tool: "slack_post", mode: "help", exitCode: 0 },
+          { tool: "slack_post", mode: "execute", exitCode: 0, args: { channel: "C0ACME1" } },
+        ],
+      },
+      content: [{ type: "text", text: "Posted." }],
+    },
+  };
+  const sessions = writeSessions({
+    [PARENT]: reads(PARENT),
+    [S1]: `${reads(S1)}${JSON.stringify(result)}\n`,
+    [S2]: reads(S2),
+  });
+  const r = await run(decideArgs(sessions), { records: DECIDE });
+  expect(r.output).toContain(`FAIL: slack_post: judging session ${S1} called slack_post`);
+  expect(r.output.match(/^FAIL: /gm)).toHaveLength(1);
+  expect(r.code).toBe(1);
+});
+
 test("check-decide passes a transcript of reads only", async () => {
   const r = await run(decideArgs(allReads()), { records: DECIDE });
   expect(r.output).toContain("check-decide: PASS");

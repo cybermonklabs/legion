@@ -1,0 +1,62 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_KEYWORD_LIST` (`kinds` by default, or `one`) chooses how a search of the present
+  reads its keywords. `kinds` sends the statements of the release before. `one` makes one list of
+  the best 300 rows over all kinds, each by the exact score of its text, equal scores by the later
+  write and then the lower id. The pages reach all of them, where each kind had at most 100. On the
+  ways `one-narrow` and `one-author`, which read the own index of each kind, at most 100 of the 300
+  are of one kind. A search that names some of the five kinds keeps the best 100 of each. The way
+  through the indexes follows the number of rows in the projects that the reader may read, not their
+  share of the table, so rows that the reader may not read do not change it. A search without a word
+  to rank by, such as `-ferry`, lists the newest 300. A server without pg_textsearch or without the
+  index over every kind reads as with `kinds`. Until the fill of the stored terms is done, a server
+  with `one` makes a list of each kind too, but chooses its way by the same number of rows. With
+  `kinds` the way still follows the share of the table, so other projects' rows can change it.
+  Before a release first runs with `one`, run the comparison of `search_word_projects` in the
+  store's README: a number that a write past the triggers left wrong moves the way. The step
+  `bm25_read` of `GET /api/v2/search-records` names the read: `one-wide`, `one-narrow` or
+  `one-author`, and `wide`, `narrow` or `author` with `kinds`. `dispatch search` says how many of
+  the matches its pages reach, no longer that each kind lists 100.
+
+  `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED` (`kinds` by default, or `one`) chooses the same for one
+  kind of search, where the first setting is `one`: that of a restricted member which names no
+  project. A restricted member is a person whose member kind is `restricted`, who sees only the
+  projects that they own or that name them. With `kinds` that search sends the statements of the
+  release before. A restricted member who names projects, and everybody else, gets the one list, so
+  no project that is added or made private changes the list of a search.
+
+  With `one`, a search of every kind on the way `one-wide` takes `total` and `total_capped` from the
+  scan of its list, which reads on to 1,001 rows, so its record holds no `statement_count` step. The
+  numbers are those of the separate count. A search with a condition, such as quoted words, takes
+  them from the matches that its read has looked up, where the reader may read every project; for
+  any other reader it still sends a count. A search that names kinds, and one on the way
+  `one-narrow`, still sends a count. The count now finds the rows of a small project by the project
+  and the word together.
+
+  Migration `20261230080000_search_items_unwritten` adds the table `search_items_unwritten` and two
+  triggers on `search_items`. They note each saved row until the job `search index compaction` has
+  written the keyword indexes out, at 200 rows or after ten minutes, also between two steps of its
+  joins, because the index can pass over a row that it still holds in its memory. The one list
+  scores the noted rows by itself, from their stored words or their text. An update that gives no
+  index an entry, such as one of a key column on a page with room, notes no row. A mass update that
+  changes texts notes each row, so run it before the switch to `one`. The log line `dispatch:
+  writing the search indexes out failed; a later poll tries again` says that an index of the texts
+  was not written, and every note stays. `dispatch: writing a search index of the names out failed;
+  the next write-out tries again` names an index of the names, and the notes are cleared all the
+  same. The migration waits at most half a second at a time for the open saves of `search_items`,
+  and tries again for up to 3 minutes. While it waits or runs, later saves wait too: the search
+  worker's, and a person's change of the owner or the project of a document, an ask, a comment or a
+  message.
+
+  A key fill leaves no note, whichever release runs it, so it goes on through the rollout and an
+  image rollback. Where it moves rows, it moves the new sequence `search_items_moved` on, and the
+  job writes the indexes out at its next poll, about five seconds later. Until then a search with
+  `one` can place such a row too low.
+
+  An image rollback can leave the table and the triggers: the release before does not read them, and
+  nobody clears the table until this release runs again, so it keeps a note for each item saved
+  since, of deleted items too. The down file removes both by hand. A server without the table makes
+  the lists of `kinds`, and the job goes on with its joins.
+time: 2026-12-30T06:00:00Z
+custom:
+  Issue: INFRA-7302

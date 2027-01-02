@@ -115,7 +115,7 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 			return fmt.Errorf("entry %s (contract %d) %s. A fixture applies over the entries before it in the build's order, stamped or by id: an entry that changes what another added comes after it in both orders, so give it a later id (scripts/daemon-contract-entry.sh) and write its fixture again (go test ./internal/api -update-entry=<id>)",
 				entry.name, entry.number, fmt.Sprintf(format, args...))
 		}
-		if err := applyAnswerChanges(entry.fixture.Answers, answers, refused); err != nil {
+		if err := applyAnswerChanges(closeWaitAnswerChanges(entry, answers), answers, refused); err != nil {
 			return nil, err
 		}
 		if err := applyRouteChanges(entry.fixture.Routes, routes, refused); err != nil {
@@ -151,6 +151,44 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 		composed = append(composed, at)
 	}
 	return composed, nil
+}
+
+const closeWaitInFlightEntry = "20261227122158_close-wait-in-flight-heads"
+const closeWaitLegacyRemovalEntry = "20261225164057_state-pull-request-fields-removed"
+
+func closeWaitPath(answer AnswerID) string {
+	switch answer {
+	case AnswerIssueRecord:
+		return "closeWait"
+	case AnswerState:
+		return "issues.*.closeWait"
+	default:
+		return ""
+	}
+}
+
+func closeWaitAnswerChanges(entry numberedFixture, answers map[AnswerID]answerRecord) []answerChange {
+	changes := entry.fixture.Answers
+	if entry.name != closeWaitInFlightEntry && entry.name != closeWaitLegacyRemovalEntry {
+		return changes
+	}
+	changes = slices.Clone(changes)
+	for i := range changes {
+		change := &changes[i]
+		path := closeWaitPath(change.Answer)
+		if path == "" {
+			continue
+		}
+		keys := answers[change.Answer].keyPaths
+		isContainer := func(key string) bool { return key == path }
+		switch {
+		case entry.name == closeWaitInFlightEntry && keys[path]:
+			change.AddKeyPaths = slices.DeleteFunc(slices.Clone(change.AddKeyPaths), isContainer)
+		case entry.name == closeWaitLegacyRemovalEntry && keys[path+".inFlight"]:
+			change.RemoveKeyPaths = slices.DeleteFunc(slices.Clone(change.RemoveKeyPaths), isContainer)
+		}
+	}
+	return changes
 }
 
 func setOf(list []string) map[string]bool {
@@ -808,12 +846,58 @@ func TestEntryFixtures(t *testing.T) {
 	}) {
 		return
 	}
-	served := servedShapes(t, callerKinds[0])
+	served := servedShapes(t)
 	walked := walkedRequests(t)
 	requests := requestsOfEntries(t, entries)
 	if err := writeEntryFixtures(t, entries, registeredEntries, lastNumberedRecords(t), served, walked, requests, writes); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func historicalCloseWaitChanges(t *testing.T, name string, changes []answerChange, later []NumberedEntry) []answerChange {
+	t.Helper()
+	retired := map[AnswerID]bool{}
+	removed := map[answerKeyPath]bool{}
+	for _, entry := range later {
+		fixture, _, _ := readEntryFixture(t, entryFixturePath(packageEntryFixtures, entry))
+		for _, change := range fixture.Answers {
+			if change.Change == changeRemove {
+				retired[change.Answer] = true
+			}
+			for _, path := range change.RemoveKeyPaths {
+				removed[answerKeyPath{answer: change.Answer, path: path}] = true
+			}
+		}
+	}
+	kept := changes[:0]
+	for _, change := range changes {
+		if change.Change == changeRemove && retired[change.Answer] {
+			continue
+		}
+		change.RemoveKeyPaths = slices.DeleteFunc(change.RemoveKeyPaths, func(path string) bool {
+			return removed[answerKeyPath{answer: change.Answer, path: path}]
+		})
+		if path := closeWaitPath(change.Answer); path != "" {
+			if name == closeWaitInFlightEntry {
+				change.AddKeyPaths = sortedWithPath(change.AddKeyPaths, path)
+			} else {
+				change.RemoveKeyPaths = sortedWithPath(change.RemoveKeyPaths, path)
+			}
+		}
+		if change.Change != "" || change.NoBody != nil || len(change.AddKeyPaths) != 0 || len(change.RemoveKeyPaths) != 0 ||
+			len(change.AddValues) != 0 || len(change.RemoveValues) != 0 {
+			kept = append(kept, change)
+		}
+	}
+	return kept
+}
+
+func sortedWithPath(paths []string, path string) []string {
+	if !slices.Contains(paths, path) {
+		paths = append(paths, path)
+		slices.Sort(paths)
+	}
+	return paths
 }
 
 func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []contractEntry, base contractRecords,
@@ -826,6 +910,10 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 	before := base
 	var ahead []contractEntry
 	var ids []int
+	var pending []struct {
+		path string
+		data []byte
+	}
 	for i, entry := range entries {
 		name := fmt.Sprintf("%d_%s", entry.ID, entry.Slug)
 		path := entryFixturePath(packageEntryFixtures, entry)
@@ -852,12 +940,13 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 			if err != nil {
 				return fmt.Errorf("entry %s: %v", name, err)
 			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatalf("create the directory of entry fixtures: %v", err)
+			if name == closeWaitInFlightEntry || name == closeWaitLegacyRemovalEntry {
+				fixture.Answers = historicalCloseWaitChanges(t, name, fixture.Answers, entries[i+1:])
 			}
-			if err := os.WriteFile(path, encodedEntryFixture(t, fixture), 0o644); err != nil {
-				t.Fatalf("write %s: %v", path, err)
-			}
+			pending = append(pending, struct {
+				path string
+				data []byte
+			}{path, encodedEntryFixture(t, fixture)})
 		} else if !present {
 			return fmt.Errorf("entry %s has no fixture %s, and -update-entry writes one entry after it: run `go test ./internal/api -update` first", name, path)
 		}
@@ -866,6 +955,14 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 			return err
 		}
 		before = composed[0]
+	}
+	for _, file := range pending {
+		if err := os.MkdirAll(filepath.Dir(file.path), 0o755); err != nil {
+			t.Fatalf("create the directory of entry fixtures: %v", err)
+		}
+		if err := os.WriteFile(file.path, file.data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", file.path, err)
+		}
 	}
 	return nil
 }

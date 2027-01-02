@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -48,6 +49,15 @@ func ProcWaitError(err error) *Error {
 	return classifyProc(ProcAlive, procWait, err)
 }
 
+func ProcEntries(entries []os.DirEntry) []os.DirEntry {
+	return slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
+}
+
+func ProcNames(names []string) []string {
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 func ProcDescendantWaitError(err error) *Error {
 	return classifyProc(ProcAlive, procDescendantWait, err)
 }
@@ -77,10 +87,6 @@ func classifyProc(op Op, call procCall, err error) *Error {
 
 func ProcProbeExists(err error) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-func ProcSignalEachError(err error) *Error {
-	return classifyProc(ProcSignal, procBroadcast, err)
 }
 
 type ProcStat struct {
@@ -202,7 +208,6 @@ const (
 	procWait
 	procPidfd
 	procKill
-	procBroadcast
 	procHandle
 	procDescendantWait
 	procNamespaceParent
@@ -299,14 +304,7 @@ var procRows = [...]ruleRow[procInput]{
 			matches: func(in procInput) bool { return in.call == procHandle && errors.Is(in.err, os.ErrProcessDone) },
 		},
 		{input: "ESRCH", class: Gone, matches: procErrorIs(syscall.ESRCH)},
-		{
-			input:   "EPERM on a broadcast",
-			matches: func(in procInput) bool { return in.call == procBroadcast && errors.Is(in.err, syscall.EPERM) },
-		},
-		{
-			input: "EPERM", class: Permanent,
-			matches: func(in procInput) bool { return in.call != procBroadcast && errors.Is(in.err, syscall.EPERM) },
-		},
+		{input: "EPERM", class: Permanent, matches: procErrorIs(syscall.EPERM)},
 		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
 	}},
 }

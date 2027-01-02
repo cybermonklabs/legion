@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -73,7 +74,7 @@ func TestPaneUserProbeUsesTheLauncherLegion(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the pane-user probe's sudo arguments: %v", err)
 			}
-			want := []string{"-n", "-E", "-H", "-u", account.Name, "--", legion, "worker-shim", "host", "self-test"}
+			want := []string{"-n", "-E", "-H", "-u", account.Name, "--", legion, "pane-host", "self-test"}
 			if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, want) {
 				t.Fatalf("pane-user probe sudo arguments = %q, want %q", args, want)
 			}
@@ -275,6 +276,22 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 	alerts := config.Config{DispatchURL: "https://dispatch.example.test"}
 	const alertTopic = "projects/scratch-project/topics/alerts"
+	const snsTopic = "arn:aws:sns:us-west-2:111122223333:alerts"
+	const snsRole = "arn:aws:iam::111122223333:role/test-alerts"
+	awsWebToken := write("aws-web-token")
+	awsStaleToken := write("aws-stale-token")
+	awsProfile := filepath.Join(dir, "alert-profile.ini")
+	profile := fmt.Sprintf(`[default]
+role_arn = %[1]s
+web_identity_token_file = %[2]s
+
+[profile publisher-identity]
+role_arn = %[1]s
+web_identity_token_file = %[3]s
+`, snsRole, awsStaleToken, awsWebToken)
+	if err := os.WriteFile(awsProfile, []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	googleSubject := write("google-subject-token")
 	external := fmt.Sprintf(`{"type":"external_account","audience":"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test/providers/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"https://sts.googleapis.com/v1/token","credential_source":{"file":%q}}`, googleSubject)
 	adc := func(name, body string) string {
@@ -369,19 +386,19 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		host     paneuser.Switch
 	}{
 		{name: "the sudo rule does not work", selfErr: errors.New("exit status 1: sudo: a password is required"),
-			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", "docs/deployment.md"}},
+			says: []string{"could not run `legion pane-host` as that user", "sudo: a password is required", paneUserSudoRule}},
 		{name: "the self-test answered no line", host: sayingSwitch{},
-			says: []string{"the self-test of `legion worker-shim host` answered no line, want one", paneUserSudoRule}},
+			says: []string{"the self-test of `legion pane-host` answered no line, want one", paneUserSudoRule}},
 		{name: "the self-test answered two lines", host: sayingSwitch{lines: []string{mustJSON(t, good), mustJSON(t, good)}},
-			says: []string{"the self-test of `legion worker-shim host` answered more than one line, want one", paneUserSudoRule}},
+			says: []string{"the self-test of `legion pane-host` answered more than one line, want one", paneUserSudoRule}},
 		{name: "the can-read answered a line that does not decode",
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{lines: []string{"no answer of the pane user's"}}},
 			says: []string{"could not ask that user which of its files it reads: read what the pane user legion-pane answered of a file it was asked about", paneUserSudoRule}},
 		{name: "the can-read answered for none of the files it was asked about",
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{}},
-			says: []string{"`legion worker-shim host can-read` answered for 0 of the", paneUserSudoRule}},
+			says: []string{"`legion pane-host can-read` answered for 0 of the", paneUserSudoRule}},
 		{name: "the helper ran as root", self: func(a *paneuser.SelfTestAnswer) { a.UID = 0 },
-			says: []string{"ran as root (uid 0)", "docs/deployment.md"}},
+			says: []string{"ran as root (uid 0)", paneUserSudoRule}},
 		{name: "the helper ran as the daemon's own user", self: func(a *paneuser.SelfTestAnswer) { a.UID = os.Getuid() },
 			says: []string{"ran as this daemon's own user"}},
 		{name: "the helper ran as a third user", self: func(a *paneuser.SelfTestAnswer) { a.UID = account.UID + 7 },
@@ -455,6 +472,9 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "with no workflow a readable Google credentials file is unused",
 			environ:  map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
 			readable: []string{google, googleDefault}},
+		{name: "the pane user can read the token of a directly selected SNS profile",
+			cfg: alerts, environ: map[string]string{alertline.SNSTopicVariable: snsTopic, "HOME": dir, "AWS_CONFIG_FILE": awsProfile, "AWS_PROFILE": "publisher-identity"},
+			readable: []string{awsWebToken, awsStaleToken}, says: []string{awsWebToken}, absent: []string{awsStaleToken}},
 		{name: "metadata authentication selects no credential file",
 			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "HOME": filepath.Join(dir, "no-google-home")}},
 		{name: "the selected external-account subject-token file is readable",
@@ -615,9 +635,9 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		warns   []string
 	}{
 		{name: "sudo refuses the rule", helper: "echo 'sudo: a password is required' >&2\nexit 1\n",
-			refuses: []string{"could not run `legion worker-shim host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
+			refuses: []string{"could not run `legion pane-host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
 		{name: "a pane killed the helper before it answered", helper: "kill -KILL $$\n",
-			warns: []string{"the self-test of `legion worker-shim host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
+			warns: []string{"the self-test of `legion pane-host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid=2 and no gid=", helper: "kill -KILL $$\n",
 			proc: mounted("rw,hidepid=2"), refuses: hidesOutright},
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid outside the daemon's gid= group", helper: "kill -KILL $$\n",
@@ -983,6 +1003,41 @@ func TestTheProbeRefusesACanReadLineOfAPathItDidNotAskAboutOrOfOneTwice(t *testi
 				t.Fatalf("the probe whose can-read answered %s = %v, want the boot refused, naming %q", tc.name, err, tc.says)
 			}
 		})
+	}
+}
+
+func TestCodexTmuxGatewayTokenIsProbedAsThePaneUser(t *testing.T) {
+	t.Parallel()
+	tokenFile := filepath.Join(t.TempDir(), "pane-owned-projection")
+	cfg := config.Config{
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex},
+		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
+			runtime.CodexTokenFileVariable: tokenFile,
+		}}},
+	}
+	for _, readable := range []bool{false, true} {
+		var looked bool
+		host := canReadAnswering(func(paths []string) []paneuser.CanReadAnswer {
+			var replies []paneuser.CanReadAnswer
+			for _, path := range paths {
+				switch path {
+				case tokenFile:
+					looked = true
+					replies = append(replies, paneuser.CanReadAnswer{Path: path, Readable: readable, Why: "permission denied"})
+				default:
+					replies = append(replies, paneuser.CanReadAnswer{Path: path})
+				}
+			}
+			return replies
+		})
+		probe := newPaneUserProbe(host, paneuser.Account{Name: "legion-pane"}, cfg, nil, lookup(nil))
+		err := probe.keys(t.Context())
+		if !looked {
+			t.Fatal("the daemon never asked the pane user about its designated token file")
+		}
+		if readable && err != nil || !readable && (err == nil || !strings.Contains(err.Error(), runtime.CodexTokenFileVariable)) {
+			t.Fatalf("pane user readability %t: %v", readable, err)
+		}
 	}
 }
 

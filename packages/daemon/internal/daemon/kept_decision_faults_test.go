@@ -5,9 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,13 +20,11 @@ import (
 const (
 	keptFaultToldAgainAfterAFailedWrite   = "a decision told again after a catch-up whose telling write failed"
 	keptFaultDropBesideADeliveringTelling = "a drop of the root's catch-ups while a row of a kept telling is inside a publish that delivers and an unclaimed, untold copy of that telling stands"
-	keptFaultSpentRehold                  = "a catch-up's re-holds spent while its architect holds its launch"
 )
 
 type keptFaultMarkers struct {
 	toldAgainAfterAFailedWrite   atomic.Int64
 	dropBesideADeliveringTelling atomic.Int64
-	spentRehold                  atomic.Int64
 }
 
 func (r *keptRun) markToldAgainAfterAFailedWrite(ref, tree string) {
@@ -55,84 +51,6 @@ func (r *keptRun) markDropBesideADeliveringTelling(issue string, delivering int6
 		r.t.Logf("seed %d: fault marker %q reached at step %d (issue=%s delivering=%d)",
 			r.seed, keptFaultDropBesideADeliveringTelling, r.step, issue, delivering)
 	}
-}
-
-func (r *keptRun) markSpentRehold(row record.OutboxRow, payload record.OutboxPayload, spent int) {
-	notice, ok := payload.(record.Notice)
-	if !ok || notice.CatchUp == nil || notice.CatchUp.Kept == nil {
-		return
-	}
-	if _, key := notice.Published(row.ID); !r.spentLines.since(spent, key) {
-		return
-	}
-	tree := r.treeRow(row.Issue)
-	if tree == nil {
-		return
-	}
-	if r.faults.spentRehold.Add(1) == 1 {
-		r.t.Logf("seed %d: fault marker %q reached at step %d (row=%d issue=%s resends=%d)",
-			r.seed, keptFaultSpentRehold, r.step, row.ID, row.Issue, notice.Resends)
-		if r.seekSpentRehold {
-			r.spentHold = tree
-		}
-	}
-}
-
-const keptSpentReholdLine = "outbox notice not re-held again: it was queued again the most times a notice is"
-
-type keptOutboxLog struct {
-	slog.Handler
-	spent *keptSpentLines
-}
-
-func (h keptOutboxLog) Handle(ctx context.Context, line slog.Record) error {
-	if line.Message == keptSpentReholdLine {
-		line.Attrs(func(a slog.Attr) bool {
-			if a.Key != "key" {
-				return true
-			}
-			h.spent.add(a.Value.String())
-			return false
-		})
-	}
-	return h.Handler.Handle(ctx, line)
-}
-
-func (h keptOutboxLog) WithAttrs(attrs []slog.Attr) slog.Handler {
-	h.Handler = h.Handler.WithAttrs(attrs)
-	return h
-}
-
-func (h keptOutboxLog) WithGroup(name string) slog.Handler {
-	h.Handler = h.Handler.WithGroup(name)
-	return h
-}
-
-func (r *keptRun) outboxLog() *slog.Logger {
-	return slog.New(keptOutboxLog{Handler: quietLogger().Handler(), spent: &r.spentLines})
-}
-
-type keptSpentLines struct {
-	mu   sync.Mutex
-	keys []string
-}
-
-func (l *keptSpentLines) add(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.keys = append(l.keys, key)
-}
-
-func (l *keptSpentLines) mark() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.keys)
-}
-
-func (l *keptSpentLines) since(mark int, key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Contains(l.keys[mark:], key)
 }
 
 func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
@@ -169,7 +87,7 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 
 func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
 	if source == record.KeptToldSource && s.failsToldMark.CompareAndSwap(true, false) {
-		if telling, _, ok := record.ParseOutboxKey(eventID); ok {
+		if telling, _, _, ok := record.ParseOutboxKey(eventID); ok {
 			s.failedTellings.Store(telling, true)
 		}
 		return false, errors.New("tester: the told mark's transaction did not commit")
@@ -178,11 +96,10 @@ func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, 
 }
 
 type keptSeekPlan struct {
-	steps  []func()
-	run    int64
-	race   int64
-	drop   *keptSoughtCatchUp
-	spends bool
+	steps []func()
+	run   int64
+	race  int64
+	drop  *keptSoughtCatchUp
 }
 
 func (r *keptRun) faultSeekPlan() keptSeekPlan {
@@ -191,12 +108,6 @@ func (r *keptRun) faultSeekPlan() keptSeekPlan {
 		return r.seekToldAgain()
 	case r.seekingTheDrop():
 		return r.seekTheDrop()
-	case r.seekingSpentRehold():
-		plan := r.seekTheSpentRehold()
-		plan.spends = true
-		return plan
-	case r.spentHolding():
-		return r.holdTheSpentState()
 	}
 	return keptSeekPlan{}
 }
@@ -207,25 +118,6 @@ func (r *keptRun) seekingToldAgain() bool {
 
 func (r *keptRun) seekingTheDrop() bool {
 	return r.seekDropBesideADeliveringTelling && r.faults.dropBesideADeliveringTelling.Load() == 0
-}
-
-func (r *keptRun) seekingSpentRehold() bool {
-	return r.seekSpentRehold && r.faults.spentRehold.Load() == 0
-}
-
-func (r *keptRun) spentHolding() bool {
-	return r.spentHold != nil
-}
-
-func (r *keptRun) spentHoldOn(tree *keptTree) bool {
-	return tree != nil && r.spentHold == tree
-}
-
-func (r *keptRun) holdTheSpentState() keptSeekPlan {
-	if mode := r.publisher.standingMode(); mode == keptRefuses || mode == keptDenied {
-		return keptSeekPlan{steps: []func(){r.setModeForASeek(keptDelivers)}}
-	}
-	return keptSeekPlan{}
 }
 
 func (r *keptRun) faultSeekSteps() []func() {
@@ -248,40 +140,20 @@ func keptRowIndex(rows []record.OutboxRow, id int64) int {
 }
 
 func (r *keptRun) soughtRaceOp(row record.OutboxRow, ops []keptRaceOp) int {
-	var rank func(keptRaceOp) int
-	switch {
-	case r.seekPlan.drop != nil:
-		armed := r.seekPlan.drop
-		if armed.row.ID != row.ID {
-			return -1
-		}
-		rank = func(op keptRaceOp) int { return r.dropOpRank(armed.tree, op) }
-	case r.seekPlan.spends:
-		raced, ok := r.soughtCatchUp(row)
-		if !ok {
-			return -1
-		}
-		rank = func(op keptRaceOp) int { return r.spentReholdOpRank(raced.tree, op) }
-	default:
+	if !r.soughtRaceDelivers(row) {
 		return -1
 	}
 	best, pick := -1, -1
 	for i, op := range ops {
-		if k := rank(op); k >= 0 && (best < 0 || k < best) {
+		if k := r.dropOpRank(r.seekPlan.drop.tree, op); k >= 0 && (best < 0 || k < best) {
 			best, pick = k, i
 		}
 	}
 	return pick
 }
 
-func (r *keptRun) soughtRaceMode(row record.OutboxRow) (keptPublishMode, bool) {
-	switch {
-	case r.seekPlan.drop != nil && r.seekPlan.drop.row.ID == row.ID:
-		return keptDelivers, true
-	case r.seekPlan.spends && r.isSoughtCatchUp(row):
-		return keptReceiptTimeout, true
-	}
-	return keptDelivers, false
+func (r *keptRun) soughtRaceDelivers(row record.OutboxRow) bool {
+	return r.seekPlan.drop != nil && r.seekPlan.drop.row.ID == row.ID
 }
 
 func (r *keptRun) crashesForTheDrop(row record.OutboxRow) bool {
@@ -345,11 +217,6 @@ func (r *keptRun) soughtCatchUp(row record.OutboxRow) (keptSoughtCatchUp, bool) 
 		return keptSoughtCatchUp{}, false
 	}
 	return keptSoughtCatchUp{row: row, notice: notice, tree: tree}, true
-}
-
-func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
-	_, ok := r.soughtCatchUp(row)
-	return ok
 }
 
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
@@ -638,8 +505,8 @@ func (r *keptRun) seekTheDrop() keptSeekPlan {
 			}
 			continue
 		}
-		if r.publisher.standingMode() != keptReceiptTimeout {
-			return keptSeekPlan{steps: []func(){r.setModeForASeek(keptReceiptTimeout)}}
+		if r.publisher.standingMode() != keptEarlierTimeout {
+			return keptSeekPlan{steps: []func(){r.setModeForASeek(keptEarlierTimeout)}}
 		}
 		return keptSeekPlan{steps: []func(){r.runRow}, run: c.row.ID}
 	}
@@ -703,76 +570,4 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 		return record.SuperviseRequest{}, false
 	}
 	return request, true
-}
-
-func (r *keptRun) seekTheSpentRehold() keptSeekPlan {
-	now := time.Now()
-	due := r.planRows()
-	catchUps := r.soughtCatchUps()
-	slices.SortStableFunc(catchUps, func(a, b keptSoughtCatchUp) int { return cmp.Compare(b.notice.Resends, a.notice.Resends) })
-	for _, c := range catchUps {
-		if !r.holdsItsLaunch(c) || !r.nothingRetells(c.tree) {
-			continue
-		}
-		fence, reaches, runs := r.runsNow(c, due)
-		if fence != nil {
-			return *fence
-		}
-		if !reaches || c.leased(now) || !slices.ContainsFunc(r.raceOps(c.row.ID, due.claimable()), func(op keptRaceOp) bool { return r.spentReholdOpRank(c.tree, op) >= 0 }) {
-			continue
-		}
-		id := c.row.ID
-		if !c.row.NextAt.After(now) {
-			if !runs {
-				continue
-			}
-			return keptSeekPlan{steps: []func(){r.raceRow}, race: id}
-		}
-		if c.notice.Resends == 0 {
-			continue
-		}
-		return keptSeekPlan{steps: []func(){func() {
-			r.bringDue(id)
-			if keptRowIndex(r.keptCatchUps(r.claimable()), id) >= 0 {
-				r.raceRow()
-			}
-		}}, race: id}
-	}
-	return keptSeekPlan{}
-}
-
-func (r *keptRun) holdsItsLaunch(c keptSoughtCatchUp) bool {
-	held := r.runner.supervisedClaim(c.tree.token)
-	_, _, untold := r.readyFactEnabled(c.tree)
-	return holdsRole(held) && supervise.SaidReady(held.State) && held.Generation == c.notice.CatchUp.Launch && !untold
-}
-
-func (r *keptRun) nothingRetells(tree *keptTree) bool {
-	if !r.architectToHear(tree.key) || r.refused[tree.key] {
-		return false
-	}
-	generation := r.storedGeneration(tree.key)
-	delivered := r.runner.supervisedClaim(tree.token).Claim.DeliveredRows
-	for _, row := range r.rows(false) {
-		request, ok := keptArchitectStart(tree, row)
-		if !ok {
-			continue
-		}
-		if request.Generation == generation || r.claimsKept(row.ID) && !slices.Contains(delivered, row.ID) {
-			return false
-		}
-	}
-	return true
-}
-
-func (r *keptRun) spentReholdOpRank(tree *keptTree, op keptRaceOp) int {
-	switch {
-	case op.kind == "readmit" && tree == r.root:
-		return -1
-	case op.kind == "ready" && op.tree == tree, op.kind == "row" && op.row.Issue == tree.key:
-		return 2
-	case op.kind == "row":
-		return 0
-	}
-	return 1
 }

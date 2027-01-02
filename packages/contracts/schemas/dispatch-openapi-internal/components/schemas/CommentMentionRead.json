@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "added_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "target",
+    "delivery",
+    "session_id"
+  ],
+  "type": "object"
+}

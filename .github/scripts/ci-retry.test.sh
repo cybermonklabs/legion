@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repository=$(cd "$script_dir/../.." && pwd)
+# shellcheck source=bazel/sh/test-lib.sh
+source "$repository/bazel/sh/test-lib.sh"
+
+helper="$script_dir/ci-retry.sh"
+work=$(mktemp -d)
+mkdir "$work/bin"
+real_sleep=$(type -P sleep)
+cat > "$work/bin/sleep" <<EOF
+#!/bin/sh
+printf '%s ' "\$1" >> "\$SLEEPS"
+exec "$real_sleep" "\$(awk -v s="\$1" -v scale="\${SLEEP_SCALE:-1000}" 'BEGIN { printf "%.3f", s / scale }')"
+EOF
+chmod +x "$work/bin/sleep"
+export SLEEPS="$work/sleeps"
+
+cat > "$work/attempt" <<'EOF'
+#!/bin/sh
+date +%s.%N >> "$ATTEMPTS"
+n=$(wc -l < "$ATTEMPTS")
+case $1 in
+  fail) printf '%s\n' "$3" >&2; exit "$2" ;;
+  flaky) if [ "$n" -le "$2" ]; then echo "curl: (22) The requested URL returned error: 503" >&2; exit 22; fi; echo done ;;
+  stall) printf '%s\n' "$2" >&2; exec "$REAL_SLEEP" 30 ;;
+esac
+EOF
+chmod +x "$work/attempt"
+export ATTEMPTS="$work/attempts" REAL_SLEEP="$real_sleep"
+
+cat > "$work/origin.py" <<'PY'
+import collections
+import http.server
+import json
+import time
+
+hits = collections.Counter()
+
+
+class Origin(http.server.BaseHTTPRequestHandler):
+    def answer(self, status, body=b""):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/hits":
+            return self.answer(200, json.dumps(hits).encode())
+        hits[self.path] += 1
+        kind, _, value = self.path.strip("/").partition("/")
+        if kind == "status":
+            return self.answer(int(value))
+        if kind == "stall":
+            time.sleep(30)
+        return self.answer(404)
+
+    def log_message(self, *args):
+        pass
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+
+server = Server(("127.0.0.1", 0), Origin)
+print(server.server_port, flush=True)
+server.serve_forever()
+PY
+python3 "$work/origin.py" > "$work/port" &
+origin=$!
+trap 'kill "$origin" 2>/dev/null; rm -rf "$work"' EXIT
+port=''
+for _ in $(seq 1 100); do
+  port=$(cat "$work/port")
+  [ -n "$port" ] && break
+  "$real_sleep" 0.1
+done
+[ -n "$port" ] || {
+  echo "ci-retry.test.sh: the loopback origin printed no port" >&2
+  exit 1
+}
+base="http://127.0.0.1:$port"
+
+hits() {
+  curl -fsS "$base/hits" | python3 -c 'import json, sys; print(json.load(sys.stdin).get(sys.argv[1], 0))' "$1"
+}
+
+curl_permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'
+apt_permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'
+apk_permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '
+
+run() {
+  local permanent=$1
+  shift
+  : > "$SLEEPS"
+  : > "$ATTEMPTS"
+  status=0
+  PATH="$work/bin:$PATH" permanent="$permanent" sh -c '. "$1"; shift; retry "$@"' sh "$helper" "$@" \
+    > "$work/out" 2> "$work/err" || status=$?
+  waits=$(sed 's/ $//' "$SLEEPS")
+  attempts=$(wc -l < "$ATTEMPTS")
+}
+
+span() {
+  awk 'NR == 1 { first = $1 } { last = $1 } END { printf "%d\n", (last - first) * 100 }' "$ATTEMPTS"
+}
+
+echo "a fault that never clears"
+SLEEP_SCALE=100 run "$curl_permanent" 5 "probe" "$work/attempt" fail 22 "curl: (22) The requested URL returned error: 503"
+check "it fails with the last attempt's status" "$(is "$status" 22)"
+check "it makes five attempts" "$(is "$attempts" 5)"
+check "it waits 10, 20, 40 and 80 s between them" "$(is "$waits" "10 20 40 80")"
+check "the fifth attempt starts at least 150 scaled seconds after the first" "$(is "$(($(span) >= 150))" 1)"
+check "it names the download and the attempts" "$(contains "$(cat "$work/err")" "probe failed after 5 attempts (last exit 22)")"
+check "it passes on the command's standard error" "$(is "$(grep -c 'returned error: 503' "$work/err")" 5)"
+
+echo "a fault that clears on the third attempt"
+run "$curl_permanent" 5 "probe" "$work/attempt" flaky 2
+check "it succeeds" "$(is "$status" 0)"
+check "it makes three attempts" "$(is "$attempts" 3)"
+check "it waits 10 s, then 20 s" "$(is "$waits" "10 20")"
+check "the command's standard output reaches the caller" "$(is "$(cat "$work/out")" "done")"
+
+for code in 401 403 404 410; do
+  echo "curl's answer $code"
+  run "$curl_permanent" 5 "probe" "$work/attempt" fail 22 "curl: (22) The requested URL returned error: $code"
+  check "it fails" "$(is "$status" 22)"
+  check "it makes one attempt" "$(is "$attempts" 1)"
+  check "it waits for nothing" "$(is "$waits" "")"
+  check "it says no retry changes the answer" "$(contains "$(cat "$work/err")" "attempt 1 of 5 failed with an answer no retry changes")"
+done
+
+echo "curl's answer 4040 is no 404"
+run "$curl_permanent" 5 "probe" "$work/attempt" fail 22 "curl: (22) The requested URL returned error: 4040"
+check "it makes five attempts" "$(is "$attempts" 5)"
+
+echo "a file of another sha256"
+run "$curl_permanent" 5 "probe" "$work/attempt" fail 1 "sha256sum: WARNING: 1 computed checksum did NOT match"
+check "it makes one attempt" "$(is "$attempts" 1)"
+
+echo "apt's 404 for each failed URI"
+run "$apt_permanent" 5 "apt-get update" "$work/attempt" fail 100 "0% [Working] <- http:400%20URI%20Failure%0aURI:%20http://deb.example/InRelease%0aFailReason:%20HttpError404%0a"
+check "it makes one attempt" "$(is "$attempts" 1)"
+
+echo "apt's 404 that apt marks transient"
+run "$apt_permanent" 5 "apt-get update" "$work/attempt" fail 100 "<- http:400%20URI%20Failure%0aFailReason:%20HttpError404%0aTransient-Failure:%20true%0a"
+check "it makes five attempts" "$(is "$attempts" 5)"
+
+echo "apt's 404 beside an error no refusal prints"
+printf '%s\n' "<- http:400%20URI%20Failure%0aFailReason:%20HttpError404%0a" "E: Method http has died unexpectedly!" > "$work/apt-died"
+run "$apt_permanent" 5 "apt-get update" sh -c 'cat "$1" >&2; date +%s.%N >> "$ATTEMPTS"; exit 100' sh "$work/apt-died"
+check "it makes five attempts" "$(is "$attempts" 5)"
+
+echo "apk's 404"
+run "$apk_permanent" 5 "apk add" "$work/attempt" fail 1 "ERROR: git-2.49.1-r0: HTTP 404: Not Found"
+check "it makes one attempt" "$(is "$attempts" 1)"
+
+echo "an attempt that outlives its bound"
+run "$curl_permanent" 0.5 "probe" "$work/attempt" stall "curl: (22) The requested URL returned error: 404"
+check "it fails with timeout's status" "$(is "$status" 124)"
+check "each attempt ends at its bound and the next starts" "$(is "$attempts" 5)"
+check "it waits 10, 20, 40 and 80 s between them" "$(is "$waits" "10 20 40 80")"
+
+echo "curl against an origin that answers 503"
+run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "$base/status/503"
+check "it fails" "$(is "$status" 22)"
+check "it asks five times" "$(is "$(hits /status/503)" 5)"
+check "it waits 10, 20, 40 and 80 s between them" "$(is "$waits" "10 20 40 80")"
+
+echo "curl against an origin that answers 429"
+run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "$base/status/429"
+check "it asks five times" "$(is "$(hits /status/429)" 5)"
+
+echo "curl against an origin that answers 404"
+run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "$base/status/404"
+check "it fails" "$(is "$status" 22)"
+check "it asks once" "$(is "$(hits /status/404)" 1)"
+check "it waits for nothing" "$(is "$waits" "")"
+
+echo "curl against an origin that accepts the connection and sends nothing"
+run "$curl_permanent" 5 "probe" curl -fsS --max-time 0.5 -o "$work/file" "$base/stall"
+check "it fails with curl's timeout" "$(is "$status" 28)"
+check "it asks five times" "$(is "$(hits /stall)" 5)"
+
+echo "curl against a port that refuses the connection"
+dead=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+run "$curl_permanent" 5 "probe" curl -fsS --max-time 2 -o "$work/file" "http://127.0.0.1:$dead/file"
+check "it fails" "$(is "$((status != 0))" 1)"
+check "it waits 10, 20, 40 and 80 s between five attempts" "$(is "$waits" "10 20 40 80")"
+
+summary "ci-retry.sh"

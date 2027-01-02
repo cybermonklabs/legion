@@ -59,6 +59,7 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 	}
 
 	base := `"sources": ["a"], "destinations": ["b"], "writes": ["a/**", "b/**"]`
+	merge := `"sources": ["a"], "writes": ["a/**"]`
 	for _, tc := range []struct{ name, text, says string }{
 		{"unknown kind", `{"id": "20261201120000-x", "kind": "dir_move", ` + base + `}`, "kind"},
 		{"id of ten digits", `{"id": "2026120112-bad", "kind": "file_rename", ` + base + `}`, "id"},
@@ -69,8 +70,13 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 		{"empty sources", `{"id": "20261201120000-x", "kind": "file_rename", "sources": [], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"empty destination path", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": [""], "writes": ["a/**"]}`, "destinations"},
 		{"two sources and one destination", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a", "c"], "destinations": ["b"], "writes": ["a/**"]}`, "destinations"},
+		{"a path with a NUL byte", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": ["b\u0000c"], "writes": ["b/**"]}`, "destinations"},
 		{"a path out of the tree", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["../a"], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"an unknown field", `{"id": "20261201120000-x", "kind": "file_rename", "generated": ["x"], ` + base + `}`, "generated"},
+		{"folder moves on a file_rename", `{"id": "20261201120000-x", "kind": "file_rename", "moves": {"a": "b"}, ` + base + `}`, "moves is only accepted by module_merge"},
+		{"a folder move out of the tree", `{"id": "20261201120000-x", "kind": "module_merge", "module": "example.com/root", "moves": {"a": "../b"}, ` + merge + `}`, "moves"},
+		{"a folder that moves into itself", `{"id": "20261201120000-x", "kind": "module_merge", "module": "example.com/root", "moves": {"a/b": "a/b/c"}, ` + merge + `}`, "or under it"},
+		{"folder moves that overlap", `{"id": "20261201120000-x", "kind": "module_merge", "module": "example.com/root", "moves": {"a/b": "x", "a/b/c": "y"}, ` + merge + `}`, "overlap"},
 		{"a module_merge field miscased on a file_rename", `{"id": "20261201120000-x", "kind": "file_rename", "Module": "example.com/root", ` + base + `}`, `schema: unknown field "Module"`},
 		{"a miscased patches_base without patches", `{"id": "20261201120000-x", "kind": "file_rename", "PATCHES_BASE": "` + strings.Repeat("a", 40) + `", ` + base + `}`, `schema: unknown field "PATCHES_BASE"`},
 		{"a miscased known field", `{"id": "20261201120000-x", "Kind": "file_rename", ` + base + `}`, `schema: unknown field "Kind"`},
@@ -178,7 +184,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := manifest.Enumerate(ctx, r, base, target)
+	loaded, err := manifest.Enumerate(ctx, r, base, target, target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +204,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	if want := testrepo.Git(t, dir, "rev-parse", target+":"+manifest.RegistryDir+"/20261201130000-b"); loaded[0].Registry != want {
 		t.Fatalf("map b's Registry is %q, want the target's registry directory tree %s", loaded[0].Registry, want)
 	}
-	none, err := manifest.Enumerate(ctx, r, target, target)
+	none, err := manifest.Enumerate(ctx, r, target, target, target)
 	if err != nil || len(none) != 0 {
 		t.Fatalf("Enumerate(target, target) = %v, %v; want nothing", none, err)
 	}
@@ -207,7 +213,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	parentOld := testrepo.Commit(t, dir, map[string]string{"p.txt": "p\n"}, nil, "parent work")
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "the parent carries main", target)
 	parentNew := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	stacked, err := manifest.Enumerate(ctx, r, parentOld, parentNew)
+	stacked, err := manifest.Enumerate(ctx, r, parentOld, parentNew, parentNew)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +230,7 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		registry("20261201150000-café"): mapJSON("20261201150000-café", "dst-c"),
 		registry("20261201160000-d"):    mapJSON("20261201160000-d", "dst-d"),
 	}, nil, "two maps in one commit")
-	_, err = manifest.Enumerate(ctx, r, base, both)
+	_, err = manifest.Enumerate(ctx, r, base, both, both)
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "unordered-move-map" || !strings.Contains(refusal.Reason, both) {
 		t.Fatalf("Enumerate over one commit adding two maps = %v, want an unordered-move-map refusal naming %s", err, both)

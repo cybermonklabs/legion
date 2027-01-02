@@ -150,8 +150,8 @@ func TestReplayEditsBundle(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch r.Method + " " + r.URL.Path {
-		case "GET /api/v1/issues/ACME-1":
-		case "POST /api/v1/artifacts/local-D1/edits":
+		case "GET /api/v2/issues/ACME-1":
+		case "POST /api/v2/artifacts/local-D1/edits":
 			var req struct {
 				Ops []struct{ Op, Find, With string }
 			}
@@ -162,7 +162,7 @@ func TestReplayEditsBundle(t *testing.T) {
 			}
 			held = strings.Replace(held, req.Ops[0].Find, req.Ops[0].With, 1)
 			edits++
-		case "POST /api/v1/issues/ACME-1/comments":
+		case "POST /api/v2/issues/ACME-1/comments":
 			var req struct {
 				Body   string
 				Anchor struct{ Artifact, Quote string }

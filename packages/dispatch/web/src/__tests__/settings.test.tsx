@@ -1,14 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { CreatedProject, Project } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the focus site below reaches the picker's people list without a press, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
-import type { CreatedProject, Project, ProjectDefaultAssignee } from "../api/types";
+import type { ProjectDefaultAssignee } from "../api/read-shapes";
 import { App } from "../app";
 import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -54,7 +55,10 @@ test("a human creates a project from Settings and it appears in the project pick
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  const listArchitectureSources = spyOn(api, "listArchitectureSources").mockResolvedValue([]);
+  const listProjectArchitectureSources = spyOn(
+    api,
+    "listProjectArchitectureSources"
+  ).mockResolvedValue([]);
   const getLegionDaemon = spyOn(api, "getLegionDaemon").mockResolvedValue(null);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees")
     .mockResolvedValueOnce([{ assignee: "alice", project: "CORE" }])
@@ -62,7 +66,6 @@ test("a human creates a project from Settings and it appears in the project pick
       { assignee: "alice", project: "CORE" },
       { assignee: "alice", project: "QA" },
     ]);
-  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(null);
   const listProjects = spyOn(api, "listProjects")
     .mockResolvedValueOnce([core])
     .mockResolvedValueOnce([core, listed]);
@@ -117,10 +120,9 @@ test("a human creates a project from Settings and it appears in the project pick
     listAgentTokens.mockRestore();
     getCredentialPending.mockRestore();
     getCredentialCapabilities.mockRestore();
-    listArchitectureSources.mockRestore();
+    listProjectArchitectureSources.mockRestore();
     getLegionDaemon.mockRestore();
     listDefaults.mockRestore();
-    getDeliverySettings.mockRestore();
     listProjects.mockRestore();
     createProject.mockRestore();
   }
@@ -152,10 +154,12 @@ test("creating a project with a taken key shows the server's error inline", asyn
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  const listArchitectureSources = spyOn(api, "listArchitectureSources").mockResolvedValue([]);
+  const listProjectArchitectureSources = spyOn(
+    api,
+    "listProjectArchitectureSources"
+  ).mockResolvedValue([]);
   const getLegionDaemon = spyOn(api, "getLegionDaemon").mockResolvedValue(null);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const getDeliverySettings = spyOn(api, "getDeliverySettings").mockResolvedValue(null);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   const createProject = spyOn(api, "createProject").mockRejectedValue(
     new ApiError(409, { code: "PROJECT_EXISTS", error: "a project with this key already exists" })
@@ -192,10 +196,9 @@ test("creating a project with a taken key shows the server's error inline", asyn
     listAgentTokens.mockRestore();
     getCredentialPending.mockRestore();
     getCredentialCapabilities.mockRestore();
-    listArchitectureSources.mockRestore();
+    listProjectArchitectureSources.mockRestore();
     getLegionDaemon.mockRestore();
     listDefaults.mockRestore();
-    getDeliverySettings.mockRestore();
     listProjects.mockRestore();
     createProject.mockRestore();
   }
@@ -215,15 +218,24 @@ function defaultAssigneeServer(initial: ProjectDefaultAssignee[]) {
       };
     },
     list: async (): Promise<ProjectDefaultAssignee[]> => rows.map((row) => ({ ...row })),
-    put: async (
+    patch: async (
       project: string,
-      { assignee }: { assignee: string }
-    ): Promise<ProjectDefaultAssignee> => {
+      { default_assignee: assignee }: { default_assignee?: string | null }
+    ): Promise<ProjectV2> => {
+      if (assignee == null) throw new Error("the patch names no default assignee");
       sent.push(assignee);
       await gate;
       rows = rows.filter((row) => row.project !== project);
       rows.push({ assignee, project });
-      return { assignee, project };
+      return {
+        created_at: "2026-09-01T00:00:00Z",
+        default_assignee: assignee,
+        gated_steps: [],
+        key: project,
+        name: project,
+        open_asks: 0,
+        proven_sessions: false,
+      };
     },
     rows: () => rows,
     sent,
@@ -247,9 +259,8 @@ function renderSettings(projects: string[]): {
       dispatch_sign_in: false,
       machine_code_page: false,
     }),
-    spyOn(api, "listArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getLegionDaemon").mockResolvedValue(null),
-    spyOn(api, "getDeliverySettings").mockResolvedValue(null),
     spyOn(api, "listProjects").mockResolvedValue(
       projects.map((key) => ({
         created_at: "2026-09-01T00:00:00Z",
@@ -319,7 +330,7 @@ test("default assignee picks made while one is saving show, and only the newest 
   const user = userEvent.setup();
   const server = defaultAssigneeServer([{ assignee: "alice@example.com", project: "CORE" }]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockImplementation(server.list);
-  const putDefault = spyOn(api, "putProjectDefaultAssignee").mockImplementation(server.put);
+  const patchProject = spyOn(api, "patchProject").mockImplementation(server.patch);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice@example.com" },
     { login: "bob@example.com" },
@@ -349,14 +360,14 @@ test("default assignee picks made while one is saving show, and only the newest 
     await pickPerson(user, control, "carol@example.com");
     await waitFor(() => expect(control.textContent).toBe("carol@example.com"));
     await act(async () => {});
-    expect(putDefault).toHaveBeenCalledTimes(1);
+    expect(patchProject).toHaveBeenCalledTimes(1);
 
     await act(async () => release());
     await waitFor(() => expect(server.sent).toEqual(["bob@example.com", "carol@example.com"]));
     await waitFor(() =>
       expect(server.rows()).toEqual([{ assignee: "carol@example.com", project: "CORE" }])
     );
-    expect(putDefault).toHaveBeenCalledTimes(2);
+    expect(patchProject).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(control.textContent).toBe("carol@example.com"));
 
     expect(offered(await listOffering(user, control, "carol@example.com"))).toEqual([
@@ -364,14 +375,14 @@ test("default assignee picks made while one is saving show, and only the newest 
       "bob@example.com",
       "carol@example.com",
     ]);
-    expect(putDefault.mock.calls.map(([, input]) => input)).toEqual([
-      { assignee: "bob@example.com" },
-      { assignee: "carol@example.com" },
+    expect(patchProject.mock.calls.map(([, input]) => input)).toEqual([
+      { default_assignee: "bob@example.com" },
+      { default_assignee: "carol@example.com" },
     ]);
   } finally {
     done();
     listDefaults.mockRestore();
-    putDefault.mockRestore();
+    patchProject.mockRestore();
     listUsers.mockRestore();
   }
 });
@@ -380,7 +391,7 @@ test("a default assignee picked after Settings is remounted supersedes the pick 
   const user = userEvent.setup();
   const server = defaultAssigneeServer([{ assignee: "alice@example.com", project: "CORE" }]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockImplementation(server.list);
-  const putDefault = spyOn(api, "putProjectDefaultAssignee").mockImplementation(server.put);
+  const patchProject = spyOn(api, "patchProject").mockImplementation(server.patch);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "bob@example.com" },
     { login: "carol@example.com" },
@@ -414,12 +425,12 @@ test("a default assignee picked after Settings is remounted supersedes the pick 
     await waitFor(() =>
       expect(server.rows()).toEqual([{ assignee: "dave@example.com", project: "CORE" }])
     );
-    expect(putDefault).toHaveBeenCalledTimes(2);
+    expect(patchProject).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(control.textContent).toBe("dave@example.com"));
   } finally {
     done();
     listDefaults.mockRestore();
-    putDefault.mockRestore();
+    patchProject.mockRestore();
     listUsers.mockRestore();
   }
 });
@@ -428,10 +439,10 @@ test("a default assignee save refused while Settings is unmounted shows its reas
   const user = userEvent.setup();
   const server = defaultAssigneeServer([{ assignee: "alice@example.com", project: "CORE" }]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockImplementation(server.list);
-  const refusal = Promise.withResolvers<ProjectDefaultAssignee>();
-  const putDefault = spyOn(api, "putProjectDefaultAssignee")
+  const refusal = Promise.withResolvers<ProjectV2>();
+  const patchProject = spyOn(api, "patchProject")
     .mockReturnValueOnce(refusal.promise)
-    .mockImplementation(server.put);
+    .mockImplementation(server.patch);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice@example.com" },
     { login: "bob@example.com" },
@@ -442,7 +453,7 @@ test("a default assignee save refused while Settings is unmounted shows its reas
     let core = await defaultAssigneeControl("CORE");
     await waitFor(() => expect(core.textContent).toBe("alice@example.com"));
     await pickPerson(user, core, "bob@example.com");
-    await waitFor(() => expect(putDefault).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(patchProject).toHaveBeenCalledTimes(1));
 
     leave();
     await act(async () =>
@@ -467,15 +478,15 @@ test("a default assignee save refused while Settings is unmounted shows its reas
     await waitFor(() =>
       expect(server.rows()).toEqual([{ assignee: "bob@example.com", project: "CORE" }])
     );
-    expect(putDefault.mock.calls).toEqual([
-      ["CORE", { assignee: "bob@example.com" }, keyedAttempt],
-      ["CORE", { assignee: "bob@example.com" }, keyedAttempt],
+    expect(patchProject.mock.calls).toEqual([
+      ["CORE", { default_assignee: "bob@example.com" }, keyedAttempt],
+      ["CORE", { default_assignee: "bob@example.com" }, keyedAttempt],
     ]);
     await waitFor(() => expect(core.textContent).toBe("bob@example.com"));
   } finally {
     done();
     listDefaults.mockRestore();
-    putDefault.mockRestore();
+    patchProject.mockRestore();
     listUsers.mockRestore();
   }
 });
@@ -487,14 +498,14 @@ test("a refused default assignee puts the row back, shows the server's reason in
     { assignee: "alice@example.com", project: "OPS" },
   ]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockImplementation(server.list);
-  const putDefault = spyOn(api, "putProjectDefaultAssignee")
+  const patchProject = spyOn(api, "patchProject")
     .mockRejectedValueOnce(
       new ApiError(400, {
         code: "ASSIGNEE_NOT_ALLOWED",
         error: "bob@example.com has never signed in",
       })
     )
-    .mockImplementation(server.put);
+    .mockImplementation(server.patch);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice@example.com" },
     { login: "bob@example.com" },
@@ -527,17 +538,17 @@ test("a refused default assignee puts the row back, shows the server's reason in
 
     await user.click(coreCell.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(coreCell.queryByRole("alert")).not.toBeInTheDocument());
-    expect(putDefault.mock.calls).toEqual([
-      ["CORE", { assignee: "bob@example.com" }, keyedAttempt],
-      ["OPS", { assignee: "bob@example.com" }, keyedAttempt],
-      ["CORE", { assignee: "bob@example.com" }, keyedAttempt],
+    expect(patchProject.mock.calls).toEqual([
+      ["CORE", { default_assignee: "bob@example.com" }, keyedAttempt],
+      ["OPS", { default_assignee: "bob@example.com" }, keyedAttempt],
+      ["CORE", { default_assignee: "bob@example.com" }, keyedAttempt],
     ]);
     await waitFor(() => expect(core.textContent).toBe("bob@example.com"));
     expect(server.rows()).toContainEqual({ assignee: "bob@example.com", project: "CORE" });
   } finally {
     done();
     listDefaults.mockRestore();
-    putDefault.mockRestore();
+    patchProject.mockRestore();
     listUsers.mockRestore();
   }
 });

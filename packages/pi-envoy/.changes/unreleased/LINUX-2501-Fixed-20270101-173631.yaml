@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Dispatch's live agent view of an Oh My Pi session, a tool call that never got a result now reads
+  incomplete once its turn ends, for example a call in a reply that a Stop cut, or a call that the
+  session's process was running when it died. Before, such a call kept its spinner and "in progress"
+  for ever, live and after a reload. A call of the turn that runs now still reads in progress.
+time: 2027-01-01T17:36:31Z
+custom:
+    Issue: LINUX-2501

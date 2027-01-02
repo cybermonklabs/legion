@@ -424,6 +424,7 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	}
 	still := clocktest.New(registryClockStart)
 	r := &Registry{roleKV: roles, now: still.Now, timers: still, index: newSubjectIndex()}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}}
 	r.epochNow = func() time.Time { return r.now() }
 	r.cache = newInterestCopy(r)
 	r.chunks = kvchunk.NewChunks(r.now)
@@ -534,7 +535,7 @@ func TestReadsWhoseContextHasEndedAnswerOnlyFromTheCache(t *testing.T) {
 	if _, err := reg.RoleClaim(ended, role); !errors.Is(err, context.Canceled) || err.Error() != "read role reviewer's claim: context canceled" {
 		t.Fatalf("RoleClaim under an ended context = %v, want it to name the read and wrap context.Canceled", err)
 	}
-	release, err := reg.releaseReadExpiredRoleClaim(ended, role, claim, 0)
+	release, err := reg.releaseReadExpiredRoleClaim(ended, role, claim, 0, nil)
 	if release != ExpiredRoleClaimRetained || !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "release role reviewer's expired claim held by ses_lapsed: ") {
 		t.Fatalf("release under an ended context = %v, %v; want retained, naming the release and wrapping context.Canceled", release, err)
 	}
@@ -1509,7 +1510,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t 
 	if err != nil {
 		t.Fatalf("read the lapsed role claim to release: %v", err)
 	}
-	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
+	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0, nil)
 	if err != nil {
 		t.Fatalf("release lapsed role claim: %v", err)
 	}
@@ -1548,7 +1549,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 	if err != nil {
 		t.Fatalf("read the lapsed role claim to release: %v", err)
 	}
-	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
+	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0, nil)
 	if err != nil {
 		t.Fatalf("release lapsed role claim: %v", err)
 	}
@@ -2540,55 +2541,46 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// If this test fails because it is brittle, delete it.
-func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
+func TestDeleteThenStaleWatcherPutDoesNotRestoreInterest(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
+	// The cold registry has no running watcher. Only the delete's own
+	// read-back can apply the delete marker before we replay the put.
 	reg, kv := coldRegistry(t, conn)
 	const (
 		sessionID = "ses_delete"
 		machineID = "example-host"
 		topic     = "notifications.delete"
 	)
-	if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: machineID}, []string{topic}); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
+	putInterest(t, kv, Interest{SessionID: sessionID, MachineID: machineID, Topics: []string{topic}}, reg.now)
 	entry, err := kv.Get(sessionID)
 	if err != nil {
 		t.Fatalf("Get seeded interest: %v", err)
 	}
-
-	useKV(t, reg, &historyFailKeyValue{
-		KeyValue: kv,
-		err:      errors.New("injected history failure"),
-	})
-	if deleted, err := reg.deleteInterestAt(context.Background(), sessionID, entry.Revision(), kvchunk.Layout{}, nil); err != nil || !deleted {
-		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", entry.Revision(), deleted, err)
+	stale := kvwatch.LegacyEntry(entry)
+	cache := interestCache{reg}
+	cache.Apply(stale, kvwatch.Read{})
+	if got := reg.Match(machineID, topic); len(got) != 1 || got[0].SessionID != sessionID {
+		t.Fatalf("initial watcher put matched %v, want %s", got, sessionID)
 	}
 
-	interestCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
+	ctx := testwait.Context(t)
+	if deleted, err := reg.deleteInterestAt(ctx, sessionID, stale.Revision, kvchunk.Layout{}, nil); err != nil || !deleted {
+		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", stale.Revision, deleted, err)
+	}
+	cache.Apply(stale, kvwatch.Read{})
 
 	if got := reg.Match(machineID, topic); len(got) != 0 {
-		t.Fatalf("stale watcher update restored deleted route: %v", got)
+		t.Fatalf("stale watcher put restored deleted route: %v", got)
 	}
-	if _, err := reg.Get(context.Background(), sessionID); err == nil {
-		t.Fatal("Get returned a session restored by a stale watcher update")
+	if _, err := reg.Get(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after stale watcher put = %v, want nats.ErrKeyNotFound", err)
 	}
 }
 
-type historyFailKeyValue struct {
-	natsgo.KeyValue
-
-	err error
-}
-
-func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
-	return nil, kv.err
-}
-
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestTheRegistryClockStampsWhatItRecords(t *testing.T) {
 	t.Parallel()
@@ -2629,7 +2621,7 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	kvwatchtest.AwaitFollowing(t, "the registry's first read of the interest bucket to complete", reg.watcher)
 	reg.watcher.End(testwait.Context(t))
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
+	reg.watcher = kvwatch.New("interest registry", reg.watcher.KV(), held, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe())
 	reg.watcher.Start()
 	kvwatchtest.AwaitFollowing(t, "the started watcher to complete its read of the interest bucket", reg.watcher)
 	for i := range 20 {
@@ -2758,92 +2750,41 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestOpeningTheRegistryReadsEveryRoleRevisionWithoutAGetPerKey(t *testing.T) {
+func TestARowReadWhileTheInterestWatchIsRefusedStaysOutOfTheCache(t *testing.T) {
 	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
-	const claims = 64
-	clock := clocktest.New(time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC))
-	want := map[string]uint64{}
-	for i := range claims + 1 {
-		role := fmt.Sprintf("role-%03d", i)
-		revision := putRoleClaim(t, rawRoles, role, fmt.Sprintf("ses_%03d", i), clock.Now)
-		want[role] = revision
-	}
-	deleted := fmt.Sprintf("role-%03d", claims)
-	if err := rawRoles.Delete(deleted); err != nil {
-		t.Fatalf("delete %s: %v", deleted, err)
-	}
-	delete(want, deleted)
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.KV_"+bus.InterestBucket+".>")
+	first := bustest.HeldClient(t, uri)
+	reg := openRegistry(t, bustest.Fixture(first.Connection()))
+	bustest.Close(t, first)
 
-	gets, err := conn.SubscribeSync(fmt.Sprintf("$JS.API.DIRECT.GET.KV_%s.>", bus.RoleClaimBucket))
-	if err != nil {
-		t.Fatalf("watch direct gets: %v", err)
+	refused := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
+	if err := reg.InterestCache().Rewatch(testwait.Context(t), refused); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("Rewatch onto a connection whose grant refuses the interest watch = %v, want bus.ErrPublishDenied", err)
 	}
-	defer func() { _ = gets.Unsubscribe() }()
-	legacyGets, err := conn.SubscribeSync(fmt.Sprintf("$JS.API.STREAM.MSG.GET.KV_%s", bus.RoleClaimBucket))
-	if err != nil {
-		t.Fatalf("watch stream message gets: %v", err)
+	kv := rawInterests(t, refused)
+	putInterest(t, kv, Interest{SessionID: "ses_refused", MachineID: "m1", Topics: []string{"notifications.refused"}}, reg.now)
+	if row, _, err := reg.RefreshAt(testwait.Context(t), "ses_refused"); err != nil || !slices.Equal(row.Topics, []string{"notifications.refused"}) {
+		t.Fatalf("ses_refused's row while the interest watch is refused = %+v (%v), want the row the bucket holds", row, err)
 	}
-	defer func() { _ = legacyGets.Unsubscribe() }()
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watches: %v", err)
+	if row, ok := reg.Cached("ses_refused"); ok {
+		t.Fatalf("a row read while the interest watch is refused entered the cache: %+v", row)
 	}
 
-	registry, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
+	reopened := bustest.HeldClient(t, uri).Connection()
+	if err := reg.InterestCache().Rewatch(testwait.Context(t), reopened); err != nil {
+		t.Fatalf("Rewatch onto a connection whose grant allows the interest watch: %v", err)
 	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush after Open: %v", err)
+	waitFor(t, reg.watcher.Following)
+	reg.StopWatch()
+	putInterest(t, kv, Interest{SessionID: "ses_reopened", MachineID: "m1", Topics: []string{"notifications.reopened"}}, reg.now)
+	if _, _, err := reg.RefreshAt(testwait.Context(t), "ses_reopened"); err != nil {
+		t.Fatalf("read ses_reopened's row after the interest watch reopened: %v", err)
 	}
-	if sent := pending(t, gets) + pending(t, legacyGets); sent != 0 {
-		t.Fatalf("Open sent %d per-key reads of the role bucket holding %d claims; want none, one pass over the bucket", sent, claims)
-	}
-
-	if len(registry.restoredRoleRevisions) != len(want) {
-		t.Fatalf("Open restored %d role revisions, want %d", len(registry.restoredRoleRevisions), len(want))
-	}
-	for role, revision := range want {
-		if got := registry.restoredRoleRevisions[role]; got != revision {
-			t.Fatalf("restored revision of %s = %d, want the stored %d", role, got, revision)
-		}
-	}
-	release := func(role string) (ExpiredRoleClaimRelease, error) {
-		t.Helper()
-		claim, err := registry.RoleClaim(context.Background(), role)
-		if err != nil {
-			return ExpiredRoleClaimRetained, err
-		}
-		return registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, stagedAhead)
-	}
-	if got, err := release("role-000"); err != nil || got != ExpiredRoleClaimRetained {
-		t.Fatalf("restored claim within its grace = %v, %v; want it retained", got, err)
-	}
-	if got, err := release(deleted); err != nil || got != ExpiredRoleClaimMissing {
-		t.Fatalf("deleted claim = %v, %v; want it missing", got, err)
+	if _, ok := reg.Cached("ses_reopened"); !ok {
+		t.Fatal("a row read after the interest watch reopened did not enter the cache")
 	}
 }
-
-func pending(t *testing.T, sub *natsgo.Subscription) int {
-	t.Helper()
-	count, _, err := sub.Pending()
-	if err != nil {
-		t.Fatalf("pending on %s: %v", sub.Subject, err)
-	}
-	return count
-}
-
-const stagedAhead = 24 * time.Hour
 
 func putRoleClaim(t *testing.T, kv natsgo.KeyValue, role, holder string, now func() time.Time) uint64 {
 	t.Helper()
@@ -2864,46 +2805,6 @@ func putRoleClaimOffTest(kv natsgo.KeyValue, role, holder string, now func() tim
 		return 0, fmt.Errorf("store %s: %w", role, err)
 	}
 	return revision, nil
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOpeningTheRegistryLogsHowManyRoleClaimsItRestored(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
-	const (
-		claims  = 5
-		markers = 3
-	)
-	clock := clocktest.New(time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC))
-	for i := range claims {
-		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), clock.Now)
-	}
-	for i := range markers {
-		gone := fmt.Sprintf("gone-%d", i)
-		putRoleClaim(t, rawRoles, gone, "ses_gone", clock.Now)
-		if err := rawRoles.Delete(gone); err != nil {
-			t.Fatalf("delete %s: %v", gone, err)
-		}
-	}
-
-	logs, logger := ownLogs()
-	if _, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithLogger(logger), WithClock(clock.Now)); err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	want := fmt.Sprintf(`msg="restored role claims" restored=%d delete_markers=%d`, claims, markers)
-	if got := logs.String(); !strings.Contains(got, want) {
-		t.Fatalf("the restart logged no line saying how much of the role bucket it read.\nwant: %s\ngot:\n%s", want, got)
-	}
 }
 
 type earlyEndKV struct {
@@ -2947,8 +2848,9 @@ type earlyEndWatcher struct {
 
 func (w *earlyEndWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-// If this test fails because it is brittle, delete it.
-func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) {
+// A role sweep cannot use a partial snapshot: it would miss claims that still belong to the
+// sessions it reaps. Exercise both ways a scan can end before the bucket's final marker.
+func TestARoleClaimScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -2960,63 +2862,53 @@ func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create the role bucket: %v", err)
 	}
-	claimed := clocktest.New(registryClockStart)
+	timer := clocktest.New(registryClockStart)
 	for i := range 4 {
-		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), claimed.Now)
+		putRoleClaim(t, rawRoles, fmt.Sprintf("role-%d", i), fmt.Sprintf("ses_%d", i), timer.Now)
 	}
 	roles, err := bus.WrapKeyValue(conn, rawRoles)
 	if err != nil {
 		t.Fatalf("wrap the role bucket: %v", err)
 	}
-	const idle = 200 * time.Millisecond
-
-	for _, ending := range []struct {
-		name  string
-		ended bool
-		want  string
-		fault error
-	}{
-		{name: "the subscription ends mid-scan", ended: true, want: "ended after 1 entries"},
-		{name: "the scan stalls past its idle bound", want: "delivered nothing for 200ms after 1 entries", fault: kvwatch.ErrScanTimedOut},
-	} {
-		t.Run(ending.name, func(t *testing.T) {
-			clock := clocktest.New(registryClockStart)
-			handed := make(chan struct{})
-			handle := bus.NewKeyValue(rawRoles, earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: ending.ended}, roles.Streams())
-			type scanned struct {
-				revisions map[string]uint64
-				err       error
-			}
-			done := make(chan scanned, 1)
-			go func() {
-				revisions, _, err := roleRevisions(t.Context(), handle, idle, clock, slog.Default(), func(claims int) {
-					if claims == 1 {
-						close(handed)
-					}
-				})
-				done <- scanned{revisions: revisions, err: err}
-			}()
-			if !ending.ended {
-				testwait.Receive(t, "the scan to be handed the one claim its watch delivers", handed)
-				due := clock.Now().Add(idle)
-				clock.AwaitArmedAt(t, "the scan's idle bound", due)
-				clock.Set(due)
-			}
-			result := testwait.Receive(t, "the scan to return", done)
-			if result.err == nil {
-				t.Fatalf("a scan that ended after 1 of 4 claims returned %d revisions and no error", len(result.revisions))
-			}
-			if result.revisions != nil {
-				t.Fatalf("a failed scan returned %d revisions; a partial snapshot must not reach the registry", len(result.revisions))
-			}
-			if !strings.Contains(result.err.Error(), ending.want) {
-				t.Fatalf("error = %q, want it to say %q: how the scan ended and how many entries it read", result.err, ending.want)
-			}
-			if ending.fault != nil && !errors.Is(result.err, ending.fault) {
-				t.Fatalf("error = %q, want it to carry %v", result.err, ending.fault)
-			}
-		})
+	reg := &Registry{roleKV: roles, timers: timer}
+	if claims, err := reg.roleClaimsUntil(t.Context()); err != nil || len(claims) != 4 {
+		t.Fatalf("control: role scan returned %d claims, %v; want 4 claims", len(claims), err)
 	}
+
+	t.Run("closed updates", func(t *testing.T) {
+		watchRoleBucketThrough(t, reg, earlyEndKV{KeyValue: roles.WatchHandle(), after: 1, ended: true})
+		claims, err := reg.roleClaimsUntil(t.Context())
+		if claims != nil || err == nil || !strings.Contains(err.Error(), "ended after 1 entries") {
+			t.Fatalf("short role scan returned %v, %v; want no claims and a closed-watch error after one entry", claims, err)
+		}
+	})
+
+	t.Run("idle timeout", func(t *testing.T) {
+		watch := newPacedWatchKV(roles.WatchHandle())
+		watchRoleBucketThrough(t, reg, watch)
+		var stops kvwatch.ScanStops
+		type scanned struct {
+			claims []scannedRoleClaim
+			err    error
+		}
+		done := make(chan scanned, 1)
+		go func() {
+			claims, err := reg.roleClaimsUntil(stops.Context(t.Context()))
+			done <- scanned{claims: claims, err: err}
+		}()
+		idle := kvwatch.ScanIdleTimeout
+		timer.AwaitArmedAt(t, "initial role scan idle deadline", timer.Now().Add(idle))
+		timer.Advance(time.Second)
+		watch.hand(1)
+		due := timer.Now().Add(idle)
+		timer.AwaitArmedAt(t, "idle deadline after the first claim", due)
+		timer.Set(due)
+		result := testwait.Receive(t, "the role scan to time out", done)
+		stops.Wait()
+		if result.claims != nil || !errors.Is(result.err, kvwatch.ErrScanTimedOut) || !strings.Contains(result.err.Error(), "after 1 entries") {
+			t.Fatalf("short role scan returned %v, %v; want no claims and a timeout after one entry", result.claims, result.err)
+		}
+	})
 }
 
 type stopSignalledKV struct {

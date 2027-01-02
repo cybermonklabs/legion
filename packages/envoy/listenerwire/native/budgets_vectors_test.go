@@ -25,8 +25,6 @@ type budgetVectors struct {
 	} `json:"copy_header_bounds"`
 	RepublishHeaderGrowthBytes         int `json:"republish_header_growth_bytes"`
 	SessionServiceFrameHeaderBaseBytes int `json:"session_service_frame_header_base_bytes"`
-	RoleServiceFrameHeaderMaxBytes     int `json:"role_service_frame_header_max_bytes"`
-	RoleServiceFrameMaxBytes           int `json:"role_service_frame_max_bytes"`
 	JetStreamHeaderMaxBytes            int `json:"jetstream_header_max_bytes"`
 	StoredReadPageMetadataMaxBytes     int `json:"stored_read_page_metadata_max_bytes"`
 	HeaderBlocks                       []struct {
@@ -78,12 +76,6 @@ type budgetVectors struct {
 		MaxItems    int     `json:"max_items"`
 		Taken       int     `json:"taken"`
 	} `json:"takes"`
-	RoleServiceFrameTerms struct {
-		HeaderBlockBytes int `json:"header_block_bytes"`
-		BodyBytes        int `json:"body_bytes"`
-		ControlLineBytes int `json:"control_line_bytes"`
-		PayloadCRLFBytes int `json:"payload_crlf_bytes"`
-	} `json:"role_service_frame_terms"`
 }
 
 func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.Headers, error) {
@@ -106,13 +98,13 @@ func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.He
 		})
 	}
 	return native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   in.OriginSubject,
-		Sender:          in.Sender,
-		PublicationID:   in.PublicationID.asWritten(t),
-		OriginProject:   in.OriginProject,
-		MailboxSubject:  in.MailboxSubject,
-		MailboxStreamID: in.MailboxStreamID,
-		Predecessor:     in.Predecessor,
+		OriginSubject:               in.OriginSubject,
+		Sender:                      in.Sender,
+		PublicationID:               in.PublicationID.asWritten(t),
+		OriginProject:               in.OriginProject,
+		MailboxSubject:              in.MailboxSubject,
+		MailboxStreamID:             in.MailboxStreamID,
+		ExpectedLastSubjectSequence: in.ExpectedLastSubjectSequence,
 	})
 }
 
@@ -210,22 +202,12 @@ func TestCopyHeaderBound(t *testing.T) {
 		"most context ids":           {native.SessionContextsMaxIDs, vectors.SessionContextsMaxIDs},
 		"republish growth":           {native.RepublishHeaderGrowthBytes, vectors.RepublishHeaderGrowthBytes},
 		"session service frame base": {native.SessionServiceFrameHeaderBaseBytes, vectors.SessionServiceFrameHeaderBaseBytes},
-		"role service frame header":  {native.RoleServiceFrameHeaderMaxBytes, vectors.RoleServiceFrameHeaderMaxBytes},
-		"role service frame":         {native.RoleServiceFrameMaxBytes, vectors.RoleServiceFrameMaxBytes},
 		"JetStream header limit":     {native.JetStreamHeaderMaxBytes, vectors.JetStreamHeaderMaxBytes},
 		"page metadata":              {native.StoredReadPageMetadataMaxBytes, vectors.StoredReadPageMetadataMaxBytes},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s = %d, committed %d", name, pair[0], pair[1])
 		}
-	}
-	terms := vectors.RoleServiceFrameTerms
-	if got, want := []int{terms.HeaderBlockBytes, terms.BodyBytes, terms.ControlLineBytes, terms.PayloadCRLFBytes},
-		[]int{native.RoleServiceFrameHeaderMaxBytes, native.NotificationsSourceLimitMinBytes, native.NatsMaxControlLineBytes, len("\r\n")}; !slices.Equal(got, want) {
-		t.Errorf("the largest role service frame's terms = %v, want its header block, the source-limit floor, the control line and the payload's CRLF, %v", got, want)
-	}
-	if sum := terms.HeaderBlockBytes + terms.BodyBytes + terms.ControlLineBytes + terms.PayloadCRLFBytes; sum != native.RoleServiceFrameMaxBytes {
-		t.Errorf("the largest role service frame's terms sum to %d, RoleServiceFrameMaxBytes = %d", sum, native.RoleServiceFrameMaxBytes)
 	}
 	for _, bound := range vectors.CopyHeaderBounds {
 		fanout, err1 := native.FanoutCopyHeaderMaxBytes(bound.ContextCap)
@@ -359,7 +341,7 @@ func TestCopyHeaderBound(t *testing.T) {
 		t.Errorf("the largest item encodes to %d bytes, its bound is %d", itemSize, itemMax)
 	}
 	encoded, err := native.EncodeStoredReadPage(native.StoredReadPage{
-		StreamID: longestStreamID,
+		StreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		Messages: []native.StoredReadItem{item},
 		NextSeq:  native.JSONSequenceMax,
 		Gap:      &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: native.JSONSequenceMax},

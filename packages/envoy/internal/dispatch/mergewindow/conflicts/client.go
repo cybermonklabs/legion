@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// ClientTimeout bounds one call of a Client that NewClient makes with no HTTP client of its own:
+// the whole request to the conflict worker and the read of its answer.
+const ClientTimeout = 5 * time.Minute
+
 type Client struct {
 	baseURL string
 	http    *http.Client
@@ -20,7 +24,7 @@ type Client struct {
 
 func NewClient(baseURL string, client *http.Client) *Client {
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+		client = &http.Client{Timeout: ClientTimeout}
 	}
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }
@@ -29,14 +33,18 @@ type workerRequest interface {
 	secrets() []string
 }
 
+// ErrUnanswered is a call that ended with no answer from the worker, which may still be at work on it.
+var ErrUnanswered = errors.New("the conflict worker gave no answer")
+
 type workerRequestError struct {
 	message    string
 	contextErr error
+	unanswered bool
 }
 
 func (e workerRequestError) Error() string { return e.message }
 func (e workerRequestError) Is(target error) bool {
-	return e.contextErr != nil && target == e.contextErr
+	return e.contextErr != nil && target == e.contextErr || e.unanswered && target == ErrUnanswered
 }
 
 func (c *Client) post(ctx context.Context, path string, request workerRequest, response any) error {
@@ -60,7 +68,7 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		}
 		return text
 	}
-	failure := func(prefix string, err error) error {
+	failure := func(prefix string, err error) workerRequestError {
 		end := ctx.Err()
 		if end != nil {
 			if context.Cause(ctx) != end {
@@ -75,10 +83,15 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return failure("call the conflict worker: ", err)
+		unanswered := failure("call the conflict worker: ", err)
+		unanswered.unanswered = true
+		return unanswered
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		if path == "/v1/review-comparison" && res.StatusCode == http.StatusNotFound {
+			return ErrReviewComparisonUnsupported
+		}
 		const reasonBytes = 512
 		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(longest)))
 		status := scrub(res.Status)
