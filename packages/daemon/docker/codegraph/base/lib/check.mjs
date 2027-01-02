@@ -36,10 +36,23 @@ function fileHash(engine, root, relative) {
   }
 }
 
-// The alignment before sync: every row of db whose path is not in D gets the checkout file's current size and mtime,
-// from a stat and no hash, so stock sync skips it and examines only D. This trusts Git (a path outside D has the base
-// commit's content) and the digest checks (the database is the one the builder published for that commit).
-export function alignStats({ db, root, differences: d }) {
+// The tracked paths whose working-tree content Git does not compare, so a change to them is in no D: `git ls-files -v`
+// tags an assume-unchanged entry with a lowercase letter and a skip-worktree entry with S.
+export function hiddenChanges(root) {
+  const hidden = new Set();
+  for (const entry of gitZ(root, ["ls-files", "-v"])) {
+    const tag = entry[0];
+    if ((tag >= "a" && tag <= "z") || tag === "S") hidden.add(entry.slice(2));
+  }
+  return hidden;
+}
+
+// The alignment before sync. A row whose path is in D, or hidden from D (hiddenChanges), gets modified_at 0, so stock
+// sync must hash its file: the base's size and mtime may equal the checkout's for a changed file. Every other row gets
+// the checkout file's current size and mtime, from a stat and no hash, so stock sync skips it. This trusts Git (a path
+// outside D and not hidden from it has the base commit's content) and the digest checks (the database is the one the
+// builder published for that commit).
+export function alignStats({ db, root, differences: d, hidden = hiddenChanges(root) }) {
   const handle = new DatabaseSync(db);
   try {
     const paths = handle
@@ -47,11 +60,17 @@ export function alignStats({ db, root, differences: d }) {
       .all()
       .map((r) => r.path);
     const update = handle.prepare("UPDATE files SET modified_at = ?, size = ? WHERE path = ?");
+    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
     let aligned = 0;
     let absent = 0;
+    let invalidated = 0;
     handle.exec("BEGIN");
     for (const file of paths) {
-      if (d.has(file)) continue;
+      if (d.has(file) || hidden.has(file)) {
+        invalidate.run(file);
+        invalidated++;
+        continue;
+      }
       let stats;
       try {
         stats = fs.statSync(path.join(root, file));
@@ -63,7 +82,14 @@ export function alignStats({ db, root, differences: d }) {
       aligned++;
     }
     handle.exec("COMMIT");
-    return { rows: paths.length, differences: d.size, aligned, absent };
+    return {
+      rows: paths.length,
+      differences: d.size,
+      hidden: hidden.size,
+      aligned,
+      absent,
+      invalidated,
+    };
   } finally {
     handle.close();
   }

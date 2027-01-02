@@ -68,14 +68,21 @@ test("the alignment gives every row outside the differences the checkout's size 
     "CONTROL: the builder's mtime differs"
   );
   const result = alignStats({ db: base, root: checkout, differences: d });
-  assert.deepEqual(result, { rows: 4, differences: 4, aligned: 1, absent: 0 });
+  assert.deepEqual(result, {
+    rows: 4,
+    differences: 4,
+    hidden: 0,
+    aligned: 1,
+    absent: 0,
+    invalidated: 3,
+  });
   const after = rows(base);
   assert.equal(Math.floor(after.get("e.ts").modified_at), Math.floor(e.mtimeMs));
   assert.equal(after.get("e.ts").size, e.size);
   assert.equal(
     after.get("a.ts").modified_at,
-    before.get("a.ts").modified_at,
-    "a row in the differences is left for sync"
+    0,
+    "a row in the differences is left for sync to hash"
   );
   fs.mkdirSync(path.join(checkout, ".codegraph"));
   fs.copyFileSync(base, path.join(checkout, ".codegraph", "codegraph.db"));
@@ -117,6 +124,57 @@ test("a row whose file is gone outside the differences is left for sync to remov
   });
   assert.equal(result.absent, 1);
   assert.equal(result.aligned, 4);
+});
+
+// H6: a row of a path that differs from the base (D), or that Git hides from D, keeps no stat fields that let stock sync
+// skip it.
+test("a same-size tracked edit that carries the base row's mtime is re-parsed by stock sync", () => {
+  const { dir, commits } = repo(HISTORY);
+  const base = copy(baseOf(dir, commits[0]));
+  const checkout = checkoutAt(dir, commits[1]);
+  const row = rows(base).get("a.ts");
+  const file = path.join(checkout, "a.ts");
+  assert.equal(fs.statSync(file).size, row.size, "CONTROL: the edit keeps the size");
+  fs.utimesSync(file, row.modified_at / 1000, row.modified_at / 1000);
+  assert.equal(Math.floor(fs.statSync(file).mtimeMs), Math.floor(row.modified_at));
+  const d = differences(checkout, commits[0]);
+  assert.ok(d.has("a.ts"), "CONTROL: Git names the edit");
+  alignStats({ db: base, root: checkout, differences: d });
+  fs.mkdirSync(path.join(checkout, ".codegraph"));
+  fs.copyFileSync(base, path.join(checkout, ".codegraph", "codegraph.db"));
+  const out = execFileSync(FAKE_CLI, ["sync", checkout], { encoding: "utf8" });
+  assert.match(out, /Modified: 1\b/, "a.ts is parsed again");
+  const check = contentCheck({
+    db: path.join(checkout, ".codegraph", "codegraph.db"),
+    root: checkout,
+    engine,
+  });
+  assert.equal(check.hashMismatches, 0, JSON.stringify(check));
+  assert.equal(check.ok, true, JSON.stringify(check));
+});
+
+test("an assume-unchanged or skip-worktree edit, which Git leaves out of the differences, is re-parsed by stock sync", () => {
+  const { dir, commits } = repo(HISTORY);
+  const base = copy(baseOf(dir, commits[0]));
+  const checkout = checkoutAt(dir, commits[0]);
+  write(checkout, { "e.ts": "e-hidden-edit\n", "b.ts": "b-skipped-edit\n" });
+  git(checkout, "update-index", "--assume-unchanged", "e.ts");
+  git(checkout, "update-index", "--skip-worktree", "b.ts");
+  const d = differences(checkout, commits[0]);
+  assert.equal(d.size, 0, "CONTROL: Git names neither edit");
+  const result = alignStats({ db: base, root: checkout, differences: d });
+  assert.equal(result.hidden, 2, JSON.stringify(result));
+  assert.equal(result.invalidated, 2, JSON.stringify(result));
+  fs.mkdirSync(path.join(checkout, ".codegraph"));
+  fs.copyFileSync(base, path.join(checkout, ".codegraph", "codegraph.db"));
+  const out = execFileSync(FAKE_CLI, ["sync", checkout], { encoding: "utf8" });
+  assert.match(out, /Modified: 2\b/, "both hidden edits are parsed again");
+  const check = contentCheck({
+    db: path.join(checkout, ".codegraph", "codegraph.db"),
+    root: checkout,
+    engine,
+  });
+  assert.equal(check.ok, true, JSON.stringify(check));
 });
 
 // How many rows the stock sync rule would read and hash again: size or floor(mtime) differ from the file's.
