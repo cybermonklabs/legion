@@ -5,6 +5,7 @@ import {
   explore,
   judge,
   type MailView,
+  OTHER_ASK_UNREAD,
   playSteps,
   recordStep,
   removable,
@@ -73,6 +74,8 @@ const MOST_STARTED = 3
 const STALE_BY_MS = 10 * 60_000
 
 const LAG_MS = 1_500
+
+const STEP_MS = 1
 
 const TEAM = "notifications.team.claude-explore"
 
@@ -146,6 +149,8 @@ function openRun(run: number): ExploreRun {
       ({ claude }) => claude.process.alive() && !stopping.has(claude.process.name),
     )
 
+  const elapse = () => scheduler.advance(STEP_MS)
+
   const inject = async (
     { claude: { process } }: Pick<Host, "claude">,
     what: string,
@@ -169,6 +174,15 @@ function openRun(run: number): ExploreRun {
       if (shown) cards.push({ eventID, after: schedule.length })
     }
   }
+
+  const answered = (): string[] =>
+    schedule
+      .flatMap((entry) => (entry.kind === "removal" ? (entry.message?.eventId ?? []) : []))
+      .filter((eventId) =>
+        [...hosts.values()].some(({ claude }) =>
+          claude.connection.repliesOn(`_INBOX.${eventId}`).includes("done"),
+        ),
+      )
 
   const startProcess = async (handoff: boolean): Promise<void> => {
     started += 1
@@ -269,9 +283,11 @@ function openRun(run: number): ExploreRun {
 
   const removalBetweenFollows = async (host: Host): Promise<void> => {
     await act(host, "follow", ISSUE, "hold")
+    await elapse()
     await removal(host, false)
     while (scheduler.choices().some(choicesOf(host.claude.process.name, "frame")))
       await takeFrame(host)
+    await elapse()
     await act(host, "follow", ISSUE, undefined)
   }
 
@@ -361,6 +377,7 @@ function openRun(run: number): ExploreRun {
         .map(({ id }) => id),
     ],
     play: async (id) => {
+      if (!SCHEDULER_CHOICE.test(id)) await elapse()
       if (id === "start" || id === "start:handoff") return await startProcess(id !== "start")
       const [name = "", verb, topic, mode] = id.split(":")
       if (SCHEDULER_CHOICE.test(id)) {
@@ -410,8 +427,14 @@ function openRun(run: number): ExploreRun {
               followed: session.topics(),
             }))
           : [],
-        durable: { state, saves: savedLists(records(sessionID)), consumer: position },
-        mail: { frames: [...frames], cards: [...cards] },
+        durable: {
+          state,
+          saves: savedLists(records(sessionID)),
+          removals: takenRemovals(records(sessionID)),
+          consumer: position,
+        },
+        mail: { frames: [...frames], cards: [...cards], answered: answered() },
+        limits: [OTHER_ASK_UNREAD],
         quiet,
         drained,
       }
@@ -489,6 +512,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     },
   )
 
+  test("a topic that is asked for a second time keeps the time of its first follow after a restart", async () => {
+    const steps = ["advance:", "p1:follow:team", "kill:p1", "start", "p2:mail"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("a follow made while an older removal still waits may be ended by the next process, which takes the message", async () => {
     const steps = ["p1:reconnect", "p1:dispatch-removal", "p1:follow:issue", "kill:p1", "start"]
     expect(await playSteps(await opening(1), steps)).toEqual([])
@@ -496,6 +524,23 @@ describe("the explorer over Claude sessions in simulated processes", () => {
 
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
+  })
+
+  test("a topic that one process leaves after it was followed does not come back through the other one, since no two steps have the same time", async () => {
+    const steps = ["start", "p2:unfollow:team", "p1:unfollow:issue", "p2:mail", "kill:p2"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
+  test("a person's removal that no process has taken waits for the next one, also where its process is killed before that", async () => {
+    const steps = ["p1:reconnect", "p1:dispatch-removal", "kill:p1"]
+    for (const next of [[], ["start"]]) {
+      expect(await playSteps(await opening(1), [...steps, ...next])).toEqual([])
+    }
+  })
+
+  test("a topic that one process was asked for by name, and that the other one left by its wide form without having read that, is a limit that the guide names", async () => {
+    const steps = ["start", "p1:follow:base", "p2:unfollow:issue"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
   })
 
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {
