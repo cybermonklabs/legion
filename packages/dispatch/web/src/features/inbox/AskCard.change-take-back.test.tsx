@@ -1,13 +1,16 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskAnswers, answerAskStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
 import type { Result } from "../../api/paths";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SECOND_PRESS_MS } from "../writes/second-press";
 import { AskCard } from "./AskCard";
 import {
   answeredAsk,
@@ -75,6 +78,58 @@ test("the Change answer form offers Take back answer, which opens the ask again 
     );
     await waitFor(() => expect(ended).toBe(1));
   } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("the Change answer form holds Take back answer busy for the second after a refused Save answer settles, a press in it takes nothing back, and a press as the second ends takes the answer back", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const refusal = Promise.withResolvers<Ask>();
+  const answers = answerAskAnswers().mockReturnValue(refusal.promise);
+  const states = answerAskStates().mockResolvedValue(reopenedWrite(reopened));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(thread(before));
+  const { view } = renderCard(
+    <AskCard ask={before} initialThread={thread(before)} mode="change" />
+  );
+  const takeBack = () => view.getByRole("button", { name: "Take back answer" });
+  try {
+    await tick(50);
+    await user.click(view.getByRole("radio", { name: "Hold" }));
+    await user.click(view.getByRole("button", { name: "Save answer" }));
+    await tick(0);
+    expect(answers).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      refusal.reject(new ApiError(409, { error: "Dispatch refused this answer." }))
+    );
+    const heldFrom = performance.now();
+    await tick(0);
+    expect(view.getByRole("button", { name: "Save answer" })).toBeTruthy();
+    expect(takeBack(), "Take back reads busy in the second after the refusal").toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(takeBack()).toHaveAttribute("aria-disabled", "true");
+    await user.click(takeBack());
+    await tick(0);
+    expect(states, "a press on the held Take back takes nothing back").not.toHaveBeenCalled();
+
+    await tick(heldFrom + SECOND_PRESS_MS - 10 - performance.now());
+    expect(takeBack(), "Take back is held until the second ends").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await tick(20);
+    expect(takeBack()).not.toHaveAttribute("aria-disabled");
+    expect(takeBack()).not.toHaveAttribute("aria-busy");
+    await user.click(takeBack());
+    await tick(0);
+    expect(states).toHaveBeenCalledTimes(1);
+  } finally {
+    realClock();
     view.unmount();
     reads.mockRestore();
   }

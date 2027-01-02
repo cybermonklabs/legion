@@ -8,6 +8,7 @@ import type { Ask, AskWithTrees } from "../../api/types";
 import { askSettledState } from "../inbox/AskFrameHead";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { AnswerTakeBackControl } from "./AskAnswerResult";
 import { AskCompletionCard } from "./AskCompletionCard";
 
 beforeAll(async () => {
@@ -62,7 +63,7 @@ function draw(
   ask: Ask,
   viewer = "alice",
   onChangeAnswer?: () => void,
-  takeBack?: { label: string; pending: boolean; press: () => void }
+  takeBack?: AnswerTakeBackControl
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: viewer });
@@ -204,6 +205,7 @@ test("Take back answer follows Change answer in the quiet line, and waits while 
   const user = userEvent.setup();
   let taken = 0;
   const view = draw(optionsAsk(null), "alice", () => {}, {
+    held: false,
     label: "Take back answer",
     pending: false,
     press: () => {
@@ -223,6 +225,7 @@ test("Take back answer follows Change answer in the quiet line, and waits while 
     view.unmount();
   }
   const pending = draw(optionsAsk(null), "alice", () => {}, {
+    held: false,
     label: "Take back answer",
     pending: true,
     press: () => {},
@@ -231,6 +234,28 @@ test("Take back answer follows Change answer in the quiet line, and waits while 
     expect(await screen.findByRole("button", { name: "Taking back…" })).toBeTruthy();
   } finally {
     pending.unmount();
+  }
+});
+
+test("a held Take back answer reads busy under its own label and takes no press", async () => {
+  const user = userEvent.setup();
+  let taken = 0;
+  const view = draw(optionsAsk(null), "alice", () => {}, {
+    held: true,
+    label: "Take back answer",
+    pending: false,
+    press: () => {
+      taken += 1;
+    },
+  });
+  try {
+    const held = await screen.findByRole("button", { name: "Take back answer" });
+    expect(held).toHaveAttribute("aria-busy", "true");
+    expect(held).toHaveAttribute("aria-disabled", "true");
+    await user.click(held);
+    expect(taken, "a press on the held Take back answer takes nothing back").toBe(0);
+  } finally {
+    view.unmount();
   }
 });
 

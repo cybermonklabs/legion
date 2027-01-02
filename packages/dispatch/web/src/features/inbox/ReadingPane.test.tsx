@@ -2413,12 +2413,18 @@ test("a click on Approve like the click on Reply that sent a reply does not appr
     await pressAt(footButton("Reply"), 300);
     expect(posted).toHaveBeenCalledTimes(1);
     await act(async () => reply.resolve({} as Comment));
+    const heldFrom = performance.now();
     await lands();
     expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
     await pressAt(footButton("Approve"), 312);
     expect(answerAsk).not.toHaveBeenCalled();
 
-    await tick(SECOND_PRESS_MS);
+    await tick(heldFrom + SECOND_PRESS_MS - 10 - performance.now());
+    expect(footButton("Approve"), "Approve is held until the second ends").toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await tick(20);
     expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
     await pressAt(footButton("Approve"), 312);
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -2446,12 +2452,18 @@ test.each([
       expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
       await tick(300);
       await act(async () => reply.resolve({} as Comment));
+      const heldFrom = performance.now();
       await tick(FRAME_WAIT_MS);
       expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
       await pressAt(footButton("Approve"), approveAt, keys);
       expect(answerAsk).not.toHaveBeenCalled();
 
-      await tick(SECOND_PRESS_MS);
+      await tick(heldFrom + SECOND_PRESS_MS - 10 - performance.now());
+      expect(footButton("Approve"), "Approve is held until the second ends").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await tick(20);
       expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
       await pressAt(footButton("Approve"), approveAt, keys);
       expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -2937,6 +2949,7 @@ test("Cancel of Request changes keeps the error of an Approve that failed before
     const foot = within(heldFoot());
     await user.click(foot.getByRole("button", { name: "Approve" }));
     expect(await foot.findByRole("alert")).toHaveTextContent("Not a reviewer.");
+    await outlastTheWriteHold(() => foot.getByRole("button", { name: "Request changes" }));
     await user.click(foot.getByRole("button", { name: "Request changes" }));
     await user.click(await foot.findByRole("button", { name: "Cancel" }));
     await foot.findByRole("button", { name: "Approve" });

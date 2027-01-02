@@ -10,7 +10,7 @@ import { armAcceptedHandOff, pressLive, pressOfWrite } from "../../components/fo
 import type { AnswerTakeBackControl } from "../ask-body/AskAnswerResult";
 import { takeBackKind } from "../ask-body/answer-change";
 import { ASK_RECORD_WORDS } from "../ask-body/ask-body-words";
-import { useCardReadHold } from "../writes/read-hold";
+import { useAskSubmitGuard } from "../writes/second-press";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { takeBackFailure } from "./answer-failure";
 import { invalidateRequestReviewReads } from "./owner-reads";
@@ -61,7 +61,7 @@ export function useTakeBackAnswer({
   pending: boolean;
 } {
   const queryClient = useQueryClient();
-  const readHeld = useCardReadHold();
+  const submitGuard = useAskSubmitGuard(ask.id);
   const pressed = useRef(false);
   const restored = useRef<TakeBackPress | undefined>(undefined);
   const restore = (press: TakeBackPress, focus: boolean, taken: AskAnswer) => {
@@ -116,6 +116,7 @@ export function useTakeBackAnswer({
     },
     onSettled: () => {
       pressed.current = false;
+      if (submitGuard.held()) submitGuard.release();
     },
     drawnFor: takeBackSubject(ask.id),
     onKeptSuccess: (reopened, _write, { body }) => {
@@ -151,19 +152,24 @@ export function useTakeBackAnswer({
       : null;
   const pending = write.isPending || write.keptPending;
   if (answer === null) return { control: undefined, failure, pending };
+  const held = submitGuard.holds("take back");
   return {
     control: {
+      held,
       label: ASK_RECORD_WORDS.take_back[takeBackKind(ask, answer)].label,
       pending,
       press: (event) => {
-        if (pressed.current || pending || readHeld()) return;
-        pressed.current = true;
-        armAcceptedHandOff(event.currentTarget);
-        const focus = pressOfWrite();
-        write.mutate({
-          answer,
-          ask,
-          keepsFocus: () => pressLive(focus),
+        if (pressed.current || pending || held) return;
+        const button = event.currentTarget;
+        submitGuard.send("take back", () => {
+          pressed.current = true;
+          armAcceptedHandOff(button);
+          const focus = pressOfWrite();
+          write.mutate({
+            answer,
+            ask,
+            keepsFocus: () => pressLive(focus),
+          });
         });
       },
     },
