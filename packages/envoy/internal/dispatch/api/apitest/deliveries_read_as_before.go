@@ -153,9 +153,11 @@ func normalizeReadAsBefore(encoded []byte) []byte {
 const ReadAsBeforeLastSeen = 1762000000000
 
 const (
-	ReadAsBeforeStopped    = "stopped"
-	ReadAsBeforeGone       = "gone"
-	ReadAsBeforeUnreadable = "unreadable"
+	ReadAsBeforeStopped      = "stopped"
+	ReadAsBeforeGone         = "gone"
+	ReadAsBeforeUnreadable   = "unreadable"
+	ReadAsBeforeEnded        = "ended"
+	ReadAsBeforeUnresponsive = "unresponsive"
 )
 
 const (
@@ -192,6 +194,13 @@ type ReadAsBeforeListener struct {
 	stalls     []readAsBeforeStall
 	keys       map[string]bool
 	successors map[string]ReadAsBeforeSuccessors
+	registries map[string]string
+	nextReads  map[string][]readAsBeforeRead
+}
+
+type readAsBeforeRead struct {
+	registry string
+	after    time.Duration
 }
 
 type ReadAsBeforeSuccessors struct {
@@ -206,6 +215,30 @@ func (l *ReadAsBeforeListener) NameSuccessors(session string, answer ReadAsBefor
 	l.successors[session] = answer
 }
 
+// AnswerRegistry makes the listener answer each later registry read of session as registry, one of
+// the ReadAsBefore registry values, or as a running session where registry is empty.
+func (l *ReadAsBeforeListener) AnswerRegistry(session, registry string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.registries[session] = registry
+}
+
+// AnswerNextReads makes the listener answer the next registry reads of session, one each, as
+// registries, before it goes back to its standing answer.
+func (l *ReadAsBeforeListener) AnswerNextReads(session string, registries ...string) {
+	for _, registry := range registries {
+		l.AnswerNextReadAfter(session, registry, 0)
+	}
+}
+
+// AnswerNextReadAfter makes the listener answer the next registry read of session as registry, after
+// it waits for after.
+func (l *ReadAsBeforeListener) AnswerNextReadAfter(session, registry string, after time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.nextReads[session] = append(l.nextReads[session], readAsBeforeRead{registry: registry, after: after})
+}
+
 type readAsBeforeStall struct {
 	body    string
 	attempt int
@@ -215,7 +248,7 @@ type readAsBeforeStall struct {
 func NewReadAsBeforeListener(t *testing.T, sessions map[string]ReadAsBeforeSession, roles map[string]string) *ReadAsBeforeListener {
 	t.Helper()
 	listener := &ReadAsBeforeListener{sessions: sessions, roles: roles, gates: map[string]chan struct{}{}, keys: map[string]bool{},
-		successors: map[string]ReadAsBeforeSuccessors{}}
+		successors: map[string]ReadAsBeforeSuccessors{}, registries: map[string]string{}, nextReads: map[string][]readAsBeforeRead{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer listener.Calls.Took()()
 		if r.Method == http.MethodGet {
@@ -269,6 +302,22 @@ func (l *ReadAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Requ
 	id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 	session, known := l.sessions[id]
 	withStopped := slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), envoy.StateStopped)
+	l.mu.Lock()
+	if registry, set := l.registries[id]; set {
+		session.Registry, known = registry, true
+	}
+	var after time.Duration
+	if next := l.nextReads[id]; len(next) > 0 && !withStopped {
+		session.Registry, known, after = next[0].registry, true, next[0].after
+		l.nextReads[id] = next[1:]
+	}
+	l.mu.Unlock()
+	if after > 0 {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(after):
+		}
+	}
 	switch {
 	case session.Registry == ReadAsBeforeUnreadable:
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -281,6 +330,13 @@ func (l *ReadAsBeforeListener) writeRegistry(w http.ResponseWriter, r *http.Requ
 			"session_id": id, "state": envoy.StateStopped, "last_seen": ReadAsBeforeLastSeen,
 			"title": session.Title, "capabilities": session.Capabilities, "topics": []string{},
 		})
+	case session.Registry == ReadAsBeforeEnded, session.Registry == ReadAsBeforeUnresponsive:
+		row := ReadAsBeforeLiveRow(id, session.Title, session.Capabilities)
+		row["state"] = envoy.StateUnresponsive
+		if session.Registry == ReadAsBeforeEnded {
+			row["state"] = envoy.StateGone
+		}
+		_ = json.NewEncoder(w).Encode(row)
 	default:
 		_ = json.NewEncoder(w).Encode(ReadAsBeforeLiveRow(id, session.Title, session.Capabilities))
 	}

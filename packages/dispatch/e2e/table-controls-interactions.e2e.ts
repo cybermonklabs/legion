@@ -3365,7 +3365,7 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       const who = label === "Unfollow" ? replier.id : watcher;
       writes.path =
         label === "Unfollow"
-          ? `/api/v1/asks/${ask.id}/followers/${replier.id}`
+          ? `/api/v2/asks/${ask.id}/followers/${replier.id}`
           : `/api/v2/issues/${issue.key}/subscribers/${watcher}`;
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();

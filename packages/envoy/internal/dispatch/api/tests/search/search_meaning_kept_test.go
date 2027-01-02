@@ -120,7 +120,7 @@ func keptSeeds(project string) []keptSeed {
 
 func keptBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, keptBaseUsers)
+	testserver.RequireEagerUser(t, keptBaseUsers)
 	return storetest.Filled{
 		Key: "issues and asks of which a rare author, a rare status and a short span of dates each keep a few, and a hidden project",
 		Fill: func(_ context.Context, database *store.Store) error {
