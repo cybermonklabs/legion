@@ -701,3 +701,66 @@ func TestAClaimRaisesTheShapeOfARunThePreviousReleaseQueued(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep: an agent dies holding two runs,
+// and neither is counted. Each is then taken only by an agent that holds no other run, and that agent
+// takes no other run, nor one queued after them, until the run saves a new step. A death while the
+// run is alone counts against it.
+func TestTheRunsOfAnAgentThatDiedAreClaimedEachAloneUntilItSavesAStep(t *testing.T) {
+	t.Parallel()
+	ctx, pool := t.Context(), storetest.Open(t).Pool
+	first, second := createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID
+	execTest(t, pool, `update going_runs set created_at = statement_timestamp() - interval '2 minutes' where id = $1`, first)
+	execTest(t, pool, `update going_runs set created_at = statement_timestamp() - interval '1 minute' where id = $1`, second)
+	claim := func(instance, want string) *Claimed {
+		t.Helper()
+		claimed, err := Claim(ctx, pool, instance, 8)
+		switch {
+		case err != nil:
+			t.Fatalf("claim for %s: %v", instance, err)
+		case want == "" && claimed != nil:
+			t.Fatalf("claim for %s took run %s; want nothing", instance, claimed.ID)
+		case want != "" && (claimed == nil || claimed.ID != want):
+			t.Fatalf("claim for %s took %+v; want run %s", instance, claimed, want)
+		}
+		return claimed
+	}
+	kills := func(id string) int {
+		t.Helper()
+		var kills int
+		if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+			t.Fatal(err)
+		}
+		return kills
+	}
+	saveStep := func(id string, held *Claimed) {
+		t.Helper()
+		if _, err := Step(ctx, pool, id, held.LeaseToken, NewStep{Number: 1, Kind: "model", Body: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	claim("agent-1", first)
+	claim("agent-1", second)
+	if freed, alone, err := ReleaseInstance(ctx, pool, "agent-1", true); err != nil || freed != 2 || alone {
+		t.Fatalf("the death of agent-1: %d freed, alone %t, %v; want its 2 runs freed", freed, alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 0 || b != 0 {
+		t.Fatalf("the runs that agent-1 held side by side when it died count %d and %d deaths; want none", a, b)
+	}
+	later := createTestRun(t, pool, "carol").ID
+	claim("agent-2", first)
+	claim("agent-2", "")
+	if _, alone, err := ReleaseInstance(ctx, pool, "agent-2", true); err != nil || !alone {
+		t.Fatalf("the death of agent-2: alone %t, %v; want it alone with the first run", alone, err)
+	}
+	if a, b := kills(first), kills(second); a != 1 || b != 0 {
+		t.Fatalf("after agent-2 died holding the first run alone, the runs count %d and %d deaths; want 1 and 0", a, b)
+	}
+	saveStep(first, claim("agent-3", first))
+	claim("agent-3", "")
+	held := claim("agent-4", second)
+	claim("agent-4", "")
+	saveStep(second, held)
+	claim("agent-4", later)
+}
