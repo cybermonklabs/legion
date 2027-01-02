@@ -684,6 +684,9 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
+		if err := r.recordDefaultPlanOffer(ctx, tx, row); err != nil {
+			return err
+		}
 		if step != nil {
 			err := r.finishOwnerStep(ctx, tx, row, *step)
 			if errors.Is(err, record.ErrOutboxLeaseLost) {
@@ -931,6 +934,9 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 
 func (r *outbox) finishRefusedRow(ctx context.Context, tx pgx.Tx, row record.OutboxRow, told func()) error {
 	if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+		return err
+	}
+	if err := r.recordDefaultPlanOffer(ctx, tx, row); err != nil {
 		return err
 	}
 	if step := ownerStepOfRow(row); step != nil {
