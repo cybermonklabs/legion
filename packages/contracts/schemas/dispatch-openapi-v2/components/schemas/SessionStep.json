@@ -5,25 +5,29 @@
       "format": "date-time",
       "type": "string"
     },
-    "entry_id": {
+    "error_type": {
       "type": "string"
+    },
+    "is_error": {
+      "type": "boolean"
     },
     "kind": {
+      "enum": [
+        "tool",
+        "model"
+      ],
       "type": "string"
     },
-    "source": {
-      "type": "string"
-    },
-    "text": {
+    "name": {
       "type": "string"
     }
   },
   "required": [
-    "entry_id",
-    "source",
-    "at",
     "kind",
-    "text"
+    "name",
+    "at",
+    "is_error",
+    "error_type"
   ],
   "type": "object"
 }

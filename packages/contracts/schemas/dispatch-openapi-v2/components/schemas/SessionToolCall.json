@@ -4,79 +4,40 @@
     "call_id": {
       "type": "string"
     },
-    "class": {
-      "type": "string"
-    },
     "duration_ms": {
-      "type": [
-        "null",
-        "integer"
-      ]
+      "format": "int64",
+      "type": "integer"
     },
     "ended_at": {
       "format": "date-time",
-      "type": [
-        "null",
-        "string"
-      ]
-    },
-    "exit_code": {
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
-    "host_ref": {
       "type": "string"
     },
-    "is_async": {
-      "type": [
-        "null",
-        "boolean"
-      ]
+    "error_type": {
+      "type": "string"
     },
     "is_error": {
-      "type": [
-        "null",
-        "boolean"
-      ]
-    },
-    "session_id": {
-      "type": "string"
-    },
-    "skill_loads": {
-      "items": {
-        "$ref": "#/components/schemas/SkillLoad"
-      },
-      "type": "array"
+      "type": "boolean"
     },
     "started_at": {
       "format": "date-time",
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
     },
     "tool": {
-      "type": [
-        "null",
-        "string"
-      ]
+      "type": "string"
+    },
+    "wait_kind": {
+      "type": "string"
     }
   },
   "required": [
     "call_id",
-    "host_ref",
-    "session_id",
     "tool",
-    "class",
     "started_at",
     "ended_at",
-    "is_error",
-    "exit_code",
-    "is_async",
     "duration_ms",
-    "skill_loads"
+    "is_error",
+    "error_type",
+    "wait_kind"
   ],
   "type": "object"
 }

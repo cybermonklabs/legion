@@ -1,29 +1,22 @@
 {
   "additionalProperties": false,
   "properties": {
-    "active_ms": {
-      "type": [
-        "null",
-        "integer"
-      ]
-    },
-    "active_ms_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "activity": {
       "items": {
-        "$ref": "#/components/schemas/TimelineBucket"
+        "$ref": "#/components/schemas/SpanBucket"
       },
       "type": "array"
     },
-    "activity_unknown": {
+    "agent_name": {
+      "type": "string"
+    },
+    "alive": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "alive_unknown": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/Unknown"
@@ -42,14 +35,21 @@
     },
     "compactions": {
       "items": {
-        "$ref": "#/components/schemas/SessionEvent"
+        "$ref": "#/components/schemas/SessionCompaction"
       },
-      "type": [
-        "array",
-        "null"
+      "type": "array"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionCost"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
-    "compactions_unknown": {
+    "cost_unknown": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/Unknown"
@@ -59,27 +59,20 @@
         }
       ]
     },
-    "coverage": {
-      "items": {
-        "$ref": "#/components/schemas/Coverage"
-      },
-      "type": "array"
-    },
-    "cut_coverage": {
+    "ended": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/CutCoverage"
+          "$ref": "#/components/schemas/SessionEnd"
         },
         {
           "type": "null"
         }
       ]
     },
-    "ended_at": {
-      "format": "date-time",
+    "errors": {
       "type": [
         "null",
-        "string"
+        "integer"
       ]
     },
     "events": {
@@ -88,41 +81,9 @@
       },
       "type": "array"
     },
-    "events_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "host_ref": {
-      "type": "string"
-    },
-    "intervals": {
-      "items": {
-        "$ref": "#/components/schemas/SessionInterval"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "intervals_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "issues": {
       "items": {
-        "type": "string"
+        "$ref": "#/components/schemas/IssueRef"
       },
       "type": "array"
     },
@@ -133,10 +94,10 @@
         "string"
       ]
     },
-    "last_event_at_unknown": {
+    "last_step": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/Unknown"
+          "$ref": "#/components/schemas/SessionStep"
         },
         {
           "type": "null"
@@ -149,52 +110,15 @@
       },
       "type": "array"
     },
-    "longest_tool_calls_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "now": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/SessionNow"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "now_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "observed_at": {
       "format": "date-time",
       "type": "string"
     },
-    "parent_session": {
+    "parent_session_id": {
       "type": [
         "null",
         "string"
       ]
-    },
-    "reach": {
-      "enum": [
-        "link",
-        "visit"
-      ],
-      "type": "string"
     },
     "role": {
       "type": [
@@ -205,16 +129,7 @@
     "session_id": {
       "type": "string"
     },
-    "skills": {
-      "items": {
-        "$ref": "#/components/schemas/SessionSkillRead"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "skills_unknown": {
+    "spans_unknown": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/Unknown"
@@ -233,57 +148,14 @@
     },
     "subagents": {
       "items": {
-        "$ref": "#/components/schemas/SessionAgent"
+        "$ref": "#/components/schemas/SessionSubagent"
       },
       "type": "array"
-    },
-    "subagents_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "telemetry": {
-      "$ref": "#/components/schemas/Telemetry"
     },
     "time_by_part": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/TimelineParts"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "time_by_part_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "time_by_state": {
-      "additionalProperties": {
-        "format": "int64",
-        "type": "integer"
-      },
-      "type": [
-        "object",
-        "null"
-      ]
-    },
-    "time_by_state_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
+          "$ref": "#/components/schemas/SpanTime"
         },
         {
           "type": "null"
@@ -296,108 +168,37 @@
         "string"
       ]
     },
-    "tool_calls": {
-      "items": {
-        "$ref": "#/components/schemas/SessionToolCall"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "tool_calls_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "transcript": {
-      "items": {
-        "$ref": "#/components/schemas/SessionEntry"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "transcript_next": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/TranscriptCursor"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "transcript_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "window": {
       "$ref": "#/components/schemas/Window"
-    },
-    "worker_role": {
-      "type": "string"
     }
   },
   "required": [
-    "host_ref",
     "session_id",
-    "reach",
-    "observed_at",
-    "parent_session",
+    "agent_name",
+    "parent_session_id",
     "role",
-    "worker_role",
     "title",
-    "started_at",
-    "ended_at",
     "issues",
+    "observed_at",
     "window",
-    "active_ms",
-    "active_ms_unknown",
-    "time_by_part",
-    "time_by_part_unknown",
-    "subagents",
-    "subagents_unknown",
-    "compactions",
-    "compactions_unknown",
-    "tool_calls",
-    "tool_calls_unknown",
-    "intervals",
-    "intervals_unknown",
-    "transcript",
-    "transcript_unknown",
-    "transcript_next",
-    "skills",
-    "skills_unknown",
-    "last_event_at",
-    "last_event_at_unknown",
-    "now",
-    "now_unknown",
-    "events",
-    "events_unknown",
     "bucket_ms",
     "buckets",
+    "alive",
+    "alive_unknown",
+    "ended",
+    "spans_unknown",
+    "started_at",
+    "last_event_at",
+    "last_step",
+    "errors",
+    "time_by_part",
     "activity",
-    "activity_unknown",
-    "time_by_state",
-    "time_by_state_unknown",
+    "compactions",
     "longest_tool_calls",
-    "longest_tool_calls_unknown",
-    "cut_coverage",
-    "telemetry",
-    "coverage"
+    "cost",
+    "cost_unknown",
+    "subagents",
+    "events"
   ],
   "type": "object"
 }

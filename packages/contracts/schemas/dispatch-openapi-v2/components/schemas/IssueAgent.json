@@ -3,11 +3,17 @@
   "properties": {
     "activity": {
       "items": {
-        "$ref": "#/components/schemas/TimelineBucket"
+        "$ref": "#/components/schemas/SpanBucket"
       },
       "type": "array"
     },
-    "activity_unknown": {
+    "alive": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "alive_unknown": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/Unknown"
@@ -18,12 +24,22 @@
       ]
     },
     "compactions": {
-      "type": [
-        "null",
-        "integer"
+      "items": {
+        "$ref": "#/components/schemas/SessionCompaction"
+      },
+      "type": "array"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionCost"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
-    "compactions_unknown": {
+    "cost_unknown": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/Unknown"
@@ -33,15 +49,21 @@
         }
       ]
     },
-    "ended_at": {
-      "format": "date-time",
-      "type": [
-        "null",
-        "string"
+    "ended": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionEnd"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
-    "host_ref": {
-      "type": "string"
+    "errors": {
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "last_event_at": {
       "format": "date-time",
@@ -50,20 +72,10 @@
         "string"
       ]
     },
-    "now": {
+    "last_step": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/SessionNow"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "now_unknown": {
-      "anyOf": [
-        {
-          "$ref": "#/components/schemas/Unknown"
+          "$ref": "#/components/schemas/SessionStep"
         },
         {
           "type": "null"
@@ -86,6 +98,19 @@
         "string"
       ]
     },
+    "subagents": {
+      "$ref": "#/components/schemas/SubagentSum"
+    },
+    "time_by_part": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SpanTime"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "title": {
       "type": [
         "null",
@@ -94,19 +119,22 @@
     }
   },
   "required": [
-    "host_ref",
     "session_id",
     "role",
     "title",
+    "alive",
+    "alive_unknown",
+    "ended",
     "started_at",
-    "ended_at",
-    "compactions",
-    "compactions_unknown",
     "last_event_at",
-    "now",
-    "now_unknown",
+    "last_step",
+    "errors",
+    "time_by_part",
     "activity",
-    "activity_unknown"
+    "compactions",
+    "cost",
+    "cost_unknown",
+    "subagents"
   ],
   "type": "object"
 }

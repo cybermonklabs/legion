@@ -1,17 +1,25 @@
 {
   "additionalProperties": false,
   "properties": {
+    "active": {
+      "type": "integer"
+    },
     "at": {
       "format": "date-time",
       "type": "string"
     },
-    "entry_id": {
-      "type": "string"
+    "bucket": {
+      "type": "integer"
+    },
+    "compactions": {
+      "type": "integer"
     }
   },
   "required": [
+    "bucket",
     "at",
-    "entry_id"
+    "active",
+    "compactions"
   ],
   "type": "object"
 }

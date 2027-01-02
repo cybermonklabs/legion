@@ -1,16 +1,16 @@
 {
   "additionalProperties": false,
   "properties": {
-    "call_id": {
+    "key": {
       "type": "string"
     },
-    "kind": {
+    "title": {
       "type": "string"
     }
   },
   "required": [
-    "kind",
-    "call_id"
+    "key",
+    "title"
   ],
   "type": "object"
 }

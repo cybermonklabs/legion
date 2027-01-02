@@ -1,24 +1,21 @@
 {
   "additionalProperties": false,
   "properties": {
-    "since": {
+    "at": {
       "format": "date-time",
       "type": "string"
     },
-    "state": {
+    "how": {
+      "enum": [
+        "released",
+        "closed"
+      ],
       "type": "string"
-    },
-    "tool": {
-      "type": [
-        "null",
-        "string"
-      ]
     }
   },
   "required": [
-    "state",
-    "since",
-    "tool"
+    "how",
+    "at"
   ],
   "type": "object"
 }
