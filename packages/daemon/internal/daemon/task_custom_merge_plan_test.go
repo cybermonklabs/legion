@@ -107,7 +107,7 @@ func TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether(t *testing.T) {
 			base := r.repo.Head(t, "main")
 			approveTypedPlan(r)
 			var first []claim.Role
-			if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool { first = starts(); return len(first) != 0 }) ||
+			if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { first = starts(); return len(first) != 0 }) ||
 				!slices.Equal(first, []claim.Role{claim.RoleImplementer}) {
 				t.Fatalf("the custom plan's task sequence began with %v, want the implementer of build alone", first)
 			}
@@ -159,13 +159,22 @@ func TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether(t *testing.T) {
 				t.Fatalf("the checker's types at launch and settlement are %+v and %q, want testing at both", checked.Launches, checked.RoleType)
 			}
 
-			if testwait.Holds(3*time.Second, testwait.Poll, func() bool { return taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 }) {
+			mergerStarted := func() bool { return taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 }
+			offered := func() []dispatch.WorkflowTaskSlot {
+				var slots []dispatch.WorkflowTaskSlot
+				for _, slot := range readTypedPlan(t, client, r.key).Tasks {
+					if (slot.Role == "merger" || slot.Role == "retro") && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+						slots = append(slots, slot)
+					}
+				}
+				return slots
+			}
+			if testwait.Holds(3*time.Second, testwait.Poll, mergerStarted) ||
+				len(offered()) != 0 && testwait.Holds(20*time.Second, testwait.Poll, mergerStarted) {
 				t.Fatalf("custom plan without a merge launched a merger: process starts %v", starts())
 			}
-			for _, slot := range readTypedPlan(t, client, r.key).Tasks {
-				if (slot.Role == "merger" || slot.Role == "retro") && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
-					t.Fatalf("custom plan without a merge offered a %s: %+v", slot.Role, slot)
-				}
+			if slots := offered(); len(slots) != 0 {
+				t.Fatalf("custom plan without a merge offered %+v", slots)
 			}
 			if got := starts(); !slices.Equal(got, []claim.Role{claim.RoleImplementer, "checker"}) {
 				t.Fatalf("the original custom plan started %v, want the implementer and then the checker", got)

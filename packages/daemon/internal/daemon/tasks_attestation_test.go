@@ -1223,7 +1223,6 @@ func TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport(t *testing.T) 
 func dependencySwapKeepsAttestationTargets(t *testing.T, onA, onM string) {
 	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	base := r.repo.Head(t, "main")
-	t.Logf("dependency swap base %s", base)
 	link := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	needs := map[string]string{onA: "a", onM: "m"}
 	var plan strings.Builder

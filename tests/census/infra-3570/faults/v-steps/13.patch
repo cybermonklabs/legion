@@ -1,5 +1,5 @@
 Fault: Plan registration answers success but never has Dispatch record the custom plan
-Expect: Dispatch did not select the exact two-task plan
+Expect: Dispatch did not select the exact two-task plan|the custom plan's task sequence began with
 diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
 index eacb33d9701..8122a5be5ec 100644
 --- a/packages/daemon/internal/api/task_plan.go
