@@ -989,6 +989,12 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 			r.requireRecord(t, id, "PRIV", true)
 			waiting, seq := r.wakeByPrivateMail(t, id)
 			open, acks := r.closeKnownRecords(), watchAcks(t, r.url)
+			waits := func(when string) {
+				t.Helper()
+				if !t.Failed() {
+					requireMailWaits(t, acks, id, seq, when)
+				}
+			}
 
 			answer := r.startWithoutToken(t, id)
 			requireStatus(t, answer, http.StatusOK, "a start without a token while no record can be read")
@@ -997,22 +1003,22 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 				t.Errorf("the start without a token is told of the private topic or role: %s", answer.Body)
 			}
 			r.requireNoClaimWithoutToken(t, id, "while no record can be read")
-			requireMailWaits(t, acks, id, seq, "after its start without a token")
+			waits("after its start without a token")
 			if again {
 				requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "the next registration without a token while no record can be read")
 				r.requirePrivateTopicAndRole(t, id, "the next registration without a token")
-				requireMailWaits(t, acks, id, seq, "after the next registration without a token")
+				waits("after the next registration without a token")
 			}
 			public, _ := r.storeEvent(t, infraEvent)
 			requireMarkerFirst(t, id+" after its start without a token", stand, public)
 
 			open()
 			r.requireNoClaimWithoutToken(t, id, "once its record can be read")
-			requireMailWaits(t, acks, id, seq, "once its record can be read")
+			waits("once its record can be read")
 			if again {
 				requireStatus(t, r.startWithoutToken(t, id), http.StatusForbidden, "a registration without a token once the record can be read")
 				r.requirePrivateTopicAndRole(t, id, "a registration without a token once the record can be read")
-				requireMailWaits(t, acks, id, seq, "after a registration without a token once the record can be read")
+				waits("after a registration without a token once the record can be read")
 			}
 
 			requireStatus(t, r.subscribe(t, token, id), http.StatusOK, id+"'s registration with its token")
