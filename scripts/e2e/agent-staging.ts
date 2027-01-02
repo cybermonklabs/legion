@@ -1772,6 +1772,8 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     times: Number(times),
   };
 }
+/** The kind of system that staging-run.ts made the issue on: staging, or a copy of the system on this machine. */
+
 
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 function ofThisRun(issue: string) {

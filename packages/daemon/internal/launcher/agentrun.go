@@ -760,48 +760,12 @@ func launcherPath(what, path, roleDir, dir string) (string, error) {
 	return filepath.Join(dir, rest), nil
 }
 
-const (
-	imageFiles    = "/opt/legion/"
-	extensionFlag = "--extension"
-)
-
-// withoutMissingPlugins leaves out each extension, plugin directory and tool server whose file under image is not
-// there, so the image alone decides which plugins an agent has. It gives the paths that it left out.
-func withoutMissingPlugins(command shimwire.LauncherStart, image string) (shimwire.LauncherStart, []string) {
-	var missing []string
-	lacks := func(path string) bool {
-		if !strings.HasPrefix(path, image) {
-			return false
-		}
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			return false
-		}
-		missing = append(missing, path)
-		return true
-	}
-	argv := make([]string, 0, len(command.Argv))
-	for i := 0; i < len(command.Argv); i++ {
-		if command.Argv[i] == extensionFlag && i+1 < len(command.Argv) && lacks(command.Argv[i+1]) {
-			i++
-			continue
-		}
-		argv = append(argv, command.Argv[i])
-	}
-	order := *command.Agent
-	order.PluginDirs = slices.DeleteFunc(slices.Clone(order.PluginDirs), lacks)
-	order.ToolServers = slices.DeleteFunc(slices.Clone(order.ToolServers), func(server shimwire.LauncherToolServer) bool {
-		return slices.ContainsFunc(server.Args, lacks)
-	})
-	command.Argv, command.Agent = argv, &order
-	return command, missing
-}
-
 func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
 	for i, each := range argv {
-		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != extensionFlag) {
+		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != "--extension") {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
 	}

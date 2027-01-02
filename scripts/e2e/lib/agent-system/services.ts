@@ -194,7 +194,7 @@ export async function startServices(
       ...settings.dispatchEnv,
     },
     healthy: answers(`${dispatch}/healthz`),
-    within: 120,
+    within: 300,
   });
   const call = async (method: string, path: string, body?: unknown) => {
     const answer = await fetch(`${dispatch}${path}`, {

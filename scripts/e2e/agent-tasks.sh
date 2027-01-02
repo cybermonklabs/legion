@@ -634,7 +634,7 @@ second_start() {
 }
 heard_both() { gathered && wrong=$(judge_told "$dir" "$mark") && [[ $wrong != *"in the conversation" && $wrong != *"after the two messages" ]]; }
 branches_of_issue() {
-  gh api --hostname github.com "repos/$repo/git/matching-refs/heads/legion/$issue" >"$dir/refs.json" &&
+  github "repos/$repo/git/matching-refs/heads/legion/$issue" >"$dir/refs.json" &&
     jq --arg issue "$issue" '[.[] | {ref, sha: .object.sha} | select(.ref | ltrimstr("refs/heads/legion/" + $issue) | . == "" or startswith("."))] | sort' "$dir/refs.json" >"$dir/$1.json"
 }
 saved_report() { keep reports disk && jq -e 'any(.[]; .answer == null)' "$dir/disk.json" >/dev/null; }
