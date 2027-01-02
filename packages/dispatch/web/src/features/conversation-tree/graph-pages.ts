@@ -2,13 +2,15 @@ import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 
 import { ApiError, api, isInvalidQuery } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { ConversationNode, ConversationPage } from "./conversation-wire";
 import { CURSOR_RESTARTS, StalePlaceError } from "./useConversationTree";
 
 export const EARLIER_COMMENTS = "earlier-comments";
 export const CHILD_ISSUES = "child-issues";
 
-const READ_AS_POSTS: Readonly<Record<string, true>> = { ask: true, comment: true, message: true };
+const POSTS: ReadonlySet<string> = new Set(["ask", "comment", "message"]);
+const STATEMENTS: ReadonlySet<string> = new Set(["check", "requirement"]);
 
 export interface GraphQuery {
   readonly branch?: string;
@@ -55,28 +57,72 @@ function nextInPlace({ asked, place, read }: GraphPage): GraphQuery | undefined 
   return read.comments_before === null ? undefined : { comments_before: read.comments_before };
 }
 
+function isStatement({ kind }: ConversationNode): boolean {
+  return STATEMENTS.has(kind);
+}
+
+function countedBy({ read }: GraphPage, node: ConversationNode): boolean {
+  return isStatement(node) ? read.nodes.some(isStatement) : true;
+}
+
+function isOfAnEarlierWindow(
+  issueKey: string,
+  first: GraphPage | undefined,
+  { kind, made_at: made }: ConversationNode
+): boolean {
+  if (kind !== "comment" || first === undefined || first.read.comments_before === null)
+    return false;
+  const oldest = first.read.nodes.find(
+    (node) => node.kind === "comment" && node.parent?.id === issueKey
+  )?.made_at;
+  if (made === null || oldest == null || !isTimestamp(made) || !isTimestamp(oldest)) return true;
+  return compareTimestamps(made, oldest) < 0;
+}
+
 export function placesLeft(
   issueKey: string,
   pages: readonly GraphPage[],
   drawnToo: readonly ConversationNode[] = []
 ): ReadonlyMap<string, GraphPlace> {
   const places = new Map<string, GraphPlace>();
-  const loaded = new Map<string, number>();
   const nodes = new Map<string, ConversationNode>();
-  const counted = new Set<string>();
-  const posts = drawnToo.filter((node) => READ_AS_POSTS[node.kind] === true);
-  for (const node of [...graphNodesOf(issueKey, pages), ...posts]) {
-    if (counted.has(node.id)) continue;
-    counted.add(node.id);
-    const parent = node.parent?.id;
-    if (parent !== undefined) loaded.set(parent, (loaded.get(parent) ?? 0) + 1);
+  const pageOf = new Map<string, GraphPage>();
+  for (const page of pages) {
+    for (const node of graphNodesOf(issueKey, [page])) {
+      if (nodes.has(node.id)) continue;
+      nodes.set(node.id, node);
+      pageOf.set(node.id, page);
+    }
   }
-  for (const node of graphNodesOf(issueKey, pages)) {
-    if (!nodes.has(node.id)) nodes.set(node.id, node);
+  const only = new Map(
+    drawnToo.flatMap((node) =>
+      nodes.has(node.id) || !(POSTS.has(node.kind) || isStatement(node))
+        ? []
+        : [[node.id, node] as const]
+    )
+  );
+  const loaded = new Map<string, number>();
+  for (const node of [...nodes.values(), ...only.values()]) {
+    const parent = node.parent?.id ?? "";
+    const page = pageOf.get(parent);
+    if (page !== undefined && countedBy(page, node)) {
+      loaded.set(parent, (loaded.get(parent) ?? 0) + 1);
+    }
   }
   const leftUnder = (id: string): number | undefined => {
     const node = nodes.get(id);
     return node === undefined ? undefined : node.child_count - (loaded.get(id) ?? 0);
+  };
+  const leftAtRoot = (page: GraphPage): number | undefined => {
+    const { remaining } = page.read;
+    if (remaining == null) return undefined;
+    const drawn = [...only.values()].filter(
+      (node) =>
+        (node.parent?.id ?? issueKey) === issueKey &&
+        countedBy(page, node) &&
+        !isOfAnEarlierWindow(issueKey, pages[0], node)
+    );
+    return remaining - drawn.length;
   };
   const set = (place: string, asks: GraphQuery | undefined, left: number | undefined) => {
     if (asks === undefined || (left !== undefined && left <= 0)) places.delete(place);
@@ -92,7 +138,11 @@ export function placesLeft(
       set(EARLIER_COMMENTS, { comments_before: read.comments_before }, undefined);
     }
     const left =
-      place === EARLIER_COMMENTS ? undefined : (leftUnder(place) ?? read.remaining ?? undefined);
+      place === EARLIER_COMMENTS
+        ? undefined
+        : place === issueKey
+          ? leftAtRoot(page)
+          : (leftUnder(place) ?? read.remaining ?? undefined);
     set(place, nextInPlace(page), left);
   });
   return places;
