@@ -29,7 +29,7 @@ dispatch://INFRA-10507/comment/cacae1bf-73e2-4fdb-9836-5e4edb2dee9a
 
 ## Open before the approval
 
-- `ci` green at 4c1ec4f8 (in progress at 07:08Z).
+- DONE: `ci` is green at 4c1ec4f8 (read 07:10Z), MERGEABLE.
 - tester-4's report with its three launches, and the result of c-values-kept at 4c1ec4f8.
 - implementer-4's rerun of store_generated_sql_test and store_down_files_3, _5, _10.
-- The corrected PR text: the ended recovery, and the two open cases of the App id.
+- PR text: the ended recovery is corrected (07:09Z). The two open cases of the App id are not named there yet.
