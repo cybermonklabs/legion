@@ -124,6 +124,41 @@ test("a post the conversation already draws counts as drawn, a statement of it d
   expect(placesLeft(KEY, pages, [second, third]).has("wide")).toBe(false);
 });
 
+test("under the issue too, what the conversation already draws is taken off the number, but not a comment of an earlier window", async () => {
+  const at = (id: string, hour: string) => post(id, { made_at: `2026-12-20T${hour}:00:00Z` });
+  const first = conversationPage([ROOT, at("one", "09"), at("two", "10")], {
+    comments_before: "before-1",
+    cursor: "root-2",
+    remaining: 3,
+  });
+  const { pages } = await open(reads({ ...PAGES, "": first }));
+  const rootLeft = (...drawnToo: readonly ConversationNode[]) =>
+    placesLeft(KEY, pages, drawnToo).get(KEY)?.left;
+  expect(rootLeft(at("one", "09"))).toBe(3);
+  expect(rootLeft(at("three", "11"), { ...at("four", "12"), parent: null })).toBe(1);
+  expect(rootLeft(at("three", "11"), at("three", "11"))).toBe(2);
+  expect(rootLeft(at("earlier", "08"))).toBe(3);
+  const later = ["11", "12", "13"].map((hour) => at(`at-${hour}`, hour));
+  expect(placesLeft(KEY, pages, later).has(KEY)).toBe(false);
+});
+
+test("where the server lists requirements and checks, its numbers hold them, so one that the conversation draws counts as drawn", async () => {
+  const statement = (id: string, parent: ConversationNode) =>
+    treeNode({ id, kind: "requirement", text: id }, parent);
+  const first = conversationPage(
+    [ROOT, post("one"), WIDE, statement("r-1", WIDE), post("under-1", {}, WIDE)],
+    { cursor: "root-2", remaining: 2 }
+  );
+  const { pages } = await open(reads({ ...PAGES, "": first }));
+  const left = (...drawnToo: readonly ConversationNode[]) => {
+    const places = placesLeft(KEY, pages, drawnToo);
+    return [places.get("wide")?.left, places.get(KEY)?.left];
+  };
+  expect(left()).toEqual([1, 2]);
+  expect(left(statement("r-1", WIDE))).toEqual([1, 2]);
+  expect(left(statement("r-2", WIDE), statement("r-3", ROOT))).toEqual([undefined, 1]);
+});
+
 test("a press reads the next page of its own place alone, on the pages that are there, and the place goes when it has no more", async () => {
   const kept = await open(reads());
   const server = reads();
