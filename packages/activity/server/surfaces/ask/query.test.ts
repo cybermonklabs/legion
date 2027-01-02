@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { askJobSchema } from "../../../shared/ask";
+import { type AskHrefLink, askJobSchema } from "../../../shared/ask";
 import type { Selection } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
@@ -239,7 +239,7 @@ for (const question of [
     expect(result.kind).toBe("verified");
     expect(result.receipt.scope).toEqual(selection.scope);
     expect(result.focus).toBeNull();
-    expect(result.text).toContain("45 distinct issues");
+    expect(result.text).toContain("45 issues in the selection.");
     expect(result.queries[0]?.rows).toEqual([{ count: 45 }]);
   });
 }
@@ -264,7 +264,11 @@ for (const question of [
     const result = await ask(deps, question);
     expect(result.kind).toBe("verified");
     expect(result.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
-    expect(result.text).toContain("1 recorded issue–session link overlaps the window");
+    expect(result.text).toStartWith("DEMO-16: testing");
+    expect(result.text).toContain("Sessions: ");
+    expect(result.text).not.toContain("more session");
+    const sessions = result.queries.find(({ source }) => source.includes("issue–session"));
+    expect(sessions?.rows).toHaveLength(1);
     expect(result.links.map(({ kind }) => kind)).toContain("dispatch");
   });
 }
@@ -465,8 +469,7 @@ test("keeps a same-source empty match from one bound and traced store read", asy
   ]);
   const pulls = empty.queries.find(({ source }) => source === "events.issue_pull_requests_public");
   expect(pulls).toMatchObject({ rows: [], truncated: false, queryId: "fixture-1" });
-  expect(empty.text).toContain("No merged pull requests for #999999999");
-  expect(empty.text).toContain("does not confirm complete coverage");
+  expect(empty.text).toContain("Merged pull requests for #999999999: none recorded.");
   expect(empty.receipt.coverage).toContainEqual(
     expect.objectContaining({ source: "pull requests (live read)", state: "unknown" })
   );
@@ -528,7 +531,7 @@ test("an evidence answer keeps its Dispatch events when the transcript read fail
     prior: { question: "Investigate DEMO-16.", focus: ["DEMO-16"] },
   });
   expect(result.queries[0]?.rows.map(({ id }) => id)).toEqual([recordedDispatchEvent.id]);
-  expect(result.text).toContain("failed, so that transcript is unknown");
+  expect(result.text).toContain("Transcript of Known session: unknown, the read failed.");
   expect(result.receipt.coverage).toContainEqual(
     expect.objectContaining({ source: "transcripts", host, state: "unknown" })
   );
@@ -660,7 +663,7 @@ test("a session named on an issue reads that session on that issue", async () =>
       system.startsWith("Choose one Activity") ? { read: "unsupported" } : { text: "x" },
   }).catch((cause: unknown) => cause);
   expect(result).not.toMatchObject({
-    text: expect.stringContaining("No recorded issue–session links"),
+    text: expect.stringContaining("Sessions: none recorded"),
   });
 });
 
@@ -708,7 +711,8 @@ test("a question that names a session reads that session's transcript", async ()
   const result = await ask(deps, `What did session ${named} on host-b do?`);
   expect(read).toEqual([named]);
   expect(result.kind).toBe("verified");
-  const link = result.links.find(({ kind }) => kind === "transcript")?.href ?? "";
+  const link =
+    result.links.find((link): link is AskHrefLink => link.kind === "transcript")?.href ?? "";
   expect(new URL(link, "http://localhost").searchParams.get("session")).toBe(named);
 });
 
@@ -790,8 +794,9 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
   const question = "Investigate DEMO-16.";
   const first = await ask(deps, question);
   expect(first.focus).toEqual({ named: ["DEMO-16"], issues: 2 });
-  expect(first.text).toContain("1 recorded issue–session link overlaps the window");
-  expect(first.text).toContain("No pull request events matched");
+  expect(first.text).toContain("Sessions: ");
+  expect(first.text).not.toContain("more session");
+  expect(first.text).toContain("Pull request events: none recorded.");
 
   publish(model, "next-snapshot");
   const follow = await ask(deps, "Show the source evidence and links.", {
@@ -799,10 +804,10 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
   });
   expect(follow.receipt.generation).toBe("next-snapshot");
   expect(follow.queries[0]?.rows.map(({ id }) => id)).toEqual([recordedDispatchEvent.id]);
-  expect(follow.links.find(({ kind }) => kind === "dispatch")?.href).toBe(
+  expect(follow.links.find((link): link is AskHrefLink => link.kind === "dispatch")?.href).toBe(
     `${dispatchOrigin}/issues/DEMO-16/comments/00000000-0000-4000-8000-000000000001`
   );
-  const href = follow.links.find(({ kind }) => kind === "transcript")?.href;
+  const href = follow.links.find((link): link is AskHrefLink => link.kind === "transcript")?.href;
   expect(href).toStartWith("/api/ask/transcript?");
   expect(href).not.toContain("generation");
   expect(follow.queries.at(-1)?.queryId).toBeString();
@@ -892,7 +897,7 @@ test("a snapshot published during the read model step is read again once, before
   const result = await ask(deps, "Merged pull request number 999999999", { reader });
   expect(calls).toBe(2);
   expect(storeReads).toBe(1);
-  expect(result.text).toContain("No merged pull requests");
+  expect(result.text).toContain("Merged pull requests for #999999999: none recorded.");
 });
 
 test("uses the configured HTTPS model gateway with one identity and no credentials in a URL", async () => {

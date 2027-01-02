@@ -92,11 +92,15 @@ async function ask(question: string, complete: Complete = noModel, mode?: "explo
 test("a link claimed twice in the window is one link, and only activity inside the claims counts", async () => {
   const investigation = await ask("Investigate DEMO-16.");
   expect(investigation.kind).toBe("verified");
-  expect(investigation.text).toContain("1 recorded issue–session link overlaps the window");
+  expect(investigation.text).toContain("Sessions: ");
+  expect(investigation.text).not.toContain("more session");
   const sessions = investigation.queries.find(({ source }) => source.includes("issue–session"));
   expect(sessions?.rows).toHaveLength(1);
   const named = await ask(`What did session ${session} do?`);
-  expect(named.text).not.toMatch(/\b2 recorded issue–session links\b/);
+  expect(named.text).toContain("Sessions: ");
+  expect(named.text).not.toContain("more session");
+  const namedSessions = named.queries.find(({ source }) => source.includes("issue–session"));
+  expect(namedSessions?.rows).toHaveLength(1);
   const links = await ask(
     "How many session links are there?",
     sql("SELECT count(*) AS n FROM session_links"),

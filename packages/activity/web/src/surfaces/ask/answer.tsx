@@ -1,27 +1,35 @@
 import { Badge } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
-import type { AskFocus, AskResult, AskTranscript } from "../../../../shared/ask";
-import type { Selection } from "../../../../shared/contract";
+import type {
+  AskFocus,
+  AskHrefLink,
+  AskLink,
+  AskResult,
+  AskTranscript,
+} from "../../../../shared/ask";
+import { type Selection, selectionParams } from "../../../../shared/contract";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { readTranscript } from "./api";
 
-type Link = AskResult["links"][number];
-
-const linkKinds: Record<Link["kind"], string> = {
-  transcript: "Transcript",
-  dispatch: "Dispatch",
-  pull: "Pull request",
-};
+const sourceGroups = [
+  { kind: "issue", title: "Issues" },
+  { kind: "transcript", title: "Sessions" },
+  { kind: "pull", title: "Pull requests" },
+  { kind: "dispatch", title: "Dispatch" },
+] as const;
+const groupLimit = 20;
 const linkLook = "font-medium text-(--activity-link) underline underline-offset-2";
+// A source link's press area: 44 px on a phone, 24 px rows on a laptop.
+const rowLook = "flex min-h-11 w-full items-center text-left sm:min-h-6";
 
 function UtcTime({ value }: { value: string }) {
-  return <time dateTime={value}>{value.replace("T", " ").replace(/Z$/, " UTC")}</time>;
+  return <time dateTime={value}>{`${value.slice(0, 16).replace("T", " ")} UTC`}</time>;
 }
 
 function focusText({ named, issues }: AskFocus) {
   const owner = named.length === 1 ? "its" : "their";
-  return `Read ${named.join(", ")} and ${owner} descendants: ${issues} ${issues === 1 ? "issue" : "issues"}`;
+  return `${named.join(", ")} and ${owner} descendants: ${issues} ${issues === 1 ? "issue" : "issues"}`;
 }
 
 export function AskSelection({
@@ -143,7 +151,7 @@ function TranscriptEntries({ transcript }: { transcript: AskTranscript }) {
   );
 }
 
-function TranscriptLink({ link }: { link: Link }) {
+function TranscriptLink({ link }: { link: AskHrefLink }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
   const transcript = useQuery({
@@ -157,10 +165,10 @@ function TranscriptLink({ link }: { link: Link }) {
         type="button"
         aria-expanded={open}
         aria-controls={panel}
-        className={`text-left ${linkLook}`}
+        className={`${rowLook} ${linkLook}`}
         onClick={() => setOpen(!open)}
       >
-        {linkKinds[link.kind]}: {link.label}
+        {link.label}
       </button>
       {open && (
         <div id={panel} className="mt-2 space-y-2">
@@ -183,33 +191,94 @@ function TranscriptLink({ link }: { link: Link }) {
   );
 }
 
-function SourceLinks({ links }: { links: AskResult["links"] }) {
+type Navigate = (href: string) => void;
+
+function SourceLink({
+  link,
+  window,
+  onNavigate,
+}: {
+  link: AskLink;
+  window: AskResult["receipt"]["window"];
+  onNavigate?: Navigate;
+}) {
+  if (link.kind === "issue") {
+    const href = `/timeline?${selectionParams({ scope: { kind: "roots", roots: [link.issue] }, window })}`;
+    return (
+      <a
+        className={`${rowLook} ${linkLook}`}
+        href={href}
+        onClick={(event) => {
+          if (!onNavigate || event.button !== 0) return;
+          if (event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          onNavigate(href);
+        }}
+      >
+        {link.label}
+      </a>
+    );
+  }
+  if (link.kind === "transcript" && link.href.startsWith("/api/ask/transcript?"))
+    return <TranscriptLink link={link} />;
   return (
-    <ul aria-label="Source links" className="space-y-1 text-sm wrap-anywhere">
-      {links.map((link) => (
-        <li key={link.href}>
-          {link.kind === "transcript" && link.href.startsWith("/api/ask/transcript?") ? (
-            <TranscriptLink link={link} />
-          ) : (
-            <a className={linkLook} href={link.href} target="_blank" rel="noreferrer">
-              {linkKinds[link.kind]}: {link.label}
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          )}
-        </li>
-      ))}
-    </ul>
+    <a className={`${rowLook} ${linkLook}`} href={link.href} target="_blank" rel="noreferrer">
+      {link.label}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
   );
 }
 
-export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: number }) {
+function SourceGroup({
+  title,
+  links,
+  window,
+  onNavigate,
+}: {
+  title: string;
+  links: AskLink[];
+  window: AskResult["receipt"]["window"];
+  onNavigate?: Navigate;
+}) {
+  const [all, setAll] = useState(false);
+  const heading = useId();
+  return (
+    <div className="space-y-1">
+      <h4 id={heading} className="text-xs font-medium text-text-muted">
+        {title} ({links.length})
+      </h4>
+      <ul aria-labelledby={heading} className="text-sm wrap-anywhere">
+        {(all ? links : links.slice(0, groupLimit)).map((link) => (
+          <li key={link.kind === "issue" ? link.issue : link.href}>
+            <SourceLink link={link} window={window} onNavigate={onNavigate} />
+          </li>
+        ))}
+      </ul>
+      {links.length > groupLimit && (
+        <button
+          type="button"
+          className={`min-h-11 text-xs sm:min-h-6 ${linkLook}`}
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all ? `Show ${groupLimit}` : `Show all ${links.length}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function Answer({
+  answer,
+  elapsedMs,
+  onNavigate,
+}: {
+  answer: AskResult;
+  elapsedMs: number;
+  onNavigate?: Navigate;
+}) {
   const exploratory = answer.kind === "exploratory";
   const { receipt, focus, queries, links } = answer;
-  const featured = (["transcript", "dispatch", "pull"] as const).flatMap((kind) => {
-    const link = links.find((link) => link.kind === kind);
-    return link ? [link] : [];
-  });
-  const more = links.filter((link) => !featured.includes(link));
   return (
     <div className="space-y-3 rounded-lg border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -222,22 +291,42 @@ export function Answer({ answer, elapsedMs }: { answer: AskResult; elapsedMs: nu
         )}
         <span className="text-xs text-text-muted">{duration(elapsedMs)}</span>
       </div>
-      {/* The scope and window the server read for this answer, which can differ from the request. */}
-      <AskSelection selection={receipt} focus={focus} />
       {exploratory && (
         <p className="border-l-2 border-attention pl-2 text-xs text-text-muted">
           A model wrote the SQL for this answer over the selected rows. Check the query and rows
           before you rely on it.
         </p>
       )}
-      {featured.length > 0 && <SourceLinks links={featured} />}
-      <p className="text-sm wrap-anywhere whitespace-pre-wrap">{answer.text}</p>
-      {more.length > 0 && (
-        <details className="space-y-1">
-          <summary className="py-1 text-sm font-medium">More source links ({more.length})</summary>
-          <SourceLinks links={more} />
-        </details>
-      )}
+      <div className="space-y-2 text-sm wrap-anywhere whitespace-pre-wrap">
+        {answer.text.split(/\n{2,}/).map((paragraph, index) =>
+          index === 0 && paragraph.startsWith("Window: ") ? (
+            <p key={index} className="text-xs text-text-muted">
+              {paragraph}
+            </p>
+          ) : (
+            <p key={index}>{paragraph}</p>
+          )
+        )}
+      </div>
+      <section aria-label="Sources" className="space-y-2 border-t border-border pt-2">
+        <h3 className="text-sm font-medium">Sources</h3>
+        {links.length === 0 && <p className="text-xs text-text-muted">None linked</p>}
+        {sourceGroups.map(({ kind, title }) => {
+          const group = links.filter((link) => link.kind === kind);
+          return (
+            group.length > 0 && (
+              <SourceGroup
+                key={kind}
+                title={title}
+                links={group}
+                window={receipt.window}
+                onNavigate={onNavigate}
+              />
+            )
+          );
+        })}
+      </section>
+      <AskSelection selection={receipt} focus={focus} />
       <details className="border-t border-border pt-2">
         <summary className="py-1 text-sm font-medium">
           Evidence receipt · {queries.length} {queries.length === 1 ? "query" : "queries"}

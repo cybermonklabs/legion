@@ -18,11 +18,18 @@ const querySchema = z.strictObject({
   queryId: z.string().min(1).optional(),
 });
 
-const linkSchema = z.strictObject({
-  kind: z.enum(["transcript", "dispatch", "pull"]),
-  label: z.string().min(1),
-  href: z.string().regex(/^(https?:\/\/[^\s]+|\/api\/(?!\/)[^\s]+)$/),
-});
+const linkSchema = z.union([
+  z.strictObject({
+    kind: z.enum(["transcript", "dispatch", "pull"]),
+    label: z.string().min(1),
+    href: z.string().regex(/^(https?:\/\/[^\s]+|\/api\/(?!\/)[^\s]+)$/),
+  }),
+  z.strictObject({
+    kind: z.literal("issue"),
+    label: z.string().min(1),
+    issue: issueKeySchema,
+  }),
+]);
 
 const focusSchema = z.strictObject({
   named: z.array(issueKeySchema).min(1),
@@ -95,6 +102,8 @@ export const askTranscriptSchema = z.union([
 
 export type AskInput = z.infer<typeof askInputSchema>;
 export type AskResult = z.infer<typeof askResultSchema>;
+export type AskLink = AskResult["links"][number];
+export type AskHrefLink = Extract<AskLink, { href: string }>;
 export type AskFocus = z.infer<typeof focusSchema>;
 export type AskJob = z.infer<typeof askJobSchema>;
 export type AskFailureCode = (typeof askFailureCodes)[number];

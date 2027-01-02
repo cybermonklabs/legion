@@ -152,11 +152,63 @@ export type StoreContext = {
 };
 
 export const shown = 20;
+const statusEventKinds = ["issue.updated", "issue.closed"];
+const statusKinds = statusEventKinds.map((kind) => `'${kind}'`).join(", ");
 const isoTime = (column: string) =>
   `strftime('%Y-%m-%dT%H:%M:%fZ', ${column} / 1000.0, 'unixepoch')`;
 
 function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+function utc(ms: number) {
+  return `${iso(ms).slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function windowCaption(window: Receipt["window"]) {
+  return `Window: ${iso(Date.parse(window.from)).slice(0, 16).replace("T", " ")} to ${utc(Date.parse(window.to))}`;
+}
+
+function statusWords(status: string) {
+  return status.replaceAll("_", " ");
+}
+
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A time as the rest of Activity writes it: "19:04" on the day the window ends, "1 Jan, 19:04"
+ * before that, with the year only when it differs. */
+export function clock(ms: number, window: Receipt["window"]) {
+  const at = new Date(ms);
+  const end = new Date(Date.parse(window.to) - 1);
+  const time = iso(ms).slice(11, 16);
+  if (iso(ms).slice(0, 10) === iso(end.getTime()).slice(0, 10)) return time;
+  const year = at.getUTCFullYear() === end.getUTCFullYear() ? "" : ` ${at.getUTCFullYear()}`;
+  return `${at.getUTCDate()} ${months[at.getUTCMonth()]}${year}, ${time}`;
+}
+
+function atClock(ms: number, window: Receipt["window"]) {
+  const words = clock(ms, window);
+  return words.includes(",") ? `on ${words.replace(",", " at")}` : `at ${words}`;
+}
+
+function capital(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function issueLink(issue: string, title: string | null): Link {
+  return { kind: "issue", issue, label: title ? `${issue} ${plain(title, 120)}` : issue };
+}
+
+function transcriptHref(
+  scope: Receipt["scope"],
+  window: Receipt["window"],
+  host: string,
+  sessionId: string
+) {
+  const search = selectionParams({ scope, window });
+  search.set("host", host);
+  search.set("session", sessionId);
+  return `/api/ask/transcript?${search}`;
 }
 
 // Every read of one answer binds the same selected issues: the scope, narrowed to the named issues and their descendants.
@@ -198,7 +250,14 @@ export function statements(
   sessionHost: string | null = null
 ): Statements {
   const { cte, params: bound } = selected(read, focus);
-  const params = { ...bound, sessions: JSON.stringify(sessions), sessionHost };
+  const { scope } = read.receipt;
+  const first = focus.length ? focus : scope.kind === "roots" ? scope.roots : [];
+  const params = {
+    ...bound,
+    sessions: JSON.stringify(sessions),
+    sessionHost,
+    first: JSON.stringify(first),
+  };
   const dispatchIdPattern = "dispatch-%";
   const dispatchRows = `FROM markers k JOIN selected USING (issue_key)
 WHERE k.at >= $from AND k.at < $to AND k.id LIKE '${dispatchIdPattern}'`;
@@ -218,9 +277,12 @@ WHERE k.at >= $from AND k.at < $to AND k.id LIKE '${dispatchIdPattern}'`;
     ),
     issues: statement(
       "issues",
-      `SELECT i.issue_key AS issueKey, i.title, i.status, count(*) OVER () AS total
+      `SELECT i.issue_key AS issueKey, i.title, i.status, count(*) OVER () AS total,
+  count(*) FILTER (WHERE i.status = 'done') OVER () AS doneTotal,
+  count(*) FILTER (WHERE i.status IS NULL) OVER () AS unknownTotal,
+  i.issue_key IN (SELECT value FROM json_each($first)) AS named
 FROM issues i JOIN selected USING (issue_key)
-ORDER BY i.issue_key`,
+ORDER BY named DESC, i.status IS 'done', i.issue_key`,
       shown
     ),
     // Built at the first read of it, which throws while the generation's session spans are stale,
@@ -244,9 +306,11 @@ ORDER BY EXISTS (
     dispatch: {
       ...statement(
         "dispatch",
-        `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total
+        `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total,
+  k.issue_key IN (SELECT value FROM json_each($first)) AS named
 ${dispatchRows}
-ORDER BY (instr(substr(k.href, 12), '/') > 0) DESC, k.at DESC, k.issue_key, k.id`,
+ORDER BY named DESC, named AND k.kind IN (${statusKinds}) DESC,
+  (instr(substr(k.href, 12), '/') > 0) DESC, k.at DESC, k.issue_key, k.id`,
         shown
       ),
       issueEvents: {
@@ -268,6 +332,9 @@ const issueRow = z.object({
   title: z.string().nullable(),
   status: z.string().nullable(),
   total: z.int().positive(),
+  doneTotal: z.int().nonnegative(),
+  unknownTotal: z.int().nonnegative(),
+  named: z.int().transform((value) => value === 1),
 });
 const sessionRow = z.object({
   issueKey: issueKeySchema,
@@ -288,6 +355,7 @@ const markerRow = z.object({
   label: z.string(),
   href: z.string().nullable(),
   total: z.int().positive(),
+  named: z.int().transform((value) => value === 1),
 });
 export type SessionRow = z.infer<typeof sessionRow>;
 
@@ -347,25 +415,52 @@ export function countEvidence(
   return {
     query: query("Selected issues in the Activity snapshot", statement, result, result.rows),
     text: focus.length
-      ? `${plural(count, "issue", "issues")} in the selection: ${focus.join(", ")} and ${focus.length === 1 ? "its" : "their"} descendants. This counts the selection, not issues created during the window.`
-      : `${plural(count, "distinct issue", "distinct issues")} in the resolved selection. This counts the selection, not issues created during the window.`,
+      ? `${plural(count, "issue", "issues")} in the selection: ${focus.join(", ")} and ${focus.length === 1 ? "its" : "their"} descendants.`
+      : `${plural(count, "issue", "issues")} in the selection.`,
+    links: focus.map((key) => issueLink(key, null)),
   };
 }
 
-export function issuesEvidence(statement: ReadStatement, result: Result): Evidence {
+function issueSentence({ issueKey, title, status }: z.infer<typeof issueRow>) {
+  const name = title ? `${issueKey}, “${plain(title, 160)}”,` : issueKey;
+  return status === null ? `${name} has no recorded status.` : `${name} is ${statusWords(status)}.`;
+}
+
+/** The issues part. With `lead`, the first sentence already answers the named issues, so the
+ * part has no text and only links the issues it read. */
+export function issuesEvidence(statement: ReadStatement, result: Result, lead = false): Evidence {
   const rows = result.rows.map((row) => issueRow.parse(row));
   const first = rows[0];
+  if (!first)
+    return {
+      query: query("Activity snapshot: issues", statement, result, rows),
+      text: "No issue is recorded in this selection.",
+    };
+  const { total, doneTotal, unknownTotal } = first;
+  const named = rows.filter((row) => row.named);
+  const notDone = total - doneTotal - unknownTotal;
+  const open = rows.filter((row) => !row.named && row.status !== null && row.status !== "done");
+  const openNamed = named.filter(({ status }) => status !== null && status !== "done").length;
+  const more = notDone - openNamed - open.slice(0, 5).length;
+  const listed = open
+    .slice(0, 5)
+    .map(
+      ({ issueKey, title, status }) =>
+        `${issueKey}${title ? ` “${plain(title, 80)}”` : ""} (${statusWords(status ?? "")})`
+    );
+  if (more > 0) listed.push(plural(more, "more issue", "more issues"));
+  const counts = `${notDone} of ${plural(total, "issue is", "issues are")} not done${listed.length ? `: ${listed.join("; ")}` : ""}.`;
+  const rest = [
+    doneTotal ? `${doneTotal} ${doneTotal === 1 ? "is" : "are"} done.` : "",
+    unknownTotal
+      ? `${unknownTotal} ${unknownTotal === 1 ? "has" : "have"} no recorded status.`
+      : "",
+  ];
+  const text = lead ? "" : [...named.map(issueSentence), counts, ...rest].filter(Boolean).join(" ");
   return {
     query: query("Activity snapshot: issues", statement, result, rows),
-    text: first
-      ? `${plural(first.total, "matching issue record", "matching issue records")} in the snapshot.\n${rows
-          .slice(0, 5)
-          .map(
-            ({ issueKey, title, status }) =>
-              `${issueKey}${title ? `: ${title}` : ""} (${status ?? "status unknown"})`
-          )
-          .join("\n")}${rows.length > 5 ? "\nSee the query rows for more issues." : ""}`
-      : "The snapshot holds no issue records for this selection.",
+    text,
+    links: rows.map(({ issueKey, title }) => issueLink(issueKey, title)),
   };
 }
 
@@ -373,9 +468,31 @@ export function sessionRows(result: Result): SessionRow[] {
   return result.rows.map((row) => sessionRow.parse(row));
 }
 
-export function sessionsEvidence(statement: ReadStatement, result: Result): Evidence {
+export function sessionsEvidence(
+  statement: ReadStatement,
+  result: Result,
+  window: Receipt["window"]
+): Evidence {
   const rows = sessionRows(result);
   const count = rows[0]?.total ?? 0;
+  const name = (row: SessionRow) => row.title ?? row.sessionId;
+  const who = (row: SessionRow) => (row.role ? capital(statusWords(row.role)) : name(row));
+  const base = rows.map((row) => `${who(row)}, ${row.issueKey}`);
+  const labels = rows.map((row, index) => {
+    const label = base[index] ?? row.issueKey;
+    return base.indexOf(label) !== base.lastIndexOf(label) && row.role
+      ? `${label}: ${name(row)}`
+      : label;
+  });
+  const named = rows
+    .slice(0, 3)
+    .map((row) =>
+      row.role
+        ? `${statusWords(row.role)} on ${row.issueKey} (${name(row)})`
+        : `${name(row)} on ${row.issueKey}`
+    );
+  if (count > named.length)
+    named.push(plural(count - named.length, "more session", "more sessions"));
   return {
     query: query(
       "Activity snapshot: issue–session links",
@@ -388,16 +505,25 @@ export function sessionsEvidence(statement: ReadStatement, result: Result): Evid
       }))
     ),
     text: count
-      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window. Examples: ${rows
-          .slice(0, 3)
-          .map((row) => `${row.issueKey}: ${row.title ?? row.sessionId}`)
-          .join("; ")}. A link does not measure time spent on the issue.`
-      : "No recorded issue–session links overlap the window. This does not rule out unrecorded links.",
+      ? `Sessions: ${named.slice(0, -1).join("; ")}${named.length > 1 ? "; and " : ""}${named.at(-1)}.`
+      : "Sessions: none recorded.",
+    links: rows.map((row, index) => ({
+      kind: "transcript",
+      label: labels[index] ?? row.issueKey,
+      href: transcriptHref(
+        { kind: "roots", roots: [row.issueKey] },
+        window,
+        row.host,
+        row.sessionId
+      ),
+    })),
   };
 }
 
 function dispatchLink(origin: string | undefined, issue: string, href: string | null) {
   if (!origin || !href) return;
+  // A status change has no item of its own: it links the issue's Dispatch page.
+  if (href === `dispatch://${issue}`) return new URL(`/issues/${issue}`, origin).href;
   const ref = /^dispatch:\/\/([^/]+)\/(comment|ask|artifact)\/([A-Za-z0-9_-]+)$/.exec(href);
   if (!ref || ref[1] !== issue) return;
   const routes: Record<string, string> = {
@@ -419,19 +545,53 @@ function plain(markdown: string, max: number) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+const eventWords: Record<string, string> = {
+  "comment.created": "a comment",
+  "ask.opened": "an ask",
+  "ask.answered": "an ask answered",
+  "ask.resolved": "an ask resolved",
+  "artifact.created": "a document",
+  "issue.created": "the issue created",
+  "issue.claimed": "a claim",
+  "issue.released": "a claim released",
+  "issue.unclaimed": "a claim released",
+};
+
+function newStatus({ kind, label }: { kind: string; label: string }) {
+  if (label !== kind) return statusWords(plain(label, 60));
+  return kind === "issue.closed" ? "closed" : "a status not recorded";
+}
+
+type Marker = z.infer<typeof markerRow>;
+
+function eventSentence(row: Marker, window: Receipt["window"]) {
+  const { issueKey, at, kind, label } = row;
+  const when = atClock(at, window);
+  if (statusEventKinds.includes(kind)) return `${issueKey} changed to ${newStatus(row)} ${when}.`;
+  const what = eventWords[kind] ?? kind;
+  return label === kind
+    ? `${capital(what)} on ${issueKey} ${when}.`
+    : `${capital(what)} on ${issueKey} ${when}: “${plain(label, 300)}”.`;
+}
+
 export function dispatchEvidence(
   statement: ReadStatement,
   result: Result,
-  origin: string | undefined
+  origin: string | undefined,
+  window: Receipt["window"],
+  { quote = 3, skip = [] }: { quote?: number; skip?: readonly string[] } = {}
 ): Evidence {
   const rows = result.rows.map((row) => markerRow.parse(row));
   const links: Link[] = [];
   for (const row of rows) {
     const href = dispatchLink(origin, row.issueKey, row.href);
-    if (href)
-      links.push({ kind: "dispatch", href, label: plain(`${row.issueKey}: ${row.label}`, 120) });
+    if (!href || links.some((link) => "href" in link && link.href === href)) continue;
+    const label = statusEventKinds.includes(row.kind)
+      ? `${row.issueKey} changed to ${newStatus(row)}`
+      : `${row.issueKey}: ${row.label === row.kind ? (eventWords[row.kind] ?? row.kind) : row.label}`;
+    links.push({ kind: "dispatch", href, label: plain(label, 120) });
   }
-  const total = rows[0]?.total ?? 0;
+  const quoted = rows.filter((row) => !skip.includes(row.id)).slice(0, quote);
   return {
     query: query(
       "Activity snapshot: Dispatch events",
@@ -440,18 +600,70 @@ export function dispatchEvidence(
       rows.map((row) => ({ ...row, at: iso(row.at) }))
     ),
     links,
-    text: total
-      ? `${plural(total, "recorded Dispatch event", "recorded Dispatch events")} in the window${result.truncated ? `; the first ${rows.length} are shown` : ""}:\n${rows
-          .slice(0, 3)
-          .map(
-            ({ at, issueKey, kind, label }) =>
-              `${issueKey} at ${iso(at)} (${kind}): ${plain(label, 300)}`
-          )
-          .join(
-            "\n"
-          )}${origin ? "" : "\nThis server has no Dispatch address, so the events have no links."}`
-      : "No Dispatch events matched in the snapshot. The source does not confirm complete coverage.",
+    text: quoted.length
+      ? [
+          ...quoted.map((row) => eventSentence(row, window)),
+          origin ? "" : "Dispatch links: not configured.",
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : rows.length
+        ? ""
+        : "Dispatch events: none recorded.",
   };
+}
+
+function newestStatusChange(rows: readonly Marker[], key: string) {
+  return rows
+    .filter((row) => row.issueKey === key && statusEventKinds.includes(row.kind))
+    .reduce<Marker | undefined>(
+      (newest, row) => (newest && newest.at >= row.at ? newest : row),
+      undefined
+    );
+}
+
+/** The first sentence of an investigation: the state of each named issue, with the open ask it
+ * waits on or the time of its newest status change when the read holds one. An ask counts as
+ * open only when the read holds every Dispatch event up to the data's end (`complete`: not cut
+ * short, and the window ends at the data's end) and no newer ask event of the issue is in it. */
+export function leadText(
+  issues: Result,
+  dispatch: Result,
+  keys: readonly string[],
+  window: Receipt["window"],
+  complete: boolean
+): { text: string; used: string[] } {
+  const issueRows = issues.rows.map((row) => issueRow.parse(row));
+  const events = dispatch.rows.map((row) => markerRow.parse(row));
+  const used: string[] = [];
+  const sentence = (key: string) => {
+    const issue = issueRows.find((row) => row.issueKey === key);
+    if (!issue) return `${key} is not recorded in this selection.`;
+    if (issue.status === null) return `${key} has no recorded status.`;
+    const status = statusWords(issue.status);
+    const ask = events
+      .filter((row) => row.issueKey === key && row.kind.startsWith("ask."))
+      .reduce<Marker | undefined>(
+        (newest, row) => (newest && newest.at >= row.at ? newest : row),
+        undefined
+      );
+    if (
+      complete &&
+      issue.status !== "done" &&
+      ask?.kind === "ask.opened" &&
+      ask.label !== ask.kind
+    ) {
+      used.push(ask.id);
+      return `${key} is ${status}: it has waited since ${clock(ask.at, window)} for an answer to “${plain(ask.label, 160)}”.`;
+    }
+    const change = newestStatusChange(events, key);
+    if (change && newStatus(change) === status) {
+      used.push(change.id);
+      return `${key}: ${status} since ${clock(change.at, window)}.`;
+    }
+    return `${key}: ${status}, since a time not recorded.`;
+  };
+  return { text: keys.map(sentence).join(" "), used };
 }
 
 const pullsSource = "events.issue_pull_requests_public";
@@ -582,9 +794,14 @@ export async function pullsEvidence(
 ): Promise<Evidence> {
   const pulls = await readPulls(ctx, { ...filter, limit: shown });
   const links = new Map<string, Link>();
-  for (const { repo, number } of pulls.rows) {
+  const steps = new Map<string, string[]>();
+  for (const { repo, number, kind, at } of pulls.rows) {
     const href = `https://github.com/${repo}/pull/${number}`;
     links.set(href, { kind: "pull", label: `${repo} #${number}`, href });
+    steps.set(href, [
+      ...(steps.get(href) ?? []),
+      `${kind} ${atClock(at, ctx.read.receipt.window)}`,
+    ]);
   }
   const subject = `${filter.mergedOnly ? "merged pull requests" : "pull request events"}${filter.number ? ` for #${filter.number}` : ""}`;
   return {
@@ -592,8 +809,17 @@ export async function pullsEvidence(
     coverage: [pulls.coverage],
     links: [...links.values()],
     text: pulls.rows.length
-      ? `${filter.mergedOnly ? "Merged pull requests" : "Pull requests with events in the window"}: ${[...links.values()].map(({ label }) => label).join(", ")}.${pulls.truncated ? " More rows match." : ""}`
-      : `No ${subject} matched the selected issues and window in the store. The source does not confirm complete coverage.`,
+      ? `${[...links]
+          .slice(0, 3)
+          .map(([href, { label }]) => `${label} ${(steps.get(href) ?? []).join(" and ")}`)
+          .join("; ")}${
+          pulls.truncated
+            ? "; and more"
+            : links.size > 3
+              ? `; and ${plural(links.size - 3, "more pull request", "more pull requests")}`
+              : ""
+        }.`
+      : `${capital(subject)}: none recorded.`,
   };
 }
 
@@ -624,13 +850,15 @@ export async function transcriptEvidence(
     });
   const trace = traced(ctx, first);
   const page = entries.slice(0, shown);
-  const search = selectionParams({
-    scope: issueKey === null ? read.receipt.scope : { kind: "roots", roots: [issueKey] },
-    window: read.receipt.window,
-  });
-  search.set("host", host);
-  search.set("session", sessionId);
+  const href = transcriptHref(
+    issueKey === null ? read.receipt.scope : { kind: "roots", roots: [issueKey] },
+    read.receipt.window,
+    host,
+    sessionId
+  );
   const name = title ?? sessionId;
+  const who = "role" in session && session.role ? capital(statusWords(session.role)) : name;
+  const subject = issueKey === null ? `experiment ${group}` : group;
   return {
     query: {
       source: "transcripts.messages and transcripts.calls",
@@ -642,17 +870,20 @@ export async function transcriptEvidence(
     },
     coverage: coverage(host),
     text: page.length
-      ? `Transcript for ${name} on ${host} (${issueKey === null ? `experiment ${group}` : `linked to ${group}`}):\n${page
+      ? `In the transcript of ${name} (${subject}): ${page
           .slice(0, 2)
-          .map(({ at, kind, text }) => `${iso(at)} (${kind}): ${text.slice(0, 350)}`)
-          .join("\n")}${entries.length > shown ? "\nMore entries match." : ""}`
-      : `The transcript read for ${name} on ${host} returned no entries in the window.`,
+          .map(
+            ({ at, kind, text }) =>
+              `${atClock(at, read.receipt.window)}, ${kind}: “${text.slice(0, 350)}”`
+          )
+          .join("; ")}.`
+      : `Transcript of ${name} (${subject}): no entries recorded.`,
     links: page.length
       ? [
           {
             kind: "transcript",
-            label: `${group} · ${name} · ${host}`,
-            href: `/api/ask/transcript?${search}`,
+            label: `${who}, ${subject}`,
+            href,
           },
         ]
       : [],
@@ -681,7 +912,7 @@ export async function transcriptOrUnknown(
           detail: "The transcript read failed during this answer.",
         },
       ],
-      text: `The transcript read for ${session.title ?? session.sessionId} on ${session.host} failed, so that transcript is unknown.`,
+      text: `Transcript of ${session.title ?? session.sessionId}: unknown, the read failed.`,
     };
   }
 }
@@ -811,6 +1042,45 @@ export function pullTable(rows: readonly PullRow[]): ExploreRows {
       iso(at),
     ]),
   };
+}
+
+const rowLinkLimit = 50;
+
+export function rowLinks(read: SelectionRead, rows: readonly Record<string, unknown>[]): Link[] {
+  const links = new Map<string, Link>();
+  const add = (key: string, link: Link) => {
+    const sameKind = [...links.values()].filter(({ kind }) => kind === link.kind).length;
+    if (!links.has(key) && sameKind < rowLinkLimit) links.set(key, link);
+  };
+  const sessions = new Map<string, { host: string; sessionId: string; issue: string | null }>();
+  for (const row of rows) {
+    const issue = issueKeySchema.safeParse(row.issue_key);
+    if (issue.success) add(`issue ${issue.data}`, issueLink(issue.data, null));
+    const { host, session_id: sessionId, repo, number } = row;
+    if (typeof host === "string" && host && typeof sessionId === "string" && sessionId) {
+      const item = { host, sessionId, issue: issue.success ? issue.data : null };
+      sessions.set(JSON.stringify(item), item);
+    }
+    const pull = pullRow.pick({ repo: true, number: true }).safeParse({ repo, number });
+    if (pull.success) {
+      const href = `https://github.com/${pull.data.repo}/pull/${pull.data.number}`;
+      add(href, { kind: "pull", label: `${pull.data.repo} #${pull.data.number}`, href });
+    }
+  }
+  for (const { host, sessionId, issue } of [...sessions.values()].slice(0, rowLinkLimit)) {
+    const href = transcriptHref(
+      issue === null ? read.receipt.scope : { kind: "roots", roots: [issue] },
+      read.receipt.window,
+      host,
+      sessionId
+    );
+    add(href, {
+      kind: "transcript",
+      label: issue === null ? `Session ${sessionId}` : `Session ${sessionId}, ${issue}`,
+      href,
+    });
+  }
+  return [...links.values()];
 }
 
 export const sessionTimeTableName = "session_time";

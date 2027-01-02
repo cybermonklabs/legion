@@ -122,7 +122,15 @@ function statusText(turn: Turn) {
   }
 }
 
-const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
+const TurnEntry = memo(function TurnEntry({
+  turn,
+  onRetry,
+  onNavigate,
+}: {
+  turn: Turn;
+  onRetry?: () => void;
+  onNavigate?: (href: string) => void;
+}) {
   const { job } = turn;
   const error =
     turn.requestError ??
@@ -143,7 +151,7 @@ const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRet
         </p>
       )}
       {job?.status === "complete" ? (
-        <Answer answer={job.answer} elapsedMs={job.elapsedMs} />
+        <Answer answer={job.answer} elapsedMs={job.elapsedMs} onNavigate={onNavigate} />
       ) : (
         <>
           <p className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
@@ -170,10 +178,12 @@ export function AskDrawer({
   request,
   open,
   onOpenChange,
+  onNavigate,
 }: {
   request: AskRequest;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onNavigate?: (href: string) => void;
 }) {
   const [threads, setThreads] = useState(() => new Map<string, Thread>());
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -378,7 +388,9 @@ export function AskDrawer({
               <DialogClose ref={close}>Close</DialogClose>
             </div>
           </div>
-          <DialogDescription>Ask a question about the selected activity.</DialogDescription>
+          <DialogDescription className="sr-only">
+            Questions about the selected activity
+          </DialogDescription>
           <AskSelection selection={selection} />
         </header>
 
@@ -412,6 +424,7 @@ export function AskDrawer({
                 <TurnEntry
                   key={index}
                   turn={turn}
+                  onNavigate={onNavigate}
                   onRetry={index === thread.turns.length - 1 ? retry : undefined}
                 />
               ))}
