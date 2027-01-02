@@ -51,6 +51,8 @@ OUTAGE_CASES = {
     "server_group_move_replica_stops_test": "TestAMoveHoldsWhenAReplicaStops",
 }
 
+OUTAGE_CASES |= {"still_%d" % i: "TestAMoveHoldsWhenAReplicaStandsStill" for i in range(1, 4 + 1)}
+
 # keep
 SIDES_CASES = {
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
