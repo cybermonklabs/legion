@@ -548,6 +548,9 @@ Neither of the last two hears an answer to `successors` yet:
 
 - `catchup`: the service answers under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
 
+A `successors` request of the kind `chain` names every session that the asked one replaced, and one of the kind `replaced_by` every session that replaced it, each directly or through another.
+Two sessions can each take a role of one session, so the second answer can part into branches, and its rows name both.
+
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
 
