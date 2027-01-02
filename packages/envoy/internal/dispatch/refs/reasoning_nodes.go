@@ -131,7 +131,7 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	resultRead := ""
 	if viewer != nil {
-		resultRead = ` and ` + access.ResultClause("owner_result", viewer())
+		resultRead = ` and ` + access.RepeatedResultClause("owner_result", viewer())
 	}
 	var items, blocks strings.Builder
 	for _, item := range []ItemKind{ItemComment, ItemMessage, ItemAsk} {
@@ -405,7 +405,7 @@ func currentParentSQL(kindExpr, idExpr, credential, directParty string, results 
 	issueReadable, resultReadable := "", ""
 	if viewer != nil {
 		issueReadable = ` and ` + access.ProjectClause("parent_issue.project_key", viewer())
-		resultReadable = ` and ` + access.ResultClause("parent_result", viewer())
+		resultReadable = ` and ` + access.RepeatedResultClause("parent_result", viewer())
 	}
 	kinds := []string{graphstore.KindArtifact, BlockNodeKind, graphstore.KindIssue}
 	arms := []string{
