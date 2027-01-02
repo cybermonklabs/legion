@@ -848,7 +848,7 @@ export class ConversationPage {
     if (!turn?.running || !turn.stoppable) {
       throw new Error("The page showed Stop without a running turn it may stop");
     }
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/interrupts`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/interrupts`;
     const [answer] = await Promise.all([
       this.page.waitForResponse(
         (response) => response.url() === url && response.request().method() === "POST",

@@ -29,10 +29,10 @@ func BesideRequests(t *testing.T, roles func() *storetest.RequestRoles, open fun
 // RowSecurityState is a state of row security, in which a route on the request pool answers as in every other. Policies says
 // whether the row policies hold a request in it.
 type RowSecurityState struct {
-	Name     string
-	Policies bool
-	role     string
-	roles    *atomic.Pointer[storetest.RequestRoles]
+	Name        string
+	Policies    bool
+	role, owner string
+	roles       *atomic.Pointer[storetest.RequestRoles]
 }
 
 // InEachRowSecurityState runs check while row security is off and nobody is limited, while it is off and limit has made
@@ -40,13 +40,14 @@ type RowSecurityState struct {
 // server's BesideRequests watches.
 func InEachRowSecurityState(t *testing.T, database *store.Store, roles *atomic.Pointer[storetest.RequestRoles], limit func(), check func(RowSecurityState)) {
 	t.Helper()
-	check(RowSecurityState{Name: "row security is off and nobody is limited", role: store.OpenRole, roles: roles})
+	owner := storetest.Login(t, database)
+	check(RowSecurityState{Name: "row security is off and nobody is limited", role: store.OpenRole, owner: owner, roles: roles})
 	if limit != nil {
 		limit()
-		check(RowSecurityState{Name: "row security is off and a member is limited", Policies: true, role: store.RequestRole, roles: roles})
+		check(RowSecurityState{Name: "row security is off and a member is limited", Policies: true, role: store.RequestRole, owner: owner, roles: roles})
 	}
 	storetest.TurnRowSecurityOn(t, database)
-	check(RowSecurityState{Name: "row security is on", Policies: true, role: store.RequestRole, roles: roles})
+	check(RowSecurityState{Name: "row security is on", Policies: true, role: store.RequestRole, owner: owner, roles: roles})
 }
 
 // RequireRole runs send, and what its requests run on the request pool has to have the database role of the state. A route
@@ -54,10 +55,27 @@ func InEachRowSecurityState(t *testing.T, database *store.Store, roles *atomic.P
 // stays unseen here: storetest.HideFromRequests shows that.
 func (state RowSecurityState) RequireRole(t *testing.T, route string, send func()) {
 	t.Helper()
+	state.watch(send).Require(t, route+" while "+state.Name, state.role)
+}
+
+// RequireOwnerRules is RequireRole for a route whose every statement runs under an owner rule that the route declares: it asks
+// the request pool, and each transaction there runs as the tables' owner.
+func (state RowSecurityState) RequireOwnerRules(t *testing.T, route string, send func()) {
+	t.Helper()
+	state.watch(send).Require(t, route+" while "+state.Name, state.owner)
+}
+
+// RequireNoStatement is RequireRole for a route that answers without a statement of its own: it never asks the request pool.
+func (state RowSecurityState) RequireNoStatement(t *testing.T, route string, send func()) {
+	t.Helper()
+	state.watch(send).RequireNone(t, route+" while "+state.Name)
+}
+
+func (state RowSecurityState) watch(send func()) *storetest.RequestRoles {
 	roles := &storetest.RequestRoles{}
 	state.roles.Store(roles)
 	send()
-	roles.Require(t, route+" while "+state.Name, state.role)
+	return roles
 }
 
 type watchedRoutes struct {
@@ -88,6 +106,7 @@ func WatchedRoutesOnRequests(t *testing.T, database *store.Store, served *api.Se
 	t.Helper()
 	deps := served.Deps
 	deps.Store = storetest.Request(t, database)
+	deps.Requests = deps.Store
 	return routesUnderViewer(t, served, DirectServer(deps), nil, roles, func(route core.ApiRoute) bool {
 		return slices.Contains(names, route.Method+" "+route.Pattern)
 	})

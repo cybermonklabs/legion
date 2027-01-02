@@ -682,7 +682,7 @@ test("comment: a typed run while a body's picture fails between two keys is one 
   page,
 }) => {
   const run = await withinRunPause(browser, page, [[0, 2]], acrossFailedPicture);
-  expect(run.readings).toEqual([at("abcde"), at("")]);
+  expect(run.readings).toEqual([at(`abcd${run.landing}e`), at("")]);
 });
 
 for (const box of ["comment", "agent live composer"] as const) {

@@ -53,19 +53,30 @@ func ResolveShortIDs(
 	ctx context.Context,
 	q core.Queryer,
 	entry routing.IDRoute,
+	hook func(ctx context.Context, viewer any, path routing.PathValues, hole, prefix string) (string, error),
 	path core.PathValues,
 	set func(name, value string),
 	id, blockID string,
 	sees model.Viewer,
 	wholeID core.WholeIDRead,
 ) (*apicode.Refused, error) {
+	whole := func(name, kind string, scope refs.Scope, prefix string) (string, error) {
+		if hook != nil {
+			return hook(ctx, sees, path, name, prefix)
+		}
+		return wholeID(kind, scope, prefix)
+	}
 	if id != "" {
 		scope := refs.Scope{}
 		if entry.WithinIssue {
 			scope.IssueKey = path.PathValue("key")
 		}
-		if missing, err := resolvePathValue(set, "id", entry.Kind, scope, id, wholeID, itemNotFound(entry, id)); err != nil || missing != nil {
-			return missing, err
+		named, err := whole("id", entry.Kind, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		if missing := setWholeID(set, "id", entry.Kind, id, named, itemNotFound(entry, id)); missing != nil {
+			return missing, nil
 		}
 	}
 	if blockID == "" {
@@ -75,7 +86,11 @@ func ResolveShortIDs(
 	if err != nil || document == "" {
 		return nil, err
 	}
-	return resolvePathValue(set, "block_id", "block", refs.Scope{Document: document}, blockID, wholeID, prefixNotFound{code: entry.BlockNotFound})
+	named, err := whole("block_id", "block", refs.Scope{Document: document}, blockID)
+	if err != nil {
+		return nil, err
+	}
+	return setWholeID(set, "block_id", "block", blockID, named, prefixNotFound{code: entry.BlockNotFound}), nil
 }
 
 func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (readable bool, err error) {
@@ -103,7 +118,7 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	wholeID := func(kind string, scope refs.Scope, prefix string) (string, error) {
 		return core.WholeID(ctx, q, kind, scope, prefix, caller.Actor, viewer)
 	}
-	missing, err := ResolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, viewer.Projects, wholeID)
+	missing, err := ResolveShortIDs(ctx, q, *route.IDs, route.Hooks.ID, resolved, set, id, blockID, viewer.Projects, wholeID)
 	return missing == nil && err == nil, err
 }
 
@@ -113,25 +128,19 @@ type prefixNotFound struct {
 	none    bool
 }
 
-func resolvePathValue(
-	set func(name, value string), name, kind string, scope refs.Scope, prefix string, wholeID core.WholeIDRead, notFound prefixNotFound,
-) (*apicode.Refused, error) {
-	whole, err := wholeID(kind, scope, prefix)
-	if err != nil {
-		return nil, err
-	}
+func setWholeID(set func(name, value string), name, kind, prefix, whole string, notFound prefixNotFound) *apicode.Refused {
 	if whole == "" {
 		if notFound.none {
-			return nil, nil
+			return nil
 		}
 		message := notFound.message
 		if message == "" {
 			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
 		}
-		return &apicode.Refused{Code: notFound.code, Message: message}, nil
+		return &apicode.Refused{Code: notFound.code, Message: message}
 	}
 	set(name, whole)
-	return nil, nil
+	return nil
 }
 
 func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {

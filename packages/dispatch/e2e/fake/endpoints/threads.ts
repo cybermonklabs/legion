@@ -200,6 +200,7 @@ export const myInbox: Endpoint = {
             (thread): MeInboxEntry => ({
               at: thread.reply.created_at,
               kind: "thread",
+              labels: [],
               thread,
               type: "question",
             })

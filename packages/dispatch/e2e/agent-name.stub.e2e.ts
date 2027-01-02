@@ -13,7 +13,7 @@ import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from 
 import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
 import { openedTurnThread } from "./editor";
-import { askCard } from "./inbox-pane";
+import { askCard, headMenu } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
@@ -92,7 +92,7 @@ test("on a phone the ask card's More opens the asker's copy handles, and the ask
 
   await more.tap();
   await expect(more).toHaveAttribute("aria-expanded", "true");
-  const handles = card.locator("[data-ask-card-head] [data-ask-more-menu]");
+  const handles = headMenu(page);
   await expect(
     handles.getByRole("menuitem", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();

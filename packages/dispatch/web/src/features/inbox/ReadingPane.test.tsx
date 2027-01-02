@@ -571,8 +571,9 @@ test("a decision block draws the document in pane mode, with Skip to the answer 
     runtime.sync();
     await waitFor(() => expect(runtime.editors).toHaveLength(1));
     expect(runtime.editors[0]?.options).toMatchObject({ access: "read", awareness: null });
-    const skip = await screen.findByRole("menuitem", { hidden: true, name: "Skip to the answer" });
-    expect(skip.closest("[data-ask-more-menu]")).toHaveTextContent("Show in the document");
+    await userEvent.setup().click(await screen.findByRole("button", { name: /^More for / }));
+    const skip = await screen.findByRole("menuitem", { name: "Skip to the answer" });
+    expect(skip.closest('[role="menu"]')).toHaveTextContent("Show in the document");
   } finally {
     view.unmount();
   }
@@ -667,12 +668,11 @@ test("Skip to the answer in a decision's More hands the focus on to the decision
     await drawnAt(runtime, "ship_it");
     const card = within(view.getByTestId("ask-ask-a"));
     await user.click(card.getByRole("button", { name: /^More for / }));
-    await user.tab();
-    expect(card.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
     expect(screen.getByTestId("inbox-pane").querySelector("[data-held-foot] form")).not.toBeNull();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
-    expect(card.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
     expect(card.getByRole("radio", { name: /^Ship\b/ })).toHaveFocus();
   } finally {
     view.unmount();
@@ -3347,10 +3347,9 @@ test("a project document's head names the project and the document, and Open pag
 });
 
 function openPage(): HTMLElement {
-  return within(screen.getByTestId("inbox-pane")).getByRole("menuitem", {
-    hidden: true,
-    name: "Open page",
-  });
+  const link = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-inbox-owner]");
+  if (link === null) throw new Error("the pane's head holds no Open page");
+  return link;
 }
 
 const TALK_NAMED: AskAnchorArtifact = {
@@ -3720,9 +3719,8 @@ test("a reply under an answered decision opens on the decision's question, and M
       .getAllByText(ask.question)
       .filter((words) => words.closest('[data-block-id="ship_it"]') === null);
     expect(inCard).toHaveLength(1);
-    expect(
-      await screen.findByRole("menuitem", { hidden: true, name: "Show in the document" })
-    ).toBeDefined();
+    await userEvent.setup().click(screen.getByRole("button", { name: /^More/ }));
+    expect(await screen.findByRole("menuitem", { name: "Show in the document" })).toBeDefined();
   } finally {
     view.unmount();
     getAsk.mockRestore();

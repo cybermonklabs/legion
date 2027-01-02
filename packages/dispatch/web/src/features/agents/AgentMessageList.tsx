@@ -1,12 +1,12 @@
+import type { Agent } from "@legion/contracts";
 import { Button, DisclosureButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-
 import { api } from "../../api/client";
 import { agentCommentsQuery, userAgentStateQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Agent, AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import type { WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";

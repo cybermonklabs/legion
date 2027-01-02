@@ -910,10 +910,15 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
 	}
+	waiting, err := database.VersionsWithoutWords(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, count := range []struct {
 		label string
 		value int
 	}{
+		{"document versions without their search words", waiting.Versions},
 		{"documents owed a block index", blocks},
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},

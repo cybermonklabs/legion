@@ -217,10 +217,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			mentions: []mention{{"session:" + session, "", "failed"}}, want: unsent, keys: sessionsKey},
 		{name: "the role's own mention was taken beside one on its way", mentions: []mention{{roleTarget, "", "kept"}, {"session:" + session, session, "pending"}},
 			want: skipped},
-		{name: "an older build's message intent names the attempt too", mentions: []mention{{"session:" + session, session, "pending"}}, want: waiting, settled: sessionsKey,
-			arrange: `
-				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
-				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`},
 		{name: "the first attempt is of the edit that added the mention", mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
 			arrange: `update delivery_intents set event_id = event_id + 1 where post_id = $1`},
 		{name: "a later attempt, abandoned, overtook the one on its way", want: unsent,
@@ -266,13 +262,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, the lost answer is of a mention of another event", sender: through, holder: holder,
 			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey,
 			arrange: lostAnswerOfAnother},
-		{name: "through the role service, the earlier answer was lost by the older build's intent of the attempt", sender: through, holder: holder,
-			mentions: []mention{{other, session, "sent"}}, want: unsent,
-			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]},
-			arrange: `
-				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at, last_error)
-				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at - interval '1 second', '` + rolesend.UnconfirmedCause + `'
-				from delivery_intents where post_id = $1`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

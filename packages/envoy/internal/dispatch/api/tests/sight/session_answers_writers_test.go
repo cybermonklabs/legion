@@ -1921,23 +1921,6 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkLateRowRepeat(t, "the late copy's row")
 			rig.requireListed(t, rig.session, comment, true)
 		}},
-		{name: "the outbox's adoption of an older build's attempt", run: func(t *testing.T) {
-			rig := newWritersRig(t, writersRigOptions{})
-			post := rig.Mention(t)
-			apitest.AsAnOlderBuildsAttempts(t, rig.Database, post.id, apitest.OldBuildAge)
-			rig.rebase(t)
-			rig.listener.answerSends(rig.session, sendUnreachable)
-			rig.runOutbox(t, "the outbox to adopt the attempt and back off", func() (string, bool) {
-				tried := rig.Count(t, `select count(*) from delivery_intents where post_id = $1 and attempt_count > 0`, post.id)
-				return fmt.Sprintf("%d adopted intents tried", tried), tried == 1
-			})
-			rig.requireAttempts(t, post.id, model.DeliveryStatePending)
-			rig.checkListing(t, "the outbox's adoption", post, false)
-			rig.listener.answerSends(rig.session, sendTaken)
-			rig.runOutbox(t, "the relay to send the adopted attempt", rig.settled(t, post.id))
-			rig.requireAttempts(t, post.id, model.DeliveryStateSent)
-			rig.checkListing(t, "the relay's sent settlement of the adopted attempt", post, true)
-		}},
 		{name: "the delivery sweep's settlement of a superseded mention", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			post := rig.Mention(t)

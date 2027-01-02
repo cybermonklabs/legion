@@ -14,6 +14,9 @@ import (
 // texts the copy queued, which the pass drains before it marks the copy done: they stay queued
 // (docs.DrainCopiedBlockTexts). A test that writes the base's rows and then migrates calls it where
 // it reads what the copy carried.
+//
+// Then it gives each attempt its place in the queue (store.CopyAttemptSends), also where the copy was done before, as the release
+// pass attempt-sends-copy does next: the relay reads the attempts alone, so without it a base's post that waits would never go out.
 func CopyMovedPosts(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -21,14 +24,16 @@ func CopyMovedPosts(t testing.TB, database *store.Store) {
 	if err != nil {
 		t.Fatalf("copy the moved posts: %v", err)
 	}
-	if done {
-		return
+	if !done {
+		if _, err := database.FileMovedPosts(ctx); err != nil {
+			t.Fatalf("copy the moved posts: %v", err)
+		}
+		if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
+			t.Fatalf("copy the moved posts: %v", err)
+		}
 	}
-	if _, err := database.FileMovedPosts(ctx); err != nil {
-		t.Fatalf("copy the moved posts: %v", err)
-	}
-	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err != nil {
-		t.Fatalf("copy the moved posts: %v", err)
+	if _, err := store.CopyAttemptSends(ctx, database.Pool); err != nil {
+		t.Fatalf("copy the places in the queue: %v", err)
 	}
 }
 

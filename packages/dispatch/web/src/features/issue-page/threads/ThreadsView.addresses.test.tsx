@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, CommentWithTrees, MessageThreadPage } from "@legion/contracts";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -9,7 +9,6 @@ import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
-import type { CommentWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";

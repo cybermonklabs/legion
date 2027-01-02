@@ -70,6 +70,7 @@ func seedSearchItemsVersion(t *testing.T, store *Store, artifact string, number 
 	seedSearchItemsExec(t, store, fmt.Sprintf("version %d of %s", number, artifact), `
 		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, $2, $3, '[]')`,
 		artifact, number, markdown)
+	makeVersionWords(t, store)
 }
 
 func seedSearchItemsImage(t *testing.T, store *Store) string {

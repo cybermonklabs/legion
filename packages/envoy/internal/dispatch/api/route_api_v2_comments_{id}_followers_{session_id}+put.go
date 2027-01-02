@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a thread the session already follows answers the same and writes nothing. 404 COMMENT_NOT_FOUND, once the " +
 			"follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, " +
 			"unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: follow the ask; 409 " +
-			"THREAD_ROOTLESS for a thread that reaches no first comment.",
+			"THREAD_ROOTLESS for a thread that reaches no first comment. " + apiasks.LimitedFollowerDescription,
 		Handler:                (&server{Server: s}).followCommentThreadV2,
 		AuthorizeStoredSuccess: (&server{Server: s}).rereadFollowerTitle,
 		Resource:               "followers", Kind: routing.KindItem, Key: "{session_id}",
@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, conversations.CorrectionOfDirectRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowerSessionTokenRefusal, apiasks.FollowerSessionLongRefusal, apiasks.FollowOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, conversations.CorrectionOfDirectRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowerSessionTokenRefusal, apiasks.FollowerSessionLongRefusal, apiasks.FollowerUnreachedRefusal, apiasks.FollowOfAnotherSessionRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

@@ -109,7 +109,7 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 		return Ask{}, nil, err
 	}
 	if err := u.queueOpen(ctx, "renew", id, `
-		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = 'open'
+		update asks set question = $2, approval = $3, edited_at = $4 where id = $1 and state = '`+rows.StateOpen+`'
 	`, next.ask.Question, approval, editedAt); err != nil {
 		return Ask{}, nil, err
 	}

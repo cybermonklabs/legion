@@ -1,4 +1,4 @@
-import type { Actor, CommentDelivery, UserState } from "@legion/contracts";
+import type { Actor, CommentDelivery, MessageDeliveryMode, UserState } from "@legion/contracts";
 import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -13,7 +13,6 @@ import {
 import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { MessageDeliveryMode } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
 import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";

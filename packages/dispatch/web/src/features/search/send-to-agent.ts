@@ -1,5 +1,5 @@
+import type { CommentWithTrees } from "@legion/contracts";
 import { api } from "../../api/client";
-import type { CommentWithTrees } from "../../api/types";
 import { deliveryOutcomeState, failedSendWords } from "../conversation/delivery";
 import type { Attempt } from "../writes/keyed-write";
 import type { Writes } from "../writes/write-store";

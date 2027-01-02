@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -115,7 +116,7 @@ func requireBrowserListBuilt(t *testing.T, world *testserver.AsOfThreadWorld, wh
 	}
 }
 
-func claimCommentDelivery(t *testing.T, served *api.ServerForTest, issue, comment string) {
+func claimCommentDelivery(t *testing.T, served *api.ServerForTest, comment string) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := api.ServerBeginForTest(served, ctx)
@@ -123,7 +124,9 @@ func claimCommentDelivery(t *testing.T, served *api.ServerForTest, issue, commen
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := conversations.OpenCommentDeliveryAttemptForTest(ctx, tx, model.Comment{ID: comment, IssueKey: &issue}, conversations.ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
+	if _, _, err := attempts.OpenNext(ctx, tx, attempts.Next{
+		PostID: comment, Target: "session:s1", Delivery: "steer", RequestedBy: model.Actor{Kind: "user", ID: "alice"},
+	}); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -201,7 +204,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 			exec(`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 				values ($1, 'session:s1', 'steer', 's1')`, written)
 		}},
-		{write: "a delivery attempt was claimed", do: func() { claimCommentDelivery(t, served, world.Issue, written) }},
+		{write: "a delivery attempt was claimed", do: func() { claimCommentDelivery(t, served, written) }},
 		{write: "the delivery attempt failed", do: func() {
 			exec(`update comment_deliveries set state = 'failed', error = 'refused', claimed_at = null where comment_id = $1`, written)
 		}},
@@ -372,7 +375,7 @@ func TestAKeptCommentListBuildsFromItsMarksOnceTheirRowsAreFrozen(t *testing.T) 
 	world.Settle(t)
 	requireBrowserListBuilt(t, world, "after the rows were frozen and a comment was written", true)
 	freezeCommentListRows(t, world.Served)
-	claimCommentDelivery(t, world.Served, world.Issue, third)
+	claimCommentDelivery(t, world.Served, third)
 	world.Settle(t)
 	requireBrowserListBuilt(t, world, "after the rows were frozen and the newest comment was written again", true)
 }

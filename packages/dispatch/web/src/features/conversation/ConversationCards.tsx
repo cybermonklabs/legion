@@ -1,3 +1,4 @@
+import type { Actor, Artifact } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
@@ -5,7 +6,6 @@ import { Link } from "react-router-dom";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Actor, Artifact } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { surfaceMutedHoverBg } from "../../theme/classes";

@@ -19,7 +19,7 @@ import (
 // stands behind all of them and no read of a deleted post can answer a mark of another shape. A
 // deleted document's mark, the same two columns of its artifacts row, is read through it too: the
 // row itself (docs.ScanArtifact), the document an ask's write would write
-// (conversationkit's askServer.RefuseDeleted), a reference's document (issues.loadArtifactsByRefKey), an issue
+// (conversationkit's askServer.RefuseDeleted), a reference's document (nodes.loadArtifactsByRefKey), an issue
 // summary's document (api/documents/issue_summary.go), a question map's document (refs.QuestionMap),
 // the reference graph's document nodes (refs/node_loaders.go) and the names of a deleted document's
 // blocks (refs/target_nodes.go). Both are nil for a post that stands, the time is answered in UTC as
@@ -109,8 +109,8 @@ func DeliveryTaken(state string) bool {
 // rule for the window that the agents' answers read is measured over and its sessions
 // (answerswindow.DeliveredPersonEvent and answerswindow.SessionsQuery), whose predicates test the
 // type alone and so hold for every ask.resolved, and the stored publication keys with their actor
-// test (PersonWordsSQL). PersonWordsEvent is its Go reading. event_delivery_schedule and the
-// legacy indexes spell the same list in SQL; a change of this list must update those predicates.
+// test (PersonWordsSQL). event_delivery_schedule and the index events_person_words_with_declines
+// spell the same list in SQL; a change of this list must update those predicates.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
 // PersonWordsSQL is the actor-and-type condition of PersonWordsEventTypesSQL, over the events row
@@ -118,16 +118,6 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // event_recipients.person_words is not null.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
-}
-
-// PersonWordsEvent reports whether an event of eventType that an actor of actorKind wrote holds
-// PersonWordsSQL's condition: a person's (actorKind "user") event of one of its types.
-func PersonWordsEvent(actorKind, eventType string) bool {
-	switch eventType {
-	case "ask.answered", "comment.created", "message.created", "message.answered", "ask.resolved":
-		return actorKind == "user"
-	}
-	return false
 }
 
 // CommentDelivery records one attempt to deliver a mention to its resolved session.

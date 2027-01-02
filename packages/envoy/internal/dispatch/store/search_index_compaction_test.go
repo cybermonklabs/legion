@@ -1096,7 +1096,7 @@ func TestAStepForAFullLevelIsCancelledByNoLookBeforeItsLimit(t *testing.T) {
 			}
 			ended := make(chan answer, 1)
 			go func() {
-				step, err := s.CompactFullSearchIndex(ctx, compactedIndex, row.shortLimit)
+				step, err := s.CompactFullSearchIndex(ctx, SearchIndexLevels{Index: compactedIndex, Levels: []int32{8}}, row.shortLimit)
 				ended <- answer{step, err}
 			}()
 			fake.AwaitArmed(t, "the step's first look", 1)
@@ -1766,7 +1766,7 @@ func TestAStepForAFullLevelJoinsEightAndAShortOneSaysThatItsLimitEndedIt(t *test
 		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
 	})
 	before := oweAJoin(t, s, 0)
-	step, err := s.CompactFullSearchIndex(ctx, compactedIndex, time.Minute)
+	step, err := s.CompactFullSearchIndex(ctx, before, time.Minute)
 	if want := before.Levels[0] - 8; err != nil || !step.Ran || step.NotShort || step.Levels[0] != want || step.Levels[1] != before.Levels[1]+1 {
 		t.Fatalf("with %v the step answers %+v, %v, want eight of level 0 joined", before.Levels, step, err)
 	}
@@ -1774,12 +1774,12 @@ func TestAStepForAFullLevelJoinsEightAndAShortOneSaysThatItsLimitEndedIt(t *test
 	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
 	seedSearchItemsExec(t, s, "the stand-in", `create function stand_in.bm25_compact_step(regclass) returns boolean
 		language plpgsql as 'begin perform pg_sleep(5); return true; end'`)
-	if step, err := s.CompactFullSearchIndex(ctx, compactedIndex, 0); err != nil || step.Ran || !slices.Equal(step.Levels, left) || !slices.Equal(compactionLevels(t, s).Levels, left) {
+	if step, err := s.CompactFullSearchIndex(ctx, SearchIndexLevels{Index: compactedIndex, Levels: left}, 0); err != nil || step.Ran || !slices.Equal(step.Levels, left) || !slices.Equal(compactionLevels(t, s).Levels, left) {
 		t.Errorf("with %v the step answers %+v, %v, want nothing joined", left, step, err)
 	}
 
 	before = oweAJoin(t, s, 9)
-	step, err = s.CompactFullSearchIndex(ctx, compactedIndex, 200*time.Millisecond)
+	step, err = s.CompactFullSearchIndex(ctx, before, 200*time.Millisecond)
 	if !errors.Is(err, ErrSearchIndexStepShort) || errors.Is(err, ErrSearchIndexStepCut) || step.Ran {
 		t.Errorf("the step with a limit of 200 ms answers %+v, %v, want %v", step, err, ErrSearchIndexStepShort)
 	}

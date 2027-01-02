@@ -64,17 +64,44 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep), events: []string{"decision.kept"}},
 }
 
-// TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
-// of each route of routeOwnerLockTable and requires the route to wait for it having written
-// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock). The shared
-// server waits for earlier detached work before the next row starts.
+const ownerLockParts = 5
+
+// TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID1 and the tests
+// after it share the rows of routeOwnerLockTable. Each holds the owner lock of each of its routes
+// and requires the route to wait for it having written nothing, then to finish once the lock is
+// given back (holdWriterBehindOwnerLock). Its server waits for earlier detached work before the
+// next row starts.
 // If this test fails because it is brittle, delete it.
-func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID1(t *testing.T) {
+	requireRoutesWaitForTheirOwnerLock(t, 0)
+}
+
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID2(t *testing.T) {
+	requireRoutesWaitForTheirOwnerLock(t, 1)
+}
+
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID3(t *testing.T) {
+	requireRoutesWaitForTheirOwnerLock(t, 2)
+}
+
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID4(t *testing.T) {
+	requireRoutesWaitForTheirOwnerLock(t, 3)
+}
+
+func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID5(t *testing.T) {
+	requireRoutesWaitForTheirOwnerLock(t, 4)
+}
+
+func requireRoutesWaitForTheirOwnerLock(t *testing.T, part int) {
+	t.Helper()
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	served := rig.Served
 	server := &ownerLockServer{rig: rig, ItemRowFixture: testserver.ItemRowFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: served}}
-	for _, row := range routeOwnerLockTable {
+	for index, row := range routeOwnerLockTable {
+		if index%ownerLockParts != part {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			testserver.AwaitBackgroundWrites(t, served)
 			write := row.ready(t, server)

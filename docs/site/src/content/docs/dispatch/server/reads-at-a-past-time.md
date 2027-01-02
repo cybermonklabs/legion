@@ -32,6 +32,8 @@ The migration that filled approval-request documents appended no event, so an as
 An event can hold only a truncated comment body, and edits before `post_body_history` can replace the rest without retaining it.
 The time at which the outbox settles an event does not show when each topic received it.
 Where no receipt or reply event at the cut dates a delivery attempt, its state and the fields written by the send cannot be reconstructed.
+The `send_*` columns of an attempt are dated by its own row: the key, the event and the number of tries from `send_queued_at` on, the first try and its holder from `send_first_tried_at` on, and the end, the last error and the receipt from `send_ended_at` on.
+No record dates each try, the time of the next one or the end of a kept copy, so a read at a cut gives the number of tries as it is now, and `send_next_try_at` and `send_ended_envelopes` as `null`.
 
 ## Tables read as they stand now
 
@@ -73,11 +75,11 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `comment_mentions`: the mentions of a comment that the cut holds, where `added_at` is null or at or before the cut.
 
-- `delivery_intents`: the first try and the end of an attempt that the cut gives as failed, where `settled_at` is at or before the cut.
-  A session's answers also take the intents that their post's own write created at or before the cut, whose attempt had no receipt by the cut (`pendingIntents` in `sessionanswers`).
+- `comment_deliveries`, its columns that start with `send_`: the first try and the end of the sending of an attempt that the cut gives as failed, where `send_ended_at` is at or before the cut.
+  A session's answers also take the attempts that their post's own write put in the queue at or before the cut (`send_queued_at`), where the attempt had no receipt by the cut (`pendingIntents` in `sessionanswers`).
   The receipts of attempts that a Retry in another mode replaced do not count there.
-  Such an intent names the event that its write appended beside it, and shares that event's `created_at`.
-  Where the attempt's shadow has no delivery mode, a listed post's mode comes from the newest intent of that post and target created by the cut, whoever wrote it.
+  Such an attempt names the event that its write appended beside it (`send_event_id`), and its `send_queued_at` is that event's `created_at`.
+  Where the attempt's shadow has no delivery mode, a listed post's mode comes from the newest attempt of that post and target that was in the queue by the cut, whoever wrote it.
 
 - `event_recipients`: the rows of an event that the cut holds, each where the write wrote it at the event's commit (`at_commit`), or else where the event's `published_at` is at or before the cut (`recipientsArm` in `sessionanswers`).
   The outbox's lookup path can write such a row after the cut, and nothing deletes a row that a read can list.
@@ -92,6 +94,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
   No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
+  A step that an import carried on as an attempt is its step record until the cut holds the accepted report, and from then it has the attempt's end: no record dates that import.
+  Before the report, the answer leaves out `ended_at`, `model` and `result` where the attempt's launch had ended by the cut or is retired now, or where the attempt has more than one launch.
 
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).

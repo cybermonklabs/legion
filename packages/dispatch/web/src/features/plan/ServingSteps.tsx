@@ -1,9 +1,8 @@
+import type { Artifact } from "@legion/contracts";
 import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
 import { keepPreviousData, type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
-
 import { artifactBlocksQuery, issueStepsQuery } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import type { ViewStep } from "../conversation-tree/views/view-parts";
 import { documentSourceOf } from "../refs/text-references";

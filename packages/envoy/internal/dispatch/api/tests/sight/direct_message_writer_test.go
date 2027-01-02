@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,14 +57,14 @@ const (
 type directMessages struct {
 	t                                          *testing.T
 	tour                                       *testserver.RouteTour
-	f                                          *testserver.SightFixture
+	f                                          *routedrives.SightFixture
 	member, outsider, limited, hidden, visible messageCaller
 }
 
 func newDirectMessages(t *testing.T) *directMessages {
 	t.Helper()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
+	f := routedrives.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
 		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
@@ -558,7 +559,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 
 // plantMovedConversation stores conversation's first message, by the hidden agent, and its answer as the older build did, and runs
 // the copy that keeps both as comments.
-func plantMovedConversation(t *testing.T, f *testserver.SightFixture, conversation messageConversation, session string) {
+func plantMovedConversation(t *testing.T, f *routedrives.SightFixture, conversation messageConversation, session string) {
 	t.Helper()
 	execute := func(what, statement string, args ...any) {
 		apitest.SeedExec(t, f.Rig.Database, what, statement, args...)

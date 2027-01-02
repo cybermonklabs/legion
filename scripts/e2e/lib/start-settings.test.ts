@@ -2917,7 +2917,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // script file there to name that path by.
   // daemon-go-job.sh's retry runs the command its callers write: kubectl, daemon_go_gcloud or
   // daemon_go_io.
-  // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh's dispatch_broker_start.
+  // rig.sh's start_process runs "$bun_bin" for tmux-proof.sh's start_dispatch_github.
   // rig.sh's pinned_bun prints it only after checking that it is an absolute executable path.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script or of a library it sources, and none names `source` or `.`.

@@ -7,10 +7,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-func seedHiddenLabel(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+func seedHiddenLabel(t *testing.T, tour *testserver.RouteTour, f *routedrives.SightFixture) {
 	t.Helper()
 	const label = "planted37label"
 	f.Plant(label, "a label", f.Hidden.Issue)

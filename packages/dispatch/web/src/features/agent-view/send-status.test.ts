@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import type { CommentDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { AgentComment, CommentDelivery } from "../../api/types";
+import type { AgentComment } from "../../api/read-shapes";
 import { type SendStatusContext, sendStatusMarks, sendStatusTimes } from "./send-status";
 
 const SESSION = "planner-session";
@@ -88,8 +88,10 @@ const ordinary = stored("ordinary", "Done: it is at /dash.", {
 const watchedListed: SendStatusContext = {
   listed: true,
   now: NOW,
+  reportsSaved: false,
   rowsSince: undefined,
   sessionId: SESSION,
+  state: undefined,
   storedById: new Map([
     [moved.id, moved],
     [ordinary.id, ordinary],
@@ -107,6 +109,15 @@ function line(
     ...context,
   });
 }
+
+test("the launcher's word for a message goes before what Dispatch concludes, but not before a withdrawal", () => {
+  const at = Date.parse(SENT);
+  const waiting = { state: { at, name: "waiting" } } as const;
+  const words = { sendStatus: "The agent reads this at its next turn." };
+  expect(line([], waiting)).toEqual(words);
+  expect(line([attempt(accepted)], { ...waiting, listed: false })).toEqual(words);
+  expect(line([attempt({ withdrawn_at: SENT })], waiting)).toEqual({});
+});
 
 const notSending = { watched: false } as const;
 const ended = { listed: false } as const;
@@ -343,6 +354,54 @@ test.each([
   "a Send with %s gets its line from stored state and the loaded rows alone",
   (_, deliveries, context, expected) => {
     expect(line(deliveries, context)).toEqual(expected);
+  }
+);
+
+const WAITS = "The agent has not read this yet. It waits until the agent can take it.";
+const reports = { reportsSaved: true } as const;
+
+test.each([
+  ["on the page that sent it", [attempt()], reports, {}, { sendStatus: WAITS }],
+  [
+    "on another person's page whose rows reach back past it",
+    [attempt()],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_START },
+    { author: { id: "ana", kind: "user" } },
+    { sendStatus: WAITS },
+  ],
+  [
+    "on a page whose rows do not reach back past it",
+    [attempt()],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_JUST_BEFORE },
+    {},
+    {},
+  ],
+  ["until it did, on the page that sent it", [attempt(accepted)], reports, {}, {}],
+  [
+    "until it did, on another person's page whose rows reach back past it",
+    [attempt(accepted)],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_START },
+    {},
+    {},
+  ],
+  ["until it did, once it is not listed", [attempt(accepted)], { ...ended, ...reports }, {}, {}],
+  ["that is a side question", [attempt({ delivery: "btw" })], reports, {}, {}],
+  ["that has its reply", [attempt({ reply_id: ordinary.id })], reports, {}, {}],
+  [
+    "that did not leave Dispatch",
+    [attempt({ envelope_id: null, error: "no receipt", state: "failed" })],
+    reports,
+    {},
+    { sendStatus: "Failed: no receipt" },
+  ],
+  ["from another agent", [attempt()], reports, { author: { id: "x", kind: "session" } }, {}],
+  ["to several agents", [attempt()], reports, { broadcast_id: "b1" }, {}],
+  ["to a role", [attempt({ target: "role:reviewer" })], reports, {}, {}],
+  ["to an agent that does not report", [attempt()], {}, {}, {}],
+] as const)(
+  "a message that no agent reported as saved, %s",
+  (_, deliveries, context, message, expected) => {
+    expect(line([...deliveries], context, message)).toEqual(expected);
   }
 );
 

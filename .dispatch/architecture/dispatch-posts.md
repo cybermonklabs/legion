@@ -5,6 +5,7 @@ depends_on:
   contracts: build
   dispatch-api: build
   dispatch-asks: build
+  dispatch-attempts: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-outbox: build
@@ -27,6 +28,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
   - packages/envoy/internal/dispatch/api/apitest/module_posts.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_posts.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_posts.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/posts.txt
   - packages/envoy/internal/dispatch/api/tests/sight/module_posts_test.go
   - packages/envoy/internal/dispatch/api/tests/delivery/module_posts_test.go

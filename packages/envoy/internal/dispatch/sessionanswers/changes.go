@@ -340,10 +340,9 @@ func readableDirectEvent(viewerParam string) string {
 // row the session holds. The test sits in the select list, and touchedSources materializes these
 // rows before it reads it, so none of it reaches the scan, whose where clause then implies the
 // predicate of no partial index of events that it could AND in and read whole: a where clause that
-// held the person's actor implies those of events_person_words_destinations and
-// events_person_words_with_declines, which hold the session's whole window, and one that held the
-// asks' types to ask.answered and ask.resolved implies that of events_issue_ask_turns, which holds
-// every ask turn of every issue.
+// held the person's actor implies that of events_person_words_with_declines, which holds the words of
+// every person, and one that held the asks' types to ask.answered and ask.resolved implies that of
+// events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
 		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
 		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$4")
@@ -361,14 +360,9 @@ func touchedEventsOf(types, ids string) string {
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`
 }
 
-// touchedFilter holds the delivery and intent arms of itemSources to the touched comments: the
-// attempts to $5, read by comment_deliveries' primary key, the attempts that receipts after the
-// position name to those of $4, read by their posts through events_delivery_receipts
-// (movedAttempts), the posts whose failed attempts itemRows judges to $4, and the pending intents
-// to $5, read by delivery_intents_attempt.
 var touchedFilter = sourceFilter{
 	taken:       ` and cd.comment_id = any($5::uuid[])`,
-	intents:     ` and i.post_id = any($5::uuid[])`,
+	intents:     ` and queued.comment_id = any($5::uuid[])`,
 	movedPosts:  `$4::text[]`,
 	failedPosts: `$4::text[]`,
 }

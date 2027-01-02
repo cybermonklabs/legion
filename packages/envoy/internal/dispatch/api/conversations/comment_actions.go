@@ -425,7 +425,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	var intentIDs []string
 	if len(addedMentions) > 0 {
-		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, core.AttemptDelivery{}, &intentIDs)
+		err := conversationkit.QueueMentionIntents(ledger, comment, addedMentions, &intentIDs)
 		if err == nil {
 			err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
 		}
@@ -599,7 +599,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 }
 
 func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
-	if action == "accept" {
+	if action != "resolve" {
 		var ok bool
 		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
 			return

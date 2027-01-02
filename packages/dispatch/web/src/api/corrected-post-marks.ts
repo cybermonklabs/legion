@@ -1,6 +1,7 @@
 import type {
   Actor,
   Artifact,
+  ArtifactVersionBlob,
   ArtifactVersionContent,
   AskThread,
   AskThreadPage,
@@ -39,7 +40,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 import { ApiError, ambiguousItems } from "./client";
 import { isBlockOfPost, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
-import type { AgentCommentRow } from "./types";
+import type { AgentCommentRow } from "./read-shapes";
 
 export type PostMark =
   | { readonly kind: "edited"; readonly at: string }
@@ -94,7 +95,7 @@ export function renamedVersionInIssue(
 }
 
 export function renamedVersionRead(
-  read: ArtifactVersionContent,
+  read: ArtifactVersionContent | ArtifactVersionBlob,
   post: CorrectedPost,
   queryKey: QueryKey
 ): ArtifactVersionContent | undefined {
