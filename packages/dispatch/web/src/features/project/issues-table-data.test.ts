@@ -322,18 +322,26 @@ test("the open rows follow their events while the closed issues load, and are no
   });
 });
 
-test("a table opened with its closed issues does not read the open rows it holds from before", async () => {
-  const every = Promise.withResolvers<IssueSummary[]>();
-  const asked = answerReads([() => every.promise]);
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  await onFakeClock(async () => {
-    client.setQueryData(issueListingQuery({ project: "CORE" }, true).queryKey, rows, {
-      updatedAt: Date.now() - 60_000,
+test.each([
+  { name: "while its closed issues load", takesDoneAway: false },
+  { name: "when Done is taken away before its closed issues are in", takesDoneAway: true },
+])(
+  "a table that opens with Done chosen brings the open rows it holds from before up to date $name",
+  async ({ takesDoneAway }) => {
+    const open = [{ ...row(1), last_seq: 2, title: "Renamed" }, ...rows.slice(1)];
+    const every = Promise.withResolvers<IssueSummary[]>();
+    const asked = answerReads([() => every.promise, async () => open]);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    await onFakeClock(async () => {
+      client.setQueryData(issueListingQuery({ project: "CORE" }, true).queryKey, rows, {
+        updatedAt: Date.now() - 60_000,
+      });
+      const { rerender, result } = renderTable(client, true);
+      if (takesDoneAway) rerender({ wantsDone: false });
+      await tick(1_000);
+      await onRealTurns(() => result.current.issues.data?.[0]?.title === "Renamed", "the title");
+      expect(result.current.doneLoaded).toBe(false);
+      expect(asked().whole).toEqual([{ project: ["CORE"] }, { open: true, project: ["CORE"] }]);
     });
-    const { result } = renderTable(client, true);
-    await onRealTurns(() => asked().whole.length > 0, "the read of every issue");
-    await tick(2_000);
-    expect(keys(result.current.issues.data)).toEqual(keys(rows));
-    expect(asked().whole).toEqual([{ project: ["CORE"] }]);
-  });
-});
+  }
+);
