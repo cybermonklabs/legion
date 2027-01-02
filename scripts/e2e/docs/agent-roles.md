@@ -29,8 +29,8 @@ In a longer script it counts only behind `cd`, `export`, `set`, `true` or `:`, w
 In a list with `;` or a pipe the text does not show whether an earlier command failed, so the script also judges the effect of each operation where the daemon, Dispatch or another agent recorded it.
 
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
-The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `waits.md` for `envoy` and `role-mail`, and `talk.md` for every other case with an issue.
-With `waits.md` the implementer keeps its task open, because Legion gives no new conversation to an agent whose task is done.
+The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `waits.md` for `envoy`, `role-mail`, `same-conversation` and `model-errors`, and `talk.md` for every other case with an issue.
+With `waits.md` the implementer keeps its task open, because an agent whose task is done gets no new conversation, and does not start again when its operator stops and retries it.
 
 The script finds the daemon by its namespace and its Deployment.
 It finds the pod of the issue by the label `legion.dev/issue`, and the pod of the controller by `legion.dev/role=controller` and `legion.dev/project`.
