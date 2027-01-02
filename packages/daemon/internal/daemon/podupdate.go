@@ -156,6 +156,14 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		}
 	}
 	open := openPodRound(group)
+	if open != "" && sweep.roomWaits == 0 {
+		pod := supervise.PodOfRound(open)
+		if err := s.requireRoundStops(ctx, issue, pod); err != nil {
+			s.log.Info("supervise: the pod of this update round is held until its stops are confirmed",
+				"issue", issue, "round", open, "pod", pod, "unconfirmedStop", err)
+			return nil
+		}
+	}
 	ownership, pod := walkOwnsPod(group)
 	switch ownership {
 	case walkOwnsNoPod:
