@@ -63,6 +63,19 @@ test("the section lists each action of the catalogue under its scope, with its k
   }
 });
 
+test("the global actions come first, and each fixed key of an action stands on its own", () => {
+  const { view } = shown();
+  try {
+    const headings = screen.getAllByRole("heading", { level: 3 });
+    expect(headings[0]).toHaveTextContent("Global");
+    const option = row("Pick an option");
+    expect(within(option).queryAllByText("or")).toHaveLength(0);
+    expect(within(option).getByText("0")).toBeVisible();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a key pressed after Add key becomes a second key of the action, and two presses in one second are one key", async () => {
   const user = userEvent.setup();
   const { kept, view } = shown();

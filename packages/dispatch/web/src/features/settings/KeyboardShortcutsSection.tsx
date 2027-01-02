@@ -14,7 +14,13 @@ import { useLocation } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { CHORD_TIMEOUT_MS, comboOf, KeymapPersonContext, keyTokens } from "../../hooks/keymap";
+import {
+  CHORD_TIMEOUT_MS,
+  comboOf,
+  KeymapPersonContext,
+  type KeymapScope,
+  keyTokens,
+} from "../../hooks/keymap";
 import {
   type CatalogueEntry,
   catalogueEntry,
@@ -56,6 +62,11 @@ interface RefusedReset {
   readonly message: string;
   readonly personKeys: PersonKeys;
 }
+
+const LISTED_ORDER: readonly KeymapScope[] = [
+  "global",
+  ...SCOPE_ORDER.filter((scope) => scope !== "global"),
+];
 
 function spoken(key: string): string {
   return keyTokens(key).join(" then ");
@@ -297,7 +308,7 @@ export function KeyboardShortcutsSection(): ReactNode {
       {shown.length === 0 ? (
         <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>No actions match</p>
       ) : null}
-      {SCOPE_ORDER.filter((scope) => shown.some(({ entry }) => entry.scope === scope)).map(
+      {LISTED_ORDER.filter((scope) => shown.some(({ entry }) => entry.scope === scope)).map(
         (scope) => (
           <section
             aria-labelledby={`${SHORTCUTS_SECTION_ID}-${scope}`}
@@ -399,7 +410,9 @@ export function KeyboardShortcutsSection(): ReactNode {
                             </span>
                           );
                         })}
-                        {fixed.length === 0 ? null : <KeyHints keys={fixed} />}
+                        {fixed.map((key) => (
+                          <KeyHints key={key} keys={[key]} />
+                        ))}
                         {keys.length === 0 && fixed.length === 0 ? (
                           <span className={`italic ${textMutedOnCanvas}`}>No key</span>
                         ) : null}

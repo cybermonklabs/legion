@@ -655,11 +655,14 @@ test("c-remap-settings: a second key of Go to Inbox runs it in another tab at on
   const documentPath = `/projects/KEYS/documents/${artifact.slug}`;
   const second = keyNoActionHolds();
   const other = await context.newPage();
+  const openDocument = async () => {
+    await other.goto(documentPath);
+    await expect(other.getByRole("heading", { name: "Runbook" }).first()).toBeVisible();
+  };
   try {
     await page.setViewportSize(WIDE);
     await other.setViewportSize(WIDE);
-    await other.goto(documentPath);
-    await expect(other.getByRole("heading", { name: "Runbook" }).first()).toBeVisible();
+    await openDocument();
     await page.goto("/settings#keyboard-shortcuts");
     const shortcuts = page.getByRole("region", { name: "Keyboard shortcuts" });
     await expect(shortcuts, "Settings has a Keyboard shortcuts section").toBeVisible();
@@ -678,7 +681,7 @@ test("c-remap-settings: a second key of Go to Inbox runs it in another tab at on
 
     await pressOnPage(other, [second]);
     await expect(other, "the new key runs Go to Inbox without a reload").toHaveURL(/\/$/);
-    await other.goto(documentPath);
+    await openDocument();
     await pressOnPage(other, ["g", "i"]);
     await expect(other, "g i still runs Go to Inbox").toHaveURL(/\/$/);
     expect(await helpKeysOf(other, "Go to Inbox")).toEqual(["g", "i", second]);
@@ -697,16 +700,22 @@ test("c-remap-settings: a second key of Go to Inbox runs it in another tab at on
     await goToInbox.getByRole("button", { name: "Remove g then i" }).click();
     await goToInbox.getByRole("button", { name: `Remove ${second}` }).click();
     await expect(goToInbox.getByText("No key")).toBeVisible();
-    await other.goto(documentPath);
+    await openDocument();
     await pressOnPage(other, [second]);
     await pressOnPage(other, ["g", "i"]);
     await expect(other, "with no key, nothing runs Go to Inbox").toHaveURL(
       new RegExp(`${documentPath}$`)
     );
+    await pressOnPage(other, ["?"]);
+    await expect(
+      other.getByRole("dialog", { name: "Keyboard shortcuts" }),
+      "the tab's keys were live while nothing ran"
+    ).toBeVisible();
+    await other.keyboard.press("Escape");
 
     await shortcuts.getByRole("button", { name: "Reset all" }).click();
     await expect(goToInbox.getByRole("button", { name: "Change g then i" })).toBeVisible();
-    await other.goto(documentPath);
+    await openDocument();
     await pressOnPage(other, [second]);
     await expect(other, "after Reset all the second key does nothing").toHaveURL(
       new RegExp(`${documentPath}$`)
