@@ -548,6 +548,11 @@ type Machine struct {
 	// here (oidc.IssuerName): a service's pod names the project its account's Exchange entry maps
 	// only while that entry names the issuer.
 	Issuers []oidc.NamedIssuer
+	// ExchangeFromRoles is a broker whose role front decides the exchange family
+	// (BROKER_ROLE_FRONT_FAMILIES): a pod of no person names only those of its entry's projects
+	// that its enrollment recorded its roles covering (enrollmentRow.RoleProjects), so an entry
+	// that gains a project after the pod enrolled gives it none.
+	ExchangeFromRoles bool
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
@@ -735,6 +740,10 @@ type enrollmentRow struct {
 	// Projects are the Dispatch projects a session's enrollment named (enrollments.projects),
 	// empty for none and for every pod but a person's pod, which names them as a session does.
 	Projects []string
+	// RoleProjects are the projects of a pod's exchange entry that its roles covered when it
+	// enrolled under the exchange family (enrollments.role_projects), nil for every other
+	// enrollment. Under that family (Machine.ExchangeFromRoles) they bound what the entry names.
+	RoleProjects []string
 	// Claim is what a pod's launcher stated the pod runs for (enrollments.claim), "" for none:
 	// for the Legion daemon, the role claim token whose issue's assignee is asked for a shared
 	// secret's request (claimAssignee). The live-enrollment read (enrollment) fills it.
@@ -3185,10 +3194,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	var enr enrollmentRow
 	if err := tx.QueryRow(ctx, `select e.id,
 			`+enrollmentCarriesItsSession+`,
-			e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.runtime_id, coalesce(e.session_id,''), c.subject
+			e.kind, e.operator, e.subject, e.issuer, e.role_projects, c.service, c.host, e.runtime_id, coalesce(e.session_id,''), c.subject
 		from requests req join enrollments e on e.id = req.enrollment_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
-		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID, &enr.LauncherSubject); err != nil {
+		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.RoleProjects, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID, &enr.LauncherSubject); err != nil {
 		return Decision{}, false, err
 	}
 	if mayGrant && enr.Kind == "pod" {
@@ -3744,10 +3753,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string,
 // The row carries the one roster reading the decision that reads it rests on (rosterRead).
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,''), c.subject from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.issuer, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, e.role_projects, coalesce(e.claim,''), c.subject from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim, &e.LauncherSubject)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Issuer, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.RoleProjects, &e.Claim, &e.LauncherSubject)
 	if err != nil {
 		return e, err
 	}

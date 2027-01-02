@@ -154,6 +154,9 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 // (exchange.Set.MappedProjects), checked against that entry's person, and so does a person's pod
 // that acts for no person now — but only while that entry names the issuer whose token enrolled
 // the pod (exchange.Set.MappedProjectsFrom), and the exchange refuses another issuer's token too.
+// Under the exchange family (ExchangeFromRoles) such a pod names only those of the entry's
+// projects that its enrollment recorded its roles covering (enrollmentRow.RoleProjects): one
+// enrolled before that family recorded none and names none until it enrolls again.
 // The enrollment records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers,
 // oidc.IssuerName): one recording none was enrolled before enrollments recorded one, under the
 // first issuer, and a URL the setting no longer holds is no issuer's, so such a pod names no
@@ -177,6 +180,9 @@ func (m *Machine) credentialProjects(principal SessionPrincipal, e enrollmentRow
 			return "", nil
 		}
 		person, projects, _ := m.Exchange.MappedProjectsFrom(m.Subjects.PodPrincipal(*e.Subject), issuer)
+		if m.ExchangeFromRoles {
+			projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(e.RoleProjects, project) })
+		}
 		return person, projects
 	case e.Kind == "session":
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {

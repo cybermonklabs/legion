@@ -108,6 +108,10 @@ type Enrollment struct {
 	owner        *string
 	issuer       *string
 	personPod    personPodNaming
+	// roleProjects are the projects of a pod's exchange entry that its roles covered, which
+	// podHeldToRoles checked under the exchange family, written to enrollments.role_projects; nil
+	// for every other enrollment.
+	roleProjects []string
 }
 
 type personPodNaming int
@@ -449,9 +453,11 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			return Enrollment{}, err
 		}
 		if s.ServiceFromRoles || s.ExchangeFromRoles {
-			if err := s.podHeldToRoles(ctx, claims); err != nil {
+			covered, err := s.podHeldToRoles(ctx, claims)
+			if err != nil {
 				return Enrollment{}, err
 			}
+			in.roleProjects = covered
 		}
 		issuer, ok := s.IssuerURL(claims.Issuer)
 		if !ok {
@@ -575,9 +581,9 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err != nil {
 		return Enrollment{}, false, err
 	}
-	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15)`,
-		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer)
+	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer, role_projects)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15,$16::text[])`,
+		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer, in.roleProjects)
 	if store.IsUniqueViolation(err) {
 		if err := tx.Rollback(ctx); err != nil {
 			return Enrollment{}, false, err
@@ -1444,36 +1450,38 @@ func (s *Service) podUnderTokenLogin(cred Credential, claims identity.PodClaims,
 // projects or a person (exchange.Set.MappedProjectsFrom), its exchange-<project> and
 // jobs-<project> roles must cover each project, and a person must be the owner Dispatch names of
 // the entry's one project, whose exchange-<project> role the pod holds. A request with no reading
-// of the headers is refused (identity.ErrNoFrontReading), and so is a header the front refused.
-func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims) error {
+// of the headers is refused (identity.ErrNoFrontReading), and so is a header the front refused. It
+// answers the entry's projects, which the roles then cover, for a pod the exchange family checked,
+// and nil for any other.
+func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims) ([]string, error) {
 	account := claims.Subject
 	person, projects, mapped := s.Policy.MappedProjectsFrom(s.Subjects.PodPrincipal(account), claims.Issuer)
 	mapped = mapped && s.ExchangeFromRoles
 	if !s.ServiceFromRoles && !mapped {
-		return nil
+		return nil, nil
 	}
 	front, read := identity.FrontRolesOf(ctx)
 	if !read {
-		return fmt.Errorf("%w: the enrollment of %s", identity.ErrNoFrontReading, account)
+		return nil, fmt.Errorf("%w: the enrollment of %s", identity.ErrNoFrontReading, account)
 	}
 	if refused := front.Refused(); refused != nil {
-		return refused
+		return nil, refused
 	}
 	if bound, serviced := s.ServicesByAccount[account]; serviced && s.ServiceFromRoles {
 		service, err := front.Service(account)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if service != bound {
-			return fmt.Errorf("%w: BROKER_SERVICES binds %s to the service %s, and the role front names it in the group of the service %s", identity.ErrRoleRefused, account, bound, service)
+			return nil, fmt.Errorf("%w: BROKER_SERVICES binds %s to the service %s, and the role front names it in the group of the service %s", identity.ErrRoleRefused, account, bound, service)
 		}
 	}
 	if !mapped {
-		return nil
+		return nil, nil
 	}
 	owned, err := front.Projects(identity.ExchangeRolePrefix)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var jobs []string
 	for _, rest := range front.Roles.Named(identity.JobsRolePrefix) {
@@ -1481,17 +1489,21 @@ func (s *Service) podHeldToRoles(ctx context.Context, claims identity.PodClaims)
 	}
 	for _, project := range projects {
 		if !slices.Contains(owned, project) && !slices.Contains(jobs, project) {
-			return fmt.Errorf("%w: the exchange maps %s to the project %s, and the role front names it in the group of neither %s%s nor %s%s",
+			return nil, fmt.Errorf("%w: the exchange maps %s to the project %s, and the role front names it in the group of neither %s%s nor %s%s",
 				identity.ErrRoleRefused, account, project, identity.ExchangeRolePrefix, strings.ToLower(project), identity.JobsRolePrefix, strings.ToLower(project))
 		}
 	}
+	covered := slices.Sorted(slices.Values(projects))
 	if person == "" {
-		return nil
+		return covered, nil
 	}
 	if len(projects) != 1 || !slices.Contains(owned, projects[0]) {
-		return fmt.Errorf("%w: the exchange maps %s to the person %s, and only the %s<project> role of its entry's one project acts for a person", identity.ErrRoleRefused, account, person, identity.ExchangeRolePrefix)
+		return nil, fmt.Errorf("%w: the exchange maps %s to the person %s, and only the %s<project> role of its entry's one project acts for a person", identity.ErrRoleRefused, account, person, identity.ExchangeRolePrefix)
 	}
-	return s.ownsProject(ctx, account, person, projects[0])
+	if err := s.ownsProject(ctx, account, person, projects[0]); err != nil {
+		return nil, err
+	}
+	return covered, nil
 }
 
 // ownsProject refuses, under podHeldToRoles, a person who is not the owner Dispatch names of
