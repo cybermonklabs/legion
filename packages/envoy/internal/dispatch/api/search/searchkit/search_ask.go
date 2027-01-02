@@ -29,8 +29,8 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 	}
 }
 
-// readAfterPage completes a page's hits with what their asks, comments, messages and files hold
-// beyond the page's own statement: the marks of edited and deleted posts and, for a route
+// readAfterPage completes a page's hits with what their asks, comments and files hold beyond the
+// page's own statement: the marks of edited and deleted posts and, for a route
 // (parameters.display), the asks' states and answers, the authors, and which files are longer than
 // what a search reads of them. All of it comes from the one
 // snapshot of openPageItems. The display trees are read once that snapshot has ended, since each is
@@ -84,11 +84,11 @@ func (s *Server) FileBytesSearched(parameters SearchParameters) int {
 }
 
 type pageItems struct {
-	hits                                map[[2]string]*displaymodel.SearchResult
-	asks, comments, messages, documents []string
-	asksRead, asksResolved              []string
-	atTheCut                            *asksAtTheCut
-	reads                               searchReads
+	hits                      map[[2]string]*displaymodel.SearchResult
+	asks, comments, documents []string
+	asksRead, asksResolved    []string
+	atTheCut                  *asksAtTheCut
+	reads                     searchReads
 }
 
 func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
@@ -100,8 +100,6 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 			items.asks = append(items.asks, hit.ID)
 		case "comment":
 			items.comments = append(items.comments, hit.ID)
-		case "message":
-			items.messages = append(items.messages, hit.ID)
 		case "document":
 			items.documents = append(items.documents, hit.ID)
 		default:
@@ -117,7 +115,7 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
 	items := pageItemsOf(results)
-	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
+	posts, asked := len(items.comments) > 0, display && len(items.asks) > 0
 	fileBytes := s.FileBytesSearched(parameters)
 	files := display && fileBytes > 0 && len(items.documents) > 0
 	if !posts && !asked && !files {
@@ -133,9 +131,9 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if posts {
 			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			if display {
-				batch.Queue(searchShownPostsQuery, items.comments, items.messages, sees, credential).Query(items.attachShownPosts)
+				batch.Queue(searchShownPostsQuery, items.comments, sees, credential).Query(items.attachShownPosts)
 			} else {
-				batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
+				batch.Queue(searchPostMarksQuery, items.comments, sees).Query(items.stampSearchPostMarks)
 			}
 		}
 		if asked {
@@ -268,15 +266,8 @@ var searchLongFilesQuery = `
 var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
-		  and ` + access.IssueProjectClause("m.issue_key", "$3")
+		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
 
 var searchShownPostsQuery = `
-		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$4") + ` from comments c
-		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$3") + `
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by, m.author, ` + refs.ScopeColumn("message", "m.id", "$4") + ` from messages m
-		where m.id = any($2::uuid[]) and ` + access.IssueProjectClause("m.issue_key", "$3")
+		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
+		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
