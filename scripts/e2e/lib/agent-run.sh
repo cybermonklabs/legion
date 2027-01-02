@@ -29,9 +29,13 @@ others_in() {
   jq -r '[.attempts[] | select(.definition.role != "implementer" or .task_key == "default/implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
 }
 
-# of_plan: gives the work of an issue without the implementer of the default plan. That one can start between the report of
-# the planner and the plan of the issue's text, and Dispatch then cancels its task.
-of_plan() { jq '.attempts |= map(select(.task_key != "default/implementer"))'; }
+# of_plan: gives the work of an issue without the implementer of the default plan, once another plan has an implementer. The
+# first one can start between the report of the planner and the plan of the issue's text, and Dispatch then cancels its
+# task. A planner that keeps the default plan has no other implementer.
+of_plan() {
+  jq 'if any((.tasks[]? | select(.role == "implementer" and (.cancelled | not)).key), (.attempts[] | select(.definition.role == "implementer").task_key); . != "default/implementer")
+    then .attempts |= map(select(.task_key != "default/implementer")) else . end'
+}
 works_now() { staging read "$issue" work | of_plan >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name. The plan of the architect can replace the launch that

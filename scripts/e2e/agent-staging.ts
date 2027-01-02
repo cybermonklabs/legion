@@ -704,6 +704,7 @@ type Workflow = {
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
+  tasks?: { key: string; role: string; cancelled: boolean }[];
 };
 function targetMode(): "staging" | "scratch" {
   const mode = process.env.STAGING_RUN_TARGET ?? "staging";
@@ -750,8 +751,12 @@ async function workOf(issue: string): Promise<Workflow> {
 const replaced = "default/implementer";
 
 function agentsIn(work: Workflow, role: string): string[] {
-  const keys = work.attempts
-    .filter((attempt) => attempt.definition.role === role && attempt.task_key !== replaced)
+  const inRole = work.attempts.filter((attempt) => attempt.definition.role === role);
+  const planned =
+    inRole.some((attempt) => attempt.task_key !== replaced) ||
+    work.tasks?.some((task) => task.role === role && !task.cancelled && task.key !== replaced);
+  const keys = inRole
+    .filter((attempt) => !planned || attempt.task_key !== replaced)
     .flatMap((attempt) => attempt.launches.map((launch) => launch.agent_key ?? ""));
   const found = [...new Set([role, ...keys])].filter((key) => key !== "");
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
@@ -3050,6 +3055,23 @@ async function selfTest() {
     ),
     ["implementer", "task-1f"]
   );
+  const ofDefault = (cancelled: boolean, ...others: NonNullable<Workflow["tasks"]>) =>
+    agentsIn(
+      {
+        attempts: [
+          {
+            task_key: "default/implementer",
+            definition: { role: "implementer" },
+            launches: [{ agent_key: "task-3f", session: "s3" }],
+          },
+        ],
+        tasks: [{ key: "default/implementer", role: "implementer", cancelled }, ...others],
+      },
+      "implementer"
+    );
+  const successor = { key: "T-1/plan#one@1", role: "implementer", cancelled: false };
+  same("the agent of a default plan that stands", ofDefault(false), ["implementer", "task-3f"]);
+  same("the agent of a default plan that was replaced", ofDefault(true, successor), ["implementer"]);
   const deployment = (replicas: number, updatedReplicas: number, observedGeneration: number) =>
     serves({
       metadata: { generation: 4 },

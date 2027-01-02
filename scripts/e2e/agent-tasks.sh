@@ -754,6 +754,9 @@ self_test() {
     {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}]' >"$work/others.json"
   same "the agents before the implementer" "$(others_in "$work/others.json")" 'd|t|u|z'
   same "the work without the implementer of the default plan" "$(of_plan <"$work/others.json" | jq -c '[.attempts[].id]')" '["z","a","p"]'
+  jq '.attempts |= map(select(.task_key == "default/implementer" or .definition.role == "planner"))' "$work/others.json" >"$work/kept.json"
+  same "the work of a default plan that stands" "$(of_plan <"$work/kept.json" | jq -c '[.attempts[].id]')" '["p","d"]'
+  same "the work of a default plan whose implementer another one replaces" "$(jq '.tasks = [{key: "X-1/plan-md#a@1", role: "implementer", cancelled: false}]' "$work/kept.json" | of_plan | jq -c '[.attempts[].id]')" '["p"]'
   same "a start that was refused" "$(printed "dispatch task start: no task is ready$tail")" '["dispatch task start: no task is ready","no task is ready"]'
   same "a start that was refused in a line that failed" "$(printed $'dispatch-task [bash] — failed\nIntent: x\nLabel: dispatch task start; ls\n\nError: dispatch task start: no task is ready\n')" '["dispatch task start: no task is ready","no task is ready"]'
   same "a start that gave its task in a line that failed" "$(printed $'dispatch-task [bash] — failed\nIntent: x\nLabel: dispatch task start; ls\n\nError: Work on task a of X-1 as implementer.\n')" '["Work on task a of X-1 as implementer.",null]'
