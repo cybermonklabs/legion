@@ -159,7 +159,6 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			scope := windowReadinessRepo{windowRepo: repo, trunk: "main"}
-			// A read keeps the rules read before its facts (readReadinessBatch).
 			cost := &windowPassCost{}
 			r.readinessRules(ctx, scope, "main", cost)
 			started, err := r.windowClock(ctx)
@@ -232,7 +231,6 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 	if _, err := in.route(ctx, nil, wake); err != nil {
 		t.Fatal(err)
 	}
-	// Past the settle margin, the wake's own invalidation of the facts refuses the read.
 	settleRulesetWake(t, r)
 	later, err := r.windowClock(ctx)
 	if err != nil {
@@ -253,8 +251,6 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 	}
 }
 
-// deliverRulesetWake routes a repository_ruleset delivery of acme/widgets, which wakes the
-// window and the readiness repair (writeRulesetWake).
 func deliverRulesetWake(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	if err := rulesetWake(t, r)(t.Context()); err != nil {
@@ -262,8 +258,6 @@ func deliverRulesetWake(t *testing.T, r *WindowReconcile) {
 	}
 }
 
-// rulesetWake is the route of a repository_ruleset delivery of acme/widgets (deliverRulesetWake),
-// for a test to run where it chooses.
 func rulesetWake(t *testing.T, r *WindowReconcile) func(context.Context) error {
 	t.Helper()
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -276,9 +270,6 @@ func rulesetWake(t *testing.T, r *WindowReconcile) func(context.Context) error {
 	}
 }
 
-// queuedBehind waits until a backend queues behind the locks holder holds, or until finished, the
-// buffered channel of the call expected to queue, holds its answer. It fails the test where the
-// call answered without queuing.
 func queuedBehind[T any](t *testing.T, holder pgx.Tx, what string, finished chan T) {
 	t.Helper()
 	waiting := testwait.Until(t, what+" to queue behind the held lock, or to answer (the count of waiters)", func() (int, bool) {
@@ -296,8 +287,6 @@ func queuedBehind[T any](t *testing.T, holder pgx.Tx, what string, finished chan
 	}
 }
 
-// settleRulesetWake moves each ruleset wake of acme/widgets an hour back, past its settle margin,
-// as if that margin had passed.
 func settleRulesetWake(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	if _, err := r.pool.Exec(t.Context(), `update merge_window_readiness_policy_fences
@@ -306,9 +295,6 @@ func settleRulesetWake(t *testing.T, r *WindowReconcile) {
 	}
 }
 
-// releaseBeforePolicy is a row of merge_window_readiness_policy_fences as the release before this
-// reader, legion-envoy-v67.4.1, decodes it: each row is a delivered ruleset policy
-// (readReadinessPolicies there), its witness a windowReadinessPolicy of action and ruleset.
 type releaseBeforePolicy struct {
 	Action      string            `json:"action"`
 	ID          int64             `json:"id"`
@@ -317,13 +303,6 @@ type releaseBeforePolicy struct {
 	UpdatedAt   time.Time         `json:"updated_at"`
 }
 
-// acceptedByReleaseBefore is legion-envoy-v67.4.1's check of a policy row against the branch's
-// effective rules of that ruleset (windowReadinessPolicy.matches and verifyReadinessPolicies
-// there), copied: a row with no positive ruleset id never matches, a deleted, disabled or evaluate
-// ruleset matches while GitHub applies no rule of it. The copy is stricter for an active ruleset,
-// which here never matches, as a wake's fence holds no rules to compare; the release re-reads from
-// GitHub only a positive, not deleted ruleset with no rules and an update time. The two-build case
-// TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence runs the release itself.
 func acceptedByReleaseBefore(p releaseBeforePolicy, effective int) bool {
 	if p.ID <= 0 {
 		return false
@@ -386,8 +365,6 @@ func TestARulesetWakesFenceIsAPolicyTheReleaseBeforeAccepts(t *testing.T) {
 	}
 }
 
-// readinessRequired is the required checks of the rules #7's stored GitHub facts were read under,
-// none where they hold no rules.
 func readinessRequired(t *testing.T, r *WindowReconcile) []string {
 	t.Helper()
 	var required []string
@@ -642,8 +619,6 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 	}
 }
 
-// readFirstObservation reads #7's GitHub facts as a first read does, with no facts row: the rules,
-// then the facts (githubReadiness). It answers what storeReadinessSubject takes to store them.
 func readFirstObservation(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) (windowReadinessRepo, windowGitHubPull, time.Time, *mergewindow.GitHubReadiness) {
 	t.Helper()
 	ctx := t.Context()
@@ -676,8 +651,6 @@ func readFirstObservation(t *testing.T, r *WindowReconcile, fake *windowTestGitH
 	return scope, p, started, o
 }
 
-// renameWindowRepository renames the repository of a row of merge_window_repositories from from to
-// to. Renamed away, a repository has no row, as before a pass records it.
 func renameWindowRepository(t *testing.T, r *WindowReconcile, from, to string) {
 	t.Helper()
 	tag, err := r.pool.Exec(t.Context(), `update merge_window_repositories set repo = $2 where repo = $1`, from, to)
@@ -745,8 +718,6 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The fence of an earlier wake, past its settle margin: the test holds its row to stop the wake
-	// before it writes its own fence. The wake is the test's one delivery, as each has one id.
 	if _, err := r.pool.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
 		values ('acme/widgets', $1, clock_timestamp() - interval '1 hour', '{}')`, mergewindow.RulesetWakeFenceID); err != nil {
 		t.Fatal(err)
@@ -914,7 +885,6 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	p["potentialMergeCommit"].(map[string]any)["oid"] = "test-merge-2"
 	fake.mu.Lock()
 	fake.pulls[0] = p
-	// A rewrite of main left base outside its history, so the test merge on base answers nothing.
 	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
 	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["merge_checks"] != nil {
@@ -1533,15 +1503,12 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	merge := p["potentialMergeCommit"].(map[string]any)
 	merge["oid"] = "test-merge-2"
-	// A test merge on a commit that GitHub does not place in main's history answers nothing.
 	fake.mu.Lock()
 	fake.comparisonOf = map[string]string{"base-2...base": "diverged"}
 	fake.mu.Unlock()
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["conflict"] != "UNKNOWN" {
 		t.Fatalf("a stale test merge outside main's history cleared the conflict invalidation: %v", err)
 	}
-	// base is in main's history, so GitHub's answer is its conflict result at base: the facts keep
-	// it there, marked as older than the tip that the read saw.
 	fake.mu.Lock()
 	fake.comparisonOf = nil
 	fake.mu.Unlock()
@@ -1660,9 +1627,6 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The pass records no rules on the repository's row: the window's decision pass records the
-	// rules it reads there (mergewindow's recordBranchRules), where the intake reads them before a
-	// pull request's first observation.
 	rules, err := r.branchRules().ReadBranchRules(ctx, "acme/widgets", "main")
 	if err != nil {
 		t.Fatal(err)

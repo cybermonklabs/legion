@@ -14,14 +14,13 @@ import (
 
 var _ testWindow = (*delivery.WindowReconcile)(nil)
 
-// DeliverRuleset delivers a change of a ruleset as the readiness App's webhook relays it
-// (contracts.GithubReadinessEnvelope) to the intake (delivery.ApplyWindowEnvelope): Repo's own
-// ruleset, or, with org, a ruleset of Repo's owner, which names no repository. The delivery carries
-// no rules. It fails the test unless the delivery wakes the evaluator for Repo
-// (mergewindow.MergeWindowChannel).
-func (h *Harness) DeliverRuleset(org bool) {
+// RulesetDelivery is the readiness envelope of a change of a ruleset as the readiness App's
+// webhook relays it (contracts.GithubReadinessEnvelope): Repo's own ruleset, or, with org, a
+// ruleset of Repo's owner, which names no repository. The delivery carries no rules. A test applies
+// it with delivery.ApplyWindowEnvelope where it needs the intake's wake itself, as one it holds
+// part way.
+func (h *Harness) RulesetDelivery(org bool) contracts.Envelope {
 	h.t.Helper()
-	ctx := h.t.Context()
 	owner, name, _ := strings.Cut(Repo, "/")
 	body := map[string]any{"action": "edited", "repository_ruleset": map[string]any{"id": float64(71), "target": "branch"}}
 	if org {
@@ -34,6 +33,16 @@ func (h *Harness) DeliverRuleset(org bool) {
 	if !ok {
 		h.t.Fatal("the ruleset delivery made no readiness envelope")
 	}
+	return e
+}
+
+// DeliverRuleset delivers a change of a ruleset as the readiness App's webhook relays it
+// (RulesetDelivery) to the intake (delivery.ApplyWindowEnvelope). It fails the test unless the
+// delivery wakes the evaluator for Repo (mergewindow.MergeWindowChannel).
+func (h *Harness) DeliverRuleset(org bool) {
+	h.t.Helper()
+	ctx := h.t.Context()
+	e := h.RulesetDelivery(org)
 	listener, err := h.Store.Pool.Listener(ctx)
 	if err != nil {
 		h.t.Fatal(err)

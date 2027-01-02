@@ -102,7 +102,14 @@ A `repository_ruleset` delivery of the webhook of the merge window's App
 (`ENVOY_MERGE_WINDOW_APP_ID`) goes out as a `….readiness` envelope that carries no GitHub body:
 its payload (`kind` `ruleset`) names the repository as `repo`, or, for an organization's ruleset,
 the organization as `org` on the subject `notifications.github.<org>.~organization.readiness`.
-It only starts the merge window's decisions, which read the branch's rules from GitHub.
+A delivery of a tag or push ruleset (`target` `tag` or `push`) goes out as no envelope, since such a
+ruleset applies no rule to a branch; a delivery that names no `target` goes out as a branch ruleset's.
+The envelope is a wake of the merge window: in each repository the change can reach, Dispatch drops
+GitHub's review decision of each pull request, and owes a readiness read of each of those pull
+requests, one with no stored facts too. It drops each pull request's stored rules too, except for a
+pull request merged at the head, base branch and pull request its facts were read for, whose review
+may still wait for a required check those rules name. The merge window's decisions then read the
+branch's rules from GitHub.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`

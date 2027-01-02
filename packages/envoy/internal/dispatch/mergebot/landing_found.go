@@ -268,9 +268,6 @@ func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool
 	return strings.Join(train, "\n") == landTrailers(run, members), nil
 }
 
-// recoverFinishedLanding finishes, in stage mode, a land-mode landing whose last merge already
-// landed. Where members left the landing alone, main may hold another tree than the tested tree:
-// the finish logs it, as the land-mode finish does.
 func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {

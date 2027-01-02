@@ -144,11 +144,6 @@ func UnreadRankFact(p PullRequest) string {
 	return fmt.Sprintf("the delivery rank of #%d", p.Number)
 }
 
-// addPeerUnread adds to f the fact that decides whether pull request q.q holds, and whether that
-// fact is another pull request's GitHub read (peer): a ready pull request that waits only for such
-// reads keeps its held label until their bound (boundPeerReads). A draft whose state is not read
-// now waits on its state read (unreadLayer), as the same pull request's unread state does where it
-// is no draft.
 func (w *window) addPeerUnread(f *facts, q question) string {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]

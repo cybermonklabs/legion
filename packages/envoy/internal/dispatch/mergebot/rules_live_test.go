@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// liveRules is GitHub's answer to the bot's read of the rules of the default branch now
-// (Bot.Rules): rules, or err where the read fails. It counts the reads, and keeps the caller each
-// read's context names (githubrate.CallerOf), whom GitHub's rate limit counts it under.
 type liveRules struct {
 	mu      sync.Mutex
 	rules   mergewindow.BranchRules
@@ -60,17 +57,12 @@ func (l *liveRules) readCallers() []string {
 	return slices.Clone(l.callers)
 }
 
-// judgedRules answers a staging rig's bot's read of the rules of the default branch now with the
-// rules the rig's window judges under (r.readiness): the rules did not change since the judgment.
 type judgedRules struct{ r *stagingRig }
 
 func (j judgedRules) ReadBranchRules(_ context.Context, _, branch string) (mergewindow.GitHubReadinessRules, error) {
 	return mergewindow.GitHubReadinessRules{Ref: branch, Checks: j.r.readiness.Snapshot.Rules}, nil
 }
 
-// pastRulesRetry moves the clock of r's bot two minutes on, past the time a failed read of the
-// rules stores for the next one (the bot asks again only from that time), which is a minute at
-// most where no rate limit set it.
 func pastRulesRetry(r *stagingRig) {
 	r.b.Now = func() time.Time { return time.Now().Add(2 * time.Minute) }
 }
@@ -321,10 +313,6 @@ func TestMergeBotStartsAReusedGroupOnlyUnderTheCurrentJudgement(t *testing.T) {
 	}
 }
 
-// judgedFacts stores the GitHub facts of each pull request of r's judgment, and makes the judgment
-// and the bot's read of the rules now the rules those facts were read under, as the window judges a
-// pull request only under the rules its facts were read under (mergewindow.WithBranchRules). It
-// answers the Version of those rules.
 func judgedFacts(t *testing.T, r *stagingRig) string {
 	t.Helper()
 	version := ""
@@ -584,7 +572,6 @@ func TestMergeBotTakesBackALandingsSuccessUnderAJudgmentThatStopsIt(t *testing.T
 			check, failures, merges, g.posts(), r.logs.String())
 	}
 	r.readiness.Snapshot.Rules = noSquash
-	// The failed post's retry waits until a lost create would show (mergewindow.CheckCreateSettledAfter).
 	r.b.Now = func() time.Time { return time.Now().Add(mergewindow.CheckCreateSettledAfter + time.Minute) }
 	r.step(t)
 	if check, merges := g.check("head-1"), g.merges(); check != "failure" || len(merges) != 0 {

@@ -47,8 +47,6 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 		prepare           func(*testing.T, *WindowReconcile, *windowTestGitHub) windowRetryProbe
 	}{
 		{name: "queue-and-default-branch", path: "/graphql", query: "mergeQueue"},
-		// Each decision reads the rules through the shared reader, which retries a gateway's answer
-		// as the pass's reads do.
 		{name: "branch-rules", path: "/repos/acme/widgets/rules/branches/main", prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) windowRetryProbe {
 			var rules mergewindow.GitHubReadinessRules
 			return windowRetryProbe{

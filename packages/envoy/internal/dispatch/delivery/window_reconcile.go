@@ -432,10 +432,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		return whole, err
 	}
-	// The pass records no rules on this row: each decision reads the rules GitHub applies to the
-	// default branch (mergewindow.Evaluator.ReadBranchRules) and records them there. The pass reads
-	// them only for its first check reads, whose required_check_started_at needs the required
-	// checks and their Apps at the moment of the read (withWindowCheckRules, windowCheckRulesOf).
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
@@ -511,9 +507,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	stage = "record repository"
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
 		var changed, turned bool
-		// turned: this read changes whether the repository's merge window check is public, as the
-		// project hold's privacy gate reads it (attributionPublicCheckHides): a row no read recorded
-		// as private counts as public there, and a repository with no row as not a merge window one.
 		err := tx.QueryRow(writeCtx, `select coalesce((select w.private is not true from merge_window_repositories w
 			where lower(w.repo) = lower($1)), false) <> $2::boolean`, full, !queue.private).Scan(&turned)
 		if err != nil {
@@ -600,8 +593,6 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
-// readRules reads the rules GitHub applies to branch of repo through the shared reader, with the
-// reconcile's clock for its page retries.
 func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (mergewindow.GitHubReadinessRules, error) {
 	return r.branchRules().read(ctx, repo, branch, r.clock)
 }

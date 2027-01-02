@@ -20,8 +20,7 @@ type TaskPullHead struct {
 	InRepository                            *bool
 	AttributionComplete, Ambiguous          bool
 	LegacyOwnRepositoryObservation          bool
-	// RepositoryID and PullRequestID are GitHub's ids of the pull request, 0 where none is stored.
-	RepositoryID, PullRequestID int64
+	RepositoryID, PullRequestID             int64
 }
 
 // Identified reports whether the head holds GitHub's ids of its pull request (R34).
@@ -44,8 +43,6 @@ func TaskBoundPullIdentity(ctx context.Context, q store.Queryer, issue, task, re
 	return identity, err
 }
 
-// readTaskLaunchPulls gives the executing daemon the current name of the pull
-// identified by the task's binding, or by its previous verified report.
 func (w *TaskWorkflow) readTaskLaunchPulls(ctx context.Context, q store.Queryer) error {
 	var attempts []string
 	for i := range w.Attempts {

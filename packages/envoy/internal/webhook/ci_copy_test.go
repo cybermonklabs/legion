@@ -65,7 +65,6 @@ func bodyVariant(t *testing.T, body []byte, change func(map[string]any)) []byte 
 	return encoded
 }
 
-// projectedCopy is what the listener stores of a CI delivery of event whose body is body.
 func projectedCopy(t *testing.T, event string, body []byte) string {
 	t.Helper()
 	fields, err := githubbody.ProjectCICopy(event, body)
@@ -75,9 +74,6 @@ func projectedCopy(t *testing.T, event string, body []byte) string {
 	return fields
 }
 
-// oversizeCopy is body with a leading member named member, of n bytes, which the listener reads
-// past: of a member a body names twice, the last counts, and a copy keeps both. GitHub sends no
-// body whose copy outgrows the broker, since a copy holds only the bounded fields Dispatch reads.
 func oversizeCopy(body []byte, member string, n int) []byte {
 	return append([]byte(`{"`+member+`":"`+strings.Repeat("x", n)+`",`), body[1:]...)
 }
@@ -133,16 +129,12 @@ func withFixtureCICopies() GitHubOption {
 	return WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345))
 }
 
-// copyEpochRead answers each read of the copy stream's identity with *epoch, the value the
-// test's cache holds: a test that replaces the copy stream sets it to the new stream's.
 func copyEpochRead(epoch *int64) func(context.Context) (int64, error) {
 	return func(context.Context) (int64, error) { return *epoch, nil }
 }
 
 func copyEpochAt(epoch int64) func(context.Context) (int64, error) { return copyEpochRead(&epoch) }
 
-// replacingCopyPublisher deletes and recreates ENVOY_CI_COPIES once, around the first copy it
-// publishes: before that publish when before is set, else right after its acknowledgement.
 type replacingCopyPublisher struct {
 	*bus.Client
 	before  bool
@@ -330,7 +322,7 @@ func TestCICopyPublishFailuresShareOneRefreshWithinTheRequestDeadline(t *testing
 		WithCICopies(true, func() int64 { return 12345 }, func(ctx context.Context) (int64, error) {
 			reads.Add(1)
 			reading <- struct{}{}
-			select { // A read that NATS does not answer, bounded so that the test ends.
+			select {
 			case <-ctx.Done():
 				return 0, ctx.Err()
 			case <-time.After(5 * deadline):
@@ -361,7 +353,7 @@ func TestCICopyPublishFailuresShareOneRefreshWithinTheRequestDeadline(t *testing
 	case <-time.After(deadline):
 		t.Fatal("the first failed publish did not read the copy stream's epoch")
 	}
-	go post() // Both fail while the first read waits.
+	go post()
 	go post()
 	for range 3 {
 		a := <-answers
@@ -688,7 +680,6 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 				t.Fatalf("stored size %d does not include the encoded copy of %d bytes", stored, escapedCopy)
 			}
 			fixed := stored - escapedCopy
-			// A copy of the whole body, as the listener stored before, differs only in its payload.
 			t.Logf("COPY_SIZE family=%s action=%s fixture=%s topic_bytes=%d raw_bytes=%d copy_bytes=%d fixed_bytes=%d whole_stored_bytes=%d copy_stored_bytes=%d receipt_stored_bytes=%d",
 				fixture.event, fixture.action, fixture.fixture, len(messages[0].Subject), len(fixture.body), len(copied), fixed,
 				fixed+escapedBody, stored, streamBytes(t, rig, receiptStream))

@@ -14,37 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// hiddenCreditReadsOwed owes the merge window a read of each open pull request of $1 whose credit
-// may have been judged under another visibility than the one the repository's read records in
-// the same transaction, so no check reads that visibility beside such a credit. While the read is
-// owed the check takes the pull request's issue as not read (WindowPullRequest.LinkReadOwed), as it
-// does for a link a read has not answered; the window's next read of linked heads judges the pull
-// request again (readLinkedHeads), and a judgement does not keep an issue the public check would
-// hide (storedIssueUnidentified).
-//
-// Where the read turns the check public or private ($2), it owes every open pull request of the
-// repository a read, credited or not, whatever any project records. Every pull request then reads
-// as not read alike, so the check does not show the words it shows for an issue of a private
-// project, which differ from those of a key that names no issue, beside the rank it shows for that
-// key, and whether a turn owes the reads tells nothing of any project (INFRA-6481).
-//
-// On every read it also owes a read of each open pull request whose stored issue the public check
-// would hide and whose own repository does not hold it for the pull request (hiddenCredit): only
-// the project hold gives such a credit, and that hold refuses it where the check is public, so with
-// no turn the credit was judged before the issue's project became private, while the check showed
-// the issue to anyone. The check takes such an issue as not read from the moment the project turns
-// private (windowPullRequestsQuery), before this owes its read.
-//
-// Each read it owes gets a new generation, also one already owed, so a read judged before this
-// statement, under the former visibility or with the project still public, does not answer it
-// (answerLinkRead).
-//
-// It owes no read of a row that the parent pull requests move checks
-// (pull_request_heads_moves_to): a pull request of another repository, the fork's parent, stored
-// under the fork's key. The window's read of it asks GitHub for the fork's own pull request of that
-// number, which is another pull request or none, so such a read never answers the debt.
-// $3 and $4 wake the window's refresh and the check's evaluator. Both wakes carry nothing: the
-// refresh selects the reads owed from pull_request_link_reads, not from the wake.
 var hiddenCreditReadsOwed = `
 	with recursive open_heads as materialized (
 		select lower(h.repo) as repo, h.number, h.issue_key, ` + windowHeldID + ` as held_id
@@ -68,15 +37,8 @@ var hiddenCreditReadsOwed = `
 	)
 	select pg_notify($3, ''), pg_notify($4, '') from (select distinct repo from written) notified`
 
-// windowHeldID is the repository id an open head row h holds its pull request by, 0 where it
-// stores none (pullIdentity.heldID).
 const windowHeldID = `coalesce(h.held_repository_id, h.pull_repository_id, 0)`
 
-// hiddenCredit answers whether i, the issue a pull request of repo is credited to, is one a public
-// merge window check of repo would hide (attributionPublicCheckHides) and that heldID, the
-// repository id its head row holds it by, does not hold by the issue's own repository
-// (attributionHeld): a credit only the project hold gave, which that hold refuses where the check
-// is public. It reads the terms of refs.IssueRepoTerms for i.
 func hiddenCredit(repo, heldID string) string {
 	return `(` + attributionPublicCheckHides(repo) + ` and not ` + attributionHeld("", heldID) + `)`
 }

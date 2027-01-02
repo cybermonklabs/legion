@@ -90,8 +90,6 @@ func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
 	return jobs
 }
 
-// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
-// failed, cancelled when any was cancelled and none failed, else successful.
 func (g *stagingReads) runState(run int64) (bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -188,14 +186,14 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
+	sent          []conflicts.StageRequest
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
-	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
-	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	memberCommits bool
+	runs          *stagingPushRuns
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -270,9 +268,7 @@ type stagingRig struct {
 	group     mergebot.Group
 	logs      bytes.Buffer
 	readiness mergebot.Input
-	// finish publishes the build service's result for a staging the rig's build tester sent;
-	// passedLanding sets it.
-	finish func(mergebot.Staging, *mergebot.FailedTargetsFile)
+	finish    func(mergebot.Staging, *mergebot.FailedTargetsFile)
 }
 
 func newStagingRig(t *testing.T) *stagingRig {
@@ -376,8 +372,6 @@ func (r *stagingRig) judgeWindow(t *testing.T) {
 }
 func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
-	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
-	// start a staging only from a group of their own mode.
 	if mode := r.b.Modes.Of(r.group.Repo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
@@ -848,9 +842,6 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-// refusingStagingChanges answers each read of a member's changed files made before the staging's
-// push, the reads that decide the access its writes take, and refuses every read after it, which
-// only the run's cause-finding makes.
 type refusingStagingChanges struct {
 	*stagingReads
 	builder *stagingBuilder
@@ -871,18 +862,11 @@ func (g *refusingStagingChanges) Changes(ctx context.Context, repo string, n int
 func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T) {
 	t.Parallel()
 	const label = "//tools/tagged-tests:ci_acceptance_failure"
-	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
 	const failed = `{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}`
 	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}` + "\n" + failed + `
 {"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
-	// The vet's events are from https://github.com/cybermonklabs/legion/actions/runs/52397833301
-	// (job 162078520924), //packages/envoy:go_vet_linux at a9637819: #15522 (98a0d9ad) squashed onto
-	// main after #15521 (c215da0d) merged, where the API's untagged test build stops at
-	// `undefined: linkGitHub` (INFRA-7964). The fixture keeps four of the run's events, drops most of
-	// their fields, and cuts the failure message after its first line. Like the row with labels and
-	// counts, the row adds OOM counts, which the run's events do not carry.
 	const vetLabel = "//packages/envoy:go_vet_linux"
 	const vetBEP = `{"id":{"started":{}},"started":{"uuid":"ae816c6b-9f68-4e7e-ab14-d877d76d4c24","command":"test"}}
 {"id":{"targetCompleted":{"label":"//packages/envoy:go_vet_linux","configuration":{"id":"c2177752078c8d06f564c2e4bd5d6e9d06e8e29d13899dd364103f7228f51462"}}},"completed":{"failureDetail":{"message":"builder failed: error executing RunNogo command (from target //packages/envoy/internal/dispatch/api:api_test_vet) ","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}}

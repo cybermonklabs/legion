@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// readinessReadsOfSeven is how many times the fake GitHub has answered a read of #7.
 func readinessReadsOfSeven(fake *windowTestGitHub) int {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
@@ -133,7 +132,6 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// #8's own read is not the subject: its facts are #7's, stored below.
 	_ = r.sweepGitHubReadiness(ctx)
 	if readGitHubReadinessTest(t, r) == nil {
 		t.Fatal("setup: the sweep stored no facts of #7")
@@ -449,13 +447,11 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ baseRefOID, head, inMain string }{
-		// #21295 on 2027-01-01: baseRefOid and the test merge name the same older commit.
 		"base_of_the_pull_request": {baseRefOID: "older-base", head: "head-7"},
-		// #21012 on 2027-01-01: the test merge is newer than baseRefOid and older than the tip.
-		"between_base_and_tip": {baseRefOID: "oldest-base", head: "head-7"},
-		"another_head":         {baseRefOID: "oldest-base", head: "previous-head"},
-		"outside_the_branch":   {baseRefOID: "oldest-base", head: "head-7", inMain: "diverged"},
-		"newer_than_the_tip":   {baseRefOID: "oldest-base", head: "head-7", inMain: "ahead"},
+		"between_base_and_tip":     {baseRefOID: "oldest-base", head: "head-7"},
+		"another_head":             {baseRefOID: "oldest-base", head: "previous-head"},
+		"outside_the_branch":       {baseRefOID: "oldest-base", head: "head-7", inMain: "diverged"},
+		"newer_than_the_tip":       {baseRefOID: "oldest-base", head: "head-7", inMain: "ahead"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -474,7 +470,6 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
-			// A test merge that answers nothing leaves the read uncovered, so that sweep is incomplete.
 			swept := r.sweepGitHubReadiness(ctx)
 			p, got := readinessSnapshotOfSeven(t, ctx, r)
 			if c.head != "head-7" || c.inMain != "" {
@@ -512,8 +507,6 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *
 			if _, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Fact != mergewindow.UnreadState {
 				t.Fatalf("a landing's member counts a test merge of an older base: %+v", got)
 			}
-			// Dispatch's record of the tip can lag the tip that the read saw: the landing's member
-			// still counts only a read at the tip it saw.
 			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_sha = 'older-base' where repo = 'acme/widgets'`); err != nil {
 				t.Fatal(err)
 			}

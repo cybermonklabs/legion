@@ -99,7 +99,7 @@ type windowTestGitHub struct {
 	spelling             string
 	base                 string
 	comparison           string
-	comparisonOf         map[string]string // by base...head, over comparison
+	comparisonOf         map[string]string
 	comparisons          []string
 	lostCommits          bool
 	failListOf           string
@@ -743,7 +743,6 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 	if err != nil || read.Repository == nil || read.Repository.BaseSHA != "base" || len(read.Repository.RequiredChecks) != 0 {
 		t.Fatalf("the repository after the pass = %+v, %v; want base, and no rules: the pass records none", read.Repository, err)
 	}
-	// Each decision reads the rules GitHub applies now.
 	rules, err := r.branchRules().ReadBranchRules(t.Context(), "acme/widgets", "main")
 	if err != nil || !slices.Equal(rules.Required, []string{"CodeQL", "ci-ok"}) {
 		t.Fatalf("the rules a decision reads = %+v, %v; want the required CodeQL and ci-ok", rules, err)
@@ -1488,8 +1487,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("a second pass: %v", err)
 	}
-	// The passes read the rules for their first check reads alone (withWindowCheckRules), through the
-	// reader each decision shares: the second pass asks with the first one's validator.
 	if len(ruleResponses) != 2 {
 		t.Fatalf("two passes read the branch rules %d times, want twice", len(ruleResponses))
 	}
@@ -1657,9 +1654,6 @@ func windowTestStartOf(t *testing.T, r *WindowReconcile) time.Time {
 	return time.Time{}
 }
 
-// recordWindowDecisionRules records on acme/widgets's row the rules GitHub applies to main, as the
-// merge window's decision after a pass does (mergewindow.Evaluator.recordBranchRules): the pass
-// records none there, and the intake's check reads take the required checks from that row.
 func recordWindowDecisionRules(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	repo, err := settingRepo("acme/widgets")

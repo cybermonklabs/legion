@@ -39,13 +39,6 @@ func (w *window) refreshRanks() {
 	w.index = nil
 }
 
-// layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
-// chain steps onto for that branch, by its place in prs. LoadWindowSnapshot keeps a HeadRef only
-// for the layer it selected of each head branch (delivery's windowLayers), so no loaded snapshot
-// names a branch twice; of a snapshot built otherwise, a branch that two pull requests name is
-// left out, so no chain steps onto it and its head is the head of no base. newWindow walks the
-// chains on it and BaseHeads reads each base branch's head from it, so the two pair the layers
-// one way.
 func layersByHeadRef(prs []PullRequest) map[string]int {
 	byHeadRef, ambiguous := map[string]int{}, map[string]bool{}
 	for i, p := range prs {

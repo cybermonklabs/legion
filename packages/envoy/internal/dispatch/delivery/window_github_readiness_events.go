@@ -228,11 +228,6 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
-// windowReadinessFence holds what review and status events said about a pull request until a
-// GitHub read proves it. Retry marks facts that a read left uncovered after an invalidation, or with
-// no conflict result, which the readiness repair reads again with no event to come: Retries counts
-// such reads in a row, and RetryAt, on the repair's clock, is the earliest time the repair reads them
-// again (windowReadinessRetry, windowConflictRetry).
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -412,8 +407,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		}
 		if p["action"] == "dismissed" {
-			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
-			// matters whichever head the event names.
 			sha = ""
 		}
 	case "pr":
@@ -459,10 +452,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "status" {
 		return nil
 	}
-	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
-	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
-	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
-	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,
@@ -578,8 +567,6 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if known && !s.requiredBy(rules, h.required, h.apps) {
 				continue
 			}
-			// Keep the delivery while rules are unread, but only a known
-			// required check can make a targeted readiness read due.
 			invalidate = known && !s.answeredBy(checks)
 			if !h.f.rememberStatus(s) {
 				continue

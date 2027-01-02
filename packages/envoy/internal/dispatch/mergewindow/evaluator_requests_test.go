@@ -164,7 +164,6 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 			counted := replica(h.Evaluator)
 			counted.Log = slog.New(slog.NewJSONHandler(&logged, nil))
 			counted.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
-			// The pass's rules read goes through the same client, so GitHub's count holds it too.
 			counted.Rules = delivery.NewBranchRulesReader(counted.GitHub, h.Clock)
 			counted.Pass(t.Context())
 

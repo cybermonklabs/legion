@@ -3,20 +3,20 @@
 package mergewindow_test
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireNewCheckMissing holds the window's decision after the rules of main came to require
-// new-check, which #1 has no run of: a new decision, under the new rules, that names #1 not ready
-// for new-check. The merge-window check of a pull request that is not ready still passes where no
-// ready pull request of higher rank conflicts with it, since GitHub holds it on the missing check.
 func requireNewCheckMissing(t *testing.T, h *mergewindowtest.Harness, head string, before windowDecision) {
 	t.Helper()
 	after := lastDecision(t, h)
@@ -29,8 +29,6 @@ func requireNewCheckMissing(t *testing.T, h *mergewindowtest.Harness, head strin
 	}
 }
 
-// requireRulesUnread holds the window's decision after the rules of main changed while #1's
-// GitHub facts stand as read under the old rules: a new decision that judges #1 unread.
 func requireRulesUnread(t *testing.T, h *mergewindowtest.Harness, before windowDecision) {
 	t.Helper()
 	if got := lastDecision(t, h); got.verdict != "unread" || got.input == before.input {
@@ -38,10 +36,6 @@ func requireRulesUnread(t *testing.T, h *mergewindowtest.Harness, before windowD
 	}
 }
 
-// requireReadinessOwedSince holds that a writer invalidated #1's GitHub facts at or after since, a
-// time of the database's clock, which owes their readiness read: the readiness repair reads each
-// row invalidated at or after its read. The writer also dropped the rules the facts were read
-// under, so no reader of the facts (a workflow task's readiness among them) takes them as current.
 func requireReadinessOwedSince(t *testing.T, h *mergewindowtest.Harness, since time.Time) {
 	t.Helper()
 	var invalidated *time.Time
@@ -56,7 +50,6 @@ func requireReadinessOwedSince(t *testing.T, h *mergewindowtest.Harness, since t
 	}
 }
 
-// databaseNow is the time on the database's clock.
 func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
 	t.Helper()
 	var now time.Time
@@ -68,8 +61,6 @@ func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
 
 func TestMergeWindowActsOnEvents(t *testing.T) {
 	t.Parallel()
-	// One decision pass reads the rules of main once. A pass with no change reads them again with
-	// one conditional read, which GitHub answers 304, and makes no new decision.
 	t.Run("start_reads_once", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -92,11 +83,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 			t.Fatalf("a pass with no change made a decision (%+v, was %+v) or posted (%d posts, was %d)", got, decided, len(h.Posted()), posts)
 		}
 	})
-	// A ruleset delivery, of the repository's ruleset or of its organization's, carries no rules and
-	// wakes the window: the pass it starts, with the clock not moved, reads the changed rules and
-	// decides under them. #1's GitHub facts were read under the old rules, so that decision holds
-	// them unread, and the delivery owes their readiness read; the pass after that read decides #1
-	// under the new rules.
 	t.Run("ruleset_change_decided_at_once", func(t *testing.T) {
 		t.Parallel()
 		for _, org := range []bool{false, true} {
@@ -111,7 +97,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 				requireReady(t, h, head)
 				before := lastDecision(t, h)
 				h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
-				// The harness's clock runs with the wall clock; a set or an advance moves it apart.
 				at, wall := h.Clock.Now(), time.Now()
 				since := databaseNow(t, h)
 				h.DeliverRuleset(org)
@@ -128,9 +113,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 			})
 		}
 	})
-	// Rules that change with no delivery are the rules of the next decision: the pass reads them
-	// from GitHub, with no restart and no stored copy to refresh, and holds #1's facts, read under
-	// the old rules, unread until a readiness read (here the census's) reads them again.
 	t.Run("rules_change_without_a_delivery_reach_the_next_decision", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -144,11 +126,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		h.Pass()
 		requireNewCheckMissing(t, h, head, before)
 	})
-	// A read of the rules that fails judges no pull request: #1's decision is unread, which admits
-	// no group, and the pass stores when to read again. A pass before that time, as a wake starts,
-	// reads no rules and keeps #1 unread. The pass at that time reads the rules again and decides
-	// under them. #1's facts are read under the new rules first, so the failed read is the one
-	// reason the pass cannot judge it.
 	t.Run("failed_read_admits_nothing_and_is_read_again_at_the_stored_time", func(t *testing.T) {
 		t.Parallel()
 		h, head := readyUnderRules(t)
@@ -175,8 +152,6 @@ func TestMergeWindowActsOnEvents(t *testing.T) {
 		if now := h.Clock.Now(); retryAt == nil || !retryAt.After(now) || retryAt.After(now.Add(time.Minute)) {
 			t.Fatalf("after a failed read of the rules the pass stored the next try %v; want within a minute after %s", retryAt, now)
 		}
-		// The harness's clock runs with the wall clock: the early pass starts from the time the
-		// failed pass started, so it runs before the stored time however long the failed pass took.
 		h.Clock.Set(start)
 		h.Pass()
 		if early, _ := h.GitHub.RulesReads(); early != failed {
@@ -274,21 +249,15 @@ func TestARulesChangeRecordedWithinTheSettleOfAWakeKeepsTheRulesUnread(t *testin
 // however late the window records its answer: the record judges the margin at the read's start,
 // on the database's clock, which times the wake's fence too, not at the time of the write.
 //
-// Fails where the record judges the margin by the time it writes.
+// Fails where the record judges the margin by the time it writes, or does not judge it.
 func TestARulesReadStartedWithinTheSettleOfAWakeKeepsTheRulesUnreadWhenRecordedLate(t *testing.T) {
 	t.Parallel()
 	h, _ := readyUnderRules(t)
 	h.Pass()
 	h.DeliverRuleset(false)
-	// During the read the wake moves back so that its settle margin ends lead after now, and the
-	// read then takes longer than lead: the margin has not passed at the read's start, and has
-	// passed when the window records the answer. The rules change during the read, so the row shows
-	// that the window recorded the answer.
-	const lead = 2 * time.Second
 	h.GitHub.DuringRulesRead(func() {
 		h.Exec(`update merge_window_readiness_policy_fences set recorded_at = clock_timestamp() - $2::float8 * interval '1 second'
-			where repo = $1`, mergewindowtest.Repo, (mergewindow.RulesSettle - lead).Seconds())
-		time.Sleep(lead + time.Second)
+			where repo = $1`, mergewindowtest.Repo, mergewindow.RulesSettle.Seconds())
 		h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
 	})
 	h.Pass()
@@ -303,5 +272,128 @@ func TestARulesReadStartedWithinTheSettleOfAWakeKeepsTheRulesUnreadWhenRecordedL
 	}
 	if read {
 		t.Fatal("a read of the rules that started within the settle margin of a ruleset wake marked them read, recorded after the margin")
+	}
+}
+
+// A ruleset wake holds the repository's row from before it writes its fence until it commits. A
+// record of the rules that meets such a wake waits for it, then reads its fence: a read that
+// started after the wake, within its settle margin, keeps the recorded rules unread. The wake is the
+// intake's own (delivery.ApplyWindowEnvelope): an earlier wake, past its margin, leaves the
+// repository's fence row, and the test holds that row, which stops the next wake at its fence with
+// the repository's row locked.
+//
+// Fails where the record's update waits for the row with no lock taken before it: the update then
+// judges the margin by a snapshot taken before the wake committed, which holds only the earlier
+// fence, and marks the rules read.
+func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	ctx := t.Context()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read)
+		values ($1, 'main', 'base', '{ci-ok}', now(), true)
+		on conflict (repo) do update set default_branch = 'main', required_checks = '{ci-ok}', reviews_read = true`, mergewindowtest.Repo)
+	h.DeliverRuleset(false)
+	h.SettleRulesetWake()
+	e := replica(h.Evaluator)
+	e.Rules = fixedRules{"new-check"}
+	fence, err := h.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fence.Rollback(context.WithoutCancel(ctx)) }()
+	held, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2 for update`,
+		mergewindowtest.Repo, mergewindow.RulesetWakeFenceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.RowsAffected() != 1 {
+		t.Fatalf("setup: the test holds %d fence rows of the earlier wake, want one", held.RowsAffected())
+	}
+	envelope := h.RulesetDelivery(false)
+	woken := make(chan error, 1)
+	go func() {
+		woken <- delivery.ApplyWindowEnvelope(ctx, h.Store.Pool, []string{mergewindowtest.Repo}, envelope)
+	}()
+	queued := testwait.Until(t, "the ruleset wake to queue behind the held fence row, or to answer (the count of waiters)", func() (int, bool) {
+		if len(woken) > 0 {
+			return 0, true
+		}
+		n, err := storetest.LockWaiters(ctx, fence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n > 0
+	})
+	if queued == 0 {
+		t.Fatalf("setup: the ruleset wake answered without waiting for the held fence row: %v", <-woken)
+	}
+	read := make(chan mergewindow.Snapshot, 1)
+	go func() {
+		read <- e.ReadBranchRules(ctx, mergewindowtest.Repo, mergewindow.Snapshot{DefaultBranch: "main"})
+	}()
+	waiting := testwait.Until(t, "the record of the rules to queue behind the wake, or to answer (the count of waiters behind the held row)", func() (int, bool) {
+		if len(read) > 0 {
+			return 0, true
+		}
+		n, err := storetest.LockWaiters(ctx, fence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n > queued
+	})
+	if waiting <= queued {
+		t.Fatal("setup: the record of the rules answered without waiting for the wake that holds the repository's row")
+	}
+	if err := fence.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the ruleset wake after the test lets its fence through", woken); err != nil {
+		t.Fatalf("the ruleset wake: %v", err)
+	}
+	testwait.Receive(t, "the read of the rules after the wake commits", read)
+	var required []string
+	var reviewsRead bool
+	if err := h.Store.Pool.QueryRow(ctx, `select required_checks, reviews_read from merge_window_repositories where repo = $1`,
+		mergewindowtest.Repo).Scan(&required, &reviewsRead); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(required, []string{"new-check"}) {
+		t.Fatalf("setup: the record that waited for the wake recorded the required checks %v, want [new-check]", required)
+	}
+	if reviewsRead {
+		t.Fatal("a record of rules read within the settle margin of a ruleset wake it waited for marked them read")
+	}
+}
+
+type rulesOnlyReader struct{ mergewindow.BranchRulesReader }
+
+// A rules reader that records no rules leaves the repository's recorded rules unread after a
+// ruleset wake. That is a wrong wiring, so the pass that reads the rules says so in its log.
+// Control: the harness's reader records, and its pass logs no such line.
+//
+// Fails where a reader that is no BranchRulesRecorder is passed over in silence.
+func TestAPassSaysWhereItsRulesReaderRecordsNoRules(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		records bool
+	}{{"the harness's reader, which records", true}, {"a reader that records no rules", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := readyUnderRules(t)
+			if !row.records {
+				h.Evaluator.Rules = rulesOnlyReader{h.Evaluator.Rules}
+			}
+			logged := logJSON(h.Evaluator)
+			h.Pass()
+			if reads, _ := h.GitHub.RulesReads(); reads == 0 {
+				t.Fatal("setup: the pass read no rules")
+			}
+			said := strings.Contains(logged.String(), "records no rules (it is no BranchRulesRecorder)")
+			if said == row.records {
+				t.Fatalf("the pass with %s logged the wrong wiring: %t; want %t:\n%s", row.name, said, !row.records, logged.String())
+			}
+		})
 	}
 }

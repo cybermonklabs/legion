@@ -24,8 +24,6 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 	g := newGapWindow(t, 0)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
-	// The window's rules come from Load here, which makes the window check required, as a queue
-	// cap needs: no rules read replaces them (Evaluator.Rules).
 	h.Evaluator.Rules = nil
 	base := h.Origin.SHA("main")
 	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {

@@ -32,11 +32,6 @@ type windowReadinessRepair struct {
 	trunk   string
 }
 
-// windowReadinessDue selects the facts rows of repository $1 the readiness repair owes a read at $2:
-// the open pull requests whose facts an invalidation or a ruleset wake made unread, those whose read
-// stayed uncovered or got no conflict result and whose asked time (retry_at) has come, and the landing
-// members whose read is behind the base, answered at an older commit than it saw, or left their
-// conflict unknown.
 const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers + `)
 	select f.number, l.number is not null as landing, coalesce(w.default_branch, '') from pull_request_window_facts f
 	join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
@@ -99,15 +94,6 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	return ordinary
 }
 
-// refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
-// again: soon where more stays owed than one run reads, or a landing member's read did not cover
-// it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
-// for it, since no read stores facts until then (storeReadinessSubject); at the earliest time a pull
-// request asked for (Retry) whose read stayed uncovered after an invalidation or got no conflict
-// result, whose facts stay owed with no wake to come, later after each such read in a row
-// (windowReadinessRetry, windowConflictRetry);
-// windowReadinessRetryAfter after a run that failed, or whose read of facts it owes stored nothing;
-// and never (zero) where nothing is owed.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
@@ -133,8 +119,6 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			settleAt = earlierOf(settleAt, r.clock.Now().Add(time.Duration(wait*float64(time.Second))))
 			continue
 		}
-		// One time judges which facts are due and which asked time is later (readinessRetryAt), so
-		// a time that falls while the run reads is not due at the selection and is asked for.
 		now := r.clock.Now()
 		rows, err := r.pool.Query(ctx, windowReadinessDue+`
 			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $3`, full, now, windowRepairReads+1)
@@ -194,8 +178,6 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		if err := r.readinessRetryAt(ctx, full, now, &settleAt); err != nil {
 			errs = append(errs, err)
 		}
-		// A read that stored nothing, as where GitHub's batch did not answer the pull request or a
-		// check landed during the read, leaves its facts due with no later asked time.
 		var owed bool
 		if err := r.pool.QueryRow(ctx, `select exists (`+windowReadinessDue+`)`, full, now).Scan(&owed); err != nil {
 			errs = append(errs, err)
@@ -219,11 +201,6 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 	return settleAt, errors.Join(errs...)
 }
 
-// readinessRetryAt moves settleAt to the earliest time after since, the time the run selected the
-// facts it owes by, that an open pull request of full whose read stayed uncovered after an
-// invalidation, or got no conflict result, asked to be read again (windowReadinessFence.RetryAt). A
-// time not after since was due at the selection: the run read that pull request, or it stays due
-// (windowReadinessRetryAfter, windowWakeGap).
 func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, since time.Time, settleAt *time.Time) error {
 	var at *time.Time
 	if err := r.pool.QueryRow(ctx, `select min((f.github_readiness_fence->>'retry_at')::timestamptz)
@@ -239,17 +216,10 @@ func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, sin
 	return nil
 }
 
-// windowReadinessRetry is how long the readiness repair waits to read again facts whose read stayed
-// uncovered after an invalidation, by the count of such reads in a row: a pull request no read
-// covers, as one whose head has more check contexts than a read takes, is read less often each
-// time, at least once an hour.
 var windowReadinessRetry = retry.Backoff{Base: time.Minute, Cap: time.Hour}
 
 var windowConflictRetry = retry.Backoff{Base: 5 * time.Second, Cap: windowReadinessSweepInterval}
 
-// windowReadinessRetryAfter is how long the readiness repair waits to run again after a run that
-// failed, as where a query failed, or whose read of facts it owes stored nothing, as where GitHub's
-// batch did not answer the pull request or a check landed during the read.
 const windowReadinessRetryAfter = time.Minute
 
 func earlierOf(a, b time.Time) time.Time {

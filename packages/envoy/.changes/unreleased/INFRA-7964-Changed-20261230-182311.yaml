@@ -2,20 +2,28 @@ kind: Changed
 body: >-
   The merge window reads the rules GitHub applies to the default branch
   (GET /repos/{owner}/{repo}/rules/branches/{branch}) once in each decision pass and decides under
-  that read. The read sends the ETag of the token's last read, and GitHub answers unchanged rules
-  with 304, which does not count against the primary rate limit. GitHub gives each token its own
-  ETag for the same rules, so the rules' own hash is their version. A read that fails decides
-  nothing: the repository's pull requests stay not judged, and the pass reads again at its stored
-  retry time. The reconcile pass reads the rules only to time the first read of each head's
-  required checks, and records no rules on the repository. A repository_ruleset delivery of the
-  merge window App's webhook, for a repository or for its organization, carries no rules: it only
-  starts a decision of each window repository it can reach. The merge bot reads the rules again
-  only where it starts or lands a staging, and acts only where they are the ones the window judged
-  under; it lands only where they allow squash. The advisory lock MergeWindowReadinessPolicy is
-  gone. A repository_ruleset delivery records the repository's wake in
-  merge_window_readiness_policy_fences as a deleted ruleset with the id 9223372036854775807, a row
-  that legion-envoy-v67.4.1 reads as met after a roll back. Each such delivery adds one event of
-  the new kind `ruleset_changed` to each woken repository's `GET /api/v2/merge-window/decisions`.
+  that read. The read sends the ETag of the process's last read of the branch under the same
+  installation, and GitHub answers unchanged rules with 304, which does not count against the
+  primary rate limit. GitHub gives each token its own ETag for the same rules, so the first read
+  after the installation's token is renewed reads the rules whole, and the rules' own hash is their
+  version. A read that fails decides nothing: the repository's pull requests stay not judged, and
+  the pass reads again at its stored retry time. The reconcile pass reads the rules only to time
+  the first read of each head's required checks, and records no rules on the repository. A
+  repository_ruleset delivery of the merge window App's webhook, for a repository or for its
+  organization, carries no rules: it wakes each window repository it can reach, drops GitHub's
+  review decision of each pull request there, and owes a readiness read of each pull request, one
+  with no stored facts too. It drops each pull request's stored rules too, except for a pull request
+  merged at the head, base branch and pull request its facts were read for, whose review may still
+  wait for a required check those rules name. A tag or push ruleset no longer wakes the merge window.
+  The ruleset deliveries that the listener of legion-envoy-v67.4.1 sends (kind policy) wake the
+  repository too. The merge bot reads the rules again only where it starts or lands a staging, and
+  acts only where they are the ones the window judged under; it lands only where they allow
+  squash. The advisory lock MergeWindowReadinessPolicy is gone. A repository_ruleset delivery
+  records the repository's wake in merge_window_readiness_policy_fences as a deleted ruleset with
+  the id 9223372036854775807, a row that legion-envoy-v67.4.1 reads as met after a roll back, and
+  deletes the repository's other rows there, the rulesets that release stored. Each such delivery
+  adds one event of the new kind `ruleset_changed` to each woken repository's
+  `GET /api/v2/merge-window/decisions`.
 time: 2026-12-30T18:23:11Z
 custom:
   Issue: INFRA-7964

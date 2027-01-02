@@ -79,10 +79,6 @@ func (c *windowPassCost) rememberReadinessRules(repo windowRepo, ref string, rul
 	return result
 }
 
-// readinessRules answers the rules GitHub applies to ref of repo, read once a pass: the read cost
-// holds where this pass read them, else a read now, which cost then holds
-// (rememberReadinessRules). A failure to read the database clock answers its error and keeps
-// nothing, so a later call reads again.
 func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadinessRepo, ref string, cost *windowPassCost) windowReadinessRuleResult {
 	if result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; ok {
 		return result
@@ -127,10 +123,6 @@ func (r *WindowReconcile) readClassicProtection(ctx context.Context, repo window
 
 type windowTrunkCommitKey struct{ repo, tip, commit string }
 
-// trunkHolds is whether commit is in the history of tip, the tip of repo's default branch that a
-// read saw, as GitHub's comparison tip...commit answers it (githubapp.Client.CommitOnBranch), asked
-// once a pass for each pair. A comparison that fails answers false and keeps nothing, so the pull
-// request's conflict result stays unread and a later read asks again.
 func (r *WindowReconcile) trunkHolds(ctx context.Context, repo windowReadinessRepo, tip, commit string, number int, cost *windowPassCost) bool {
 	key := windowTrunkCommitKey{repo.full, tip, commit}
 	if holds, ok := cost.readinessTrunkCommits[key]; ok {
@@ -316,14 +308,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	mergeRead := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
 		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
 	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
-	// Where the default branch moves faster than GitHub computes test merges, GitHub answers
-	// MERGEABLE with a test merge of the head on an older commit of the branch, for hours. Where
-	// GitHub's answer is for the default branch and that commit is in the history of the tip that
-	// this read saw, the answer is its conflict result at that commit, as a read there would have
-	// stored it, so the facts keep it at that commit (BaseBehindRead): the window counts it outside
-	// a landing as it counts its last answer after a push (ReadinessBeforePush), and a landing's
-	// member is read again. A test merge on a commit outside that history, as one that GitHub kept
-	// from the branch that a retargeted pull request left, answers nothing.
 	mergeOfOlderTrunk := p.Mergeable == "MERGEABLE" && mergeRead && !mergeMatches && !out.NonCandidate &&
 		merge.Parents.Nodes[1].OID == p.Head && repo.trunk != "" && p.BaseRef == repo.trunk &&
 		r.trunkHolds(ctx, repo, base, merge.Parents.Nodes[0].OID, p.Number, cost)
@@ -345,10 +329,6 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if out.NonCandidate && !repo.readsReviewCheckPolicy(p) {
 		return out
 	}
-	// GitHub answered the facts, its review decision among them, under the rules it applied when
-	// their query ran. The facts keep rules read before that query (readReadinessBatch reads them
-	// first): rules read after it may be newer than the ones the facts answer, which would then
-	// pass as current, where older rules make the facts stale and owe them another read.
 	ref := windowReadinessRulesRef(p)
 	result := r.readinessRules(ctx, repo, ref, cost)
 	if result.err != nil {
@@ -380,7 +360,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 
 func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
 	if len(o.Rules.Required) == 0 {
-		return nil // no stored run can be a required check without an App
+		return nil
 	}
 	var settlement []byte
 	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks

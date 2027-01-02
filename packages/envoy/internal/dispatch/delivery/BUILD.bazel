@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
-# Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
     "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
@@ -106,6 +105,7 @@ go_library(
         "task_pull_evidence.go",
         "window_apply.go",
         "window_branch_rules.go",
+        "window_branch_rules_record.go",
         "window_check_reads.go",
         "window_checks.go",
         "window_code_owners.go",

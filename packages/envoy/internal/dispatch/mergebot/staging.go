@@ -103,8 +103,6 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	// The sweep settles recorded merges and takes back successes no merge holds, whatever the
-	// rules: only new posts and merges wait for a judgment that lets the bot land (landing.step).
 	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
@@ -271,13 +269,6 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if _, ok := b.membersAccess(ctx, repo, members); !ok {
 			return false, nil
 		}
-		// The bot compares the live rules with the rules of the judgment it holds, so it starts no
-		// group of a later judgment: a group another replica recorded from a later one, which may
-		// have read other rules, waits until this replica holds that judgment. A group of an earlier
-		// judgment can stand for a later one, since the store records a new group only where the
-		// group changed, so the store's start also needs the judgment the bot holds to be the
-		// current one (HeldJudgement). The bot reads the rules of the default branch again only here,
-		// just before it starts the staging: a step that starts none makes no call.
 		if group.Judgement > seen.evaluation.Judgement {
 			return false, nil
 		}

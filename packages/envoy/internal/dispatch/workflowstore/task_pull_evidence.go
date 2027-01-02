@@ -60,9 +60,6 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
 					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
 				}
-				// A released task keeps its result (TaskResultAttempt), and the CI of that result
-				// still settles (SettleProducerCI), so its pull request is read as the selected
-				// attempt's is.
 				if !selected && w.TaskResultAttempt(slot) != attempt {
 					fix, _ := w.ciRepairRound(slot, attempt)
 					if slot.ClosedAt != nil || fix == "" || subject.RepositoryID <= 0 || subject.PullID <= 0 {
@@ -141,10 +138,6 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	return w.readOtherPullObservations(ctx, q)
 }
 
-// readOtherPullObservations reads the issue's attributed occurrences of its pulls that
-// readTaskPulls does not keep: a spelling of a pull's name without ids beside its latest one, or
-// another name with the immutable IDs of an accepted report. namedDeliveryPull, DeliveryPull and
-// PullRequestsForClose read them, so two spellings stay ambiguous and a renamed pull still delivers.
 func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Queryer) error {
 	var seenRepos, namedRepos, heldNames []string
 	var seenNumbers, namedNumbers, heldNumbers []int
@@ -197,7 +190,6 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 			return err
 		}
 		p.RepositoryID, p.PullID = facts.repositoryID, facts.pullRequestID
-		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {
 			w.pullState = make(map[taskPullID]taskPullState)
 		}
@@ -207,8 +199,6 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 	return rows.Err()
 }
 
-// readOpenPullsForClose includes open pulls attributed to the issue before any task names them.
-// It also keeps current open pulls from task evidence, including ones with pending attribution.
 func (w *TaskWorkflow) readOpenPullsForClose(ctx context.Context, q store.Queryer) error {
 	var repositories []string
 	var numbers []int
@@ -233,8 +223,6 @@ func (w *TaskWorkflow) readOpenPullsForClose(ctx context.Context, q store.Querye
 	return rows.Err()
 }
 
-// Choose the latest observation of each name before checking its owner or state. A current
-// attributed merge can retire an open observation under another name only for the same GitHub pull.
 const openPullsForCloseQuery = `
 	with projected as (
 		select * from unnest($2::text[], $3::integer[]) p(repo, number)
@@ -286,11 +274,6 @@ func taskPullJoinedScopes(carried string) string {
 	where a.confirmed_at < h.merged_at))`
 }
 
-// taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
-// reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
-// ids then reach the issue's attributed observations under another name (a rename). Each stored row
-// is one observation; DeliveryPull and PullRequestsForClose decide which observations are one pull by
-// their ids (pull_repository_id, pull_request_id).
 var taskPullEvidenceQuery = `
 	with requested as (
 		select repo, number, min(nullif(repository_id, 0)) as repository_id, min(nullif(pull_id, 0)) as pull_id,
@@ -435,10 +418,6 @@ var taskPullEvidenceQuery = `
 	  and (observation.named_only or s.repository_id is null or s.pull_id is null or not (` + taskPullSupersededByIncomplete + `))
 	order by h.repo, h.number, observation.named_only, (lower(h.repo) = s.repo and h.number = s.number) desc, s.bound desc`
 
-// taskPullOtherObservationsQuery reads the issue's attributed pull occurrences other than the
-// current ones ($2, $3) that share a lowercased name ($4, $5) or both immutable IDs ($6, $7). Only
-// an occurrence whose repository is proven carries a delivering merge, its own or a joined one;
-// its head and merge still count against a conflicting occurrence of the same pull.
 var taskPullOtherObservationsQuery = `
 	with held as (
 		select * from unnest($6::bigint[], $7::bigint[], $8::text[], $9::integer[]) s(repository_id, pull_id, repo, number)

@@ -102,11 +102,8 @@ type PullRequestVerdict struct {
 	pulls               map[string]int
 	information         string
 	informationBrief    string
-	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
-	// as a conflict with the default branch (render), so the decision journal can record the
-	// judgement rather than the published verdict (decisionsOf).
-	judgedNotJudged bool
-	judgedUnread    []string
+	judgedNotJudged     bool
+	judgedUnread        []string
 }
 
 func (v PullRequestVerdict) hasConfirmedHold() bool {
