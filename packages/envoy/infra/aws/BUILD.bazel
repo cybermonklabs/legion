@@ -190,7 +190,6 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
-        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/fanout/service",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/intake/receiver",

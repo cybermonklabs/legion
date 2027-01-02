@@ -1,3 +1,4 @@
+import type { Artifact, ReferenceTarget, StepRecord } from "@legion/contracts";
 import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -10,9 +11,7 @@ import {
   useState,
 } from "react";
 import { useLocation } from "react-router-dom";
-
 import { artifactBlocksQuery } from "../../api/queries";
-import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";

@@ -1,6 +1,5 @@
+import type { CommentWithTrees, Suggestion } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { CommentWithTrees, Suggestion } from "../../api/types";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import {
   suggestionAddedBg,
