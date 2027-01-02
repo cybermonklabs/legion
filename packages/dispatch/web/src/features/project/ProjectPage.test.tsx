@@ -14,7 +14,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
@@ -34,6 +33,7 @@ import {
   projectAsksWaitingCountQuery,
 } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
+import type { IssueSummary } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";

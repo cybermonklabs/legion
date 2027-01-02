@@ -7,7 +7,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
 import {
   type Commits,
   drawnPick,
@@ -24,6 +23,7 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
+import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";

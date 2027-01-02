@@ -30,9 +30,9 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import type { IssueSummary } from "../../api/types";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
+import type { IssueSummary } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";

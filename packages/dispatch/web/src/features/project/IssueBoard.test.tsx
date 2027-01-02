@@ -15,7 +15,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
   answerBoardReads,
@@ -52,6 +51,7 @@ import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
+import type { IssueSummary } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { issueStatuses } from "../../lib/issue-status";
@@ -109,7 +109,6 @@ function issue(overrides: Partial<BoardFixtureIssue> = {}): BoardFixtureIssue {
     open_asks: 0,
     progress: { tasks: null, children: null },
     parent: null,
-    blocked_by: [],
     needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,

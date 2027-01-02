@@ -37,7 +37,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
 import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
@@ -64,6 +63,7 @@ import {
 } from "../../api/client";
 import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
+import type { IssueSummary } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields, momentOnPage } from "./delivery-fixture";

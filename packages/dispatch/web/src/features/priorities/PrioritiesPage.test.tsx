@@ -26,9 +26,9 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import type { IssueSummary } from "../../api/types";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import type { IssueSummary } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

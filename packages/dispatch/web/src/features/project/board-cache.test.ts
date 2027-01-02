@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import type { IssueSummary } from "../../api/types";
 import {
   type BoardCellAddress,
   type BoardPages,
@@ -8,6 +7,7 @@ import {
   boardCountQuery,
   boardPageQuery,
 } from "../../api/board-reads";
+import type { IssueSummary } from "../../api/types";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { cachedBoardCards, placeInBoardCache } from "./board-cache";
 import { placeInNewLanes } from "./board-lanes";

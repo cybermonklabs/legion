@@ -4,7 +4,6 @@ import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/re
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
 import {
   BODY,
   endAsAReload,
@@ -25,6 +24,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import type { IssueSummary } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { ReplyTarget } from "../conversation/composer-model";
 import type { SentRequest } from "../conversation/send-request";

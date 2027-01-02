@@ -114,7 +114,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
-import type { IssueSummaryPage } from "./types";
+import type { IssueSummary, IssueSummaryPage } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -1794,7 +1794,7 @@ export class DispatchApiClient {
 
   async listIssues(
     query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
-  ) {
+  ): Promise<IssueSummary[]> {
     const answer = await this.read(
       "/api/v1/issues",
       {},

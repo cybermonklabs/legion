@@ -6,7 +6,6 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import type { IssueSummary } from "../../api/types";
 import {
   type Commits,
   type HeldNotifications,
@@ -19,6 +18,7 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import type { IssueSummary } from "../../api/types";
 import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";

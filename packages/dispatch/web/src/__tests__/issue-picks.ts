@@ -3,8 +3,8 @@ import type { Issue, IssueDetails } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 import { waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import type { IssueSummary } from "../api/types";
 import { DispatchQueryClient } from "../api/query-client";
+import type { IssueSummary } from "../api/types";
 import { panelOf } from "./list-picks";
 
 export const issue: Issue = {

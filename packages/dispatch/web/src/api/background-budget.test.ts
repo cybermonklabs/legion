@@ -6,7 +6,6 @@ import { act, render, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import type { IssueSummary } from "./types";
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
@@ -38,6 +37,7 @@ import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
+import type { IssueSummary } from "./types";
 
 const realImmediate = globalThis.setImmediate;
 const realDatabases = globalThis.indexedDB;
