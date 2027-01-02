@@ -1,0 +1,14 @@
+Fault: The outbox no longer refuses a queued start of an issue that left the workflow, so a start held when the child was closed as cancelled runs after the close.
+Expect: the start of the departed issue created \[[^]]+\], want no Sandbox [^ ]+ built again
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d6..16f83da7a994 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4330,7 +4330,2 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 		if workflowStart(payload) {
+-			if record.OutOfWorkflow(issue.Status) {
+-				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
+-					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
+-				return r.owedRowDropped(ctx, issue.Key, payload)
+-			}
+ 			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
