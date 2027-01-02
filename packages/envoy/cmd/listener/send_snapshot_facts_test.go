@@ -877,12 +877,28 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 	readFails := func(_ *testing.T, rig *privateRig, _ *legionagents.Store) {
 		rig.deps.handoff.agents = newLegionAgentRegistry(nil)
 	}
+	bucketGoes := func(_ *testing.T, rig *privateRig, _ *legionagents.Store) {
+		agents := &legionAgentRegistry{}
+		agents.state.Store(&legionAgentState{missing: true})
+		rig.deps.handoff.agents = agents
+	}
+	spoils := func(t *testing.T, rig *privateRig, _ *legionagents.Store) {
+		t.Helper()
+		kv, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
+		if err != nil {
+			t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
+		}
+		if _, err := kv.Put("session."+target, []byte("{")); err != nil {
+			t.Fatalf("spoil the agent entry of %s: %v", target, err)
+		}
+	}
 	for _, row := range []struct {
 		name, ids string
 		agent     legionagents.Entry
 		private   string
 		namesPRIV bool
 		probe     error
+		before    func(t *testing.T, rig *privateRig, agents *legionagents.Store)
 		meanwhile func(t *testing.T, rig *privateRig, agents *legionagents.Store)
 		status    int
 		named     bool
@@ -894,9 +910,13 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 			t.Helper()
 			putLegionAgent(t, agents, onPRIV)
 		}, status: http.StatusOK},
-		{name: "its_entry_cannot_be_read", agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusOK},
-		{name: "its_entry_cannot_be_read_and_the_probe_fails", agent: onPUB, private: "PRIV", probe: bus.ErrReconnecting, meanwhile: readFails, status: http.StatusOK},
-		{name: "its_entry_cannot_be_read_and_ids_name_it", ids: "&ids=" + privIntruder + "," + target, agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "its_entry_gets_no_answer", agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "its_entry_gets_no_answer_and_the_probe_fails", agent: onPUB, private: "PRIV", probe: bus.ErrReconnecting, meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "its_entry_gets_no_answer_and_ids_name_it", ids: "&ids=" + privIntruder + "," + target, agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "its_entry_does_not_decode", agent: onPUB, private: "PRIV", meanwhile: spoils, status: http.StatusOK},
+		{name: "its_entry_does_not_decode_at_the_first_look", agent: onPUB, private: "PRIV", before: spoils, status: http.StatusOK},
+		{name: "its_bucket_is_missing", agent: onPUB, private: "PRIV", meanwhile: bucketGoes, status: http.StatusOK},
+		{name: "its_bucket_is_missing_at_the_first_look", agent: onPUB, private: "PRIV", before: bucketGoes, status: http.StatusOK},
 		{name: "control_its_project_stays_public", agent: onPUB, private: "PRIV", status: http.StatusOK, named: true},
 		{name: "control_the_token_names_its_project", agent: onPRIV, namesPRIV: true, meanwhile: turnsPrivate, status: http.StatusOK, named: true},
 	} {
@@ -917,8 +937,13 @@ func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
 				return &natsgo.Msg{}, row.probe
 			})
 			path := "/v1/sessions?include=unresponsive" + row.ids
+			if row.before != nil {
+				row.before(t, rig, agents)
+			}
 			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""))
-			testwait.Receive(t, "the list to probe "+target+" once it judged its agent", probing)
+			if row.before == nil {
+				testwait.Receive(t, "the list to probe "+target+" once it judged its agent", probing)
+			}
 			if row.meanwhile != nil {
 				row.meanwhile(t, rig, agents)
 			}

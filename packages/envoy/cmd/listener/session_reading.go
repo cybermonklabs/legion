@@ -187,18 +187,22 @@ func probeEach[T any](ctx context.Context, sessions []T, probe func(ctx context.
 	return heard, errs
 }
 
-func (d *listenerDeps) probeForList(ctx context.Context, sessionID string) (relayProbe, error) {
+func (d *listenerDeps) watchForCut() (cut func() bool) {
 	changed, connected := d.client.ConnectionChanged(), d.client.Connected()
+	return func() bool {
+		select {
+		case <-changed:
+			return true
+		default:
+			return !connected
+		}
+	}
+}
+
+func (d *listenerDeps) probeForList(ctx context.Context, sessionID string) (relayProbe, error) {
+	cut := d.watchForCut()
 	heard, err := probeRelaySubject(ctx, d.clk(), d.client, d.probeRequest, sessionID)
-	if heard != relaySilent && !errors.Is(err, bus.ErrNoReply) {
-		return heard, err
-	}
-	select {
-	case <-changed:
-		return relayUnprobed, nil
-	default:
-	}
-	if !connected {
+	if (heard == relaySilent || errors.Is(err, bus.ErrNoReply)) && cut() {
 		return relayUnprobed, nil
 	}
 	return heard, err
@@ -235,6 +239,13 @@ func (c listCandidate) row(hold *privateHold, held map[string][]string) (listene
 }
 
 func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
+	agentsDecide, cut := len(gone) > 0 && query.Dir == "" && hold.mayHide(), func() bool { return false }
+	if agentsDecide {
+		if err := d.handoff.registryUnread(); err != nil {
+			return nil, agentUnread(err)
+		}
+		cut = d.watchForCut()
+	}
 	recorded := make([]listCandidate, 0, len(gone))
 	for _, entry := range gone {
 		record, shown, err := knownRecordOf(records, entry.SessionID)
@@ -259,10 +270,16 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time,
 	asks, cancelAsks := d.clk().WithDeadline(ctx, arrived.Add(sendRequestBound(listAsksTime)))
 	defer cancelAsks()
 	judgeAgents(asks, d, hold, recorded)
+	if query.IDs != nil && cut() {
+		return nil, errLegionEntryUnread
+	}
 	probed := make([]listCandidate, 0, len(recorded))
 	for _, candidate := range recorded {
 		if errors.Is(candidate.unseen, errPrivateProjectsUnknown) {
 			return nil, errPrivateProjectsUnknown
+		}
+		if agentsDecide && query.IDs == nil && d.handoff.unanswered(candidate.unseen) {
+			return nil, candidate.unseen
 		}
 		if candidate.unseen != nil || query.Dir != "" || !strings.Contains(candidate.record.Title, query.Title) {
 			continue
@@ -305,7 +322,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time,
 		if hidden || errors.Is(candidate.unseen, errHidden) {
 			continue
 		}
-		if query.IDs == nil && errors.Is(candidate.unseen, errLegionEntryUnread) {
+		if query.IDs == nil && errors.Is(candidate.unseen, errLegionEntryUnread) && !d.handoff.unanswered(candidate.unseen) {
 			continue
 		}
 		if candidate.unseen != nil {
@@ -416,7 +433,7 @@ func (s soughtSession) withAgent(read legionEntryRead, hold *privateHold) (sough
 	case read.unseen != nil:
 		s = s.hidden(read.unseen)
 	case read.err != nil && !errors.Is(read.err, legionagents.ErrNotFound) && !errors.Is(read.err, legionagents.ErrInvalid) && hold.mayHide():
-		s = s.hidden(errLegionEntryUnread)
+		s = s.hidden(agentUnread(read.err))
 	}
 	return s, errors.Is(s.unseen, errPrivateProjectsUnknown) || !s.held() && read.entry == nil && hold.blind()
 }

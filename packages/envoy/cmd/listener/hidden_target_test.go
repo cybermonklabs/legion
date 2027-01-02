@@ -961,30 +961,40 @@ func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookup
 	for _, id := range []string{shownHiddenAgent, goneHidden} {
 		requireAnsweredAs(t, "the lookup of an unresponsive session", id, lookup(id), lookup(noTarget), noTarget)
 	}
-	compare := func(when string, registryAnswers bool) {
+	compare := func(when string, byIDs, whole int) {
 		t.Helper()
 		for _, list := range []struct {
 			name, path string
 			ids        []string
+			status     int
 		}{
-			{"the list with ids", "/v1/sessions?include=unresponsive&ids=" + shownHiddenAgent + "," + recordedShown, []string{shownHiddenAgent, recordedShown}},
-			{"the whole list", "/v1/sessions?include=unresponsive", []string{goneHidden, goneShown}},
+			{"the list with ids", "/v1/sessions?include=unresponsive&ids=" + shownHiddenAgent + "," + recordedShown, []string{shownHiddenAgent, recordedShown}, byIDs},
+			{"the whole list", "/v1/sessions?include=unresponsive", []string{goneHidden, goneShown}, whole},
 		} {
 			answers, before := map[string]*httptest.ResponseRecorder{}, map[string]int64{}
 			for _, id := range list.ids {
 				answers[id], before[id] = lookup(id), probed[id].Load()
 			}
-			rows := listed(t, ask(h.outsider, list.path))
+			answer := ask(h.outsider, list.path)
+			requireStatus(t, answer, list.status, when+", "+list.name)
+			answersRows := list.status == http.StatusOK
+			rows := map[string]listenerwire.SessionInfo{}
+			if answersRows {
+				rows = listed(t, answer)
+			}
 			for _, id := range list.ids {
 				row, found := rows[id]
-				if answered := answers[id]; found != (answered.Code == http.StatusOK) {
+				if !answersRows && (strings.Contains(answer.Body.String(), id) || probed[id].Load() != before[id]) {
+					t.Errorf("%s, %s is refused and names or probed %s: %s", when, list.name, id, answer.Body.String())
+				}
+				if answered := answers[id]; answersRows && found != (answered.Code == http.StatusOK) {
 					t.Errorf("%s, %s shows %s: %t (state %q), and its lookup answers %d %s", when, list.name, id, found, row.State, answered.Code, answered.Body.String())
 				}
 				if n := probed[id].Load() - before[id]; answers[id].Code != http.StatusOK && n != 0 {
 					t.Errorf("%s, %s probed the relay subject of %s %d times, which its lookup answers %d", when, list.name, id, n, answers[id].Code)
 				}
 			}
-			if _, shown := rows[list.ids[1]]; registryAnswers && !shown {
+			if _, shown := rows[list.ids[1]]; answersRows && !shown {
 				t.Errorf("control: %s, %s does not show %s, which has no agent entry, is recorded in INFRA and answers its probe", when, list.name, list.ids[1])
 			}
 			unrestricted := listed(t, ask(h.insider, list.path))
@@ -995,13 +1005,47 @@ func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookup
 			}
 		}
 	}
-	compare("with the agent read answering", true)
+	compare("with the agent read answering", http.StatusOK, http.StatusOK)
 	h.agentReadsUnanswered(t, shownHiddenAgent, goneHidden)
-	compare("with the agent read failing", true)
+	compare("with the agent read failing", http.StatusOK, http.StatusServiceUnavailable)
 	h.deps.legionAgents = newLegionAgentRegistry(nil)
 	h.deps.handoff.agents = h.deps.legionAgents
 	h.rebuildRoutes()
-	compare("with the agent registry not open", false)
+	compare("with the agent registry not open", http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+}
+
+func TestAListOfNamedSessionsIsRefusedWhereTheConnectionWasCutWhileItReadTheirAgents(t *testing.T) {
+	t.Parallel()
+	const running = "ses_infra_recorded"
+	h := newHiddenTargetRig(t)
+	registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, running)
+	probed := h.answerProbes(t, running)
+	proxy := testnats.StartProxy(t, h.url)
+	client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect through the proxy: %v", err)
+	}
+	t.Cleanup(client.Close)
+	h.deps.client = client
+	h.agentReadsUnanswered(t, running)
+	list := func(id string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+id, "")
+	}
+	proxy.Cut()
+	testwait.Eventually(t, "the listener to lose its connection", func() bool { return !client.Connected() })
+	missing := list(noTarget)
+	requireStatus(t, missing, http.StatusServiceUnavailable, "the list of a missing session during a cut")
+	for _, id := range []string{running, shownHiddenAgent} {
+		requireAnsweredAs(t, "the list during a cut", id, list(id), missing, noTarget)
+	}
+	if n := probed[running].Load(); n != 0 {
+		t.Errorf("the relay subject of %s was probed %d times, want never while its agent entry is unread", running, n)
+	}
+	proxy.Restore()
+	testwait.Eventually(t, "the listener to be connected again", client.Connected)
+	if rows := listed(t, list(running)); len(rows) != 0 {
+		t.Errorf("control: once connected again, the list answers %+v, want 200 without %s, whose agent read still does not answer", rows, running)
+	}
 }
 
 func TestALookupWhoseAgentReadFailsAnswersARecordedSessionAsAMissingOne(t *testing.T) {
