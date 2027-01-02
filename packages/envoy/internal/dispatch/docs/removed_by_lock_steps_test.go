@@ -49,7 +49,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			r.docsEventAppendStep(),
 			{
 				name: "the block index's tuples and the removal", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsCausedTuples(r), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},
