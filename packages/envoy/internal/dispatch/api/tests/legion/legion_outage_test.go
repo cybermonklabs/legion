@@ -599,34 +599,44 @@ func TestTwoJoinsOfOneNewOutageOpenOneIssue(t *testing.T) {
 	}
 }
 
-// A join whose answer is lost after commit is recovered under its key with the same issue, and
-// opens no second issue.
+// A write whose answer is lost after commit gets the same record under its key, and writes nothing more.
 func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 	t.Parallel()
-	r := testserver.NewOutageRig(t)
-	ctx := context.Background()
-	if _, err := r.Database.Pool.Exec(ctx, `create function lose_outage_answer() returns trigger language plpgsql as $$
-		begin raise exception 'the test loses the answer'; end $$;
-		create trigger lose_outage_answer before update on request_keys
-		for each row when (new.idempotency_key = 'lost-outage' and new.status is not null)
-		execute function lose_outage_answer()`); err != nil {
-		t.Fatal(err)
-	}
-	body := apitest.OutageJoin(1, 31, "L/x", "launch refused")
-	first := r.Send(t, "lost-outage", body)
-	if first.Code != http.StatusOK {
-		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
-	}
-	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, first)
-	if _, err := r.Database.Pool.Exec(ctx, `drop trigger lose_outage_answer on request_keys;
-		update request_keys set leased_at = now() - interval '1 hour' where idempotency_key = 'lost-outage'`); err != nil {
-		t.Fatal(err)
-	}
-	again := r.Send(t, "lost-outage", body)
-	if again.Code != http.StatusOK || apitest.DecodeBody[core.LegionOutageRecordForTest](t, again).Issue != opened.Issue {
-		t.Fatalf("recovered join: %d %s, want issue %s", again.Code, again.Body.String(), opened.Issue)
-	}
-	if got := apitest.CountRows(t, r.Database, "select count(*) from issues where project_key=$1", apitest.BrokerTestProject); got != 1 {
-		t.Fatalf("issues after the recovered join = %d, want one", got)
+	for _, path := range []string{
+		"/api/v2/projects/" + apitest.BrokerTestProject + "/legion-outages",
+		"/api/internal/projects/" + apitest.BrokerTestProject + "/outages",
+	} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			r := testserver.NewOutageRig(t)
+			for _, write := range []struct {
+				key  string
+				body map[string]any
+			}{
+				{"opens the outage", apitest.OutageJoin(1, 31, "L/x", "launch refused")},
+				{"joins the open outage", apitest.OutageJoin(1, 32, "L/y", "launch refused again")},
+				{"ends the outage", map[string]any{"action": "end", "item": 1, "effect": 33}},
+			} {
+				first := r.SendTo(t, path, write.key, write.body)
+				if first.Code != http.StatusOK {
+					t.Fatalf("the write that %s: %d %s", write.key, first.Code, first.Body)
+				}
+				wrote := func() (counts [3]int) {
+					for at, rows := range []string{"issues where project_key=$1", "comments c join issues i on i.key = c.issue_key where i.project_key=$1", "events where project_key=$1"} {
+						counts[at] = apitest.CountRows(t, r.Database, "select count(*) from "+rows, apitest.BrokerTestProject)
+					}
+					return counts
+				}
+				before := wrote()
+				apitest.LoseAnswer(t, r.Database, write.key)
+				again := r.SendTo(t, path, write.key, write.body)
+				if again.Code != http.StatusOK || again.Body.String() != first.Body.String() {
+					t.Errorf("the repeat of the write that %s: %d %s, want its first answer: %s", write.key, again.Code, again.Body, first.Body)
+				}
+				if after := wrote(); after != before || before[0] != 1 {
+					t.Errorf("after the repeat of the write that %s the project holds %v issues, comments and events, want %v with one issue", write.key, after, before)
+				}
+			}
+		})
 	}
 }
