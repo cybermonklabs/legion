@@ -50,7 +50,7 @@ var EndCodes = append([]string{
 }, scopeMissingCodes()...)
 
 func scopeMissingCodes() []string {
-	codes := []string{"SCOPE_MISSING"}
+	var codes []string
 	for _, scope := range model.Scopes {
 		codes = append(codes, "SCOPE_MISSING:"+scope)
 	}
