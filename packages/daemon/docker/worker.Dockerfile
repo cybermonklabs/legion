@@ -379,6 +379,7 @@ RUN test -n "$LEGION_REVISION" \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/envoy ./cmd/envoy \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/envoy-agent ./cmd/envoy-agent \
+    && go version -m /out/envoy-agent | grep -F -- "buildversion.commit=${LEGION_REVISION}" >/dev/null \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain

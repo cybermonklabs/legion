@@ -249,6 +249,12 @@ func requireDevicePersonTrade(getenv func(string) string) error {
 
 // NewMachineClient trades the identity that the environment names for a login of one session.
 func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+	return NewSessionClient(getenv, session, nil, nil)
+}
+
+// NewSessionClient is NewMachineClient for a program that can run the mail paths in paths, and whose session
+// replaces the sessions in replaces, the newest first (Config.Paths, Config.Replaces).
+func NewSessionClient(getenv func(string) string, session string, paths, replaces []string) (*Client, error) {
 	subject, err := MachineIdentity(getenv)
 	if err != nil {
 		return nil, err
@@ -266,7 +272,7 @@ func NewMachineClient(getenv func(string) string, session string) (*Client, erro
 	}
 	return New(Config{
 		BrokerURL: cipheraddr.New(getenv(BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, HTTP: HTTPClient(),
+		Projects: projects, NoLauncherCredential: true, Paths: paths, Replaces: replaces, HTTP: HTTPClient(),
 	})
 }
 

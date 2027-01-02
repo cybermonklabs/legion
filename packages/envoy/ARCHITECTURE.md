@@ -577,8 +577,13 @@ The six share one module, which pins their dependency versions, and one image; t
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
   It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.
   To its host it is one interface, `Host`, which a session with mail of its own widens to `SessionMailHost`: the library says what came and what became of a role, and the host alone shows, records and decides.
-  Three programs contain it: the delivery probe (`cmd/envoy-probe`) and `envoy-follow`, each for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
+  Four programs contain it: the delivery probe (`cmd/envoy-probe`) and `envoy-follow`, each for a session with no role, `envoy-agent` for the session and the role of the agent beside it, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
   The library's Bazel target names each package that may contain it.
+
+- `envoy-agent` (`internal/beside`) brings the messages of an agent's session into its conversation, from the listener or on the native path, and never from both at once.
+  With `ENVOY_NATIVE_NATS_URL` it follows what the broker says of the session's path, also while it runs, and without it the listener alone serves the session.
+  On the native path it confirms a message only once its own record on the disk (`handled.go`) says that the conversation has it.
+  So neither a receipt that is lost nor a move between the paths shows the agent a message twice.
 
 - `envoy-follow` (`cmd/envoy-follow`) follows topics for a program that runs beside it, and hands the program each message by a POST on the same machine.
   To Envoy a program is a session with no role: its list of topics, its place in them and its mail lie with fan-out and the read service, and its name begins with `program_`.

@@ -12,6 +12,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/native",
         "//packages/envoy/agenthost/todayhub",
         "//packages/envoy/agenthost/transport",
         "//packages/envoy/cmd/agent-host/internal/app",

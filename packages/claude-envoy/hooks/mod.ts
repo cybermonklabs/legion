@@ -28,7 +28,6 @@ import {
   type ComposerAdmissionResult,
   type ComposerRecovery,
   HOST_STOPPED,
-  isRecoveryMarker,
   MOD_ANSWER_MS,
   MOD_APPEND_DOORS,
   MOD_EVENT_QUEUE_MAX,
@@ -61,14 +60,17 @@ import {
   type ModResultValue,
   type ModRowAttribution,
   type ModRowAttributionAnswer,
-  type ModSessionEndReason,
   type ModStepPart,
   type ModStopReason,
+  RECOVERY_MARKER_PREFIX,
+} from "./mod-protocol.gen"
+import {
+  isRecoveryMarker,
+  type ModSessionEndReason,
   type ModTurnReason,
   modSocketPath,
   modVersionAtLeast,
-  RECOVERY_MARKER_PREFIX,
-} from "./mod-protocol"
+} from "./mod-runtime"
 import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
 import { cutText, tailStart } from "./text-cut"
 

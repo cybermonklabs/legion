@@ -41,13 +41,10 @@ func TestAgentHostSelectsRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Broker, err = cipherclient.New(cipherclient.Config{
+	cfg.Credential = &cipherclient.Config{
 		BrokerURL: cipheraddr.New(fixture.Lookup(cipherclient.BrokerURLVar)),
-		Key:       key, Subject: subject, Session: session, Paths: transport.Paths(cfg),
+		Key:       key, Subject: subject,
 		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

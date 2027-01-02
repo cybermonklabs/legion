@@ -164,7 +164,7 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 	asking, stop := context.WithTimeout(ctx, sessionWait)
 	defer stop()
 	listed, unsure := l.listed(asking)
-	trouble := l.fault()
+	trouble, connected := l.fault(), l.connected()
 	if unsure != nil && trouble == "" {
 		trouble = "Envoy does not answer: " + unsure.Error()
 	}
@@ -172,7 +172,7 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 	defer l.mu.Unlock()
 	answer := sessionAnswer{
 		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir,
-		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
+		Connected: trouble == "" && connected, Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
 	}
 	if own := l.roleOf(l.asked); own != "" && l.asked.Lost == "" {
 		answer.Role = own
@@ -197,8 +197,20 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 	return answer
 }
 
+func (l *link) connected() bool {
+	if n := l.native.Load(); n != nil {
+		return n.fault() == ""
+	}
+	hub := l.conn()
+	return hub != nil && hub.IsConnected()
+}
+
 func (l *link) listed(ctx context.Context) (listenerwire.SessionInfo, error) {
 	var info listenerwire.SessionInfo
+	if n := l.native.Load(); n != nil {
+		own := l.wants().Mail[l.session]
+		return listenerwire.SessionInfo{MachineID: machine(), Topics: own.topics(), Roles: n.heldRoles()}, nil
+	}
 	err := l.call(ctx, http.MethodGet, l.ListenerURL+"/v1/registry/"+url.PathEscape(l.session), nil, &info)
 	return info, err
 }
@@ -215,7 +227,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	l.changing.Lock()
 	defer l.changing.Unlock()
 	added, already := []string{}, []string{}
-	err := l.change(func(a *asked) {
+	edit := func(a *asked) {
 		for _, topic := range topics {
 			if slices.Contains(a.Topics, topic) {
 				already = append(already, topic)
@@ -226,23 +238,12 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 		}
 		a.Leaving = without(a.Leaving, topics)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
-	})
+	}
+	warnings, trouble, err := l.follow(ctx, edit, topics)
 	if err != nil {
 		return nil, err
 	}
-	registered, err := l.registerAsked(ctx, topics)
-	if err == nil {
-		if err := l.leftOut(topics, registered); err != nil {
-			return nil, err
-		}
-	}
-	answer := struct {
-		Added             []string       `json:"added"`
-		Already           []string       `json:"already"`
-		Refused           []TopicRefusal `json:"refused"`
-		Warnings          []string       `json:"warnings"`
-		RegistrationError string         `json:"registration_error,omitempty"`
-	}{Refused: []TopicRefusal{}, Warnings: append([]string{}, registered.Warnings...), RegistrationError: l.fault()}
+	answer := FollowAnswer{Refused: []TopicRefusal{}, Warnings: append([]string{}, warnings...), RegistrationError: trouble}
 	for _, r := range l.wants().Refused {
 		if slices.Contains(topics, r.Topic) {
 			answer.Refused = append(answer.Refused, r)
@@ -251,6 +252,32 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	}
 	answer.Added, answer.Already = added, already
 	return answer, nil
+}
+
+func (l *link) follow(ctx context.Context, edit func(*asked), topics []string) (warnings []string, trouble string, err error) {
+	if n := l.native.Load(); n != nil {
+		if trouble, err = n.ask(ctx, edit, topics, nil); err != nil {
+			return nil, "", err
+		}
+		if own := l.wants().Mail[l.session]; own.List != nil {
+			for _, topic := range topics {
+				if what := own.List.LeavesOut[topic]; len(what) > 0 {
+					warnings = append(warnings, leavesOutWords(topic, what))
+				}
+			}
+		}
+		return warnings, firstOf(l.fault(), trouble), nil
+	}
+	if err := l.change(edit); err != nil {
+		return nil, "", err
+	}
+	registered, err := l.registerAsked(ctx, topics)
+	if err == nil {
+		if err := l.leftOut(topics, registered); err != nil {
+			return nil, "", err
+		}
+	}
+	return registered.Warnings, l.fault(), nil
 }
 
 func (l *link) leftOut(asking []string, registered listenerwire.SubscribeResponse) error {
@@ -296,20 +323,32 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 			removed = append(removed, topic)
 		}
 	}
-	err := l.change(func(a *asked) {
+	trouble, err := l.unfollow(ctx, func(a *asked) {
 		a.Topics = without(a.Topics, topics)
-		a.Leaving = append(a.Leaving, removed...)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
-	})
+	}, removed)
 	if err != nil {
 		return nil, err
 	}
+	return UnfollowAnswer{Removed: removed, Kept: kept, RegistrationError: trouble}, nil
+}
+
+func (l *link) unfollow(ctx context.Context, edit func(*asked), topics []string) (trouble string, err error) {
+	if n := l.native.Load(); n != nil {
+		if trouble, err = n.ask(ctx, edit, nil, topics); err != nil {
+			return "", err
+		}
+		return firstOf(l.fault(), trouble), nil
+	}
+	err = l.change(func(a *asked) {
+		edit(a)
+		a.Leaving = append(a.Leaving, topics...)
+	})
+	if err != nil {
+		return "", err
+	}
 	_, _ = l.registerAsked(ctx, nil)
-	return struct {
-		Removed           []string `json:"removed"`
-		Kept              []string `json:"kept"`
-		RegistrationError string   `json:"registration_error,omitempty"`
-	}{removed, kept, l.fault()}, nil
+	return l.fault(), nil
 }
 
 func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
@@ -323,11 +362,7 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	if l.Role != "" && role != l.Role {
 		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + l.Role + ", and it stays"}
 	}
-	taken := struct {
-		Role     string   `json:"role"`
-		Released string   `json:"released,omitempty"`
-		Warnings []string `json:"warnings"`
-	}{Role: role, Warnings: []string{}}
+	taken := RoleChange{Role: role, Warnings: []string{}}
 	was := l.wants()
 	topic := []string{contracts.RoleTopicPrefix + role}
 	if role != l.roleOf(was) {
@@ -338,8 +373,14 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	back, done := l.withhold(was.Lost)
 	defer done()
 	defer l.again()
-	previous := l.before(was, "")
-	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance, PreviousSessionID: previous})
+	n, previous := l.native.Load(), ""
+	var answer roleAnswer
+	if n != nil {
+		answer, err = n.takeRole(ctx, role)
+	} else {
+		previous = l.before(was, "")
+		answer, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance, PreviousSessionID: previous})
+	}
 	if err == nil {
 		err = l.has(role, was.Lost, back, func(a *asked) {
 			a.Role, a.Leaving, a.Conversations = role, without(a.Leaving, topic), without(a.Conversations, []string{previous})
@@ -352,7 +393,12 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 		return nil, err
 	}
 	taken.Warnings = append(taken.Warnings, answer.Warnings...)
-	if was.Role != "" && was.Role != role {
+	switch {
+	case was.Role == "" || was.Role == role:
+	case n != nil:
+		n.releases(was.Role)
+		taken.Released = was.Role
+	default:
 		if _, err := l.registerAsked(ctx, nil); err != nil {
 			taken.Warnings = append(taken.Warnings, "the role "+was.Role+" goes back as soon as Envoy answers: "+err.Error())
 		} else {
@@ -401,9 +447,13 @@ func (r *refusal) held(role string) string {
 	if json.Unmarshal([]byte(r.body), &said) != nil || said.Holder == "" {
 		return r.text()
 	}
-	text := fmt.Sprintf("%s is held by session %s", role, said.Holder)
-	if said.LastSeen != nil {
-		text += ", last seen " + time.UnixMilli(*said.LastSeen).UTC().Format(time.RFC3339)
+	return heldBy(role, said.Holder, said.LastSeen)
+}
+
+func heldBy(role, session string, lastSeen *int64) string {
+	text := fmt.Sprintf("%s is held by session %s", role, session)
+	if lastSeen != nil {
+		text += ", last seen " + time.UnixMilli(*lastSeen).UTC().Format(time.RFC3339)
 	}
 	return text
 }

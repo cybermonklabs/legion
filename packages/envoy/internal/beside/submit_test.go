@@ -627,6 +627,20 @@ func TestAMessageThatIsNotSentCanBeTakenBack(t *testing.T) {
 	}
 }
 
+func TestAMessageOfTwoCallersIsNotWithdrawn(t *testing.T) {
+	s := NewSubmitter(func(context.Context) (io.ReadWriteCloser, error) { return nil, io.EOF }, relayToken, gatewaySession, slog.New(slog.DiscardHandler))
+	o := &outcomes{settled: map[string]string{}}
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("hello")}, o.record("m2"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("hello")}, o.record("m2 again"))
+	if !s.Withdraw("m1") {
+		t.Fatal("a message of one caller that never went to the gateway was not withdrawn")
+	}
+	if s.Withdraw("m1") || s.Withdraw("m2") {
+		t.Fatal("a message that is gone, or that two callers wait for, was withdrawn")
+	}
+}
+
 func TestAHarnessProgramLeavesTheAgentsSocketAlone(t *testing.T) {
 	path := testtmp.Socket(t, "agent")
 	own, err := net.Listen("unix", path)

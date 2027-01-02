@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,16 +48,16 @@ const (
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
-	firstTurnWait = 10 * time.Second
+	firstTurnWait, roleAgain, nativeTimes.Heartbeat = 10*time.Second, time.Second, 2*time.Second
 	if os.Getenv(socketVar) != "" {
-		os.Exit(Main(context.Background(), Settings{
+		os.Exit(Main(context.Background(), nativeSettings(Settings{
 			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
 			Viewed:  os.Getenv(viewedVar) == "1",
 			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		}))
+		})))
 	}
 	os.Exit(listenerservertest.Main(m))
 }
@@ -83,6 +84,9 @@ type pod struct {
 	agentSocket string
 	program     *cmdtest.Process
 	sent        []string
+	native      *nativeHub
+
+	asksOfTheListener *atomic.Int64
 }
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
@@ -166,6 +170,9 @@ func (p *pod) startProgram(t *testing.T) {
 	}
 	if p.viewed {
 		cmd.Env = append(cmd.Env, viewedVar+"=1")
+	}
+	if p.native != nil {
+		cmd.Env = append(cmd.Env, nativeVar+"="+p.native.url, brokerVar+"="+p.native.broker.URL)
 	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {

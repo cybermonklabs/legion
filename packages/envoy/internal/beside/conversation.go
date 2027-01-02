@@ -111,6 +111,7 @@ type entry struct {
 	stops   int
 	dropped bool
 	had     bool
+	unsure  bool
 	refused int
 	after   time.Time
 }
@@ -181,6 +182,19 @@ func (c *Conversation) TakeBack(id string) bool {
 	defer c.mu.Unlock()
 	e := c.entry(id)
 	if e == nil || e.state != held || e.had {
+		return false
+	}
+	c.open = slices.DeleteFunc(c.open, func(each *entry) bool { return each == e })
+	return true
+}
+
+// Withdraw is TakeBack for a message that the launcher can also have got no offer of yet. It answers false for a
+// message that came by more than one Put, since each of those callers waits for its own word.
+func (c *Conversation) Withdraw(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entry(id)
+	if e == nil || e.had || len(e.settled) > 1 || e.state != held && (e.state != toSend || e.unsure) {
 		return false
 	}
 	c.open = slices.DeleteFunc(c.open, func(each *entry) bool { return each == e })
@@ -357,6 +371,7 @@ func (c *Conversation) joined(session string) bool {
 		return false
 	}
 	for _, e := range c.open {
+		e.unsure = e.unsure || e.state == sending
 		e.state = toSend
 	}
 	return true
