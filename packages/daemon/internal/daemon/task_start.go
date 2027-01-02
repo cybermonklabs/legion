@@ -883,12 +883,7 @@ func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
 			fmt.Errorf("%s is %s, and it has not decided the events in its inbox within %s", s.c.Token, state, inboxBound))
 		return false, nil
 	}
-	if state == supervise.StateWorking {
-		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and began a turn",
-			fmt.Errorf("%s is %s", s.c.Token, state))
-		return false, nil
-	}
-	return true, nil
+	return !s.m.ReportTurnEnd(), nil
 }
 
 // launchSpec is what the start of the process is built from, with the placement that Dispatch confirmed.
