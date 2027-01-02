@@ -112,7 +112,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	}
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
-		bound, err = m.deps.Store.AdmitClaim(ctx, c)
+		bound, err = m.deps.Store.AdmitClaim(m.withOwedTaskStartRefusal(ctx), c)
 	}
 	switch {
 	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrLifecycleAbsent),

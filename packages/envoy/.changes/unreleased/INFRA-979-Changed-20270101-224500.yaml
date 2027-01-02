@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The event store's reader stores a backlog faster. It puts up to 500 messages in one insert, in
+  place of 100, and waits up to 5 s for more, in place of 100 ms. That wait is now longer than an
+  insert usually takes; the shorter one left about half of the inserts with one message. A batch
+  also stays below 8 MiB, which bounds the reader's memory when messages are large. In quiet hours an
+  event now reaches the event store up to 5 s later than before.
+time: 2027-01-01T22:45:00Z
+custom:
+    Issue: INFRA-979

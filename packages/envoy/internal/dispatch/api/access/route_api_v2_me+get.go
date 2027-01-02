@@ -58,8 +58,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"absent where the server is configured with no other.",
 		Handler:  (&Server{Server: s}).GetMeV2,
 		Resource: "me", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: MeV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: MeV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

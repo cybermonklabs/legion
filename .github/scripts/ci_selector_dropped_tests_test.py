@@ -228,7 +228,7 @@ class DroppedRequiredTest(RequiredFixture):
         heads = {}
         for case, tests, _ in cases:
             self.git('checkout', '-q', '--detach', self.base)
-            rules = json.loads((self.root / 'bazel-rules.json').read_text())
+            rules = json.loads((self.root / 'bazel-rules.fixture').read_text())
             del rules[self.ENVOYS + '/pgchannels']
             if tests:
                 self.write(self.OWN + '/go.mod', 'module example.com/dispatch\n')
@@ -338,12 +338,12 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
         api = 'packages/envoy/internal/dispatch/api'
-        names = ('conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
+        names = ('closes', 'conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
         rules = {f'{api}/tests/{name}': [['go_test', f'{name}_test', []]] for name in names}
         rules[f'{api}/tests/issues'].append(['go_test', 'issue_key_census_test', []])
         rules[f'{api}/tests/routes'].append(['go_test', 'no_database_test', []])
         cases = {'conversations': ['conversations'], 'core': ['routes'],
-                 'issues/issuekit': ['issuelists', 'issues', 'issuestate', 'projects']}
+                 'issues/issuekit': ['closes', 'issuelists', 'issues', 'issuestate', 'projects']}
         for package in (*rules, *(f'{api}/{package}' for package in cases)):
             self.write(package + '/BUILD.bazel')
         self.query_bazel(rules)
@@ -436,7 +436,11 @@ class DroppedRequiredTest(RequiredFixture):
         target = f'//{fence}:formal_model_dispatch_fence'
         for package in (fence, 'tests/models'):
             self.write(package + '/BUILD.bazel')
-        self.query_bazel({fence: [['sh_test', 'other_test', []]], 'tests/models': [['sh_test', 'model_test', []]]})
+        self.query_bazel({
+            fence: [['sh_test', 'other_test', []]],
+            'tests/models': [['sh_test', 'model_test', []]],
+            'scripts': [['sh_test', 'check_biome_tree_rest', []]],
+        })
         self.base = self.commit()
         self.write('tests/models/manifest.json', 'changed')
         head = self.commit()
@@ -476,7 +480,7 @@ class DroppedRequiredTest(RequiredFixture):
     def query_bazel(self, rules):
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
-        self.write('bazel-rules.json', json.dumps(rules))
+        self.write('bazel-rules.fixture', json.dumps(rules))
 
     def test_a_guide_change_that_removes_the_scripts_package_fails(self):
         target = '//scripts:bun_test_semantic_line_breaks_guides'

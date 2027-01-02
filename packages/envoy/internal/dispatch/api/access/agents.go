@@ -104,12 +104,12 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sessionIDs, err := s.SeenAgents(r.Context(), w, roster, newestHeartbeatFirst)
+	ctx, sessionIDs, err := s.SeenAgents(r.Context(), w, roster, newestHeartbeatFirst)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.AgentRows(r.Context(), roster, sessionIDs)
+	rows, err := s.AgentRows(ctx, roster, sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -117,16 +117,17 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, order core.QuerySort) ([]string, error) {
+// SeenAgents answers the sessions of roster that the caller of ctx sees, and the context to read their rows with.
+func (s *Server) SeenAgents(ctx context.Context, w http.ResponseWriter, roster core.RouteRoster, order core.QuerySort) (context.Context, []string, error) {
 	sessionIDs := roster.SessionIDsIn(order)
 	if len(sessionIDs) == 0 {
-		return nil, nil
+		return ctx, nil, nil
 	}
-	visibility, err := s.AgentRosterVisibility(ctx, w, sessionIDs, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, sessionIDs, nil)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), nil
+	return ctx, slices.DeleteFunc(sessionIDs, func(sessionID string) bool { return !visibility.Seen[sessionID] }), nil
 }
 
 // NamedSessions answers the sessions that ids name or that hold one of roles, each once: those of the
@@ -304,11 +305,6 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sessions, err := s.withoutHiddenRoles(r.Context(), roster.Sessions)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	ids := make(map[string]struct{}, len(query.ID))
 	for _, id := range query.ID {
 		ids[id] = struct{}{}
@@ -321,23 +317,31 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		_, named := roles[role]
 		return named
 	}
-	rows := []agentStateRow{}
-	var matched []envoy.Session
-	for _, session := range sessions {
-		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
-			continue
-		}
-		matched = append(matched, session)
+	matching := func(ctx context.Context) ([]envoy.Session, error) {
+		sessions, err := s.withoutHiddenRoles(ctx, roster.Sessions)
+		return slices.DeleteFunc(slices.Clone(sessions), func(session envoy.Session) bool {
+			_, named := ids[session.SessionID]
+			return !named && !slices.ContainsFunc(session.Roles, holdsNamedRole)
+		}), err
+	}
+	matched, err := matching(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	matchedIDs := make([]string, len(matched))
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, nil)
+	if err == nil && ctx != r.Context() {
+		matched, err = matching(ctx)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	rows := []agentStateRow{}
 	for _, session := range matched {
 		if !visibility.Seen[session.SessionID] {
 			continue

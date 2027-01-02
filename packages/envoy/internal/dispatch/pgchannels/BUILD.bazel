@@ -34,7 +34,10 @@ go_test(
 # keep
 tree_files(
     name = "envoy_go_files",
-    srcs = ["//packages/envoy:go_tree"],
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
     exclude_name_suffixes = ["_test.go"],
     name_suffixes = [".go"],
 )
