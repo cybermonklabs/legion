@@ -10,7 +10,7 @@ export type MdastNode = {
   name?: string;
   value?: string;
   attributes?: Record<string, string>;
-  data?: { directiveLabel?: boolean };
+  data?: { directiveLabel?: boolean; htmlBlock?: boolean };
   children?: MdastNode[];
   position?: {
     start?: { offset?: number };

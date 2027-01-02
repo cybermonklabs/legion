@@ -96,6 +96,19 @@ for (const [markdown, names] of texts(CONTROLS)) {
   });
 }
 
+for (const markdown of [
+  "- [x]: /u\n  [x] r",
+  "- [a]: /u\n  [X]\tr *s*\n\n[x]: /v",
+  "- a\n-\n\n  [x]\n  r\n\n[x]: /u",
+  "- [a]: /u\n  [x] r",
+  "- [a]: /u\n  [ ] r\n\n[x]: /u",
+  "- [a]: /u\n  [x] *r*",
+]) {
+  test(`a box that does not open its item reads as its name: ${JSON.stringify(markdown)}`, () => {
+    expect(corrected.parse(markdown)).toEqual(commonMark.parse(markdown));
+  });
+}
+
 const TASKS = fixtures
   .map(({ name }) => name)
   .filter(

@@ -73,6 +73,10 @@ The parse list registers it after remark-gfm (`src/remark-plugins.ts`), and the 
 A patch of `micromark-extension-gfm-task-list-item` would change the output that `bun run parity-fuzz` holds to the unpatched package's.
 `tests/task-check-outside-item.test.ts`, `tests/task-form-paste.test.ts` and the `task-after-empty-*` and `task-emptied-browser` rows of `TestParseMatchesMilkdownForFixtures` fail without it.
 
+The footnote patch leaves a fault of its package alone for the same reason: a footnote definition right inside another takes every block that follows it in the outer one.
+`src/footnote-definition.ts`, legion's own, registers the package's definition construct again with a continuation that needs an indentation of its own, and the parse list runs it right after remark-gfm (`src/remark-plugins.ts`).
+`tests/footnote-definition.test.ts` fails without it.
+
 `src/whole-text-input.ts` also puts a one-line inserted text over a cross-block text selection or the whole document through `handleTextInput`, as ProseMirror's keypress handler does for a typed key there.
 The whole document is deleted first, and the text goes in at the caret in the empty paragraph; one local or shared Undo restores both edits together.
 The browser still makes a one-line edit at a caret or inside one text block, except over the two selections `src/trailing-newline-input.ts` types through ProseMirror itself: the whole last line after a block's line break, and all of a task paragraph's content.

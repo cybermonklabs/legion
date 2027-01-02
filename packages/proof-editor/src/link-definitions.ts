@@ -2,7 +2,8 @@ import type { CompileContext, Extension, Token } from "mdast-util-from-markdown"
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
 import { decodeString } from "micromark-util-decode-string";
 import type { Processor } from "unified";
-import { writableAddress } from "./editor/schema/linked-image.js";
+import { wholeLinkedImage } from "./editor/schema/linked-image.js";
+import { settleItemSpacing } from "./item-spacing.js";
 import { markdownSource } from "./typed-block-drawing.js";
 import { keepAddressesWhole } from "./whole-addresses.js";
 
@@ -29,7 +30,16 @@ const definitionSourceFromMarkdown: Extension = {
   },
 };
 
-const AUTOLINK_TRANSFORMS = gfmAutolinkLiteralFromMarkdown().transforms ?? [];
+type Definition = MdastNode & { type: "definition"; identifier: string; url: string };
+
+type Reference = MdastNode & { type: "imageReference" | "linkReference"; identifier: string };
+
+const isDefinition = (node: MdastNode): node is Definition => node.type === "definition";
+
+const isReference = (node: MdastNode): node is Reference =>
+  node.type === "imageReference" || node.type === "linkReference";
+
+const AUTOLINKS = gfmAutolinkLiteralFromMarkdown();
 
 const BLANK = /^[\t\n\r ]*$/;
 
@@ -37,15 +47,8 @@ const ENDS_IN_HARD_BREAK = /[^\t ] {2,}$/;
 
 const HOLDS_NO_TEXT = new Set(["footnoteReference", "html", "image", "link"]);
 
-const SPACES_A_LIST = new Set<string | undefined>(["blockquote", "footnoteDefinition", "list"]);
-
-const SPACED_WITH_ITS_ITEM = new Set(["containerDirective", "footnoteDefinition"]);
-
-function collectDefinitions(node: MdastNode, found: Map<string, MdastNode>): void {
-  if (node.type === "definition") {
-    const name = node.identifier ?? "";
-    if (!found.has(name)) found.set(name, node);
-  }
+function collectDefinitions(node: MdastNode, found: Map<string, Definition>): void {
+  if (isDefinition(node) && !found.has(node.identifier)) found.set(node.identifier, node);
   for (const child of node.children ?? []) collectDefinitions(child, found);
 }
 
@@ -59,31 +62,27 @@ function holdsText(node: MdastNode, source: string): boolean {
   });
 }
 
-function linksWholeImage(link: MdastNode, address: string): boolean {
-  return (
-    link.children?.length === 1 && link.children[0].type === "image" && writableAddress(address)
-  );
-}
-
 function inlineReferences(
   node: MdastNode,
   source: string,
-  definitions: ReadonlyMap<string, MdastNode>,
+  definitions: ReadonlyMap<string, Definition>,
   used: Set<MdastNode>
 ): void {
   const { children } = node;
   if (children === undefined) return;
   for (const [index, child] of children.entries()) {
     inlineReferences(child, source, definitions, used);
-    if (child.type !== "imageReference" && child.type !== "linkReference") continue;
-    const definition = definitions.get(child.identifier ?? "");
+    if (!isReference(child)) continue;
+    const definition = definitions.get(child.identifier);
     if (definition === undefined) continue;
-    const { url = "", title } = definition;
+    const { url, title } = definition;
     if (child.type === "imageReference") {
       used.add(definition);
       children[index] = { type: "image", url, title, alt: child.alt };
     } else {
-      if (holdsText(child, source) || linksWholeImage(child, url)) used.add(definition);
+      if (holdsText(child, source) || wholeLinkedImage(child, url) !== undefined) {
+        used.add(definition);
+      }
       children[index] = { type: "link", url, title, children: child.children };
     }
   }
@@ -95,8 +94,19 @@ function withoutEdges(line: string): string {
   return line.slice(0, end).replace(/^[\t ]+/, "");
 }
 
-function asParagraph(definition: MdastNode): MdastNode {
-  const lines = (definition.data?.definitionSource ?? "").split("\n");
+function linkAddresses(root: MdastNode): void {
+  const { transforms } = AUTOLINKS;
+  if (!transforms) {
+    throw new Error("mdast-util-gfm-autolink-literal gives no transform that links an address");
+  }
+  for (const transform of transforms) transform(root as Parameters<typeof transform>[0]);
+}
+
+function asParagraph(definition: Definition): MdastNode {
+  const source = definition.data?.definitionSource;
+  if (source === undefined)
+    throw new Error("a link definition reached the tree without its source");
+  const lines = source.split("\n");
   const children: MdastNode[] = [];
   let text = "";
   for (const [index, line] of lines.entries()) {
@@ -112,76 +122,18 @@ function asParagraph(definition: MdastNode): MdastNode {
   }
   const paragraph = { type: "paragraph", children, position: definition.position };
   const root = { type: "root", children: [paragraph] };
-  for (const transform of AUTOLINK_TRANSFORMS) {
-    transform(root as Parameters<typeof transform>[0]);
-  }
+  linkAddresses(root);
   keepAddressesWhole(root, "");
   return paragraph;
 }
 
-function holdsOnlyBreaks(node: MdastNode): boolean {
-  return node.type === "break" || node.children?.every(holdsOnlyBreaks) === true;
-}
-
-function writtenBlocks(blocks: readonly MdastNode[]): MdastNode[] {
-  const unwritten = (block: MdastNode) => block.type === "paragraph" && holdsOnlyBreaks(block);
-  const start = blocks.length > 1 && unwritten(blocks[0]) ? 1 : 0;
-  let end = blocks.length;
-  while (end > start && unwritten(blocks[end - 1])) end -= 1;
-  return blocks.slice(start, end);
-}
-
-function standsApart(block: MdastNode, previous: MdastNode): boolean {
-  if (previous.type !== "paragraph" || previous.data?.directiveLabel === true) return false;
-  return (
-    block.type === "paragraph" ||
-    (block.type === "list" && block.children?.[0]?.children?.length === 0)
-  );
-}
-
-function holdsBlocksApart(blocks: readonly MdastNode[]): boolean {
-  return writtenBlocks(blocks).some(
-    (block, index, written) =>
-      (index > 0 && standsApart(block, written[index - 1])) ||
-      (SPACED_WITH_ITS_ITEM.has(block.type) && holdsBlocksApart(block.children ?? []))
-  );
-}
-
-function settleDefinitions(
-  node: MdastNode,
-  used: ReadonlySet<MdastNode>,
-  inFootnote = false,
-  followed = false
-): boolean {
-  const { children } = node;
-  if (children === undefined) return false;
-  let held = false;
-  const settled = children.flatMap((child) => {
-    if (child.type !== "definition") return [child];
-    held = true;
+function dropDefinitions(node: MdastNode, used: ReadonlySet<MdastNode>): void {
+  if (node.children === undefined) return;
+  node.children = node.children.flatMap((child) => {
+    if (!isDefinition(child)) return [child];
     return used.has(child) ? [] : [asParagraph(child)];
   });
-  node.children = settled;
-  for (const [index, child] of settled.entries()) {
-    const next = settled[index + 1];
-    const childHeld = settleDefinitions(
-      child,
-      used,
-      inFootnote || node.type === "footnoteDefinition",
-      node.type === "list" ? followed || next !== undefined : SPACES_A_LIST.has(next?.type)
-    );
-    held ||= childHeld;
-  }
-  if (node.type !== "listItem" || !held) return held;
-  if (holdsBlocksApart(settled)) node.spread = true;
-  else if (
-    writtenBlocks(settled).length < Math.min(children.length, 2) &&
-    !settled.some((child) => SPACED_WITH_ITS_ITEM.has(child.type)) &&
-    !(inFootnote && followed)
-  ) {
-    node.spread = false;
-  }
-  return held;
+  for (const child of node.children) dropDefinitions(child, used);
 }
 
 export function remarkLinkDefinitions(this: Processor) {
@@ -189,11 +141,14 @@ export function remarkLinkDefinitions(this: Processor) {
   data.fromMarkdownExtensions ??= [];
   data.fromMarkdownExtensions.push(definitionSourceFromMarkdown);
   return (tree: MdastNode, file: { toString(): string }): void => {
-    const definitions = new Map<string, MdastNode>();
+    const definitions = new Map<string, Definition>();
     collectDefinitions(tree, definitions);
     if (definitions.size === 0) return;
     const used = new Set<MdastNode>();
     inlineReferences(tree, markdownSource(file), definitions, used);
-    settleDefinitions(tree, used);
+    dropDefinitions(tree, used);
+    for (const block of tree.children ?? []) {
+      settleItemSpacing(block, (text) => this.parse(text));
+    }
   };
 }

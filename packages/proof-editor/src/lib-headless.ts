@@ -8,17 +8,15 @@ import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
-import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { footnoteHandlers } from "./footnote-writer.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
-import { lineFeedText } from "./line-feeds.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { rootHandlers } from "./root-writer.js";
+import { readAsStored } from "./stored-reading.js";
 import { tableHandlers } from "./table-writer.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
@@ -113,9 +111,7 @@ export async function createHeadlessProof(
       parsers.set(policy, parse);
     }
     try {
-      return withoutLeafMarks(
-        withoutRefusedMarks(withBlockIds(parse(lineFeedText(markdown).text), mint))
-      );
+      return withBlockIds(readAsStored(parse, markdown), mint);
     } catch (error) {
       parsers.delete(policy);
       throw error;
