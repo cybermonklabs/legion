@@ -311,6 +311,10 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		}
 		if unowned && outcome.dropUnowned {
 			dropping = true
+			// E control c-routed-actions unowned-record: a stored record of the unowned event is injected.
+			if _, _, err := note(ctx, tx); err != nil {
+				return err
+			}
 			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
 		}
 		failure, noted, err := note(ctx, tx)
