@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -68,9 +67,6 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 		facts.ReadyTaskWork = make(map[string]bool)
 		for _, issue := range issues {
 			read, known := knownTaskAdmission(ctx, issue)
-			if known && dispatch.NoRouteAtV2(read.err) {
-				continue
-			}
 			var waiting []string
 			if known && read.err == nil {
 				waiting = read.facts.BlockedBy

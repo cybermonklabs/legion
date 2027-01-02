@@ -123,7 +123,7 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	assertEligibility := func(label string, want bool) {
 		t.Helper()
 		raw := f.callWith(f.clients[f.other], label+"-admission-"+blocked.Key, http.MethodGet,
-			"/api/v2/issues/"+blocked.Key+"/workflow", nil, http.StatusOK)
+			"/api/internal/issues/"+blocked.Key+"/workflow", nil, http.StatusOK)
 		var facts struct {
 			Issue string                      `json:"issue"`
 			State *dispatch.WorkflowAdmission `json:"admission"`
@@ -233,7 +233,7 @@ func (f *composedOutside) retakeWithCurrentDelivery(team composedTeam, issue str
 	read := func(label string) dispatch.WorkflowTaskSlot {
 		t.Helper()
 		var snapshot dispatch.WorkflowSnapshot
-		raw := f.call(label, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+		raw := f.call(label, http.MethodGet, "/api/internal/issues/"+issue+"/workflow", nil, http.StatusOK)
 		if err := json.Unmarshal(raw, &snapshot); err != nil || snapshot.Issue != issue || len(snapshot.Tasks) != 1 {
 			t.Fatalf("missing original outside task %s: %s (%v)", issue, raw, err)
 		}
