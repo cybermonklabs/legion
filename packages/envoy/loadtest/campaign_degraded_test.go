@@ -371,7 +371,8 @@ func TestCampaignWithoutASharedShapeNeedsNoSharedDryRun(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	table := testShapeTable()
 	table["shapes"] = []any{testTableShapeAt(table, 2), testTableShapeAt(table, 3)}
-	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
 	if err := tc.run(tc.start...); err != nil {
@@ -389,7 +390,8 @@ func TestCampaignTakesTheLaterStepsInTheRunsThatItsTableNames(t *testing.T) {
 	alone, n4 := testTableShapeAt(table, 2), testTableShapeAt(table, 3)
 	alone["later_steps"], n4["later_steps"] = []any{"second"}, []any{"first", "second"}
 	table["shapes"] = []any{alone, n4}
-	table["ladders"] = map[string]any{"shared": []any{}, "alone": []any{}}
+	table["ladders"] = map[string]any{"alone": []any{}}
+	delete(table, "ladder_disk_limits")
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
 	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
 	if err := tc.run(tc.start...); err != nil {
