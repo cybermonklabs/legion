@@ -1,12 +1,14 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { DocumentJSON } from "../src/document-json.js";
+import { type DocumentJSON, documentFromJSON } from "../src/document-json.js";
 import {
   EngineHost,
   type EngineRequest,
   type UploadPart,
   type WrittenPart,
 } from "../src/engine-host.js";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { withoutUnwrittenMarks } from "../src/read-back.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 const fixtures: readonly { readonly name: string; readonly markdown: string }[] = JSON.parse(
@@ -45,9 +47,11 @@ Inside.
 const ids = Array.from({ length: 64 }, (_, index) => `b-${index}`);
 
 let host: EngineHost;
+let editor: HeadlessProofEditor;
 
 beforeAll(async () => {
   host = await EngineHost.create(serverBlockSchema);
+  editor = await createHeadlessProof({ blockSchema: serverBlockSchema });
 });
 
 const answer = <Answer>(request: EngineRequest) => host.call(request) as Answer;
@@ -65,14 +69,10 @@ const upload = (part: UploadPart) =>
 const withoutBlockIds = (content: unknown) =>
   JSON.parse(JSON.stringify(content, (key, value) => (key === "blockId" ? undefined : value)));
 
-const withoutProofMarks = (content: unknown) =>
-  JSON.parse(
-    JSON.stringify(content, (key, value) => {
-      if (key !== "marks") return value;
-      const marks = value.filter(({ type }: { readonly type: string }) => !/^proof/.test(type));
-      return marks.length > 0 ? marks : undefined;
-    })
-  );
+const asWritten = (content: readonly unknown[]) => {
+  const doc = documentFromJSON(editor.schema, { type: "doc", content } as DocumentJSON);
+  return withoutUnwrittenMarks(doc).toJSON().content ?? [];
+};
 
 const texts = (content: unknown): string[] => {
   const found: string[] = [];
@@ -113,7 +113,7 @@ describe("upload", () => {
     const wrong = fixtures.filter(({ markdown }) => {
       const part = upload({ markdown, opens: true, whole: true });
       const back = withoutBlockIds(read(part.markdown).content ?? []);
-      return Bun.deepEquals(back, withoutProofMarks(withoutBlockIds(part.content))) !== part.same;
+      return Bun.deepEquals(back, withoutBlockIds(asWritten(part.content))) !== part.same;
     });
     expect(wrong.map(({ name }) => name)).toEqual([]);
     expect(fixtures.length).toBeGreaterThan(400);

@@ -20,7 +20,7 @@ echo "== q docs as the editor"; DOCS_AS_EDITOR=1 go test -tags testhooks ./inter
 git checkout -q internal/dispatch/docs
 cd "$(git rev-parse --show-toplevel)/packages/proof-editor" || exit 1
 echo "== q stretch"; bun run typecheck 2>&1 | tail -20
-bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts tests/stretch.test.ts src/server-writing.ts tests/server-writing.test.ts src/engine-host.ts tests/engine-piece.test.ts 2>&1 | tail -30
+bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts tests/stretch.test.ts src/server-writing.ts tests/server-writing.test.ts src/engine-host.ts tests/engine-piece.test.ts tests/engine-host.test.ts 2>&1 | tail -30
 echo "== q writing"; bun test tests/engine-piece.test.ts tests/engine-host.test.ts tests/engine-bundle.test.ts tests/server-writing.test.ts tests/server-text.test.ts tests/server-refusals.test.ts 2>&1 | grep -v "^(pass)" | cut -c1-600 | head -c 15000
 echo "== q stretches"
 sed -i 's/^const ROUNDS = .*/const ROUNDS = Number(process.env.STRETCH_ROUNDS ?? 60);/; s/generator(20270102)/generator(Number(process.env.STRETCH_SEED ?? 1))/' tests/stretch.test.ts

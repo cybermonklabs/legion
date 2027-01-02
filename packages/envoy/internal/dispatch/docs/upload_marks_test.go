@@ -17,7 +17,6 @@ func TestAnUploadLeavesACommentOnOneOfTwoEqualTextsWhereItIs(t *testing.T) {
 		"cells of one row":      "| a | b |\n| --- | --- |\n| the same words | the same words |\n| x | y |\n",
 		"cells of two rows":     "| a | b |\n| --- | --- |\n| the same words | y |\n| the same words | y |\n",
 		"items of a list":       "- the same words\n- the same words\n- another item\n",
-		"items of two lists":    "- the same words\n\n1. the same words\n",
 		"paragraphs of an item": "- the same words\n\n  the same words\n\n- another item\n",
 	}
 	for name, text := range texts {

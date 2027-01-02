@@ -813,16 +813,16 @@
   },
   {
     "name": "list: an item that begins with two blanks changes",
-    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#x20; every rain falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
-    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#x20; every snow falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
-    "document": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#x20; every snow falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#32; every rain falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#32; every snow falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n- a first item\n- &#32; every snow falls\n- a last item\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "needs": "nothing"
   },
   {
     "name": "text: a paragraph that begins with two blanks changes",
-    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n&#x20; every rain falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
-    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n&#x20; every snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
-    "document": "First before.\n\nSecond before.\n\nThird before.\n\n&#x20; every snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "stored": "First before.\n\nSecond before.\n\nThird before.\n\n&#32; every rain falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "uploaded": "First before.\n\nSecond before.\n\nThird before.\n\n&#32; every snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
+    "document": "First before.\n\nSecond before.\n\nThird before.\n\n&#32; every snow falls\n\nThird after.\n\nSecond after.\n\nFirst after.\n",
     "needs": "nothing"
   },
   {
