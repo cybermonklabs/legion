@@ -1,6 +1,7 @@
 package issuekit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -33,10 +34,7 @@ func assertNoWaitPath(ctx context.Context, q core.Queryer, holder treelocks.Hold
 	if err != nil || len(path) == 0 {
 		return err
 	}
-	if slices.ContainsFunc(path, func(node workflowstore.DependencyNode) bool { return node.TaskKey != "" }) {
-		return core.Errorf(apicode.DependencyCycle, "%s would wait on itself through issue and plan dependencies", goal.Issue)
-	}
-	return core.Errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by and parent links", goal.Issue)
+	return core.Errorf(apicode.DependencyCycle, "%s would wait on itself through what it waits for", goal.Issue)
 }
 
 func planIssueVisible(ctx context.Context, tx pgx.Tx, caller core.ProjectTie) func(string) (bool, error) {
@@ -326,23 +324,26 @@ func AssertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, holder treelocks.
 	if err != nil || len(cycle) == 0 {
 		return err
 	}
+	seen := core.IssueKeySeen(ctx)
 	named := make(map[[2]string]string)
 	for _, task := range plan.Tasks {
-		if task.ChildIssue != "" {
+		if seen(task.ChildIssue) {
 			named[[2]string{task.ChildIssue, ""}] = task.ChildIssue
 		}
 		for _, need := range task.QualifiedNeeds {
-			named[[2]string{need.Issue, need.TaskKey}] = need.Reference
+			if seen(need.Issue) {
+				named[[2]string{need.Issue, need.TaskKey}] = need.Reference
+			}
 		}
 	}
+	const unnamed = "other issues"
 	path := make([]string, 0, len(cycle))
 	for _, node := range cycle {
 		if node.Issue != plan.Issue {
-			label := named[[2]string{node.Issue, node.TaskKey}]
-			if label == "" {
-				label = "another issue's dependency"
+			label := cmp.Or(named[[2]string{node.Issue, node.TaskKey}], unnamed)
+			if label != unnamed || len(path) == 0 || path[len(path)-1] != unnamed {
+				path = append(path, label)
 			}
-			path = append(path, label)
 			continue
 		}
 		label := node.Issue

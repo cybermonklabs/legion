@@ -582,12 +582,12 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 	deeper := apitest.CreateIssueUnder(t, handler, "ALPHA", "One link past the cap", chain[32], nil)
 	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), `"code":"PARENT_TOO_DEEP"`) ||
-		!strings.Contains(deeper.Body.String(), "at most 32 links") {
+		!strings.Contains(deeper.Body.String(), "more than 32 links below its root") {
 		t.Fatalf("a create 33 links below its root: status=%d body=%s, want 409 PARENT_TOO_DEEP", deeper.Code, deeper.Body.String())
 	}
 	lifted := patchIssueParent(t, handler, chain[0], alpha[0])
 	if lifted.Code != http.StatusConflict || !strings.Contains(lifted.Body.String(), `"code":"PARENT_INPUT"`) ||
-		!strings.Contains(lifted.Body.String(), "at most 32 links") {
+		!strings.Contains(lifted.Body.String(), "more than 32 links below its root") {
 		t.Fatalf("moving the chain's root under %s: status=%d body=%s, want 409 PARENT_INPUT", alpha[0], lifted.Code, lifted.Body.String())
 	}
 }
