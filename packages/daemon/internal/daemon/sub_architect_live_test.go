@@ -71,6 +71,7 @@ func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
 	var planner *subArchitectSession
 	r.step("failure", func() { planner = r.failureStep() })
 	r.step("terminal-retry", func() { r.terminalFailureStep(planner) })
+	r.clock.pass(subArchitectClockLag)
 	r.step("rerun", r.rerunStep)
 }
 
