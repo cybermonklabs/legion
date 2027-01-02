@@ -14,7 +14,7 @@
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
--- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
+-- the server's loops (block indexes, reference grammar, embeddings), and
 -- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
 -- functions those triggers call, and the tables two of them keep (artifact_version_counts, which
 -- the triggers of artifact_versions write, 20261203071001, and issue_sessions, which the insert

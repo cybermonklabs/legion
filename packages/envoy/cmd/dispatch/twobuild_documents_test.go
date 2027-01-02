@@ -1371,19 +1371,20 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	wakeTwoBuildBlockIndexUntil(t, builds.database, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
-		var queued, indexed bool
+		var indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
-			select exists (select 1 from refs_grammar_owed where id = $1::uuid),
-			       coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
+			select coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
 			                   and b.store_owed_at is null
 			                 from document_block_versions b where b.artifact_id = $1::uuid), false),
-			       coalesce((select string_agg(kind, ', ' order by kind) from refs_grammar_owed where id = $1::uuid), '')
-		`, artifactID).Scan(&queued, &indexed, &owed); err != nil {
+			       coalesce((select string_agg(o.kind, ', ' order by o.kind) from refs_forms_owed o
+			                 where o.id = $1::uuid and (o.kind <> 'scope'
+			                   or exists (select from refs_grammar_owed g where g.kind = o.kind and g.id = o.id))), '')
+		`, artifactID).Scan(&indexed, &owed); err != nil {
 			return fmt.Sprintf("read what the document %s owes: %v", artifactID, err), false
 		}
 		return fmt.Sprintf("re-index queue rows %q, block index at its latest version with no store mark %v", owed, indexed),
-			!queued && indexed
+			owed == "" && indexed
 	})
 }
 

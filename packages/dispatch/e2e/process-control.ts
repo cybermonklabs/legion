@@ -77,20 +77,10 @@ export async function deleteProcessRegistration(instance: string): Promise<void>
   await sql(`with removed as (
       delete from server_processes where instance = ${sqlLiteral(instance)}::uuid
       returning instance
-    ), ranks as (
-      delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
-    ), keywords as (
-      delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
     ), upkeep as (
       delete from server_process_search_upkeep s using removed where s.instance = removed.instance
-    ), recording as (
-      delete from server_process_session_recording r using removed where r.instance = removed.instance
-    ), forms as (
-      delete from server_process_version_forms f using removed where f.instance = removed.instance
-    ), barriers as (
-      delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
     )
-    delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
+    delete from server_process_session_recording r using removed where r.instance = removed.instance`);
 }
 
 export async function deregisterKilledProcess(target: DispatchProcess): Promise<void> {

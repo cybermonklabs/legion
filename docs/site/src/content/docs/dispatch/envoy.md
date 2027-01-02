@@ -261,7 +261,7 @@ If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces
 On such an event for an action that ends authority, Dispatch invalidates every repository.
 An `added` event also names the added repositories, as `owner/name`, in the comma-separated `added_repositories`.
 The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority and invalidates nothing.
-On a grant, Dispatch marks each enabled architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
+On a grant, Dispatch marks each architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
 For `added`, those are the sources of the repositories that `added_repositories` names; for the other grants, the sources of the installation or of its `account`.
 The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.

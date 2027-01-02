@@ -73,8 +73,8 @@ func (s *referencesAccessSeeder) inventoryScalars() (map[string]*time.Time, map[
 			union all
 			select 'issue_components/' || issue_key, jsonb_build_object('updated_at', updated_at) from issue_components
 			union all
-			select 'component_facts/' || jsonb_build_array(project_key, id)::text,
-			       jsonb_build_object('made_at', made_at, 'changed_at', changed_at) from component_facts
+			select 'components/' || jsonb_build_array(project_key, id)::text,
+			       jsonb_build_object('made_at', made_at, 'changed_at', changed_at) from components
 			union all
 			select 'check_results/' || id::text, jsonb_build_object('created_at', created_at) from check_results
 		)

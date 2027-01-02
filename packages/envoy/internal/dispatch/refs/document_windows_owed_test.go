@@ -27,7 +27,7 @@ const documentsOwedWindowsFromState = `
 	  and (not exists (
 		select 1 from embedding_window_states w
 		where w.kind = '` + DocumentWindowKind + `' and w.owner_key = v.artifact_id::text
-		  and w.block_state = ` + documentBlockState + `
+		  and w.block_state = coalesce(v.version::text, '')
 	  ) or not exists (
 		select 1 from embeddings e
 		where e.kind = '` + DocumentWindowKind + `' and split_part(e.id, '#', 1) = v.artifact_id::text
@@ -35,28 +35,24 @@ const documentsOwedWindowsFromState = `
 	order by v.artifact_id limit $2`
 
 type documentWindowState struct {
-	name       string
-	block      bool
-	version    *int
-	stamp      *string
-	window     bool
-	marker     bool
-	retired    bool
-	owed       bool
-	markerOnly bool
+	name    string
+	block   bool
+	version *int
+	window  bool
+	marker  bool
+	retired bool
+	owed    bool
 }
 
 var documentWindowStates = []documentWindowState{{
 	name:    "windowed, and the marker cleared",
 	block:   true,
 	version: new(2),
-	stamp:   new("2"),
 	window:  true,
 }, {
-	name:    "windowed at an older version, and marked",
+	name:    "windowed, and marked",
 	block:   true,
 	version: new(2),
-	stamp:   new("1"),
 	window:  true,
 	marker:  true,
 	owed:    true,
@@ -64,14 +60,6 @@ var documentWindowStates = []documentWindowState{{
 	name:    "indexed and never windowed",
 	block:   true,
 	version: new(1),
-	window:  false,
-	marker:  true,
-	owed:    true,
-}, {
-	name:    "stamped at its version with its window row gone",
-	block:   true,
-	version: new(1),
-	stamp:   new("1"),
 	window:  false,
 	marker:  true,
 	owed:    true,
@@ -84,34 +72,21 @@ var documentWindowStates = []documentWindowState{{
 	name:    "owed a block index, holding the blocks of an older version",
 	block:   true,
 	version: nil,
-	stamp:   new(""),
 	window:  true,
 }, {
-	name:       "indexed at a version holding no block, and marked",
-	block:      false,
-	version:    new(1),
-	marker:     true,
-	owed:       true,
-	markerOnly: true,
+	name:    "indexed at a version holding no block, and marked",
+	block:   false,
+	version: new(1),
+	marker:  true,
+	owed:    true,
 }, {
-	name:       "retired, holding no block and no indexed version, and marked",
-	block:      false,
-	version:    nil,
-	marker:     true,
-	retired:    true,
-	owed:       true,
-	markerOnly: true,
+	name:    "retired, holding no block and no indexed version, and marked",
+	block:   false,
+	version: nil,
+	marker:  true,
+	retired: true,
+	owed:    true,
 }}
-
-func documentWindowStatesTheShapeBeforeAnswers() []documentWindowState {
-	var states []documentWindowState
-	for _, state := range documentWindowStates {
-		if !state.markerOnly {
-			states = append(states, state)
-		}
-	}
-	return states
-}
 
 const documentWindowFillers = 40
 
@@ -207,12 +182,6 @@ func writeWindowDocuments(t *testing.T, tx pgx.Tx, slugs []string, state documen
 		 select id, $2::integer, `+marker+` from unnest($1::uuid[]) id
 		 on conflict (artifact_id) do update set version = excluded.version, windows_owed_at = excluded.windows_owed_at`,
 		ids, state.version)
-	if state.stamp != nil {
-		execFixture(t, tx, "stamp the windows of "+what,
-			`insert into embedding_window_states (kind, owner_key, block_state)
-			 select $1::text, id, $3::text from unnest($2::text[]) id`,
-			DocumentWindowKind, ids, *state.stamp)
-	}
 	if state.window {
 		execFixture(t, tx, "write the window of "+what,
 			`insert into embeddings (kind, id, text_snapshot, content_hash)
@@ -255,36 +224,6 @@ func TestDocumentsOwedWindowsListsTheDocumentsWhoseWindowsDoNotStand(t *testing.
 	}
 	if want := fixture.owedIDs(); !slices.Equal(listed, want) {
 		t.Fatalf("the documents owed windows are %v, want %v:\n%s", listed, want, fixture.describe(listed))
-	}
-}
-
-func TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered(t *testing.T) {
-	t.Parallel()
-	fixture := newOwedDocumentFixture(t, documentWindowStatesTheShapeBeforeAnswers())
-	ctx := context.Background()
-	cursors := []string{""}
-	for _, document := range fixture.documents {
-		cursors = append(cursors, document.id)
-	}
-	for _, after := range cursors {
-		for _, limit := range []int{1, 2, 1000} {
-			listed, err := DocumentsOwedWindows(ctx, fixture.database.Pool, after, limit)
-			if err != nil {
-				t.Fatalf("list the documents owed windows after %q: %v", after, err)
-			}
-			rows, err := fixture.database.Pool.Query(ctx, documentsOwedWindowsFromState, uuidAfter(after), limit)
-			if err != nil {
-				t.Fatalf("read the shape before the marker after %q: %v", after, err)
-			}
-			want, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("read the shape before the marker after %q: %v", after, err)
-			}
-			if !slices.Equal(listed, want) {
-				t.Errorf("the documents owed windows after %q, %d at a time, are %v, where the shape this replaced answers %v:\n%s",
-					after, limit, listed, want, fixture.describe(listed))
-			}
-		}
 	}
 }
 
@@ -461,7 +400,7 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the windows: %v", err)
 	}
-	analyzeRelations(t, database, "embeddings", "embedding_window_states", "document_block_versions")
+	analyzeRelations(t, database, "embeddings", "document_block_versions")
 
 	markdown, blocks := documentText(true)
 	tx, err := database.Pool.Begin(ctx)
@@ -477,7 +416,7 @@ func TestAWindowWriteReadsItsOwnersRowsByIndex(t *testing.T) {
 		t.Fatalf("roll the write back: %v", err)
 	}
 	plan := json.RawMessage(explaintest.ExplainAfter(t, ctx, database.Pool,
-		[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, recorded.Holding(t, "embedding_window_states"), "force_generic_plan", "json"))
+		[]explaintest.Statement{{SQL: "set local enable_seqscan = off"}}, recorded.Holding(t, "embedding_windows_enqueue"), "force_generic_plan", "json"))
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, "embeddings_window_owner", "the window write", explaintest.CondRequired)
 	if unkeyed := explaintest.ScansWithoutIndexCondOf(t, plan, "embeddings"); len(unkeyed) != 0 {
 		t.Errorf("the window write reads embeddings by no key: %v\n%s", unkeyed, plan)

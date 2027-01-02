@@ -567,7 +567,6 @@ var probeFixtureRemovals = []string{
 	`delete from refs where to_kind = 'issue' and to_id like 'E4855-%'`,
 	`delete from artifacts where project_key = 'E4855'`,
 	`delete from issues where project_key = 'E4855'`,
-	`delete from search_term_queue where kind = 'issue' and issue_key like 'E4855-%'`,
 	`delete from embeddings where kind = 'issue' and id like 'E4855-%'`,
 	`delete from projects where key = 'E4855'`,
 }

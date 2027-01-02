@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch keeps when an architecture component was made and when it last changed in the component's
+  own row, in the columns `made_at`, `changed_at` and `digest` of `components`. An import changes the
+  row of a component, and deletes only a component that left the files. Before, each import deleted
+  every component and added it again. Dispatch no longer reads or writes `component_facts`, so a later
+  release can delete that table. Triggers keep the two equal until then, so the release before this one
+  can still serve. Read the three columns of `components` in a query of your own.
+time: 2027-01-01T14:10:00Z
+custom:
+    Issue: INFRA-10507

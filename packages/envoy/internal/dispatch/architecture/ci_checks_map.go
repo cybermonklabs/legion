@@ -101,7 +101,7 @@ func (i *Importer) sourceImports(ctx context.Context, repo, branch string) (bool
 	err := i.store.Pool.QueryRow(ctx, `
 		select exists (
 			select 1 from architecture_sources
-			where enabled and lower(repo) in ($1, $1 || '.git') and branch = $2
+			where lower(repo) in ($1, $1 || '.git') and branch = $2
 		)
 	`, repo, branch).Scan(&found)
 	if err != nil {

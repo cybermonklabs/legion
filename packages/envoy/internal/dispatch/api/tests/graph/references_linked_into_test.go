@@ -369,9 +369,9 @@ func seedDocumentCopies(t *testing.T, database *store.Store, template model.Arti
 			from seeded_documents d cross join document_block_versions v where v.artifact_id = $1
 			on conflict (artifact_id) do update set version = excluded.version, windows_owed_at = excluded.windows_owed_at,
 				store_version = excluded.store_version, store_owed_at = excluded.store_owed_at, store_owed_rule = excluded.store_owed_rule`, []any{template.ID}},
-		{"the grammar index's debts", `
-			delete from refs_grammar_owed o using seeded_documents d
-			where o.id = d.id::uuid and o.kind not in (select t.kind from refs_grammar_owed t where t.id = $1)`, []any{template.ID}},
+		{"the reference index's debts", `
+			delete from refs_forms_owed o using seeded_documents d
+			where o.id = d.id::uuid and o.kind not in (select t.kind from refs_forms_owed t where t.id = $1)`, []any{template.ID}},
 		{"the indexed versions", `
 			insert into document_indexed_versions (artifact_id, version)
 			select d.id::uuid, v.version from seeded_documents d cross join document_indexed_versions v where v.artifact_id = $1`, []any{template.ID}},

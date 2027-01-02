@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -117,11 +116,6 @@ func TestABlockOfEachTypeThatWaitsOnAPersonHoldsItsAsk(t *testing.T) {
 			}
 			if targets := askPartTargets(t, tx, ask); len(targets) != 0 {
 				t.Errorf("the parts of the ask whose block its document holds link to %v, want nothing", targets)
-			}
-			resetOneSourceSeed(t, tx)
-			seedInBatches(t, tx, 10, clock.Real())
-			if owed := oneSourceSeedOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask}) {
-				t.Errorf("the one source seed owes %v, want the ask whose block its document holds", owed)
 			}
 		})
 	}

@@ -8,7 +8,6 @@
 ["TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete"]	300
 ["TestADeletedPostHasNoKeywordTextFromItsDelete"]	300
 ["TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns"]	300
-["TestADirectWriteOfTheSearchVectorQueuesTheChange"]	300
 ["TestADocumentPastTheSearchVectorLimitVersionsAndIsFound"]	300
 ["TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors"]	300
 ["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300
@@ -19,7 +18,6 @@
 ["TestAMeaningSearchHoldsItsHitsToTheQuerysConditions"]	300
 ["TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning"]	300
 ["TestANegatedWordAtACutLeavesOutTheVersionsThenThatHoldIt"]	300
-["TestAPassDropsTheQueuedChangesThatNameNoProject"]	300
 ["TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding"]	300
 ["TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate"]	300
 ["TestAPastTimeKeywordSearchFindsTheTextThen"]	300
@@ -36,8 +34,6 @@
 ["TestAReadOnlyTokensSearchStoresItsRecord"]	300
 ["TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee"]	300
 ["TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites"]	300
-["TestARefreshWithNoChangeLeavesTheRowAsItWas"]	300
-["TestARefreshWithNoChangeReadsNoItem"]	300
 ["TestARouteSearchRecordsTheHandlersTimeAndStatus"]	300
 ["TestASearchAnswersBeforeItsRecordIsStored"]	300
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
@@ -78,7 +74,6 @@
 ["TestASnippetKeepsASourceTheSplitWouldReadAsATag"]	300
 ["TestASnippetMarksAWordInsideAJoinedName"]	300
 ["TestASnippetThatMarksAWordIsNotCutAgain"]	300
-["TestAStepPassLeavesOnlyChangesItsSnapshotCannotSee"]	300
 ["TestATitleListReadsOnlyTheNamesThatHoldEveryWord"]	300
 ["TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning"]	300
 ["TestAWriteBetweenTheCountAndThePageChangesNeither"]	300
@@ -88,7 +83,6 @@
 ["TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen"]	300
 ["TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch"]	300
 ["TestAnEditedIssueMessageStartsAKeywordVersion"]	300
-["TestAnEventAppendQueuesNoChange"]	300
 ["TestAnIdleWorkerSendsNoStatement"]	300
 ["TestAnIssueTitlePastTheSearchVectorLimitIsRefused"]	300
 ["TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore"]	300
@@ -165,7 +159,6 @@
 ["TestNearCopyChecksRecordANudge"]	300
 ["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300
 ["TestNearCopyChecksRecordTheStepAReadWaitedAt"]	300
-["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
 ["TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst"]	300
 ["TestOnlyAMeaningSearchNamesItsVectorSet"]	300
 ["TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem"]	300
@@ -174,10 +167,6 @@
 ["TestPastTimeSearchUsesCurrentProjectAccess"]	300
 ["TestPresentHybridKeepsCommentAndDocumentKeywordHits"]	300
 ["TestQueueInsertsDoNotNotifyTheEventLog"]	300
-["TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt"]	300
-["TestRefreshCountsAProjectCreatedSinceTheLastPass"]	300
-["TestRefreshCountsAWriterThatCommitsAfterAPass"]	300
-["TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow"]	300
 ["TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled"]	300
 ["TestRelatedCheckBoundsBlankTextIsNotMade"]	300
 ["TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout"]	300
@@ -220,7 +209,6 @@
 ["TestRelatedTermsHoldToTheMatchBudget"]	300
 ["TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds"]	300
 ["TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords"]	300
-["TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion"]	300
 ["TestRelatedTermsSayATextHoldsNoLexeme"]	300
 ["TestRelatedTermsSkipASingleWordPastTheMatchBudget"]	300
 ["TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes"]	300

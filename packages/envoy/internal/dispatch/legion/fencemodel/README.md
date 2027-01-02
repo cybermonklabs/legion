@@ -31,8 +31,8 @@ These calls stay out of the model's own steps, since PostgreSQL grants a release
 It fails unless its traces reach a committed write, a refused write, raises answered at once below the fence and at its own epoch, a raise that moved the fence, a raise that read the fence again under the gate and changed nothing, a raise probed behind the gate, and a write and a raise queued behind a raise that moved the fence.
 
 A raise's originating database failure before a comparison makes the replay unavailable, not a counterexample that catches a planted fault.
-`RaiseHooks.SetupFailed` distinguishes initial fence reads, transaction starts, activation setup and registry reads from gate and epoch disagreements.
-Busy and earlier-build refusals, observed gate or queue disagreements, and post-gate commit failures remain comparisons.
+`RaiseHooks.SetupFailed` distinguishes initial fence reads, transaction starts and the bound of the lock waits from gate and epoch disagreements.
+Busy refusals, observed gate or queue disagreements, and post-gate commit failures remain comparisons.
 The model target first runs `TestReplayRaiseSetupFailures` and `TestReplayRaiseControl` once with its unpatched replay binary and the same PostgreSQL service.
 It checks that both tests exist and stops before the model pipeline if either fails.
 The manifest selects only `TestTheFenceCodeAgreesWithItsModel`, so baseline-only regression assertions never run against a planted fault.
@@ -71,5 +71,5 @@ The `ci` depth runs `typecheck`, `test`, `simulate`, `exhaustive` (TLC over ever
 The `deep` depth simulates longer traces, replays four seeds of 100 traces, and gives TLC two workers.
 
 The model leaves out a write's transactions after its first, which run the same step at the same epoch, a write that names no epoch, a transaction that wrote nothing, and the refusal of an isolation level other than read committed.
-It leaves out the raise's activation lock and its check of the server process registry, the bound on its lock waits (`FENCE_BUSY`), which change no fence, and the projects that share a gate's key.
+It leaves out the bound on the raise's lock waits (`FENCE_BUSY`), which changes no fence, and the projects that share a gate's key.
 It does not model fairness, crashes or the PostgreSQL lock queue, whose order only delays a grant.

@@ -95,14 +95,14 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		t.Fatalf("read %s's embedding: %v", subjects.Issue, err)
 	}
 	subjects.RareWord = word(t, conn, subjects.Project, "the rarest", `
-		select s.lexeme from search_term_stats s
-		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit 1`, rareWordFloor)
+		select w.word from search_word_counts w
+		where w.project_key = $1 and w.items >= $2 order by w.items, w.word limit 1`, rareWordFloor)
 	subjects.MediumWord = word(t, conn, subjects.Project, "a middling", `
-		select s.lexeme from search_term_stats s
-		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc, s.lexeme limit 1`, mediumWordFloor)
+		select w.word from search_word_counts w
+		where w.project_key = $1 and w.items >= $2 order by w.items, w.word limit 1`, mediumWordFloor)
 	subjects.CommonWord = word(t, conn, subjects.Project, "the commonest", `
-		select s.lexeme from search_term_stats s
-		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc desc, s.lexeme limit 1`, 0)
+		select w.word from search_word_counts w
+		where w.project_key = $1 and w.items >= $2 order by w.items desc, w.word limit 1`, 0)
 	subjects.AnswersSince, subjects.AnswerSessions = answerSubjects(t, conn)
 	return subjects
 }

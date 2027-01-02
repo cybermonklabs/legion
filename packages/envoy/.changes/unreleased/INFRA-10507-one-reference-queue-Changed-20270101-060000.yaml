@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch now keeps the texts whose links it must index again in one queue, `refs_forms_owed`,
+  instead of nine. The repair queues of four earlier releases have no reader and no writer any
+  more. The tables of the eight other queues go in a later release. The update copies each text that
+  still waits in one of them into `refs_forms_owed`.
+
+  - The duty that reads the queue takes the lease `refs-forms-scope` (before, `refs-forms-one-source`).
+  - Its log line, `dispatch: refs forms index`, has no `queue` field any more, and counts in `scopes`
+    the documents whose changed questions made it read other texts again.
+  - The log line `dispatch: block index` has no `items`, `texts`, `owed_items` and `owed_texts` any more.
+  - After a rollback to the release before, that release logs `skipped a row of a kind it does not
+    drain` for each row of the kind `scope`. Nothing is lost, because it finds the same row in its own
+    queue. The down file of migration `20270101050001` removes these rows.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10507

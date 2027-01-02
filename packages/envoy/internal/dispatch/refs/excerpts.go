@@ -520,24 +520,6 @@ func OweExcerpts(b *store.WriteBatch, fromID string, version int) {
 	})
 }
 
-func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		b.QueueLockWait("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1
-		order by to_kind, to_id
-		for no key update
-	`, fromID)
-		b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		with owed as (
-			update refs set excerpt_version = null
-			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
-	`, fromID)
-	})
-}
-
 const staleExcerptsBatch = 100
 
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"

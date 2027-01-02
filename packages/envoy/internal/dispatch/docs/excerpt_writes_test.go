@@ -3,19 +3,14 @@ package docs
 import (
 	"context"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -232,44 +227,16 @@ func owedVersionOfDocument(t *testing.T, database *store.Store, document string)
 
 func signingKeyFingerprints(t *testing.T) []string {
 	t.Helper()
-	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
+	const signingKey = "K0"
+	keys, err := auth.ParseSigningKeys(signingKey)
 	if err != nil {
-		t.Fatalf("parse signing key %q: %v", processestest.MainProcessSigningKey, err)
+		t.Fatalf("parse signing key %q: %v", signingKey, err)
 	}
 	return keys.Fingerprints()
 }
 
-func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), '', $1, $2, $3, $4, now() + interval '1 hour')`,
-		signingKeyFingerprints(t), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
-		t.Fatalf("register a process of the release before the owed row: %v", err)
-	}
-}
-
-type largeVersionSide struct {
-	name     string
-	byRow    bool
-	stage    func(t *testing.T, database *store.Store)
-	database *store.Store
-	service  *Service
-	doc      string
-	seq      int64
-}
-
 func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
 	t.Parallel()
-	sides := []*largeVersionSide{
-		{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-			registerProcess(t, database, "")
-		}},
-		{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
-			registerProcess(t, database, "")
-			registerProcessOwingExcerptsByRow(t, database)
-		}},
-	}
 	ctx := context.Background()
 	const mentions = 50
 	targets := make([]string, mentions)
@@ -288,41 +255,47 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 		}
 		return b.String() + largeListSuffix(smallBlockIndexBound)
 	}
-	v1 := build("Uncited paragraph one.", "")
-	alone := sides[0]
+	database := storetest.Open(t)
+	service := blockIndexServiceOn(t, database)
+	service.blockIndexBound = smallBlockIndexBound
+	installRefsUpdateTrigger(t, database)
 
-	answers := func(s *largeVersionSide) map[string]string {
+	deferred := func(step, document string) {
+		t.Helper()
+		if version := blockIndexAt(t, database, document); version != nil {
+			t.Fatalf("%s's block index = %d, want nil (deferred past %d blocks)", step, *version, smallBlockIndexBound)
+		}
+	}
+	answers := func(document string) map[string]string {
 		t.Helper()
 		served := make(map[string]string, len(targets))
 		for _, target := range targets {
-			stored, err := refs.StoredExcerptsOf(ctx, s.database.Pool, model.Actor{}, "issue", target, []string{s.doc})
+			stored, err := refs.StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", target, []string{document})
 			if err != nil {
-				t.Fatalf("%s: read the stored excerpts of %s: %v", s.name, target, err)
+				t.Fatalf("read the stored excerpts of %s: %v", target, err)
 			}
-			served[target] = stored[s.doc].Text
+			served[target] = stored[document].Text
 		}
 		return served
 	}
-	answersAlike := func(step string) map[string]string {
+	requireAnswered := func(step, document string) {
 		t.Helper()
-		ours := answers(alone)
-		for _, other := range sides[1:] {
-			if got := answers(other); !maps.Equal(ours, got) {
-				t.Errorf("after %s the databases answer apart: %s %v, %s %v", step, alone.name, ours, other.name, got)
+		for target, answer := range answers(document) {
+			if answer == "" {
+				t.Errorf("after the drains of %s %s is answered with the document's name, want its paragraph", step, target)
 			}
 		}
-		return ours
 	}
-	drain := func(s *largeVersionSide, blockFirst bool) {
+	drain := func(blockFirst bool) {
 		t.Helper()
 		reconcile := func() {
-			if _, _, err := reconcileExcerpts(ctx, s.service); err != nil {
-				t.Fatalf("%s: reconcile the excerpts: %v", s.name, err)
+			if _, _, err := reconcileExcerpts(ctx, service); err != nil {
+				t.Fatalf("reconcile the excerpts: %v", err)
 			}
 		}
 		index := func() {
-			if tick := reconcileBlockIndex(t, s.service, ""); tick.Documents != 1 {
-				t.Fatalf("%s: the block-index pass indexed %d documents, want 1", s.name, tick.Documents)
+			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+				t.Fatalf("the block-index pass indexed %d documents, want 1", tick.Documents)
 			}
 		}
 		if blockFirst {
@@ -334,28 +307,12 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 		}
 	}
 
-	for _, s := range sides {
-		s.database = storetest.Open(t)
-		s.service = blockIndexServiceOn(t, s.database)
-		s.service.blockIndexBound = smallBlockIndexBound
-		installRefsUpdateTrigger(t, s.database)
-		s.stage(t, s.database)
-		if got, err := fleetOwesExcerptsByRow(ctx, s.database.Pool); err != nil || got != s.byRow {
-			t.Fatalf("%s: fleetOwesExcerptsByRow = %t (%v), want %t", s.name, got, err, s.byRow)
-		}
-		s.doc = writeIndexedDocument(t, s.database, s.service, "large-fifty", v1)
-		settle(t, s.database, s.doc)
-		if version := blockIndexAt(t, s.database, s.doc); version != nil {
-			t.Fatalf("%s: version 1's block index = %d, want nil (deferred past %d blocks)", s.name, *version, smallBlockIndexBound)
-		}
-		drain(s, false)
-		assertStoredExcerptsEqualCut(t, s.database, s.service, s.doc, 1, 1)
-	}
-	for target, answer := range answersAlike("version 1's drains") {
-		if answer == "" {
-			t.Fatalf("after version 1's drains %s is answered with the document's name, want its paragraph", target)
-		}
-	}
+	document := writeIndexedDocument(t, database, service, "large-fifty", build("Uncited paragraph one.", ""))
+	settle(t, database, document)
+	deferred("version 1", document)
+	drain(false)
+	assertStoredExcerptsEqualCut(t, database, service, document, 1, 1)
+	requireAnswered("version 1", document)
 
 	for _, step := range []struct {
 		name       string
@@ -367,71 +324,42 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 		{"version 2, which changes no excerpt", 2, build("Uncited paragraph two.", ""), nil, false},
 		{"version 3, which rewrites the paragraph citing CORE-107", 3, build("Uncited paragraph two.", "CORE-107"), []string{"CORE-107"}, true},
 	} {
-		for _, s := range sides {
-			s.seq = latestRefsUpdateSeq(t, s.database)
-			uploadDocumentVersion(t, s.database, s.service, s.doc, step.markdown)
-			if version := blockIndexAt(t, s.database, s.doc); version != nil {
-				t.Fatalf("%s: %s's block index = %d, want nil (deferred past %d blocks)", s.name, step.name, *version, smallBlockIndexBound)
-			}
-			var updates []refsUpdate
-			updates, s.seq = refsUpdatesSince(t, s.database, s.seq)
-			if owed := owedVersionOfDocument(t, s.database, s.doc); owed != step.number {
-				t.Errorf("%s: after %s the owed row holds %d, want %d", s.name, step.name, owed, step.number)
-			}
-			if !s.byRow {
-				if len(updates) != 0 {
-					t.Errorf("%s: %s updated %d rows of refs, want none: it owes the document in one row: %+v", s.name, step.name, len(updates), updates)
-				}
-				continue
-			}
-			if len(updates) != mentions {
-				t.Errorf("%s: %s updated %d rows of refs, want each of its %d mentions set null, as the release before does", s.name, step.name, len(updates), mentions)
-			}
-			for target, row := range readStoredRefs(t, s.database, s.doc) {
-				if row.ExcerptVersion != nil {
-					t.Errorf("%s: after %s the mention of %v is stamped %d, want it owed", s.name, step.name, target, *row.ExcerptVersion)
-				}
-			}
+		written := latestRefsUpdateSeq(t, database)
+		uploadDocumentVersion(t, database, service, document, step.markdown)
+		deferred(step.name, document)
+		updates, drained := refsUpdatesSince(t, database, written)
+		if owed := owedVersionOfDocument(t, database, document); owed != step.number {
+			t.Errorf("after %s the owed row holds %d, want %d", step.name, owed, step.number)
 		}
-		for target, answer := range answersAlike(step.name + ", before its drains") {
+		if len(updates) != 0 {
+			t.Errorf("%s updated %d rows of refs, want none: it owes the document in one row: %+v", step.name, len(updates), updates)
+		}
+		for target, answer := range answers(document) {
 			if answer != "" {
 				t.Errorf("after %s, before its drains, %s is answered with %q, want the document's name", step.name, target, answer)
 			}
 		}
 
-		for _, s := range sides {
-			drain(s, step.blockFirst)
-			updates, next := refsUpdatesSince(t, s.database, s.seq)
-			s.seq = next
-			want := len(step.changed)
-			if s.byRow {
-				want = mentions
-			}
-			if len(updates) != want {
-				t.Errorf("%s: the drains of %s updated %d rows of refs, want %d: %+v", s.name, step.name, len(updates), want, updates)
-			}
-			if !s.byRow {
-				for _, update := range updates {
-					if !slices.Contains(step.changed, update.ToID) {
-						t.Errorf("%s: the drains of %s wrote the mention of %s, whose excerpt did not change", s.name, step.name, update.ToID)
-						continue
-					}
-					assertOnlyExcerptColumnsChanged(t, s.name+" "+update.ToID, update.ChangedColumns, true)
-				}
-			}
-			assertStoredExcerptsEqualCut(t, s.database, s.service, s.doc, step.number, 0)
-			if freshness := excerptFreshnessOf(t, s.database, s.doc); freshness == nil || *freshness != step.number {
-				t.Errorf("%s: after the drains of %s the freshness is %v, want %d", s.name, step.name, freshness, step.number)
-			}
-			if owed := owedVersionOfDocument(t, s.database, s.doc); owed != 0 {
-				t.Errorf("%s: after the drains of %s the owed row holds %d, want none", s.name, step.name, owed)
-			}
+		drain(step.blockFirst)
+		updates, _ = refsUpdatesSince(t, database, drained)
+		if len(updates) != len(step.changed) {
+			t.Errorf("the drains of %s updated %d rows of refs, want %d: %+v", step.name, len(updates), len(step.changed), updates)
 		}
-		for target, answer := range answersAlike("the drains of " + step.name) {
-			if answer == "" {
-				t.Errorf("after the drains of %s %s is answered with the document's name, want its paragraph", step.name, target)
+		for _, update := range updates {
+			if !slices.Contains(step.changed, update.ToID) {
+				t.Errorf("the drains of %s wrote the mention of %s, whose excerpt did not change", step.name, update.ToID)
+				continue
 			}
+			assertOnlyExcerptColumnsChanged(t, update.ToID, update.ChangedColumns, true)
 		}
+		assertStoredExcerptsEqualCut(t, database, service, document, step.number, 0)
+		if freshness := excerptFreshnessOf(t, database, document); freshness == nil || *freshness != step.number {
+			t.Errorf("after the drains of %s the freshness is %v, want %d", step.name, freshness, step.number)
+		}
+		if owed := owedVersionOfDocument(t, database, document); owed != 0 {
+			t.Errorf("after the drains of %s the owed row holds %d, want none", step.name, owed)
+		}
+		requireAnswered(step.name, document)
 	}
 }
 
@@ -464,7 +392,6 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 		seed          []seedRow
 		freshness     int
 		debt          int
-		byRow         bool
 		updates       int
 		cutChanges    bool
 		preserved     bool
@@ -483,9 +410,6 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 			found:    []text.Ref{citation, citation, {Kind: "url", ID: "https://example.com"}, {Kind: "person", ID: "alice"}, {Kind: "session", ID: "session"}, {Kind: "role", ID: "reviewer"}},
 			excerpts: known, seed: []seedRow{{target: unknown, stamp: number(2)}}, wantFresh: 2},
 		{name: "M5 deferred whole document", found: []text.Ref{citation}, wantDebt: 2, wantOwed: true},
-		{name: "M5 deferred beside by-row build", found: []text.Ref{citation}, byRow: true, wantDebt: 2, wantOwed: true},
-		{name: "M5 by-row build still clears an existing survivor", found: []text.Ref{citation, {Kind: "issue", ID: second.ID}},
-			seed: []seedRow{{target: first, stamp: number(1), cut: &cut}}, byRow: true, updates: 1, wantDebt: 2, wantOwed: true},
 		{name: "M6 older unchanged survivor", found: []text.Ref{citation}, excerpts: known,
 			seed: []seedRow{{target: first, stamp: number(1), cut: &cut}}, preserved: true, wantFresh: 2},
 		{name: "M6 current unchanged survivor", found: []text.Ref{citation}, excerpts: known,
@@ -514,9 +438,6 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 		test := cases[index]
 		t.Run(test.name, func(t *testing.T) {
 			database, service := blockIndexService(t)
-			if test.byRow {
-				registerProcessOwingExcerptsByRow(t, database)
-			}
 			candidate := writeIndexedDocument(t, database, service, "candidate", "No citations.\n")
 			twin := writeIndexedDocument(t, database, service, "twin", "No citations.\n")
 			at := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
@@ -577,7 +498,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 				`, candidate)); err != nil {
 					return err
 				}
-				_, err := replaceVersionRefsAndClear(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
+				_, err := replaceVersionRefs(ctx, tx, candidate, 2, at, located, nil, test.excerpts, true)
 				return err
 			}); err != nil {
 				t.Fatalf("joined computed replacement: %v", err)
@@ -631,9 +552,6 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 						refs.QueueRecordExcerpts(b, twin, 2, test.excerpts)
 					} else {
 						refs.OweExcerpts(b, twin, 2)
-						if test.byRow {
-							refs.ClearExcerpts(b, twin)
-						}
 					}
 					return nil
 				})
@@ -713,7 +631,7 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 					`, candidate)); err != nil {
 						return err
 					}
-					_, err := replaceVersionRefsAndClear(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
+					_, err := replaceVersionRefs(ctx, tx, candidate, 3, at, located, nil, test.excerpts, true)
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -864,7 +782,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					for j, ref := range citations {
 						located[j] = text.Located{Ref: ref}
 					}
-					change, err := replaceVersionRefsAndClear(ctx, tx, document, version, at, located, nil, cuts[i], true)
+					change, err := replaceVersionRefs(ctx, tx, document, version, at, located, nil, cuts[i], true)
 					if err != nil {
 						return err
 					}
@@ -951,14 +869,6 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 			t.Fatalf("queued debt=%d, want settled", owed)
 		}
 	}
-}
-
-func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, blocksIndexed)
-	if err != nil || clearOwed == nil {
-		return changes, err
-	}
-	return changes, write(ctx, tx, clearOwed)
 }
 
 func TestAVersionWriteSendsEachNewOrChangedExcerptOnce(t *testing.T) {

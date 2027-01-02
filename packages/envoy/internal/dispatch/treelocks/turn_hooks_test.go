@@ -30,8 +30,7 @@ func (g graph) anotherServer() graph {
 func (g graph) inTurn(writes ...Write) (pgx.Tx, error) {
 	return g.pool.BeginInTurn(g.t.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, write := range writes {
-			write.TreesAlone = true
-			if _, err := Lock(ctx, tx, write); err != nil {
+			if _, _, err := Lock(ctx, tx, write); err != nil {
 				return err
 			}
 		}
@@ -80,7 +79,7 @@ func TestWritesBehindOneTreeWaitWithOneConnection(t *testing.T) {
 	holder := g.holding(root)
 	begun := make([]<-chan turnBegun, writes)
 	for i := range begun {
-		begun[i] = g.startInTurn(Write{Exclusive: []string{root}})
+		begun[i] = g.startInTurn(Write{Named: Named{Exclusive: []string{root}}})
 	}
 	g.awaitWaiting(1, writes-1)
 	if held := g.pool.Stat().AcquiredConns(); held != 2 {
@@ -107,10 +106,10 @@ func TestReadersOfOneTreeWorkTogether(t *testing.T) {
 	g := openGraph(t)
 	root := g.byLock(1)[0]
 	g.root(root)
-	read := Write{Shared: []string{root}}
+	read := Write{Named: Named{Shared: []string{root}}}
 	first := g.hasTurn(g.startInTurn(read), "the first reader of the tree")
 	second := g.hasTurn(g.startInTurn(read), "the second reader, beside the first")
-	changes := g.startInTurn(Write{Exclusive: []string{root}})
+	changes := g.startInTurn(Write{Named: Named{Exclusive: []string{root}}})
 	g.awaitWaiting(0, 1)
 	g.commit(first)
 	g.commit(second)
@@ -124,7 +123,7 @@ func TestAWriteHoldsNoLaterTreeWhileItWaitsForAnEarlierOne(t *testing.T) {
 	g.root(trees...)
 	earlier, later := trees[0], trees[1]
 	holder := g.holding(earlier)
-	waits := g.startInTurn(Write{Exclusive: []string{later}}, Write{Exclusive: []string{earlier}})
+	waits := g.startInTurn(Write{Named: Named{Exclusive: []string{later}}}, Write{Named: Named{Exclusive: []string{earlier}}})
 	g.awaitWaiting(1, 0)
 	probe := g.begin()
 	var free bool
@@ -154,7 +153,7 @@ func TestServersThatLearnTheirTreesInOtherOrdersNeverStopEachOther(t *testing.T)
 					var writes []Write
 					for _, tree := range random.Perm(len(trees))[:3] {
 						picked = append(picked, trees[tree])
-						writes = append(writes, Write{Exclusive: []string{trees[tree]}})
+						writes = append(writes, Write{Named: Named{Exclusive: []string{trees[tree]}}})
 					}
 					tx, err := on.inTurn(writes...)
 					if err == nil {

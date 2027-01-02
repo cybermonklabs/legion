@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -114,13 +113,6 @@ func requireRankAcrossEvents(t *testing.T, ctx context.Context, database *store.
 	}
 }
 
-func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *store.Store, why string) {
-	t.Helper()
-	if earlier, err := processes.EarlierRankLockOrder(ctx, database.Pool); err != nil || earlier {
-		t.Fatalf("a live process with no rank lock order %s: %t (%v); want none", why, earlier, err)
-	}
-}
-
 func rankAcrossHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
 	t.Helper()
 	holder, err := database.Pool.Begin(ctx)
@@ -194,7 +186,6 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 	failOnDeadlockLogged(t, builds, beside)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
-	requireNoEarlierRankLockOrder(t, ctx, database, "beside this build alone")
 
 	p, q := uniqueProjectKey(t, "RFP"), uniqueProjectKey(t, "RFQ")
 	for _, project := range []string{p, q} {

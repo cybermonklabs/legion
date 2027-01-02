@@ -148,7 +148,7 @@ func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 		pull(1, issueAt("ACME", 10), atHead(free), failedChecks),
 		pull(2, mergewindow.DeliveryRank{}, atHead(failure), failedChecks),
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour); err != nil {
 		t.Fatalf("spend the installation's hourly posts: %v", err)
 	}

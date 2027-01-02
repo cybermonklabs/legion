@@ -77,8 +77,8 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 				t.Parallel()
 				var rig failingRead
 				for _, path := range []string{
-					"/api/v2/projects/CORE/architecture-sources/legion/arch", "/api/v2/projects/CORE/spec-sources/legion/arch",
-					"/api/v1/projects/CORE/architecture-sources/legion/arch", "/api/v1/projects/CORE/spec-sources/legion/arch",
+					"/api/v2/projects/CORE/architecture-sources/legion/arch",
+					"/api/v1/projects/CORE/architecture-sources/legion/arch",
 				} {
 					if rig.handler == nil || failure.limited {
 						rig = serveFailingRead(t, read.method, read.path, failure.answer)
@@ -107,7 +107,7 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 					if said := refused.Body.String(); strings.Contains(said, canary) || strings.Contains(said, "127.0.0.1") {
 						t.Errorf("the answer of PUT %s holds words of GitHub's failure: %s", path, said)
 					}
-					if stored := apitest.CountRows(t, rig.database, `select (select count(*) from architecture_sources) + (select count(*) from spec_sources)`); stored != 0 {
+					if stored := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources`); stored != 0 {
 						t.Errorf("PUT %s was refused and %d sources are saved, want none", path, stored)
 					}
 				}

@@ -182,7 +182,6 @@ const validCalls = {
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
   dispatch_architecture_source: specFor("dispatch_architecture_source").example,
-  dispatch_spec_source: specFor("dispatch_spec_source").example,
   dispatch_open_asks: {},
   dispatch_answers: {},
   dispatch_whoami: {},
@@ -539,21 +538,18 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test.each(["dispatch_architecture_source", "dispatch_spec_source"] as const)(
-    "%s lists sources but refuses writes and write-only fields",
-    (name) => {
-      const schema = schemaFor(name);
-      expect(schema.safeParse({ action: "list", project: "CORE" }).success).toBe(true);
-      for (const call of [
-        { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
-        { action: "remove", project: "CORE", repo: "acme/infra" },
-        { action: "list", project: "CORE", repo: "acme/infra" },
-        { action: "list", project: "CORE", branch: "main" },
-      ]) {
-        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(false);
-      }
+  test("dispatch_architecture_source lists sources but refuses writes and write-only fields", () => {
+    const schema = schemaFor("dispatch_architecture_source");
+    expect(schema.safeParse({ action: "list", project: "CORE" }).success).toBe(true);
+    for (const call of [
+      { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+      { action: "remove", project: "CORE", repo: "acme/infra" },
+      { action: "list", project: "CORE", repo: "acme/infra" },
+      { action: "list", project: "CORE", branch: "main" },
+    ]) {
+      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(false);
     }
-  );
+  });
 
   test("dispatch_issue_update takes advances_revision beside advances, never alone", () => {
     const update = schemaFor("dispatch_issue_update");

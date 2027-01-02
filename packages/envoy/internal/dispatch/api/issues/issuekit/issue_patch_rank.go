@@ -133,21 +133,6 @@ func requireRankNeighboursSeen(ctx context.Context, q core.Queryer, call core.Is
 	return err
 }
 
-func ProbeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) error {
-	move := call.Fields.Rank
-	if move == nil {
-		return nil
-	}
-	plan, err := boardrank.PlanMove(ctx, q, call.RankVisibility, call.Key, move.After, move.Before)
-	if err != nil || !plan.Equal {
-		return nil
-	}
-	if seen, err := rankNeighboursSeen(ctx, q, call); err != nil || !seen {
-		return err
-	}
-	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
-}
-
 func PlanBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
@@ -158,9 +143,6 @@ func PlanBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall
 		if err := requireRankNeighboursSeen(ctx, q, call); err != nil {
 			return plan, err
 		}
-	}
-	if err == nil && plan.Equal {
-		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
 	return plan, refuseBoardRank(err)
 }

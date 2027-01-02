@@ -128,8 +128,8 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
 	half := func(from int) {
 		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
-			select 'installation:1', $1, 'o/other', lpad(to_hex(n), 40, '0'), false, false from generate_series($3::int, $3::int + $2::int - 1) n`,
+		if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved, creates_run)
+			select 'installation:1', $1, 'o/other', lpad(to_hex(n), 40, '0'), 'merge-window', false, false from generate_series($3::int, $3::int + $2::int - 1) n`,
 			h.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour, from); err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +182,7 @@ func TestAnAdoptedRunIsPostedWhenThePassAdoptsIt(t *testing.T) {
 	if _, _, _, ok := published(t, h, heads[1]); ok {
 		t.Fatal("#1's lost create left a posted row, so the pass adopts nothing")
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, heads[3], h.Clock.Now().Add(-10*time.Minute)); err != nil {
+	if _, err := h.Store.Pool.Exec(t.Context(), `update check_run_verdicts set posted_at = $2 where head_sha = $1`, heads[3], h.Clock.Now().Add(-10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	backlog(t, h, 2)
@@ -215,7 +215,7 @@ func TestTheEvaluatorPostsTheStayPatchOfAWaitsRunOnTheWholeBound(t *testing.T) {
 	h.GitHub.HideQueuePulls()
 	h.Reconcile()
 	backlog(t, h, 2)
-	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, heads[3], now.Add(-10*time.Minute)); err != nil {
+	if _, err := h.Store.Pool.Exec(t.Context(), `update check_run_verdicts set posted_at = $2 where head_sha = $1`, heads[3], now.Add(-10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	h.Pass()
@@ -235,12 +235,12 @@ func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 	t.Helper()
 	now := h.Clock.Now()
 	var spent int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation = 'installation:1' and attempted_at > $1`,
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where installation = 'installation:1' and attempted_at > $1`,
 		now.Add(-time.Hour)).Scan(&spent); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved, creates_run)
-		select 'installation:1', $1, 'o/other', lpad(to_hex(n), 40, '0'), false, false from generate_series(1, $2) n`,
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved, creates_run)
+		select 'installation:1', $1, 'o/other', lpad(to_hex(n), 40, '0'), 'merge-window', false, false from generate_series(1, $2) n`,
 		now.Add(-59*time.Minute), mergewindow.CapWaitPostsPerHour-spent-creates-1); err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestTheEvaluatorPostsEveryCreateBeforeAnyPatchAndPatchesStalestFirstAcrossR
 		create(heads[3], "failure", capTitle(3, 1)), create(heads[4], "failure", capTitle(4, 1)))
 	now := h.Clock.Now()
 	for k, n := range []int{3, 1, 4, 2} {
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, heads[n], now.Add(time.Duration(k*2-10)*time.Minute)); err != nil {
+		if _, err := h.Store.Pool.Exec(t.Context(), `update check_run_verdicts set posted_at = $2 where head_sha = $1`, heads[n], now.Add(time.Duration(k*2-10)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}

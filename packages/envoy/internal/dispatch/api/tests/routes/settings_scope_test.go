@@ -40,13 +40,7 @@ func settingsActor() map[string]any {
 }
 
 func everySettingsWrite(project string) []settingsWrite {
-	actor := settingsActor()
-	v1 := "/api/v1/projects/" + project
-	session := "?session=" + settingsTokenSession
-	return apitest.JoinRows("everySettingsWrite", func(write settingsWrite) string { return write.name }, []settingsWrite{
-		{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", map[string]any{"branch": "main", "actor": actor}, http.StatusOK},
-		{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch" + session, nil, http.StatusNoContent},
-	}, apitest.RowsFor(&everySettingsWriteByModule, project)...)
+	return apitest.JoinRows("everySettingsWrite", func(write settingsWrite) string { return write.name }, nil, apitest.RowsFor(&everySettingsWriteByModule, project)...)
 }
 
 var everySettingsWriteByModule apitest.ModuleRows[func(project string) []settingsWrite]
@@ -69,7 +63,7 @@ func newSettingsScopeRig(t *testing.T) *testserver.ControllerAPIRig {
 	return testserver.NewControllerAPIRig(t, testserver.ArchitectureAppOptions(t, fake))
 }
 
-// Every write of a setting in /api/v2, and of a spec source or a Legion daemon in /api/v1, refuses
+// Every write of a setting in /api/v2, and of a Legion daemon in /api/v1, refuses
 // a credential that does not hold the settings scope, 403 OAUTH_SCOPE_REQUIRED under the challenge
 // naming it, before it writes: a personal token holding person and approve, which is what these
 // writes needed before, and the deployment's shared token. A personal token holding settings alone
@@ -103,10 +97,9 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	v2 := "/api/v2/projects/" + project
 	branch := map[string]any{"branch": "main"}
 	const (
-		v1Source     = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}"
-		v1SpecSource = "/api/v1/projects/{key}/spec-sources/{owner}/{repo}"
-		put          = "PUT "
-		del          = "DELETE "
+		v1Source = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}"
+		put      = "PUT "
+		del      = "DELETE "
 	)
 	return apitest.JoinRows("controllerSettingsWrites", func(write controllerSettingsWrite) string { return write.name }, []controllerSettingsWrite{
 		{settingsWrite{"v1 default assignee", http.MethodPut, v1 + "/default-assignee", map[string]any{"assignee": apitest.BrokerTestPerson}, http.StatusOK}, controllerNoSetup, "PUT /api/v1/projects/{key}/default-assignee"},
@@ -114,8 +107,6 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, controllerPersonSetup(http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK), "DELETE /api/v1/projects/{key}/proven-sessions"},
 		{settingsWrite{"v1 architecture source", http.MethodPut, v1 + "/architecture-sources/legion/arch", branch, http.StatusOK}, controllerNoSetup, put + v1Source},
 		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v2+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v1Source},
-		{settingsWrite{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", branch, http.StatusOK}, controllerNoSetup, put + v1SpecSource},
-		{settingsWrite{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, controllerPersonSetup(http.MethodPut, v1+"/spec-sources/legion/arch", branch, http.StatusOK), del + v1SpecSource},
 	}, apitest.RowsFor(&controllerSettingsWritesByModule, project)...)
 }
 
