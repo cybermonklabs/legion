@@ -72,7 +72,7 @@ func (l RowSecurityList) stampValueSteps(name string) (string, error) {
 	return "if was_unfilled or tg_op = 'INSERT' or " + changedColumns(slices.Compact(read)) + " then\n  " + locks + "\nend if;\n", nil
 }
 
-const itemValueLocks = "20270102010005_item_value_locks"
+const itemValueLocks = "20270102100005_item_value_locks"
 
 // ItemValueLockMigration renders the triggers by which a new item, and a new document, component or project, wait for each
 // row that looked for it (stampValueSteps). The trigger of a new issue comes with the item claims.

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -39,8 +38,7 @@ func TestThePassLocksThePullRequestsOfItsLendingBeforeItsRows(t *testing.T) {
 			}
 			storetest.RequireItemLockedFirst(t, pool, repo, 1, `select 1 from merge_window_stack_lending where repo = 'o/r' for update`, func(ctx context.Context) error {
 				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					_, err := storeStackLending(ctx, tx, events.NewBroker(), repo, lending, at, true)
-					return err
+					return replaceStackLending(ctx, tx, repo, lending, at)
 				})
 			})
 		})

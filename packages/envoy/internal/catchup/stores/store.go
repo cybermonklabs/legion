@@ -20,6 +20,7 @@ type Store struct {
 	asks    *bus.LeaderAsks
 	api     bus.JetStreamAPI
 	infoAPI bus.JetStreamAPI
+	passAPI bus.JetStreamAPI
 
 	absences absences
 }
@@ -46,6 +47,7 @@ func New(conns Conns, places *Places, kind Kind, asks *bus.LeaderAsks) (*Store, 
 	s := &Store{conns: conns, places: places, kind: kind, asks: asks}
 	s.api = bus.JetStreamAPI{Requests: s}
 	s.infoAPI = bus.JetStreamAPI{Requests: infoRequests{store: s}}
+	s.passAPI = bus.JetStreamAPI{Requests: passRequests{store: s}}
 	return s, nil
 }
 

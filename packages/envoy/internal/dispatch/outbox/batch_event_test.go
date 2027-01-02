@@ -63,7 +63,7 @@ func TestABatchEventStillLeavesWithItsNumbers(t *testing.T) {
 	}
 
 	publisher := &recordingPublisher{}
-	stop := run(t, database, publisher, broker)
+	stop := runDeps(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener, OwnSubjectEvents: wholeOwnSubjects}))
 	defer stop()
 	for project, id := range rows {
 		waitFor(t, "the batch's event on "+project, func() bool { return publishedAt(t, database, id) != nil })

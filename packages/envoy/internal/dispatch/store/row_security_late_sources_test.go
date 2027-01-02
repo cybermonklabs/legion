@@ -36,7 +36,7 @@ var sourcedRows = []sourcedRow{
 		held: `t.from_id = ` + lateNode + ` and t.to_kind = 'value'`},
 	{name: "a relation of a priority", table: "priority_tuples", link: true,
 		insert: `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('issue', ` + lateIssue + `, 'blocks', 'issue', 'OPEN-1', now(), '{"kind":"user","id":"carol"}', 0)`,
+			values ('issue', ` + lateIssue + `, 'mentions', 'issue', 'OPEN-1', now(), '{"kind":"user","id":"carol"}', 0)`,
 		held: `t.from_id = ` + lateIssue + ` and t.to_kind <> 'value'`},
 	{name: "a value of a priority", table: "priority_tuples",
 		insert: `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)

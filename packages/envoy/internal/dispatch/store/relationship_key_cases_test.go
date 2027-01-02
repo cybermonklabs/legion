@@ -108,7 +108,7 @@ func relationshipKeySeed(t *testing.T, database *Store) {
 		values ('00000000-0000-4000-8000-000000000901', 1, 'Historical key words',
 			'[{"kind":"user","id":"surface@example.com","project":"SURFACE"}]');
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('artifact', 'agent/relationship-copy/key-source', 'doc', 'project', 'live', now(), '{"kind":"user","id":"surface@example.com"}', 0);
+		values ('artifact', 'agent/relationship-copy/key-source', 'document', 'project', 'live', now(), '{"kind":"user","id":"surface@example.com"}', 0);
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('artifact', 'agent/relationship-copy/key-source', 'title', 'value', 'Historical key words', now(), '{"kind":"user","id":"surface@example.com"}', 0),
 			('artifact', 'agent/relationship-copy/key-source', 'mentions', 'issue', 'SURFACE-902', now(), '{"kind":"user","id":"surface@example.com"}', 0);

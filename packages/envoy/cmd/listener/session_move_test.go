@@ -130,6 +130,13 @@ func (r *moveRecords) look(t *testing.T) {
 	waitFor(t, "the first look at the records of moves", func() bool { return !r.delivery.paths.Measure().Complete.IsZero() })
 }
 
+func (r *moveRecords) awaitReadAsOld(t *testing.T, sessionID string) {
+	t.Helper()
+	waitFor(t, "a read that finds the session on the old path", func() bool {
+		return r.delivery.paths.Ask(testwait.Context(t), sessionID, nil).Side == sessionpath.Old
+	})
+}
+
 func (r *moveRecords) write(t *testing.T, sessionID string, value []byte) {
 	t.Helper()
 	if _, err := r.js.Publish(testwait.Context(t), "$KV."+native.TransfersBucket+"."+sessionID, value); err != nil {
@@ -446,13 +453,23 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	}
 
 	records.put(t, moves, moveOpen)
-	requireRefused := func(what string) {
+	openUnlessRefused := func(what string) *relaySocketClient {
 		t.Helper()
-		_, response, err := rig.dialAs(t, moves, rig.upgradeHeader(t, moves, "access-token-of-"+moves), relaySubprotocol)
-		if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		client, response, err := rig.dialAs(t, moves, rig.upgradeHeader(t, moves, "access-token-of-"+moves), relaySubprotocol)
+		if err == nil {
+			return client
+		}
+		if response == nil || response.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("%s = %v (%s), want 503", what, err, describeUpgrade(response))
 		}
 		requireUpgradeCode(t, what, response, "path_elsewhere")
+		return nil
+	}
+	requireRefused := func(what string) {
+		t.Helper()
+		if openUnlessRefused(what) != nil {
+			t.Fatalf("%s was opened, want 503 path_elsewhere", what)
+		}
 	}
 	requireRefused("a new socket of a session that moves")
 	if code, reason := open[moves].closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != "path_elsewhere" {
@@ -466,7 +483,11 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	records.reads.fail.Store(false)
 
 	records.put(t, moves, moveEnded(native.SideLegacy, true))
-	rig.openWith(t, moves, "access-token-of-"+moves).stillOpen(10*relaySocketTestCheck, "a session that is back")
+	back := testwait.Until(t, "the listener to open a socket of a session that is back", func() (*relaySocketClient, bool) {
+		client := openUnlessRefused("a new socket of a session that is back")
+		return client, client != nil
+	})
+	back.stillOpen(10*relaySocketTestCheck, "a session that is back")
 }
 
 func TestARepairLeavesASessionThatTheListenerDoesNotServe(t *testing.T) {
@@ -763,6 +784,7 @@ func TestALossOfMessagesIsRepairedOnceTheSideIsKnownAgain(t *testing.T) {
 			}
 
 			records.reads.fail.Store(false)
+			records.awaitReadAsOld(t, session)
 			clk.askAgain(t)
 			requireFrames(t, standIn.receive(t, len(handled)), handled...)
 			if rig.created(t, session).Equal(created) {
@@ -906,6 +928,7 @@ func TestAConsumerThatFollowsMoreServesWhileTheSideIsNotKnown(t *testing.T) {
 		t.Fatalf("the filter is %v, want the one that stood, with %s", filter(), otherTopic)
 	}
 	records.reads.fail.Store(false)
+	records.awaitReadAsOld(t, session)
 	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
 	if !slices.Equal(filter(), asked) {
 		t.Fatalf("the filter is %v once the side is known, want %v", filter(), asked)
@@ -1384,6 +1407,79 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 		} else {
 			rig.requireNoConsumer(t, session)
 		}
+	}
+}
+
+func TestAProgramThatAsksForTheOldPathLongAfterItsMoveIsCounted(t *testing.T) {
+	t.Parallel()
+	const counted = "envoy_session_moves_late_old_path_sessions"
+	type program struct {
+		session, install string
+		status           int
+		reason           string
+	}
+	programs := []program{
+		{"ses_late", "", http.StatusServiceUnavailable, "path_elsewhere"},
+		{"ses_late_too_old", "install the plugin 9.9.9 or later", http.StatusConflict, "path_too_old"},
+	}
+	tokenOf := func(p program) string { return "access-token-of-" + p.session }
+	for name, listen := range map[string]func(t *testing.T, clk clock.Clock) (*moveRecords, func(t *testing.T, p program) (status int, body string)){
+		"with a registration": func(t *testing.T, clk clock.Clock) (*moveRecords, func(t *testing.T, p program) (int, string)) {
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			records := followMovesOn(t, rig.sessionConsumerRig, clk)
+			edge := newEdgeRigServingOn(t, []string{"PRIV"}, rig)
+			for _, p := range programs {
+				says := sessionAnswer(p.session, "outside@example.com", edge.caller.JKT())
+				says.Projects, says.StoredPath, says.PathInstall = []string{"PRIV"}, "native", p.install
+				edge.broker.Says(tokenOf(p), says)
+			}
+			return records, func(t *testing.T, p program) (int, string) {
+				answer := edge.subscribe(t, tokenOf(p), p.session)
+				return answer.Code, answer.Body.String()
+			}
+		},
+		"with a web connection": func(t *testing.T, clk clock.Clock) (*moveRecords, func(t *testing.T, p program) (int, string)) {
+			rig, registrations := newRelaySocketRig(t), newSessionConsumerRig(t)
+			records := followMovesOn(t, registrations, clk)
+			rig.sockets.delivery = registrations.deps.consumers
+			for _, p := range programs {
+				says := relaySocketAnswer(p.session, rig.caller.JKT(), time.Hour, relaySocketProject)
+				says.StoredPath, says.PathInstall = "native", p.install
+				rig.broker.Says(tokenOf(p), says)
+			}
+			return records, func(t *testing.T, p program) (int, string) {
+				_, response, err := rig.dialAs(t, p.session, rig.upgradeHeader(t, p.session, tokenOf(p)), relaySubprotocol)
+				if err == nil || response == nil {
+					t.Fatalf("%s opens a web connection on the old path: %v, want a refusal", p.session, err)
+				}
+				return response.StatusCode, describeUpgrade(response)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(time.Now())
+			records, ask := listen(t, clk)
+			met := metrics.New()
+			serveSessionMoves(met, records.delivery.paths)
+			for _, p := range programs {
+				records.put(t, p.session, moveEnded(native.SideNative, false))
+			}
+			for _, step := range []struct {
+				later time.Duration
+				want  float64
+			}{{sessionpath.LateAfter - time.Minute, 0}, {2 * time.Minute, float64(len(programs))}} {
+				clk.Advance(step.later)
+				for _, p := range programs {
+					if status, body := ask(t, p); status != p.status || !strings.Contains(body, `"`+p.reason+`"`) {
+						t.Fatalf("%s asks for the old path: %d %s, want %d %s", p.session, status, body, p.status, p.reason)
+					}
+				}
+				if got := seriesOf(t, chainMetrics(met)(t), counted); len(got) != 1 || got[""] != step.want {
+					t.Errorf("%v more after the moves ended, %s = %v, want %v", step.later, counted, got, step.want)
+				}
+			}
+		})
 	}
 }
 

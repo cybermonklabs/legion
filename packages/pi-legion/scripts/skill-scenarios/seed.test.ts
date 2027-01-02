@@ -228,7 +228,7 @@ class FakeDispatch {
           ),
       ],
       [
-        /^POST \/api\/v1\/issues$/,
+        /^POST \/api\/v2\/issues$/,
         () => {
           const key =
             this.issueKeys.shift() ??
@@ -287,7 +287,7 @@ class FakeDispatch {
             : json({ code: "ISSUE_NOT_FOUND" }, 404),
       ],
       [
-        /^POST \/api\/v1\/artifacts\/([^/]+)\/approval-requests$/,
+        /^POST \/api\/v2\/artifacts\/([^/]+)\/approval-requests$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
           if (artifact === undefined) return json({ code: "ARTIFACT_NOT_FOUND" }, 404);
@@ -330,7 +330,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const ask: FakeAsk = {
             id: this.id("ask"),
@@ -350,10 +350,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/asks\/([^/]+)\/answer$/,
+        /^PUT \/api\/v2\/asks\/([^/]+)\/state$/,
         (id) => {
           const ask = this.asks.find((a) => a.id === id);
           if (ask === undefined) return json({ error: "not found" }, 404);
+          if (body?.state !== "answered") return json({ code: "STATE_INVALID" }, 400);
           if (body?.expected_edited_at !== ask.edited_at) return json({ code: "ASK_EDITED" }, 409);
           ask.state = "answered";
           ask.answer = {
@@ -366,7 +367,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/asks$/,
+        /^GET \/api\/v2\/issues\/([^/]+)\/asks$/,
         (issue) => {
           const reads = (this.asksReads.get(issue) ?? 0) + 1;
           this.asksReads.set(issue, reads);
@@ -389,7 +390,10 @@ class FakeDispatch {
                 block_id: block.block_id,
               });
           }
-          return json(this.asks.filter((a) => a.issue_key === issue));
+          const items = this.asks
+            .filter((a) => a.issue_key === issue)
+            .map((a) => ({ ...a, urgency: "med" }));
+          return json({ items, limit: 200, offset: 0, total: items.length });
         },
       ],
       [
@@ -693,7 +697,7 @@ function source(oldSpec?: string): string {
 }
 const writes = () =>
   dispatch.calls
-    .filter((call) => call.method === "POST")
+    .filter((call) => call.method !== "GET")
     .map((call) => `${call.who} ${call.path.replace(/[^/]+-\d+/g, "<id>")}`);
 
 describe("spec-writing", () => {
@@ -702,15 +706,15 @@ describe("spec-writing", () => {
     const file = path.join(dir, "fixture.json");
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
-      "alice /api/v1/issues",
+      "alice /api/v2/issues",
       "alice /api/v1/issues/<id>/comments",
-      "agent /api/v1/issues/<id>/asks",
+      "agent /api/v2/issues/<id>/asks",
       "alice /api/v1/issues/<id>/comments",
-      "alice /api/v1/asks/<id>/answer",
+      "alice /api/v2/asks/<id>/state",
       "alice /api/v1/issues/<id>/comments",
       "alice /api/v1/issues/<id>/comments",
     ]);
-    const posts = dispatch.calls.filter((call) => call.method === "POST");
+    const posts = dispatch.calls.filter((call) => call.method !== "GET");
     expect(posts[0]?.body).toEqual({
       project: WORLD_PROJECT.key,
       force: true,
@@ -730,6 +734,7 @@ describe("spec-writing", () => {
     });
     expect(seed.SEED_ASKER.id).not.toBe(runSession.id);
     expect(posts[4]?.body).toEqual({
+      state: "answered",
       selected: ["Shorten"],
       text: "The wait is the cost.",
       expected_edited_at: null,
@@ -805,11 +810,11 @@ describe("spec-writing", () => {
       dispatch.calls.length = 0;
       await seed.specWriting(path.join(freshDir("seed"), "fixture.json"), src);
       expect(writes(), ask).toEqual([
-        "alice /api/v1/issues",
-        "agent /api/v1/issues/<id>/asks",
+        "alice /api/v2/issues",
+        "agent /api/v2/issues/<id>/asks",
         "alice /api/v1/issues/<id>/comments",
         "alice /api/v1/issues/<id>/comments",
-        "alice /api/v1/asks/<id>/answer",
+        "alice /api/v2/asks/<id>/state",
       ]);
     }
   });
@@ -832,7 +837,7 @@ describe("spec-rewrite", () => {
   test("creates the issue with the source's old-spec.md as its spec", async () => {
     const dir = freshDir("seed");
     await seed.specRewrite(path.join(dir, "fixture.json"), source("## Summary\n\nThe old spec.\n"));
-    const created = dispatch.calls.find((call) => call.path === "/api/v1/issues");
+    const created = dispatch.calls.find((call) => call.path === "/api/v2/issues");
     expect(created?.body?.spec).toBe("## Summary\n\nThe old spec.\n");
   });
 
@@ -961,12 +966,13 @@ describe("answer", () => {
       `${JSON.stringify({ ask: "agent-open", selected: ["Yes"], text: "Yes, do it." })}\n`
     );
     await seed.answer(fixture(dir, spec), answers);
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/agent-open/answer",
+        method: "PUT",
+        path: "/api/v2/asks/agent-open/state",
         who: "alice",
         body: {
+          state: "answered",
           selected: ["Yes"],
           text: "Yes, do it.",
           expected_edited_at: "2026-10-24T10:05:00Z",
@@ -1006,12 +1012,16 @@ describe("approve", () => {
     );
     const dir = runDir();
     await seed.approve(fixture(dir, spec));
-    expect(dispatch.calls.filter((call) => call.method === "POST")).toEqual([
+    expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([
       {
-        method: "POST",
-        path: "/api/v1/asks/approval-spec/answer",
+        method: "PUT",
+        path: "/api/v2/asks/approval-spec/state",
         who: "alice",
-        body: { selected: ["Approve"], expected_edited_at: "2026-10-24T11:00:00Z" },
+        body: {
+          state: "answered",
+          selected: ["Approve"],
+          expected_edited_at: "2026-10-24T11:00:00Z",
+        },
       },
     ]);
   });
@@ -1215,7 +1225,7 @@ describe("tester-proof", () => {
     const file = path.join(freshDir("seed"), "fixture.json");
     await seed.testerProofIssue(file);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
-    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v1/issues");
+    expect(`${posts[0]?.who} ${posts[0]?.path}`).toBe("agent /api/v2/issues");
     expect(posts[0]?.body).toMatchObject({ project: WORLD_PROJECT.key, force: true });
     expect(String(posts[0]?.body?.spec)).toContain(":::requirement{#r1}");
     expect(String(posts[0]?.body?.spec)).not.toContain("## Acceptance");
@@ -1436,11 +1446,13 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
-      ["/api/v1/issues", first.title],
-      ["/api/v1/issues", second.title],
+      ["/api/v2/issues", first.title],
+      ["/api/v2/issues", second.title],
       ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
       ["/api/v1/issues/FWD-1/artifacts", "verification.md"],
     ]);
@@ -1462,12 +1474,14 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
-      ["/api/v1/issues", first.title],
+      ["/api/v2/issues", first.title],
       ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
-      ["/api/v1/issues", second.title],
+      ["/api/v2/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
   });
@@ -1845,7 +1859,7 @@ describe("controller-p0 seed", () => {
     ]);
     expect(dispatch.issues.get(x.key)?.spec_artifact).toBe(fixture.xSpecId);
     const created = dispatch.calls.filter(
-      ({ method, path }) => method === "POST" && path === "/api/v1/issues"
+      ({ method, path }) => method === "POST" && path === "/api/v2/issues"
     );
     expect(created.map(({ body, who }) => [body?.title, who])).toEqual(
       fixture.issues.map(({ title }) => [title, "alice"])

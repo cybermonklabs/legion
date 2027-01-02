@@ -19,6 +19,7 @@ go_test(
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
+    # Only Bazel applies the C parser patch. Direct go test with both tags uses the unpatched library.
     local_test_tags = ["projection_native_parser"],  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
@@ -69,6 +70,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/issues/lists",
         "//packages/envoy/internal/dispatch/api/issues/nodes",
+        "//packages/envoy/internal/dispatch/api/issues/plans",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
@@ -80,6 +82,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/boardrank",
+        "//packages/envoy/internal/dispatch/checkinreport",
         "//packages/envoy/internal/dispatch/checkins",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -106,6 +109,8 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -122,6 +127,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -139,7 +145,6 @@ go_test(
         "@rules_go//go/platform:linux": [
             "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
             "@com_github_pganalyze_pg_query_go_v6//parser",
-            "@com_github_wasilibs_go_pgquery//parser",
             "@org_golang_google_protobuf//proto",
         ],
         "//conditions:default": [],

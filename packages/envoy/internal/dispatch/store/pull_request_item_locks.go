@@ -31,7 +31,7 @@ var settledItemLocks = NewItemLocksSQL(`select $1::text as repo, $2::integer as 
 // QueueItemSettlement queues the settlement of the marks of pull request number of repo, a name in lower case. The
 // settlement stores the item, so the lock on its number comes ahead.
 func QueueItemSettlement(batch *LockBatch, repo string, number int) {
-	QueueLockWait(batch, "lock the head of the pull request", `select pg_advisory_xact_lock(`+PullRequestHeadLockKeyOf("$1")+`) from (values ($2::bigint)) pr(number)`, repo, number)
+	QueueLockWait(batch, "lock the head of the pull request", `select pg_advisory_xact_lock(`+PullRequestHeadLockKey+`) from (values ($2::bigint)) pr(number)`, repo, number)
 	QueueLockWait(batch, "lock the stored heads of the pull request", `select 1 from public.pull_request_heads h
 		where regexp_replace(lower(h.repo), '\.git$', '') = $1 and h.number = $2 order by h.repo collate "C" for no key update`, repo, number)
 	batch.QueueExec("lock the number of the pull request", settledItemLocks, repo, number)

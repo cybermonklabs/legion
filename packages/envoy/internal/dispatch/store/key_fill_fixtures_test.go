@@ -207,7 +207,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "graph_tuples":
 		node := map[string]string{
-			"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`, "subject_project": `'SEEDB'`,
+			"kind": `'comment'`, "supertag": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`, "subject_project": `'SEEDB'`,
 			"target_project_keys": `'[]'::jsonb`, "target_owner_required": `false`, "target_parties": `'[]'::jsonb`,
 			"copied_project_keys": `'[]'::jsonb`, "copied_owner_required": `false`, "copied_parties": `'[]'::jsonb`,
 		}
@@ -216,22 +216,22 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = 2
 		fixture.cleanup = fmt.Sprintf(`delete from public.graph_tuples held using generate_series(1, %d) n where held.from_kind = 'comment' and held.from_id = %s::text; `, keyFillDearest, keyFillSource("comments", "n")) + keyFillNodesGone
 	case "graph_nodes":
-		fixture.row = map[string]string{"kind": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`}
+		fixture.row = map[string]string{"kind": `'comment'`, "supertag": `'comment'`, "id": keyFillSource("comments", "n"), "project_key": `'SEEDB'`}
 		fixture.sources = 2
 		fixture.cleanup = keyFillNodesGone
 	case "workflow_nodes":
-		fixture.row = map[string]string{"kind": `'workflow_run'`, "id": `'fill-' || n`}
+		fixture.row = map[string]string{"kind": `'step'`, "supertag": `'step'`, "id": `'fill-' || n`}
 		fixture.beside = []keyFillClone{{relation: "workflow_tuples", row: map[string]string{
 			"seq":       `4000000 + n`,
-			"from_kind": `'workflow_run'`,
+			"from_kind": `'step'`,
 			"from_id":   `'fill-' || n`,
 			"kind":      `'part_of'`,
 			"to_kind":   `'issue'`,
 			"to_id":     keyFillIssue,
 		}}}
 	case "workflow_tuples":
-		fixture.row = map[string]string{"from_kind": `'workflow_run'`, "from_id": `'fill-tuple-' || n`, "kind": `'part_of'`, "to_kind": `'issue'`, "to_id": keyFillIssue}
-		fixture.beside = []keyFillClone{{relation: "workflow_nodes", row: map[string]string{"kind": `'workflow_run'`, "id": `'fill-tuple-' || n`}}}
+		fixture.row = map[string]string{"from_kind": `'step'`, "from_id": `'fill-tuple-' || n`, "kind": `'part_of'`, "to_kind": `'issue'`, "to_id": keyFillIssue}
+		fixture.beside = []keyFillClone{{relation: "workflow_nodes", row: map[string]string{"kind": `'step'`, "supertag": `'step'`, "id": `'fill-tuple-' || n`}}}
 		fixture.sources = 2
 	case "message_block_refs":
 		fixture.sources = 2

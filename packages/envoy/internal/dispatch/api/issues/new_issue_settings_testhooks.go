@@ -5,7 +5,6 @@ package issues
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -29,15 +28,9 @@ func (s *Server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	set, problem := NewIssueSettingsFrom(input.Label, input.Session)
-	switch problem {
-	case "label":
-		core.WriteError(w, r, apicode.InvalidBody,
-			"label must be a label an issue may carry, or empty for none")
-		return
-	case "session":
-		core.WriteError(w, r, apicode.InvalidBody,
-			"session must be a session id, or empty for no conversation")
+	set, _, err := NewIssueSettingsFrom(input.Label, input.Session)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Hooks.NewIssueOverride.Store(&set)
