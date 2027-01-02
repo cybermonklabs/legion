@@ -329,3 +329,32 @@ func TestAWalkTakesTheIDThatNoPathGivesFromItsRow(t *testing.T) {
 		})
 	}
 }
+
+// A test that borrows a row of the product names it by its own address. It finds the row also where
+// only a case of another address holds it, and one with an address of its own before that.
+func TestABorrowedRowIsFoundAmongTheEntriesOfCases(t *testing.T) {
+	t.Parallel()
+	builders := []func(*core.Server) core.RouteRow{
+		func(*core.Server) core.RouteRow { return faultPosts() },
+		func(*core.Server) core.RouteRow {
+			row := faultEntry(http.MethodPost, "/issues/{key}/made-up-votes", faultVote{})
+			row.Description = "The row of the address."
+			return row
+		},
+	}
+	for pattern, want := range map[string]string{
+		"/issues/{key}/made-up-notes": testserver.MadeUpRow().Description,
+		"/issues/{key}/made-up-votes": "The row of the address.",
+	} {
+		row := testserver.RowAmong(&core.Server{}, builders, http.MethodPost, pattern)
+		if row.Method != http.MethodPost || row.Pattern != pattern || row.Description != want {
+			t.Errorf("the row of POST %s is %s %s, %q, want the one that says %q", pattern, row.Method, row.Pattern, row.Description, want)
+		}
+	}
+	defer func() {
+		if said := recover(); said != "no row states GET /issues/{key}/made-up-notes" {
+			t.Errorf("a row that neither an address nor a case holds: the search says %v, want it to name the row", said)
+		}
+	}()
+	testserver.RowAmong(&core.Server{}, builders, http.MethodGet, "/issues/{key}/made-up-notes")
+}

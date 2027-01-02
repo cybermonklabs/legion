@@ -119,6 +119,7 @@ export function QueryError({
           {!offersRetry ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
+              aria-busy={retry.out || undefined}
               aria-label={
                 retryWhat === undefined ? undefined : `${retry.label} loading ${retryWhat}`
               }

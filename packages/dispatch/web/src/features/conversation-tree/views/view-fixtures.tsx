@@ -4,8 +4,9 @@ import { render } from "@testing-library/react";
 
 import { ApiError, api } from "../../../api/client";
 
-import { answerRowId, assembleTree, rowIdOf } from "../assemble";
+import { answerRowId, assembleTree } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 import { TreeView, type TreeViewName } from "./TreeView";
 import type { ViewStep } from "./view-parts";

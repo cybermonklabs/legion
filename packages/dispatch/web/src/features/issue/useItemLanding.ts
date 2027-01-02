@@ -1,9 +1,8 @@
+import type { IDCandidate, IssueDetails } from "@legion/contracts";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
-
 import { ApiError, ambiguousItems } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
-import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { referenceNodeQuery, useWholeRouteRead } from "../refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
@@ -18,10 +17,10 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
 export type ItemLanding =
   | { kind: "pending" }
-  | { kind: "redirect"; to: string; owner?: string }
+  | { kind: "redirect"; id: string; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
-  | { kind: "turn"; read: PageRead }
+  | { kind: "turn"; id: string; read: PageRead }
   | { kind: "missing"; read?: PageRead }
   | { kind: "unavailable"; read: PageRead };
 
@@ -110,17 +109,20 @@ export function useItemLanding(
     return item.issue_key === null
       ? { kind: "missing" }
       : {
+          id: item.id,
           kind: "redirect",
           owner: item.issue_key,
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
   if (inDocument === undefined) {
-    return { kind: "turn", read: itemRead };
+    return { id: item.id, kind: "turn", read: itemRead };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const to = documentAddress(inDocument, issue.artifacts);
-  return to === undefined ? { kind: "turn", read: itemRead } : { kind: "redirect", to };
+  return to === undefined
+    ? { id: item.id, kind: "turn", read: itemRead }
+    : { id: item.id, kind: "redirect", to };
 }

@@ -87,7 +87,7 @@ function BlockPicture({
     const pressed = host ?? element;
     let lightbox: PictureLightbox | undefined;
     const show = () => {
-      lightbox = openPictureLightbox(element.ownerDocument, src, caption) ?? lightbox;
+      lightbox = openPictureLightbox(src, caption);
     };
     const open = (event: MouseEvent) => {
       if (!isPlainClick(event)) return;

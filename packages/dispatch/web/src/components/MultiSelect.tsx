@@ -1,5 +1,4 @@
 import {
-  Icon,
   type IconName,
   ListboxHead,
   ListboxNote,
@@ -42,7 +41,6 @@ import {
 } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
-import { TruncatedText } from "./TruncatedText";
 import { PagePalette, useTooltips } from "./tooltips";
 
 function fold(value: string | undefined): string {
@@ -133,7 +131,6 @@ interface SharedProps {
   readonly triggerAriaLabel?: string;
   readonly triggerDescribedBy?: string;
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
-  readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
   readonly wide?: boolean;
 }
@@ -156,29 +153,21 @@ interface SingleProps extends SharedProps {
   readonly value?: string;
 }
 
-interface DrawnFace {
+interface FieldFace {
   readonly disabled?: boolean | undefined;
   readonly triggerGlyph?: undefined;
-}
-
-interface SharedFace extends DrawnFace {
-  readonly chevron?: undefined;
-  readonly triggerClassName?: undefined;
-  readonly triggerLook?: PickerTriggerLook;
-  readonly triggerSizing?: PickerTriggerProps["sizing"];
-  readonly triggerTextClassName?: undefined;
-}
-
-interface OwnFace extends DrawnFace {
-  readonly chevron?: boolean;
-  readonly triggerClassName: string;
   readonly triggerLook?: undefined;
-  readonly triggerSizing?: undefined;
-  readonly triggerTextClassName?: string | undefined;
+  readonly triggerSizing?: PickerTriggerProps["sizing"];
 }
 
-interface GlyphFace extends Omit<SharedFace, "disabled" | "triggerGlyph"> {
+interface LookFace extends Omit<FieldFace, "triggerLook" | "triggerSizing"> {
+  readonly triggerLook: Exclude<PickerTriggerLook, "field">;
+  readonly triggerSizing?: undefined;
+}
+
+interface GlyphFace extends Omit<FieldFace, "disabled" | "triggerGlyph" | "triggerSizing"> {
   readonly disabled?: undefined;
+  readonly triggerSizing?: undefined;
   readonly triggerGlyph: {
     readonly icon: IconName;
     readonly size?: ControlSize | undefined;
@@ -186,7 +175,7 @@ interface GlyphFace extends Omit<SharedFace, "disabled" | "triggerGlyph"> {
   };
 }
 
-type TriggerFace = SharedFace | OwnFace | GlyphFace;
+type TriggerFace = FieldFace | LookFace | GlyphFace;
 
 export type MultiSelectProps = (MultipleProps | SingleProps) & TriggerFace;
 
@@ -196,7 +185,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     ariaDisabled = false,
     canCreate = () => true,
     children,
-    chevron = true,
     control,
     createLabel = (value: string) => `Create "${value}"`,
     disabled = false,
@@ -222,13 +210,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     searchPlaceholder = searchLabel,
     staysPut,
     triggerAriaLabel,
-    triggerClassName,
     triggerDescribedBy,
     triggerGlyph,
     triggerLook,
     triggerSizing = "content",
-    triggerTextClassName = "",
-    triggerTitle,
     wholeWords,
     wide = false,
   } = props;
@@ -421,7 +406,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
 
   const search = (text: string) => {
     letGo(opening);
-    awaiting.current = { query: text };
+    awaiting.current = null;
     searchFor(text);
     onQueryChange?.(text);
   };
@@ -560,7 +545,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       row.click();
       return;
     }
-    if (keys(event, { ends: menuKeys === true && !modified && !event.shiftKey })) return;
+    if (keys(event, { ends: menuKeys === true && !event.shiftKey })) return;
     if (event.key === "Tab") {
       event.preventDefault();
       if (anchorRef !== undefined) giveBack();
@@ -637,53 +622,18 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             {triggerName}
           </span>
         ) : null}
-        {triggerClassName === undefined ? (
-          <PickerTrigger
-            {...pressed}
-            disabled={disabled}
-            look={triggerLook}
-            sizing={triggerSizing}
-            wordsId={single ? shownId : undefined}
-            wordsTitle={triggerTitle ?? pickedLabel}
-          >
-            {triggerText}
-          </PickerTrigger>
-        ) : (
-          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that shows its value and takes a class of its own from each caller; the design package has no part with those looks
-          <button {...pressed} className={triggerClassName} disabled={disabled} type="button">
-            {chevron ? (
-              <span
-                className="flex min-w-0 grow items-center gap-1"
-                id={single ? shownId : undefined}
-              >
-                {tooltips ? (
-                  <TruncatedText
-                    className={`min-w-0 grow ${triggerTextClassName}`}
-                    title={triggerTitle ?? pickedLabel}
-                  >
-                    {triggerText}
-                  </TruncatedText>
-                ) : (
-                  <span className={`min-w-0 grow [overflow-wrap:anywhere] ${triggerTextClassName}`}>
-                    {triggerText}
-                  </span>
-                )}
-                <span className={open ? "rotate-180" : undefined}>
-                  <Icon name="chevron-down" />
-                </span>
-              </span>
-            ) : single ? (
-              <span
-                className={triggerTextClassName === "" ? undefined : triggerTextClassName}
-                id={shownId}
-              >
-                {triggerText}
-              </span>
-            ) : (
-              triggerText
-            )}
-          </button>
-        )}
+        <PickerTrigger
+          {...pressed}
+          disabled={disabled}
+          {...(triggerLook === undefined
+            ? { sizing: triggerSizing, wordsTitle: pickedLabel }
+            : triggerLook === "compact"
+              ? { look: triggerLook, wordsTitle: pickedLabel }
+              : { look: triggerLook })}
+          wordsId={single ? shownId : undefined}
+        >
+          {triggerText}
+        </PickerTrigger>
       </>
     );
 

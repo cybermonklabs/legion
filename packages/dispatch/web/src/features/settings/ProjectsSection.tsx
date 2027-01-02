@@ -18,6 +18,7 @@ import type {
 } from "../../api/types";
 import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { listFieldLabel } from "../../components/list-field-look";
 import { PageError } from "../../components/PageError";
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
@@ -33,6 +34,7 @@ import {
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { NOT_OWNER_NAME } from "../../theme/settings-classes";
 import {
   borderDefault,
   dangerText,
@@ -42,7 +44,6 @@ import {
 import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
-import { NOT_OWNER_NAME, settingsFieldLabel } from "./classes";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -205,7 +206,7 @@ export function ProjectsSection(): ReactNode {
                 value={projectName}
               />
             </Field>
-            <div className={settingsFieldLabel}>
+            <div className={listFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}

@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { DispatchEvent, UserIssueState, UserState } from "@legion/contracts";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press must reach the window before the refetch notification.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -22,7 +23,6 @@ import {
   readingAs,
   waitForStart,
 } from "../../api/read-purpose";
-import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

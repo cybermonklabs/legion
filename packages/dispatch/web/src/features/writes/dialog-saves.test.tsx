@@ -11,6 +11,7 @@ import { ReplacingError } from "../../__tests__/replacing-error";
 import { answerArtifactReviews, answerAskDeclines } from "../../__tests__/send-answers";
 import type { Artifact, ArtifactReview, Ask } from "../../api/types";
 import { endPressOnLeaving, pressOfWrite } from "../../components/focus-place";
+import { ACT_AS_YOU } from "../../lib/dispatch-scope-choices";
 import { openAsk } from "../ask-body/ask-body-fixture";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -20,7 +21,6 @@ import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EditTokenDialog, NewTokenDialog } from "../settings/AgentTokenDialogs";
-import { ACT_AS_YOU } from "../settings/dispatch-scope-choices";
 import { useKeyedWrite } from "./useKeyedWrite";
 
 beforeAll(warmMarkdownRenderer);
