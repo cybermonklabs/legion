@@ -109,7 +109,7 @@ func (a *operation) beginPass(settled bool) *passRun {
 	return a.fact.pass
 }
 
-func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) error {
+func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
 	a.mu.Lock()
 	unsettled := a.unsettled
 	stale, owes := a.lastPass.Began.After(fact.Since), a.owed > a.paid
@@ -117,13 +117,13 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 	if unsettled.Began.After(fact.Since) {
 		end := a.fact.began
 		afterCommitBeforeNextFact(ctx, func() { a.bounded(unsettled, end) })
-		return nil
+		return nil, nil
 	}
 	if stale || !owes {
-		return nil
+		return nil, nil
 	}
-	_, _, err := a.promote(ctx, tx)
-	return err
+	_, released, err := a.promote(ctx, tx)
+	return released, err
 }
 
 func (a *operation) endFact(ctx context.Context) {
