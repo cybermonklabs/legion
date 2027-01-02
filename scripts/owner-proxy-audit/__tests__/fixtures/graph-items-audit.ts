@@ -449,7 +449,7 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
           }
           const listed =
             url.searchParams.get("sort") === "-id"
-              ? events.toReversed()
+              ? [...events].reverse()
               : events.filter((e) => e.id > after);
           const items = listed.slice(0, limit);
           return { status: 200, body: { items, total: null, limit, offset: 0 } };

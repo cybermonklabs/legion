@@ -41,7 +41,7 @@ function stubDispatch(log: readonly { id: number }[]): { url: string; asked: str
       if (after > LAST_ID) return new Response("POSITION_INVALID", { status: 400 });
       const items =
         url.searchParams.get("sort") === "-id"
-          ? log.filter(({ id }) => id <= LAST_ID).toReversed()
+          ? log.filter(({ id }) => id <= LAST_ID).reverse()
           : log.filter(({ id }) => id > after);
       return Response.json({ items: items.slice(0, limit), total: null, limit, offset: 0 });
     },
@@ -80,11 +80,7 @@ test("the census reads each page of the log up to the event that was newest when
   expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 });
   const read: { openings: { message: string }[] } = JSON.parse(stdout);
   expect(read.openings.map(({ message }) => message)).toEqual(["comment-900", "comment-1400"]);
-  expect(asked).toEqual([
-    "?sort=-id&limit=1",
-    "?after=0&limit=1000",
-    "?after=1000&limit=1000",
-  ]);
+  expect(asked).toEqual(["?sort=-id&limit=1", "?after=0&limit=1000", "?after=1000&limit=1000"]);
 });
 
 test("the census of an empty log reports nothing", async () => {
