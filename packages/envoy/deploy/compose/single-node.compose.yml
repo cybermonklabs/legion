@@ -5,6 +5,7 @@ services:
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     network_mode: host
     command:
+      - --config=/etc/nats/single-node.conf
       - --name=envoy-nats
       - --addr=127.0.0.1
       - --port=${NATS_PORT:-4222}
@@ -20,6 +21,12 @@ services:
       start_period: 5s
     volumes:
       - nats-data:/data
+      - type: bind
+        source: ./single-node.nats.conf
+        target: /etc/nats/single-node.conf
+        read_only: true
+        bind:
+          create_host_path: false
 
   buckets:
     build:

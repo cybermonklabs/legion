@@ -14,9 +14,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// PriorityStatement is statement, which resolves priorities with refs.IssuePriorityTerms, as the reader of ctx is sent it: word
+// for word while nothing can be hidden from them, so that read keeps its plan, and else as refs.ReadPastHiddenParents gives it.
+func PriorityStatement(ctx context.Context, statement string) string {
+	if !ViewerHidesRows(ctx) {
+		return statement
+	}
+	return refs.ReadPastHiddenParents(statement)
+}
 
 func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []SpecFormFinding, list SpecFormList) (*string, []SpecFormFinding, SpecFormList, error) {
 	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")

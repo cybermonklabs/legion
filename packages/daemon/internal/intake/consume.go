@@ -1455,7 +1455,7 @@ func outdatedFactLog(eventID string, fact Fact, outdatedBy int64) (string, []any
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {
 	id, ok := dispatchEventNumber(decoded.EnvelopeID)
 	if !ok {
-		outcome := dropNotStored(log, decoded,
+		outcome := dropNotStored(log, decoded, "dispatch_answer", "not read",
 			"reason", "its event_id is not dispatch-<n> with n a Dispatch event id, so it names no event Dispatch stores, and it was not read")
 		return decoded, outcome, true
 	}
