@@ -1,26 +1,22 @@
 /** @stack real opens the document's live room; the reply is delivered and re-read; the session's
  *  turn comes from the relay */
-import { exchangeDelivery } from "../web/src/features/agents/exchange-delivery";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
-  acceptAgentDelivery,
-  createAgentMessage,
   createArtifactComment,
   createComment,
+  createDirectPost,
   createIssue,
-  createMessage,
   createProject,
   createProjectDocument,
-  listAgentMessages,
-  listAgents,
+  listAgentComments,
   listArtifactComments,
   listComments,
-  listIssueMessages,
   listMyReplies,
   markThreadRead,
   putAgentState,
-  replyToMessageDelivery,
+  replyToDirectPost,
+  takeDirectPost,
 } from "./api";
 import { readsDocument } from "./document-reads";
 import { drawer } from "./inbox-drawer";
@@ -724,11 +720,11 @@ async function seedThreeShapes(): Promise<{
       asSession()
     );
   }
-  const message = await createMessage(issue.key, { body: "Where is the nightly build?" });
+  const message = await createComment(issue.key, { body: "Where is the nightly build?" });
   for (let index = 1; index <= 5; index += 1) {
-    await createMessage(
+    await createComment(
       issue.key,
-      { body: `Message reply ${index}.`, in_reply_to: message.id },
+      { body: `Message reply ${index}.`, reply_to: message.id },
       asSession()
     );
   }
@@ -742,12 +738,12 @@ async function seedThreeShapes(): Promise<{
     .filter((candidate) => candidate.reply_to === comment.id)
     .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(comment.id, comments[2]?.created_at ?? "");
-  const messages = (await listIssueMessages(issue.key)).find(
-    (read) => read.message.id === message.id
-  );
-  await markThreadRead(message.id, (messages?.replies ?? [])[2]?.created_at ?? "");
-  const exchange = (await listAgentMessages(THREAD_SESSION.session_id)).find(
-    (read) => read.message.id === agent
+  const messages = (await listComments(issue.key))
+    .filter((candidate) => candidate.reply_to === message.id)
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
+  await markThreadRead(message.id, messages[2]?.created_at ?? "");
+  const exchange = (await listAgentComments(THREAD_SESSION.session_id)).find(
+    (read) => read.id === agent
   );
   await putAgentState(THREAD_SESSION.session_id, {
     read_replies: (exchange?.replies ?? []).slice(0, 3).map((reply) => reply.id),
@@ -769,26 +765,26 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
     const page = await alice.newPage();
     await holdReadMarks(page);
     await page.goto("/");
-    for (const [id, kind] of [
-      [replyRowId(seeded.comment), "comment"],
-      [replyRowId(seeded.message), "message"],
-      [agentRowId(seeded.agent), "agent"],
+    for (const [id, kind, name] of [
+      [replyRowId(seeded.comment), "comment", "the comment thread"],
+      [replyRowId(seeded.message), "comment", "the message conversation"],
+      [agentRowId(seeded.agent), "agent", "the Agent thread"],
     ] as const) {
       await selectRow(page, id);
       const body = inboxPane(page).locator(`[data-inbox-thread-body="${kind}"]`);
-      await expect(body, kind).toBeVisible();
+      await expect(body, name).toBeVisible();
       await openFootConversation(body);
       await expect(
         body.getByRole("button", { name: "Show 3 earlier replies" }),
-        kind
+        name
       ).toBeVisible();
-      await expect(body.locator("[data-inbox-thread-turn]"), kind).toHaveCount(3);
-      await expect(body.locator("[data-inbox-thread-unread]"), kind).toHaveCount(2);
+      await expect(body.locator("[data-inbox-thread-turn]"), name).toHaveCount(3);
+      await expect(body.locator("[data-inbox-thread-unread]"), name).toHaveCount(2);
       const unreadMark = { exact: true, name: "Unread" } as const;
-      await expect(body.getByRole("img", unreadMark), kind).toHaveCount(2);
+      await expect(body.getByRole("img", unreadMark), name).toHaveCount(2);
       await expect(
         body.locator("[data-inbox-thread-unread]").getByRole("img", unreadMark),
-        kind
+        name
       ).toHaveCount(2);
     }
   } finally {
@@ -813,14 +809,6 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     delivery: "aside",
     replies: ["Green."],
   });
-  const before = (await listAgentMessages(THREAD_SESSION.session_id)).find(
-    (read) => read.message.id === agent
-  );
-  const live = (await listAgents()).find(
-    (candidate) => candidate.session_id === THREAD_SESSION.session_id
-  );
-  if (before === undefined || live === undefined) throw new Error("the seeded exchange is missing");
-  const expected = exchangeDelivery(live, before);
 
   const alice = await asUser(browser, "alice");
   try {
@@ -854,19 +842,17 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
     await selectRow(page, agentRowId(agent));
     await expect(pane.getByText("Hold the mirror for an hour.", { exact: true })).toBeVisible();
 
-    expect(expected.target).toBe(`session:${THREAD_SESSION.session_id}`);
-    expect(expected.delivery).toBe("aside");
     await expect
       .poll(async () => {
-        const read = (await listAgentMessages(THREAD_SESSION.session_id)).find(
-          (candidate) => candidate.message.id === agent
+        const row = (await listAgentComments(THREAD_SESSION.session_id)).find(
+          (candidate) => candidate.id === agent
         );
-        const sent = (read?.replies ?? []).find(
+        const sent = (row?.replies ?? []).find(
           (reply) => reply.body === "Hold the mirror for an hour."
         );
-        return (sent?.deliveries ?? []).at(-1)?.delivery;
+        return (sent?.deliveries ?? []).map(({ delivery, target }) => ({ delivery, target }));
       })
-      .toBe(expected.delivery);
+      .toEqual([{ delivery: "aside", target: `session:${THREAD_SESSION.session_id}` }]);
   } finally {
     await alice.close();
   }
@@ -882,12 +868,12 @@ test("a reply the session takes as its own turn says it is not yet confirmed unt
     delivery: "btw",
     replies: ["Green."],
   });
-  const followUp = await createAgentMessage(THREAD_SESSION.session_id, {
+  const followUp = await createDirectPost(THREAD_SESSION.session_id, {
     body: "Then hold the mirror.",
     delivery: "steer",
-    in_reply_to: root,
+    reply_to: root,
   });
-  await acceptAgentDelivery(followUp.id, 1, sessionActor());
+  await takeDirectPost(followUp.id, 1, sessionActor());
 
   const alice = await asUser(browser, "alice");
   try {
@@ -909,7 +895,7 @@ test("a reply the session takes as its own turn says it is not yet confirmed unt
       `/agents/${THREAD_SESSION.session_id}/live`
     );
 
-    await replyToMessageDelivery(
+    await replyToDirectPost(
       followUp.id,
       { attempt: 1, body: "Holding the mirror." },
       sessionActor()
