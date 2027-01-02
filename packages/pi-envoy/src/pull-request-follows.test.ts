@@ -564,7 +564,11 @@ describe("a pull request that a task subagent follows", () => {
           return release.promise;
         },
       });
-      const child = await bootSubagent("pr-follows-child-race", directory);
+      const child = await bootSubagent(
+        "pr-follows-child-race",
+        directory,
+        new ConfirmedJournal([], "ses_pr_follows_race_child")
+      );
       const topics = { topics: [pr.wide] };
       await child.use("envoy_subscribe", topics);
       holdRegistration = true;
@@ -659,7 +663,11 @@ describe("a pull request that a task subagent follows", () => {
             : undefined;
         },
       });
-      const child = await bootSubagent("pr-follows-subagent", sessionDirectory);
+      const child = await bootSubagent(
+        "pr-follows-subagent",
+        sessionDirectory,
+        new ConfirmedJournal([], "ses_pr_follows_subagent")
+      );
       await child.use("envoy_subscribe", { topics: [pr.wide] });
       expect([pr.base, pr.wide].map(host.listed)).toEqual([true, true]);
 

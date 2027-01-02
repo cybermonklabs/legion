@@ -312,6 +312,7 @@ export type RenderInboundResult = {
   readonly startsTurn?: false;
   readonly envelope?: InboundEnvelope;
   readonly dispatchActor?: DispatchEvent["actor"];
+  readonly dispatchNoticeActor?: DispatchEvent["actor"];
   readonly delivery?: DispatchDelivery;
   readonly rejectedDelivery?: DispatchDelivery;
   readonly malformedDelivery?: true;
@@ -1647,7 +1648,13 @@ export function dispatchEventCard(
 }
 
 export type DispatchRendering =
-  | DispatchNotice
+  | { readonly kind: "skip" }
+  | {
+      readonly kind: "notice";
+      readonly content: string;
+      readonly actor: DispatchEvent["actor"];
+      readonly startsTurn?: false;
+    }
   | {
       readonly kind: "unrecognised";
       readonly rejectedDelivery?: DispatchDelivery;
@@ -1666,7 +1673,8 @@ export function renderDispatchPayload(
   if (checkInChanged(frame.event.type)) return { kind: "skip" };
   if (!skipNothing && dispatchFrameDropped(frame, sessionID, topic)) return { kind: "skip" };
   const notice = dispatchNotice(frame.event, sessionID, topic);
-  if (notice?.kind === "notice" || (notice?.kind === "skip" && !skipNothing)) return notice;
+  if (notice?.kind === "notice") return { ...notice, actor: frame.event.actor };
+  if (notice?.kind === "skip" && !skipNothing) return notice;
   return dispatchEventCard(frame, context, wholeBody?.mark);
 }
 
@@ -1910,7 +1918,13 @@ export function renderInbound(
   if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
   if (dispatch?.kind === "notice") {
     const { content, startsTurn } = dispatch;
-    return { skip: false, content, envelope, ...(startsTurn === false ? { startsTurn } : {}) };
+    return {
+      skip: false,
+      content,
+      envelope,
+      dispatchNoticeActor: dispatch.actor,
+      ...(startsTurn === false ? { startsTurn } : {}),
+    };
   }
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;

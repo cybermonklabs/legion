@@ -195,11 +195,19 @@ func TestWhoSeesACopy(t *testing.T) {
 		{"the other one is private", []string{"ACME", "CORE"}, session("s1", "ACME"), map[string]rolelease.Answer{"CORE": rolelease.No}, rolelease.No},
 		{"nobody can say", []string{"ACME", "CORE"}, session("s1", "ACME"), nil, rolelease.Unknown},
 		{"one is private, and nobody can say of the other", []string{"CORE", "ZED"}, session("s1"), map[string]rolelease.Answer{"ZED": rolelease.No}, rolelease.No},
+		{"the other one is public, and the reader limited", []string{"ACME", "CORE"}, limited("s1", "ACME"), map[string]rolelease.Answer{"CORE": rolelease.Yes}, rolelease.No},
+		{"the token of a limited reader names each one", []string{"ACME", "CORE"}, limited("s1", "ACME", "CORE"), nil, rolelease.Yes},
 		{"a service", []string{"CORE", "ZED"}, service, nil, rolelease.Yes},
 	} {
 		c := rolelease.Mentions{Projects: row.names, Placed: true}
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != row.want {
 			t.Errorf("%s: %v, want %v", row.what, got, row.want)
+		}
+		holder := heldBy(func(l *rolelease.Lease) {
+			l.Holder.Sees = rolelease.Visibility{Known: !row.by.SeesAll, Projects: row.by.Projects, Limited: row.by.Limited}
+		})
+		if got := facts(holder, seen(0)).Held().LiveSees(c, answers(row.public)); got != row.want {
+			t.Errorf("%s, as the holder that its lease says: %v, want %v", row.what, got, row.want)
 		}
 		c.Placed = false
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != rolelease.No {
