@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -213,7 +214,7 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		team.issue, team.run = led.Issue, led.Run
+		team.issue = led.Issue
 	}
 	owners := legionkit.TaskTakeOwners(key, team.issue)
 	if team.issue != "" && team.issue != key {
@@ -248,6 +249,17 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if team.architect != "" {
+		led, err := core.ReadTaskTeamOfArchitect(ctx, tx, team.architect, writer.CallerProject.Key())
+		if err == nil && led.Issue != team.issue {
+			err = core.ErrTakeCaller
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		team.run = led.Run
 	}
 	err = core.TaskSourceScope(ctx, tx, writer, key)
 	if err != nil {
@@ -554,8 +566,8 @@ func retryHeldTask(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, work
 }
 
 // architectTake is the take of the current architect of a team under its own credential. The request
-// holds an ID alone: the rest is what stands under the lock. A task that the team holds already is
-// answered with its grant.
+// holds an ID alone: the rest is what stands under the lock. A team whose issue has no attempt of its
+// own starts its run with this take. A task that the team holds already is answered with its grant.
 func architectTake(workflow *workflowstore.TaskWorkflow, task string, team taskTeam, input report.TaskTake) (report.TaskTake, error) {
 	if !reflect.DeepEqual(input, report.TaskTake{RequestID: input.RequestID}) {
 		return input, core.Errorf(apicode.RunReportInput, "the take of an architect's own team holds request_id alone")
@@ -564,7 +576,7 @@ func architectTake(workflow *workflowstore.TaskWorkflow, task string, team taskT
 		return input, core.Errorf(apicode.RunReportForbidden, "the daemon starts the tasks of your own issue %s; take a task of another issue", team.issue)
 	}
 	if team.run == "" {
-		return input, core.Errorf(apicode.RunReportForbidden, "%s has no active task team", team.issue)
+		team.run = uuid.NewString()
 	}
 	slot, definition := workflow.MatchTask(task)
 	if slot == nil || definition == nil || slot.Key != definition.TaskKey() {
