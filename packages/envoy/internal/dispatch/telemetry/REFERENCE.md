@@ -129,7 +129,7 @@ Each phase reads each copy for at most 60 seconds and all copies for at most 3 m
 | `visibility` | `missing`, `extra`, `stale`, `different` | each project's visibility and repositories as the copy holds them, against Dispatch's read (`stale`: the copy's newest event id is below Dispatch's) |
 | `versions_between`, `definitions_between`, `visibility_between` | `different` | each copy after the first against copy 0 |
 
-A read that ClickHouse refuses (for a right the login lacks, code 497, or any other) or that does not end in time is `unknown`, and is not sent again in that phase; a copy that does not answer is `unavailable`.
+A read that ClickHouse refuses (for a right the login lacks, code 497, or any other) or that does not end in time is `unknown`, and is not sent again in that phase; a copy that does not answer is `unavailable`. Where the server sets `access_control_improvements.select_from_system_db_requires_grant` (ClickHouse's shipped `config.xml` sets it; the test harness does not), the schema login reads `system.tables` alone among the system tables the check reads, so `keeper`, `replicas`, `changes` and `rewrite` are `unknown` with code 497 until the login is granted `SELECT` on `system.replicas`, `system.mutations`, `system.parts`, `system.zookeeper_connection` and `system.distributed_ddl_queue`.
 
 Its metrics, each labelled `phase` (`boot`, `done`, `rewrite`) and `copy` (the copy's ordinal), and the first five `item`:
 
