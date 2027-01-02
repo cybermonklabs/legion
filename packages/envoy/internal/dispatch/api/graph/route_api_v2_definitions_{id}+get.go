@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Opaque:             "a request accepting text/event-stream gets the draft, as event:/data: frames and not one JSON body",
 			OpaqueContentTypes: []string{draftstream.MediaType},
 		},
-		IDs:      &routing.IDRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves"},
+		IDs:      &routing.IDRoute{Reason: "a definition's id: a uuid of one person's definition, of no kind a prefix resolves", NotFound: apicode.DefinitionNotFound},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, definitionMissingRefusal},
 	}
 })

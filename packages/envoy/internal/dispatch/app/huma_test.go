@@ -224,10 +224,10 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 		starting string
 		names    string
 	}{
-		{"a name over its type's limit", write(tints, long), http.StatusBadRequest, `{"code":"CAP_EXCEEDED",`, "body.name"},
-		{"no name", write(tints, `{"finish":{"gloss":true}}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "name"},
+		{"a name over its type's limit", write(tints, long), http.StatusBadRequest, `{"code":"CAP_EXCEEDED",`, `"error":"name is `},
+		{"no name", write(tints, `{"finish":{"gloss":true}}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, `"input":"name"`},
 		{"a name given twice", write(tints, `{"name":"red","name":"blue"}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "name"},
-		{"a name of another type", write(tints, `{"name":7}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "body.name"},
+		{"a name of another type", write(tints, `{"name":7}`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, `"input":"name"`},
 		{"a body that is no JSON", write(tints, `{"name"`), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "body"},
 		{"an unknown query key", write(tints+"?colour=red", newTint), http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`, `"session"`},
 		{"a session given twice", write(tints+"?session=a&session=b", newTint), http.StatusBadRequest, `{"code":"INVALID_INPUT",`, "session"},

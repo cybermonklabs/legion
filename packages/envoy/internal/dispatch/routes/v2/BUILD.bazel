@@ -16,13 +16,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/routes:__pkg__"],
 )
 
-# keep
-filegroup(
-    name = "going",
-    srcs = glob(["going/**"]),
-    visibility = ["//packages/envoy/internal/dispatch/routes:__pkg__"],
-)
-
 go_library(
     name = "routes",
     srcs = [
@@ -42,5 +35,9 @@ go_test(
     name = "routes_test",
     size = "small",
     srcs = ["v2routes_test.go"],
+    data = glob([
+        "going/**",
+        "refusalfaults/**",
+    ]),
     embed = [":routes"],
 )

@@ -37,7 +37,6 @@ go_library(
     ],
     embedsrcs = [
         "//packages/envoy/internal/dispatch/routes/v2:ended",
-        "//packages/envoy/internal/dispatch/routes/v2:going",
     ],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -79,6 +78,7 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/routes/v2:routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",

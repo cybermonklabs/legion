@@ -4544,7 +4544,7 @@ describe("a body an event carried only in part", () => {
   );
 
   test("a small copy of a suggestion says that its text is missing, before and after its body is read whole", () => {
-    const left_out = `suggestion; read the comment whole with GET /api/v1/comments/${targetedCommentID}`;
+    const left_out = `suggestion; read the comment whole with GET /api/v2/comments/${targetedCommentID}`;
     const { suggestion: _text, ...kept } = { ...targetedComment, suggestion: undefined };
     const small = { ...kept, body: "", body_truncated: true, payload_omitted: true, left_out };
     for (const payload of [

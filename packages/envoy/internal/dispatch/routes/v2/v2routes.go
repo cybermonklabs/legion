@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/url"
 	"path"
+	"strings"
 )
 
 //go:embed going/*%2F* refusalfaults/*%2F*
@@ -36,6 +37,20 @@ func filesByRoute(listed fs.FS, folder string) map[string]string {
 		byRoute[route] = name
 	}
 	return byRoute
+}
+
+// Successors maps each route of going/, as "METHOD /api/v2/...", to the line of its file, which names what
+// takes the route's place.
+func Successors() map[string]string {
+	lines := make(map[string]string, len(going))
+	for route, name := range going {
+		line, err := files.ReadFile(name)
+		if err != nil {
+			panic(err)
+		}
+		lines[route] = strings.TrimSpace(string(line))
+	}
+	return lines
 }
 
 // FollowsTheCases reports whether route, as "METHOD /api/v2/...", follows the cases: neither going/ nor

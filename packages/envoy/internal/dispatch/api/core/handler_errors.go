@@ -226,6 +226,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		return
 	}
+	var unknown *routing.QueryKeyUnknownError
+	if errors.As(err, &unknown) {
+		WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
+			return routing.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.Key, Declared: unknown.Declared}
+		})
+		return
+	}
 	var conflict *ParentStatusConflict
 	if errors.As(err, &conflict) {
 		WriteBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {

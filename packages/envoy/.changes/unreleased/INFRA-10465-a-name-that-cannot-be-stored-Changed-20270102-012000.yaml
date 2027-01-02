@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A name in the address that holds a NUL character, or a byte that is not UTF-8, is answered as a name that nothing has, at each `/api/v2` and `/api/internal` route that refuses in the codes of the one list: `GET /api/v2/comments/%00` is `404 COMMENT_NOT_FOUND`, in place of `400 INVALID_INPUT`. The message still says which character is at fault. A name that nothing has to hold, such as a session's, keeps `400 INVALID_INPUT` with `input`. A time in a JSON body that is no time is now refused with its member in `input`, as every other member is. The other `/api/v2` routes and each of `/api/v1` answer as before.
+time: 2027-01-02T01:20:00Z
+custom:
+  Issue: INFRA-10465
