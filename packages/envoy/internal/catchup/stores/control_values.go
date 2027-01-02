@@ -70,8 +70,12 @@ type Duty struct {
 	UncopiedFor json.RawMessage `json:"uncopied_for,omitempty"`
 	// Open names the sessions whose list could not be compared for the stores in DoneFor or UncopiedFor, and those whose
 	// name could not be given back to the session that replaced them. They count as not compared.
-	Open   []string `json:"open,omitempty"`
-	Fields Fields   `json:"-"`
+	Open []string `json:"open,omitempty"`
+	// OpenFrom names the stores in which the sessions in Open were last compared: DoneFor as it stood before Open had its
+	// first name. It is missing where no comparison came before that, and where an older build named them. An older build
+	// can also leave an older one standing, so it can be too old, but never too new.
+	OpenFrom json.RawMessage `json:"open_from,omitempty"`
+	Fields   Fields          `json:"-"`
 }
 
 // Comparison is a session's request for the lists duty to run. Begun is when the run that answers it began, before it

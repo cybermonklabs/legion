@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
-import type { Artifact } from "../../api/types";
 import {
   type ConversationAsked,
   conversationTreeAnswered,

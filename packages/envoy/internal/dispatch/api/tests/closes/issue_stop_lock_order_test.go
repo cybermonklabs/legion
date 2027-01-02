@@ -9,16 +9,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -87,7 +87,7 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	putUnderForStopLockTest(t, rig, child, root)
 	newDescendant := rig.IssueIn(t, apitest.LegionOtherProject, "", "in_progress", "legion")
 	ctx := t.Context()
-	holder := holdOwnerForStopLockTest(t, rig, root)
+	holder := holdRowForStopLockTest(t, rig, root)
 	stop := func() *http.Request {
 		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
 			map[string]any{"labels": []string{}}, "", ""), apitest.BrokerTestPerson).WithContext(ctx)
@@ -101,7 +101,7 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 		t.Fatalf("move %s under %s outside the dependency locks while the stop waits: %v", newDescendant, child, err)
 	}
 	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release the first owner: %v", err)
+		t.Fatalf("release the row of %s: %v", root, err)
 	}
 	refused := apitest.AwaitResponse(t, responses)
 	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() {
@@ -120,6 +120,115 @@ func TestStopFanOutRefusesARecipientAddedWhileWaitingForItsLocks(t *testing.T) {
 	slices.Sort(want)
 	if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
 		t.Fatalf("successful retry notified %v, want exactly %v", got, want)
+	}
+}
+
+func TestAStopReadsWhatItStopsAgainAfterItsWait(t *testing.T) {
+	t.Parallel()
+	unlabelled := map[string]any{"labels": []string{}}
+	for _, tc := range []struct {
+		name   string
+		status string
+		label  string
+		fields map[string]any
+		change func(ctx context.Context, pool *store.Pool, root, child, other string) error
+		joined bool
+	}{
+		{"an issue joined its descendants", "in_progress", "legion", unlabelled, func(ctx context.Context, pool *store.Pool, _, child, other string) error {
+			_, err := pool.Exec(ctx, `update issues set parent_key = $1 where key = $2`, child, other)
+			return err
+		}, true},
+		{"it got the legion label", "in_progress", "urgent", unlabelled, func(ctx context.Context, pool *store.Pool, root, _, _ string) error {
+			_, err := pool.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root)
+			return err
+		}, false},
+		{"it left the parked statuses", "backlog", "legion", map[string]any{"status": "icebox"}, func(ctx context.Context, pool *store.Pool, root, _, _ string) error {
+			_, err := pool.Exec(ctx, `update issues set status = 'in_progress' where key = $1`, root)
+			return err
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true})
+			root := rig.IssueIn(t, apitest.BrokerTestProject, "", tc.status, tc.label)
+			child := rig.IssueIn(t, apitest.BrokerTestProject, root, "in_progress", "legion")
+			other := rig.IssueIn(t, apitest.BrokerTestProject, "", "in_progress", "legion")
+			holder := holdOwnerForStopLockTest(t, rig, root)
+			stops := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				stops <- rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
+					tc.fields, "", ""), apitest.BrokerTestPerson).WithContext(t.Context()))
+			}()
+			waitForStopPatch(t, holder, stops)
+			if err := tc.change(t.Context(), rig.Database.Pool, root, child, other); err != nil {
+				t.Fatalf("change what the stop of %s stops while it waits: %v", root, err)
+			}
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatalf("release the owner of %s: %v", root, err)
+			}
+			if stopped := apitest.AwaitResponse(t, stops); stopped.Code != http.StatusOK {
+				t.Fatalf("stop %s: HTTP %d %s", root, stopped.Code, stopped.Body)
+			}
+			want := []string{child}
+			if tc.joined {
+				want = append(want, other)
+			}
+			slices.Sort(want)
+			if got := reachedBy(stopNotices(t, rig)); !slices.Equal(got, want) {
+				t.Fatalf("the stop of %s notified %v, want exactly %v", root, got, want)
+			}
+		})
+	}
+}
+
+func TestACloseRefusesAWaitingIssueAddedWhileItWaitsForItsLocks(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	blocker := rig.IssueIn(t, apitest.BrokerTestProject, "", "in_progress", "legion")
+	waiting := rig.IssueIn(t, apitest.BrokerTestProject, "", "todo", "legion")
+	ctx := t.Context()
+	type standing struct {
+		status                string
+		lastSeq               int64
+		events, waitingEvents int
+	}
+	read := func() standing {
+		t.Helper()
+		return standing{rig.IssueStatus(t, blocker), rig.LastSeqOf(t, blocker),
+			apitest.EventCount(t, rig.Database, blocker), apitest.EventCount(t, rig.Database, waiting)}
+	}
+	closeBlocker := func() *http.Request {
+		return apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+blocker,
+			map[string]string{"status": "done"}, "", ""), apitest.BrokerTestPerson).WithContext(ctx)
+	}
+	before := read()
+	holder := holdRowForStopLockTest(t, rig, blocker)
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	go func() { responses <- rig.Serve(closeBlocker()) }()
+	waitForStopPatch(t, holder, responses)
+	if _, err := holder.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting, blocker); err != nil {
+		t.Fatalf("make %s wait for %s outside the dependency locks while the close waits: %v", waiting, blocker, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the row of %s: %v", blocker, err)
+	}
+	refused := apitest.AwaitResponse(t, responses)
+	want := "the issues that wait for " + blocker + " changed"
+	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
+		!strings.Contains(refused.Body.String(), want) {
+		t.Fatalf("close %s after %s began to wait for it: HTTP %d %s, want 409 PARENT_CONTENDED naming %q", blocker, waiting, refused.Code, refused.Body, want)
+	}
+	if after := read(); after != before {
+		t.Fatalf("the refused close left %+v, want %+v", after, before)
+	}
+	if accepted := rig.Serve(closeBlocker()); accepted.Code != http.StatusOK {
+		t.Fatalf("close %s again: HTTP %d %s", blocker, accepted.Code, accepted.Body)
+	}
+	if got := rig.IssueStatus(t, blocker); got != "done" {
+		t.Fatalf("the second close left %s %q, want done", blocker, got)
+	}
+	if got := apitest.IssueEventCount(t, rig.Database, waiting, model.IssueEligibilityChangedEventType); got != 1 {
+		t.Fatalf("the close of %s wrote %d eligibility notices on %s, want 1", blocker, got, waiting)
 	}
 }
 
@@ -142,14 +251,7 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 	rig.MoveAsPerson(t, closedChild, "done")
 	running := rig.IssueIn(t, apitest.LegionOtherProject, "", "in_progress", "legion")
 	ctx := t.Context()
-	rowHolder, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = rowHolder.Rollback(context.Background()) })
-	if _, err := rowHolder.Exec(ctx, `select 1 from issues where key = $1 for update`, openChild); err != nil {
-		t.Fatalf("hold the issues row of %s: %v", openChild, err)
-	}
+	rowHolder := holdRowForStopLockTest(t, rig, openChild)
 	stops := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		stops <- rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root,
@@ -167,23 +269,14 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 		reparents <- rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+running,
 			map[string]string{"parent": closedChild}, "", ""), apitest.BrokerTestPerson).WithContext(ctx))
 	}()
-	landedEarly := false
-	testwait.Until(t, "the reparent to queue behind the held stop, or to answer", func() (int, bool) {
-		if len(reparents) > 0 {
-			landedEarly = true
-			return 0, true
-		}
-		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, issuekit.IssuePatchApplicationName)
-		if err != nil {
-			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
-		}
-		return waiting, waiting == 2
-	})
+	moved, landedEarly := storetest.AwaitWriterInMemory(t, rig.Database, "the reparent", reparents)
 	if err := rowHolder.Commit(ctx); err != nil {
 		t.Fatalf("release the row of %s: %v", openChild, err)
 	}
 	stopped := apitest.AwaitResponse(t, stops)
-	moved := apitest.AwaitResponse(t, reparents)
+	if !landedEarly {
+		moved = apitest.AwaitResponse(t, reparents)
+	}
 	notified := reachedBy(stopNotices(t, rig))
 	if landedEarly {
 		t.Fatalf("the reparent of %s under %s answered HTTP %d while the stop of %s was held between its recheck and its commit; "+
@@ -229,27 +322,29 @@ func TestAStopTheWriteDidNotPlanIsRefusedAndItsRetryStops(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true})
+			const write = "the unplanned stop"
+			trace := apitest.NewCrossRankTrace(func(s apitest.CrossRankStatement) bool {
+				return s.Request == write && strings.HasPrefix(s.SQL, "select labels from issues")
+			})
+			defer trace.Release()
+			rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace, Settle: time.Hour})
 			root := rig.IssueIn(t, apitest.BrokerTestProject, "", "in_progress", "urgent")
 			var want []string
 			if tc.openChild {
 				want = []string{rig.IssueIn(t, apitest.BrokerTestProject, root, "in_progress", "legion")}
 			}
 			ctx := t.Context()
-			holder := holdOwnerForStopLockTest(t, rig, root)
 			fields := map[string]any{"labels": []string{"urgent"}}
 			responses := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				responses <- rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+root, fields, "", ""),
-					apitest.BrokerTestPerson).WithContext(ctx))
+					apitest.BrokerTestPerson).WithContext(apitest.CrossRankMark(ctx, write)))
 			}()
-			waitForStopPatch(t, holder, responses)
-			if _, err := holder.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root); err != nil {
-				t.Fatalf("add legion to %s while the write waits: %v", root, err)
+			testwait.Receive(t, "the write to read the labels of its issue", trace.Arrived)
+			if _, err := rig.Database.Pool.Exec(ctx, `update issues set labels = array_append(labels, 'legion') where key = $1`, root); err != nil {
+				t.Fatalf("add legion to %s before the write takes its lock: %v", root, err)
 			}
-			if err := holder.Commit(ctx); err != nil {
-				t.Fatalf("release the owner of %s: %v", root, err)
-			}
+			trace.Release()
 			refused := apitest.AwaitResponse(t, responses)
 			if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
 				!strings.Contains(refused.Body.String(), tc.wantMessage) {
@@ -297,6 +392,19 @@ func holdOwnerForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, key
 	return holder
 }
 
+func holdRowForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, key string) pgx.Tx {
+	t.Helper()
+	holder, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select 1 from issues where key = $1 for update`, key); err != nil {
+		t.Fatalf("hold the issues row of %s: %v", key, err)
+	}
+	return holder
+}
+
 // stopLockOrderPair makes two issues in two projects and returns them in owner lock order: the first
 // sorts before the second (hashtext of the owner lock key, as store.LockOwners orders them).
 func stopLockOrderPair(t *testing.T) (*testserver.LegionStatusRig, string, string) {
@@ -330,7 +438,7 @@ func putUnderForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, chil
 func waitForStopPatch(t *testing.T, holder pgx.Tx, responses <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, "the patch backend to block on the held owner lock", "the stop patch", responses, func() (int, bool) {
-		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName)
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName, storetest.ConnOf(holder).Config().RuntimeParams["application_name"])
 		if err != nil {
 			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
 		}
