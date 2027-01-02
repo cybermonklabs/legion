@@ -8,7 +8,7 @@
  
  func (n rowAndNewestChange) place() *int64 {
 -	if n.newest == nil {
-+	if path, _ := n.path(); path != Native {
++	if now, _, _ := n.held(); now.path != Native {
  		return new(int64)
  	}
 -	return &n.newest.Place
