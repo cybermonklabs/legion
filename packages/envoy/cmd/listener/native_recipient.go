@@ -42,17 +42,17 @@ var (
 const nobodysSession = "ses_nobody"
 
 type nativeRecipient struct {
-	path   recipientPath
-	asked  bool
-	unread bool
-	logged bool
-	listed bool
-	last   *loggedEntry
-	entry  session.SessionEntry
-	known  session.KnownSession
-	end    string
-	runs   bool
-	err    error
+	path     recipientPath
+	asked    bool
+	unread   bool
+	logged   bool
+	goesBack bool
+	last     *loggedEntry
+	entry    session.SessionEntry
+	known    session.KnownSession
+	end      string
+	runs     bool
+	err      error
 }
 
 type nativeRecipients struct {
@@ -115,8 +115,7 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	default:
 		return found
 	}
-	found.path, found.last = onNewPath, last
-	found.listed = last != nil && last.Kind() != listentry.MoveEnd && !side.GoesBack
+	found.path, found.last, found.goesBack = onNewPath, last, side.GoesBack
 	if last != nil {
 		if found.entry, err = last.registration(sessionID, n.clock.Now()); err != nil {
 			return n.pathUnread(sessionID, err)
@@ -154,7 +153,7 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 }
 
 func (r nativeRecipient) ofSubagent() nativeRecipient {
-	if r.path != onNewPath || r.listed {
+	if r.path != onNewPath || r.last != nil && !r.goesBack {
 		return r
 	}
 	return nativeRecipient{asked: r.asked, unread: r.unread, logged: r.logged}
