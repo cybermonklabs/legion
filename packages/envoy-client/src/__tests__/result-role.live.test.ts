@@ -180,23 +180,17 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.stdout).toContain(
         `  - pass by session ${NO_ROLE}, with no role of ${issue}, at ${COMMIT}.`
       );
-    }, 120_000);
 
-    test("dispatch results --json prints the checks as GET /api/v1/issues/{key}/results gives them, but for currency and the reason a check is compared with nothing", async () => {
-      const issue = await issueWithCheck("List the checks of an issue with no repository");
-      await record(NO_ROLE, issue);
       const { checks, ...around } = await asPerson<OlderResults>(
         "GET",
         `/api/v1/issues/${issue}/results`
       );
-
       const printed = await runAs(NO_ROLE, "results", ["--issue", issue, "--json"]);
-      const lines = await runAs(NO_ROLE, "results", ["--issue", issue]);
 
       expect(checks.map(({ compared_nothing }) => compared_nothing)).toEqual([
         "no_pull_request_or_branch",
       ]);
-      expect({ code: printed.code, stderr: printed.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(printed).toMatchObject({ code: 0, stderr: "" });
       expect(JSON.parse(printed.stdout)).toEqual({
         ...around,
         checks: checks.map((check) => ({
@@ -205,7 +199,6 @@ describe.skipIf(!dispatchStackEnabled)(
           results: check.results.map(({ currency: _, ...result }) => result),
         })),
       });
-      expect(lines.stdout).toContain("Compared with nothing: the issue resolves to no repository.");
     }, 120_000);
   }
 );

@@ -8,12 +8,18 @@ body: |-
     `no_repository` in `compared_nothing`, where it gave `no_pull_request_or_branch`.
   - `--json` no longer gives `currency` on a result. Read `commit_stands`, `check_words_moved` and
     `retracted`.
-  - For an issue with 200 or more checks, the command exits 1 and says so if the list changes during
-    each of three readings.
+  - For an issue with 200 or more checks, the command exits 1 and says so if it sees in each of three
+    readings that the number or the order of the checks changed between two pages.
   - For an issue that does not exist, the refusal is `ISSUE_NOT_FOUND: no issue <key>`, where it was
-    `NOT_FOUND: issue not found`. The command exits 1 as before.
+    `NOT_FOUND: issue not found`. It is the refusal too when `--at` is wrong as well, where it was
+    `INVALID_QUERY`. The command exits 1 as before.
 
-  With `--as-of`, the command reads `GET /api/v1/issues/{key}/results` as before.
+  `dispatch` commands refuse an identifier (of an issue, a project, a document, a check, a commit, a
+  result, a comment or a session) with a control character before its last visible character. They send
+  no request and exit 2.
+
+  With `--as-of`, or with a token that carries a past time, the command reads
+  `GET /api/v1/issues/{key}/results` as before.
 time: 2027-01-02T03:40:00Z
 custom:
   Issue: INFRA-10471

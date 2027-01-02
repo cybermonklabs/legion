@@ -31,6 +31,7 @@ import {
 } from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+import { printable } from "./runner-log";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
@@ -821,6 +822,8 @@ export function parseCommand(
         problem = `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
       } else if (goBlankPattern.test(value)) {
         problem = `${flag} is only white space, so the call names no ${noun}`;
+      } else if (/\p{Cc}/u.test(value.trimEnd())) {
+        problem = `${flag} is "${printable(value)}", which holds a control character, so the call names no ${noun}`;
       } else if (path === true && pathNamesNothingPattern.test(value)) {
         problem = `${flag} is "${value.replace(goSpaceAtEnds, "")}", only dots and slashes, so the call names no ${noun}`;
       }

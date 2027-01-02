@@ -2,7 +2,7 @@
 
 - `results-many-heads.sh`
 
-  the default results read, as the packaged `dispatch results` command makes it (`GET /api/v2/issues/{key}/checks`, or `GET /api/v1/issues/{key}/results` by a released client), compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, the head's real Envoy listener, through which the head's CI reaches Dispatch's CI record, and a capturing proxy between the command and the server:
+  the default results read, as the packaged `dispatch results` command makes it (`GET /api/v2/issues/{key}/checks`, or `GET /api/v1/issues/{key}/results` by the released clients 21.56.0, 21.93.0 and 21.104.0), compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, the head's real Envoy listener, through which the head's CI reaches Dispatch's CI record, and a capturing proxy between the command and the server:
   the head answers what the baseline answers with no delay, in full, brief, JSON, `--at` and the v2 checks route;
   with a control delay on each commit-pulls request the baseline times out through released client 21.93.0 and the head answers whole through that client and the current one;
   three released clients read the head as they read the baseline;
@@ -84,7 +84,7 @@ The preload tags each request with its CLI invocation's logical-read id, which t
 The proxy appends `results-exchange/<n>` to the upstream user agent so its response can be paired with the exact server access line, and returns the exchange number in `x-results-exchange` on results and checks responses.
 The observer records the exchange number, status, byte count and SHA-256 only after the client has consumed the whole response body.
 The hedged client buffers each attempt's stream before choosing one and then reads the chosen response as text, preserving its headers, so a cancelled loser leaves an exchange but no consumed-response receipt.
-The judge requires the receipt to name an attempt of that invocation, match its captured bytes and exactly one server request, and, for `--json`, equal the answer printed by the client.
+The judge requires the receipt to name an attempt of that invocation, match its captured bytes and exactly one server request, and, for `--json`, equal the answer printed by the client once it is put in the form that the command prints (`asTheCommandPrints`).
 Missing, conflicting or uncorrelated evidence fails the read; no first, last or merely successful exchange substitutes for the consumed answer.
 The invocation's wall time remains the bound, including the time before a second attempt starts.
 Every attempt, cancelled response, byte count and access line remains recorded, and the once-per-key gate still counts all attempts together.
