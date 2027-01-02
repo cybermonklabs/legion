@@ -5,6 +5,7 @@ package daemon
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ type vspTaskBinding struct {
 type vspTree struct {
 	root, child, grandchild string
 	plan                    string
+	admission               string
 	binding                 *vspTaskBinding
 	rootArchitect           *stepClaimant
 	implementer             *stepClaimant
@@ -35,14 +37,24 @@ func vspBuildTree(c *vspCopy, ev *vspEvidence, p1, p2 string) vspTree {
 	root := tree.root
 	tr.watch(root)
 	tree.rootArchitect = r.worker(claim.RoleArchitect)
+	tree.admission = os.Getenv("PARK_TRIAL_CHILD_ADMISSION")
+	if tree.admission != "task" {
+		tree.admission = "label"
+	}
 	tree.child = c.createIssue(p1, root, "A child the session's park reaches")
 	child := tree.child
 	tr.watch(child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	if tree.admission == "task" {
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+	} else {
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	}
 	planned := "dispatch://" + root + "/artifact/plan-md#b-a"
 	tree.plan = ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the issue asks for.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n\n", planned) +
-		":::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + child + "\"}\nDo the open child's work under its own issue.\n:::\n"
+		fmt.Sprintf(":::plan_task{#review role=\"reviewer\" needs=%[1]q attests=%[1]q}\nReview the change.\n:::\n", planned)
+	if tree.admission == "task" {
+		tree.plan += "\n:::plan_task{#child role=\"tester\" merges=\"false\" issue=\"dispatch://" + child + "\"}\nDo the open child's work under its own issue.\n:::\n"
+	}
 	if status, body := r.registerPlan(r.document("plan.md", tree.plan), 1); status != http.StatusOK {
 		ev.part("topology", vspVerdictError, fmt.Sprintf("register_plan of %s's task plan = %d %s", root, status, body), nil)
 		t.FailNow()
@@ -55,8 +67,11 @@ func vspBuildTree(c *vspCopy, ev *vspEvidence, p1, p2 string) vspTree {
 	}
 	r.person(http.MethodGet, "/api/v2/issues/"+child+"/workflow", nil, http.StatusOK, &binding)
 	tree.binding = binding.Parent
-	if binding.Parent == nil || binding.Parent.Issue != root || binding.Parent.TaskKey == "" {
-		t.Logf("Dispatch's workflow of %s has parent %+v, want it bound to a task of %s's plan", child, binding.Parent, root)
+	if tree.admission == "task" {
+		if binding.Parent == nil || binding.Parent.Issue != root || binding.Parent.TaskKey == "" {
+			t.Logf("Dispatch's workflow of %s has parent %+v, want it bound to a task of %s's plan", child, binding.Parent, root)
+		}
+		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	}
 	tree.childArchitect = r.workerOf(child, claim.RoleArchitect)
 	tree.grandchild = c.createIssue(p2, child, "An open grandchild in another project")

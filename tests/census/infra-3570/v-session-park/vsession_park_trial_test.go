@@ -636,9 +636,9 @@ func TestVSessionParkTrial(t *testing.T) {
 		if before[root].Status != "in_progress" || before[child].Status == "backlog" || before[grandchild].Status != "todo" {
 			verdict = vspVerdictError
 		}
-		ev.part("topology", verdict, fmt.Sprintf("root %s (%s) and child %s (%s) in %s, open grandchild %s (%s) in %s; local agents: root architect waiting, root implementer in its turn, child architect waiting",
-			root, before[root].Status, child, before[child].Status, p1, grandchild, before[grandchild].Status, p2),
-			map[string]any{"issues": before, "agents": states, "child_binding": tree.binding, "root_plan": tree.plan, "dispatch_env": vspDispatchEnv,
+		ev.part("topology", verdict, fmt.Sprintf("root %s (%s) and child %s (%s) in %s, open grandchild %s (%s) in %s; the child admitted by %s; local agents: root architect waiting, root implementer in its turn, child architect waiting",
+			root, before[root].Status, child, before[child].Status, p1, grandchild, before[grandchild].Status, p2, tree.admission),
+			map[string]any{"issues": before, "agents": states, "child_admission": tree.admission, "child_binding": tree.binding, "root_plan": tree.plan, "dispatch_env": vspDispatchEnv,
 				"daemon_records": map[string]vspStopRow{root: c.stopRow(root), child: c.stopRow(child)}})
 	}
 
