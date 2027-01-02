@@ -87,7 +87,26 @@ func (h host) Start(_ context.Context, command agentrun.Command) (agentrun.Proce
 	return p, nil
 }
 
-func (host) Run(context.Context, agentrun.Command) error { return nil }
+// Run gives each command a group of its own and ends the whole group with it, as far as a host without a role-init can.
+func (h host) Run(ctx context.Context, command agentrun.Command) error {
+	cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
+	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = command.Environment, command.Directory, h.said, h.said
+	if command.Output != nil {
+		cmd.Stdout, cmd.WaitDelay = command.Output, time.Second
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := context.AfterFunc(ctx, func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	defer ended()
+	err := cmd.Wait()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if exit := (*exec.ExitError)(nil); ctx.Err() == nil && errors.As(err, &exit) {
+		return &agentrun.ExitError{Code: exit.ExitCode(), Err: err}
+	}
+	return errors.Join(err, ctx.Err())
+}
 
 // book is the daemon and the Dispatch of the run: one line for each thing that they are told.
 type book struct {
