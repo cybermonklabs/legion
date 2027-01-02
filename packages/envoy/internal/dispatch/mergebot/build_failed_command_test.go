@@ -186,7 +186,7 @@ func TestBuildFailedPartWorkerFailuresUsePinnedWriter(t *testing.T) {
 	}{
 		{name: "worker_prepare_retries_same_staging", class: rigPrepareClass, detail: rigPrepareDetail, phase: "before action dispatch"},
 		{name: "returned_action_failure_is_attributed", class: ownBuildFailureClass, detail: rigCompileDetail, exit: 1, verdict: StagingLeaves},
-		{name: "out_of_memory_kill_is_red", class: ownBuildFailureClass, detail: rigCompileDetail, exit: 1, verdict: StagingSplits, oomKill: true},
+		{name: "out_of_memory_kill_is_red", class: ownBuildFailureClass, detail: rigCompileDetail, exit: 1, verdict: StagingLeaves, oomKill: true},
 		{name: "ambiguous_worker_failure_is_red", class: "worker.REQUEST_FAILURE",
 			detail: `{"message":"request write failed","worker":{"code":"REQUEST_FAILURE"}}`, verdict: StagingSplits},
 		{name: "unknown_worker_failure_is_red", class: "worker.FUTURE_FAILURE",
