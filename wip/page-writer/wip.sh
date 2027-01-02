@@ -6,7 +6,7 @@ git -C $G fetch -q origin legion/INFRA-10563.page-writer
 parent=$(git -C $G ls-remote origin "refs/heads/$B" | cut -f1); [[ -z $parent ]] || git -C $G fetch -q origin "$B"
 parent=${parent:-$(git -C $G ls-remote origin refs/heads/legion/INFRA-10563.page-writer | cut -f1)}
 export GIT_INDEX_FILE=$S/index.wip; git -C $G read-tree "$parent"
-for f in bundle/both.sh bundle/sum.py remote.sh gitpush.sh wip.sh bench.ts respan.ts body2.md; do
+for f in strict.py bomcmp.py c11.ts body5.md bundle/both.sh bundle/sum.py remote.sh gitpush.sh wip.sh bench.ts respan.ts body2.md; do
   [[ -e $S/$f ]] || continue
   git -C $G update-index --add --cacheinfo "100644,$(git -C $G hash-object -w "$S/$f"),wip/page-writer/$(basename "$f")"
 done
