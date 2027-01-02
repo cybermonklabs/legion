@@ -184,7 +184,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 }
 
 // TestAFileOfTheReadLoginsRulesMakesNoRolesEqual: the call reads the whole catalog, and meanwhile the file holds its table
-// against every read. Each control differs from the form of these rules in one place, and has to make the call.
+// against every read. Each control has to make the call.
 func TestAFileOfTheReadLoginsRulesMakesNoRolesEqual(t *testing.T) {
 	t.Parallel()
 	calls := &roleCalls{}
@@ -204,6 +204,7 @@ func TestAFileOfTheReadLoginsRulesMakesNoRolesEqual(t *testing.T) {
 		everyRow  = "create policy dispatch_every_row on public.later_probe using (true);\n"
 		readLogin = "create policy dispatch_read_login on public.later_probe as restrictive for select to dispatch_reader, dispatch_row_limited\n  using (false);\n"
 		rule      = secured + everyRow + readLogin
+		later     = "create policy later on public.later_probe to dispatch_app using (true);\n"
 	)
 	for index, file := range []struct {
 		name, before, sql string
@@ -216,10 +217,12 @@ func TestAFileOfTheReadLoginsRulesMakesNoRolesEqual(t *testing.T) {
 		{"control: the policy opens the table to one role", "", secured + strings.Replace(everyRow, " using", " to dispatch_app using", 1) + readLogin, 1},
 		{"control: the read login's policy reaches a request role", "", strings.Replace(rule, "dispatch_reader", "dispatch_app", 1), 1},
 		{"control: the read login's policy reaches a request role on its next line", "", strings.Replace(rule, "\n  using", "\n  , dispatch_app using", 1), 1},
-		{"control: a right after the rule in a comment", "", "/*\n" + strings.Replace(readLogin, ";", "", 1) + "*/\nrevoke select on public.later_probe from dispatch_app;\n", 1},
+		{"control: a policy after the rule in a comment", "", "/*\n" + strings.Replace(readLogin, ";", "", 1) + "*/\n" + later, 1},
+		{"control: a policy on the last line of the rule in a comment", "", "/*\n" + strings.Replace(readLogin, ";\n", " */ "+later, 1), 1},
+		{"control: row security beside the rule, with a comment in its words", "", rule + "alter table public.later_other enable row/**/level security;\n", 1},
+		{"control: row security beside the rule, with a comment line in its words", "", rule + "alter table public.later_other enable row -- later\nlevel security;\n", 1},
 		{"control: row security alone, with a line break in its words", "", strings.Replace(secured, "level ", "level\n  ", 1), 1},
 		{"control: a right beside the rule", "", rule + "grant delete on public.later_probe to dispatch_app;\n", 1},
-		{"control: one more policy beside the rule", "", rule + "create policy later on public.later_probe to dispatch_app using (true);\n", 1},
 	} {
 		version := 20991231000000 + 2*index
 		if err := applyLaterFile(t, database, fmt.Sprintf("%d_later_probe", version+1), `drop table if exists public.later_probe, public.later_other;
