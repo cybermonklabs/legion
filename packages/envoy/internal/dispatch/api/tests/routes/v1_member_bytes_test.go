@@ -44,14 +44,27 @@ type v1MemberParser struct {
 	raw  []byte
 	at   int
 	cuts []v1MemberCut
+	drop func(parent, name string) bool
+}
+
+func v1DocumentMember(_, name string) bool {
+	return name == v1MemberQuestion || name == v1MemberAskQuestion
+}
+
+func v1ApprovalAddition(parent, name string) bool {
+	return parent == "approval" && (name == "review_version" || name == "review_documents")
 }
 
 func v1StripDocumentMembers(raw []byte) ([]byte, error) {
+	return v1StripMembers(raw, v1DocumentMember)
+}
+
+func v1StripMembers(raw []byte, drop func(parent, name string) bool) ([]byte, error) {
 	if !json.Valid(raw) {
 		return nil, fmt.Errorf("answer is not one JSON value")
 	}
-	p := v1MemberParser{raw: raw}
-	p.Value()
+	p := v1MemberParser{raw: raw, drop: drop}
+	p.Value("")
 	sort.Slice(p.cuts, func(i, j int) bool {
 		if p.cuts[i].start == p.cuts[j].start {
 			return p.cuts[i].end > p.cuts[j].end
@@ -92,16 +105,16 @@ func (p *v1MemberParser) quoted() {
 	}
 }
 
-func (p *v1MemberParser) Value() {
+func (p *v1MemberParser) Value(parent string) {
 	p.space()
 	switch p.raw[p.at] {
 	case '{':
-		p.object()
+		p.object(parent)
 	case '[':
 		p.at++
 		p.space()
 		for p.raw[p.at] != ']' {
-			p.Value()
+			p.Value("")
 			p.space()
 			if p.raw[p.at] == ',' {
 				p.at++
@@ -118,7 +131,7 @@ func (p *v1MemberParser) Value() {
 	}
 }
 
-func (p *v1MemberParser) object() {
+func (p *v1MemberParser) object(parent string) {
 	type member struct {
 		start, end, comma int
 		drop              bool
@@ -131,10 +144,10 @@ func (p *v1MemberParser) object() {
 		p.quoted()
 		var name string
 		_ = json.Unmarshal(p.raw[m.start:p.at], &name)
-		m.drop = name == v1MemberQuestion || name == v1MemberAskQuestion
+		m.drop = p.drop(parent, name)
 		p.space()
 		p.at++
-		p.Value()
+		p.Value(name)
 		m.end = p.at
 		p.space()
 		if p.raw[p.at] == ',' {
@@ -193,7 +206,9 @@ func v1MemberCounts(raw []byte) (map[string]int, error) {
 
 func v1MemberNormalized(t *testing.T, norm *v1Normalizer, raw []byte) []byte {
 	t.Helper()
-	stripped, err := v1StripDocumentMembers(raw)
+	stripped, err := v1StripMembers(raw, func(parent, name string) bool {
+		return v1DocumentMember(parent, name) || v1ApprovalAddition(parent, name)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +246,16 @@ func TestTheV1AnswersKeepEveryOtherByte(t *testing.T) {
 		for _, invalid := range []string{"", `{"a":1,}`, `{"question_document":`, `{} {}`} {
 			if _, err := v1StripDocumentMembers([]byte(invalid)); err == nil {
 				t.Errorf("accepted invalid JSON %q", invalid)
+			}
+		}
+		for _, row := range []struct{ raw, want string }{
+			{`{"approval":{"state":"draft","latest_version":2,"review_version":2,"review_documents":[{"artifact_id":"a"}],"carries_version":null}}`,
+				`{"approval":{"state":"draft","latest_version":2,"carries_version":null}}`},
+			{`{"review_version":2,"gate":[{"approval":{"review_version":1}}],"ask":{"review_documents":[]}}`,
+				`{"review_version":2,"gate":[{"approval":{}}],"ask":{"review_documents":[]}}`},
+		} {
+			if got, err := v1StripMembers([]byte(row.raw), v1ApprovalAddition); err != nil || string(got) != row.want {
+				t.Errorf("strip approval additions of %s = %s (%v), want %s", row.raw, got, err, row.want)
 			}
 		}
 	})
@@ -886,6 +911,9 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 		if strip {
 			body = v1MemberNormalized(t, norm, body)
 		} else {
+			if kept, err := v1StripMembers(body, v1ApprovalAddition); err == nil {
+				body = kept
+			}
 			body = norm.normalize(body)
 		}
 		if captured.operation == "GET /api/v1/search" || captured.operation == "GET /api/v1/search/results" {
