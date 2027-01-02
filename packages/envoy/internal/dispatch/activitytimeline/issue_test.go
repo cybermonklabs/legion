@@ -79,36 +79,99 @@ func TestASessionTheViewerMayNotKnowIsReadAsIfItDidNotExist(t *testing.T) {
 		record.hidden = map[string]bool{hidden: true}
 		return spans, record
 	}
-	ctx := context.Background()
-	for _, hidden := range []string{"R", "V", "A", "B"} {
-		got, err := IssueAgents(ctx, readOf(hiding(hidden)), "ACME-1", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err := IssueAgents(ctx, readOf(without(hidden)), "ACME-1", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("the issue read with %s hidden = %+v, want the read of a record and store without %s: %+v", hidden, got, hidden, want)
-		}
-		for _, session := range []string{"R", "A", "B"} {
-			got, gotErr := Session(ctx, readOf(hiding(hidden)), session)
-			want, wantErr := Session(ctx, readOf(without(hidden)), session)
-			if session == hidden {
-				if !errors.Is(gotErr, ErrSessionNotFound) {
-					t.Errorf("the read of hidden %s: %v, want ErrSessionNotFound", session, gotErr)
+	keepOne := func(context.Context) (activity.Scope, error) {
+		return activity.Scope{Project: "ACME", Issues: []string{"ACME-1"}}, nil
+	}
+	reads := map[string]func(*fakeSpans, fakeRecord) Read{
+		"spans read": func(spans *fakeSpans, record fakeRecord) Read { return readOf(spans, record) },
+		"no store":   func(_ *fakeSpans, record fakeRecord) Read { return readOf(nil, record) },
+		"store refuses": func(spans *fakeSpans, record fakeRecord) Read {
+			spans.issueErr = errStore
+			return readOf(spans, record)
+		},
+		"scope shrinks": func(spans *fakeSpans, record fakeRecord) Read {
+			read := readOf(spans, record, "ACME-1", "ACME-2")
+			read.Recheck = keepOne
+			return read
+		},
+		"hidden once the scope shrinks": func(spans *fakeSpans, record fakeRecord) Read {
+			hidden := record.hidden
+			record.hidden, record.hiddenIn = nil, func(scope activity.Scope) map[string]bool {
+				if len(scope.Issues) == 1 {
+					return hidden
 				}
-				continue
+				return nil
 			}
-			if !reflect.DeepEqual(got, want) || !errors.Is(gotErr, wantErr) {
-				t.Errorf("the read of %s with %s hidden = %+v (%v), want the read without %s: %+v (%v)", session, hidden, got, gotErr, hidden, want, wantErr)
+			read := readOf(spans, record, "ACME-1", "ACME-2")
+			read.Recheck = keepOne
+			return read
+		},
+		"hidden once the scope shrinks, no store": func(_ *fakeSpans, record fakeRecord) Read {
+			hidden := record.hidden
+			record.hidden, record.hiddenIn = nil, func(scope activity.Scope) map[string]bool {
+				if len(scope.Issues) == 1 {
+					return hidden
+				}
+				return nil
+			}
+			read := readOf(nil, record, "ACME-1", "ACME-2")
+			read.Recheck = keepOne
+			return read
+		},
+	}
+	ctx := context.Background()
+	for name, readWith := range reads {
+		for _, hidden := range []string{"R", "V", "A", "B"} {
+			got, err := IssueAgents(ctx, readWith(hiding(hidden)), "ACME-1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := IssueAgents(ctx, readWith(without(hidden)), "ACME-1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: the issue read with %s hidden = %+v, want the read of a record and store without %s: %+v", name, hidden, got, hidden, want)
+			}
+			for _, session := range []string{"R", "A", "B"} {
+				got, gotErr := Session(ctx, readWith(hiding(hidden)), session)
+				want, wantErr := Session(ctx, readWith(without(hidden)), session)
+				if session == hidden {
+					if !errors.Is(gotErr, ErrSessionNotFound) {
+						t.Errorf("%s: the read of hidden %s: %v, want ErrSessionNotFound", name, session, gotErr)
+					}
+					continue
+				}
+				if !reflect.DeepEqual(got, want) || !errors.Is(gotErr, wantErr) {
+					t.Errorf("%s: the read of %s with %s hidden = %+v (%v), want the read without %s: %+v (%v)", name, session, hidden, got, gotErr, hidden, want, wantErr)
+				}
 			}
 		}
 	}
 	got, err := IssueAgents(ctx, readOf(hiding("R")), "ACME-1", "")
 	if err != nil || len(got.Items) != 1 || got.Items[0].SessionID != "V" || got.SubagentsParentUnknown == nil || got.SubagentsParentUnknown.Count != 2 {
 		t.Errorf("the issue read with R hidden = %+v (%v), want V alone and R's two subagents with no parent", got, err)
+	}
+}
+
+func TestAHiddenSessionCountsNowhereInTheCapOnSessions(t *testing.T) {
+	var spans []Span
+	for i := range MaxSpanSessions {
+		spans = append(spans, span(fmt.Sprintf("S%04d", i), fmt.Sprintf("s%04d", i), SpanTool, "bash", 0, 1))
+	}
+	hiding := acme
+	hiding.hidden = map[string]bool{"H": true}
+	ctx := context.Background()
+	got, err := IssueAgents(ctx, readOf(sourceOf(append(slices.Clone(spans), span("H", "h", SpanTool, "bash", 0, 1))...), hiding), "ACME-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := IssueAgents(ctx, readOf(sourceOf(spans...), acme), "ACME-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SpansUnknown != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("with %d sessions the viewer may know and one it may not, the read says %+v, want the read without the hidden one (%d agents)", MaxSpanSessions, got.SpansUnknown, len(want.Items))
 	}
 }
 

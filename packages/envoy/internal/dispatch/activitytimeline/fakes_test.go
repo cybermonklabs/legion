@@ -59,12 +59,13 @@ func (f *fakeSpans) IssueSessions(_ context.Context, issues []string, window act
 }
 
 type fakeRecord struct {
-	issues map[string]string
-	ties   []RecordTie
-	titles map[string]string
-	hidden map[string]bool
-	events map[string][]activity.TimelineMark
-	err    error
+	issues   map[string]string
+	ties     []RecordTie
+	titles   map[string]string
+	hidden   map[string]bool
+	hiddenIn func(activity.Scope) map[string]bool
+	events   map[string][]activity.TimelineMark
+	err      error
 }
 
 func (f fakeRecord) Issues(_ context.Context, keys []string) ([]IssueRef, error) {
@@ -90,10 +91,14 @@ func (f fakeRecord) Ties(_ context.Context, issues, sessions []string, _ activit
 	return out, nil
 }
 
-func (f fakeRecord) Withheld(_ context.Context, _ activity.Scope, sessions []string) (map[string]bool, error) {
+func (f fakeRecord) Withheld(_ context.Context, scope activity.Scope, sessions []string) (map[string]bool, error) {
+	hidden := f.hidden
+	if f.hiddenIn != nil {
+		hidden = f.hiddenIn(scope)
+	}
 	out := map[string]bool{}
 	for _, session := range sessions {
-		if f.hidden[session] {
+		if hidden[session] {
 			out[session] = true
 		}
 	}

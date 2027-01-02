@@ -76,8 +76,12 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 				reached[span.Issue] = true
 			}
 		}
-		if spans, _, d.SpansUnknown, err = readIssueSpans(ctx, read, trueKeys(reached), []string{session}); err != nil {
+		var hidden map[string]bool
+		if spans, hidden, d.SpansUnknown, err = readIssueSpans(ctx, read, trueKeys(reached), []string{session}); err != nil {
 			return SessionDetail{}, err
+		}
+		if hidden[session] {
+			return SessionDetail{}, ErrSessionNotFound
 		}
 	}
 	if len(trueKeys(reached)) == 0 {
@@ -102,9 +106,18 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	if len(issues) == 0 {
 		return SessionDetail{}, ErrSessionNotFound
 	}
-	if shrank && d.SpansUnknown == nil {
-		if spans, _, d.SpansUnknown, err = readIssueSpans(ctx, read, issues, []string{session}); err != nil {
+	if shrank {
+		var hidden map[string]bool
+		if d.SpansUnknown == nil {
+			spans, hidden, d.SpansUnknown, err = readIssueSpans(ctx, read, issues, []string{session})
+		} else {
+			hidden, err = read.Record.Withheld(ctx, read.Scope, []string{session})
+		}
+		if err != nil {
 			return SessionDetail{}, err
+		}
+		if hidden[session] {
+			return SessionDetail{}, ErrSessionNotFound
 		}
 	}
 	if d.Issues, err = read.Record.Issues(ctx, issues); err != nil {
@@ -159,10 +172,6 @@ func readOwnSpans(ctx context.Context, read Read, session string) ([]Span, *acti
 	return own, nil
 }
 
-// readIssueSpans reads the spans of also and of each session whose spans name one of issues. It
-// answers which of those sessions the viewer may not know by name, and reads none of their spans,
-// so the figures are those of a store that never held them. A failed read of the record is an
-// error; a failed read of the spans is an Unknown, beside which hidden covers also alone.
 func readIssueSpans(ctx context.Context, read Read, issues, also []string) (sessionSpans, map[string]bool, *activity.Unknown, error) {
 	sessions := slices.Clone(also)
 	var unknown *activity.Unknown
@@ -177,9 +186,6 @@ func readIssueSpans(ctx context.Context, read Read, issues, also []string) (sess
 		}
 		for _, row := range rows {
 			sessions = append(sessions, row.SessionID)
-		}
-		if len(issueSet(sessions)) > MaxSpanSessions {
-			unknown = spansTooMany()
 		}
 	}
 	if unknown != nil {

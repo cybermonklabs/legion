@@ -67,10 +67,17 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		}
 		shrank := lost(read.Scope.Issues, rechecked.Issues)
 		read.Scope = rechecked
-		if shrank && unknown == nil {
+		switch {
+		case shrank && unknown == nil:
 			if err := readSpans(); err != nil {
 				return IssueSessions{}, err
 			}
+		case shrank:
+			hidden, err := read.Record.Withheld(ctx, read.Scope, agents)
+			if err != nil {
+				return IssueSessions{}, err
+			}
+			agents = slices.DeleteFunc(agents, func(session string) bool { return hidden[session] })
 		}
 	}
 	out.SpansUnknown = unknown
