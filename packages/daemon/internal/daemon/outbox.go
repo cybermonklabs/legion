@@ -4704,13 +4704,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		if !stoppable {
-			if err := r.supervisor.requireClaimScopeEnds(ctx, token, ""); err != nil {
-				return err
-			}
-		}
 		if !stoppable && held.State != supervise.StateQueued && !held.SessionRun.OwesTurn() {
-			return nil
+			return r.supervisor.requireClaimScopeEnds(ctx, token, "")
 		}
 		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart,
 			CutsTurn: payload.CutsTurn, TaskStopped: payload.Op == "step_stop", Release: payload.Release}

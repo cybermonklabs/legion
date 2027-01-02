@@ -1481,12 +1481,14 @@ func TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherC
 func TestOnlyAStopOfTheWorkEndsTheTurnThatAClaimWithoutAProcessOwes(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		request record.SuperviseRequest
-		owes    bool
+		request  record.SuperviseRequest
+		owes     bool
+		unproved bool
 	}{
-		"the step stop of a stopped task": {request: record.SuperviseRequest{Op: "step_stop"}},
-		"an end that cuts a turn off":     {request: record.SuperviseRequest{Op: "end_session", CutsTurn: true}},
-		"an end that cuts no turn off":    {request: record.SuperviseRequest{Op: "end_session"}, owes: true},
+		"the step stop of a stopped task":            {request: record.SuperviseRequest{Op: "step_stop"}},
+		"the step stop while scope proof is pending": {request: record.SuperviseRequest{Op: "step_stop"}, unproved: true},
+		"an end that cuts a turn off":                {request: record.SuperviseRequest{Op: "end_session", CutsTurn: true}},
+		"an end that cuts no turn off":               {request: record.SuperviseRequest{Op: "end_session"}, owes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1495,6 +1497,10 @@ func TestOnlyAStopOfTheWorkEndsTheTurnThatAClaimWithoutAProcessOwes(t *testing.T
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, issue)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			trees := outboxTreeStore(t, pool, issue.Tree)
+			if tc.unproved {
+				onTheClaimsStore(sup, trees, false)
+			}
 			token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
@@ -1506,14 +1512,34 @@ func TestOnlyAStopOfTheWorkEndsTheTurnThatAClaimWithoutAProcessOwes(t *testing.T
 			if err != nil {
 				t.Fatalf("create the queued implementer: %v", err)
 			}
+			if tc.unproved {
+				if err := trees.RequestExecutionScopeStop(t.Context(), runtime.ExecutionScope{
+					Claim: token, Generation: 3, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			now := time.Now().UTC()
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(),
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees, project: "legion", log: quietLogger(),
 				now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 			tc.request.Tree, tc.request.Role, tc.request.Generation, tc.request.Reason = issue.Tree, claim.RoleImplementer, issue.Generation, "the work of the implementer was stopped"
 			row := mustOutboxRow(t, issue.Key, tc.request, now)
 			row.ID = 41
 
-			if err := runner.execute(t.Context(), row); err != nil {
+			err = runner.execute(t.Context(), row)
+			if tc.unproved {
+				if err == nil || !strings.Contains(err.Error(), "has not confirmed the stop") {
+					t.Fatalf("the %s row = %v, want it waiting for proof", tc.request.Op, err)
+				}
+				scope, found, err := trees.ReadExecutionScope(t.Context(), token, 3)
+				if err != nil || !found || scope.StopRequestedAt.IsZero() || !scope.EndedAt.IsZero() {
+					t.Fatalf("the durable Stop before proof = %+v, %t, %v", scope, found, err)
+				}
+				saved, found, err := trees.ReadClaim(t.Context(), token)
+				if err != nil || !found || saved.SessionRun.OwesTurn() {
+					t.Fatalf("the step stop still owes a turn on disk while waiting for scope proof: %+v, %t, %v", saved.SessionRun, found, err)
+				}
+			} else if err != nil {
 				t.Fatalf("the %s row = %v, want it finished", tc.request.Op, err)
 			}
 			if got := machine.Claim(); got.SessionRun.OwesTurn() != tc.owes || got.State != supervise.StateQueued {
