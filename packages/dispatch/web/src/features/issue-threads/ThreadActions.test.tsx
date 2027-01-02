@@ -61,7 +61,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-function turnOf(comment: Comment): ThreadTurn {
+function turnOf(comment: Comment, kind: ThreadTurn["kind"] = "comment"): ThreadTurn {
   return {
     author: comment.author,
     body: comment.body,
@@ -70,7 +70,7 @@ function turnOf(comment: Comment): ThreadTurn {
     edited: null,
     id: comment.id,
     issue: ISSUE,
-    kind: "comment",
+    kind,
     questionDocument: null,
   };
 }
@@ -355,7 +355,7 @@ test("a reply offers no action, and the root of a closed issue's thread or of a 
   ]);
   cleanup();
 
-  drawActions(seeded(ROOT), { ...turnOf(ROOT), id: "m-1", kind: "message" }, {
+  drawActions(seeded(ROOT), turnOf({ ...ROOT, id: "m-1" }, "message"), {
     kind: "message",
     thread_id: "m-1",
   } as MyReplyRow);

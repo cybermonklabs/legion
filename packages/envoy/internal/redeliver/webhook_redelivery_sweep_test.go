@@ -35,7 +35,7 @@ import (
 func TestWebhookRedelivery_TheSweepRecoversFailedDeliveriesThroughTheListener(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithReplicas(1))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithReplicas(1), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}

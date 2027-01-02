@@ -82,7 +82,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: %s (%s; %s)", name, dyn.kind, dyn.command, dyn.operand))
 			actualDynamic = append(actualDynamic, name+": "+dyn.command)
 		}
-		for _, unresolved := range unresolvedDynamicSQL(name, suspect.sql, report) {
+		for _, unresolved := range unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report) {
 			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
 				continue

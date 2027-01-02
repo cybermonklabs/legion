@@ -279,7 +279,7 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 		requireNoEmbedding(t, e, path, "astrolabe")
 		api.ServerDetachedForTest(srv).Wait()
 		record := oneSearchRecord(t, database, "words = 'astrolabe' and source = $1", path)
-		requireKeywordBusyRecord(t, srv, database, path, record.ID, searchkit.SearchOutcomeFailedForTest)
+		requireKeywordBusyRecord(t, srv, database, path, record.ID, core.SearchOutcomeFailedForTest)
 	}
 
 	unembedded, _, _, plain := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -1097,7 +1098,7 @@ func TestASilentSessionThatLeftATopicIsNotSentAllItsMessagesAgainAtEachPause(t *
 			url := testnats.URL(t)
 			if mode == consumernames.ModeFresh {
 				admin := testnats.Connect(t, url)
-				if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+				if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatalf("create the selection bucket: %v", err)
 				}
 			}
@@ -1268,7 +1269,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
 	forgedAt, _, lookupErr := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	cancel()
-	if !forgedAt.IsZero() || !errors.Is(lookupErr, context.DeadlineExceeded) {
+	if !forgedAt.IsZero() || lookupErr == nil || !errors.Is(lookup.Err(), context.DeadlineExceeded) {
 		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v (%v), want none within the lookup's second", forgedAt, lookupErr)
 	}
 

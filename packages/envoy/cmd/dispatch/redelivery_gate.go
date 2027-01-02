@@ -462,8 +462,8 @@ the GitHub rate limits the earlier sweep reads.
 Reads DATABASE_URL, DISPATCH_REDELIVERY_HOOK and the NATS settings the server reads.
 `
 
-// redeliveryHandoff is the redelivery-handoff command. natsLog is its NATS client's logger: nil, the
-// process's default logger, for the deployed command, and a logger the test owns for a test that runs
+// redeliveryHandoff is the redelivery-handoff command. natsLog is its NATS client's logger: the
+// process's default logger for the deployed command, and a logger the test owns for a test that runs
 // it in-process (#15035).
 func redeliveryHandoff(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("redelivery-handoff", flag.ContinueOnError)

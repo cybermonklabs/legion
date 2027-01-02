@@ -55,6 +55,7 @@ go_library(
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",

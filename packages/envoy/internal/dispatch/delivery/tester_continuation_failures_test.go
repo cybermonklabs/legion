@@ -79,7 +79,7 @@ func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 				t.Fatalf("mode=%s continuations=%d want=%d sweep error=%v; want incomplete coverage", mode, continued, wantContinuations, err)
 			}
 			t.Logf("the pass reports %s: %v", mode, err)
-			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -160,10 +161,11 @@ func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 		t.Fatal(err)
 	}
 	got := migrateRead[[]int](t, db, `select array_agg(version order by version) from schema_migrations`)
-	want := make([]int, len(versions))
-	for i, version := range versions {
-		want[i] = version.Version
+	want := pgmigrate.CoveredWithoutFile(versions)
+	for _, version := range versions {
+		want = append(want, version.Version)
 	}
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("schema_migrations = %v, want %v", got, want)
 	}
@@ -204,7 +206,7 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	}
 }
 
-const serverProcessesSchemaVersion = 20261222175100
+const serverProcessesSchemaVersion = 20261231211518
 
 func requireMigrationsPending(t *testing.T, db *store.Store) {
 	t.Helper()
@@ -292,6 +294,7 @@ var releasePassFixtures = []releasePassFixture{
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
+	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -469,7 +472,7 @@ func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
 	migrateSQL(t, db, `create table public.text_trees (
 		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
 		created_at timestamptz not null default now(), primary key (sum, mode, version))`)
-	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, store.TextTreesRecoveryCommand, "migrate")
+	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, "Run release ", "migrate")
 	if !strings.Contains(out, "migrate: text_trees is not partitioned") {
 		t.Errorf("migrate did not name the refusal:\n%s", out)
 	}
@@ -533,6 +536,7 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`: true,
 				`select done from workflow_step_fill where singleton`:                                   true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-fill'`:       true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:    seeded,
 				`select not exists(select 1 from projects where owner is null)`:                         true,
 			} {
@@ -669,7 +673,7 @@ func TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped(t *test
 		}
 		p := startReleaseCommand(t, env, "migrate")
 		waitForReleaseLock(t, db, "transactionid", stop.waits, 1, p)
-		killWaitingMigrate(t, db, p, int32(store.BackendPID(tx)), stop.waits)
+		killWaitingMigrate(t, db, p, int32(storetest.ConnOf(tx).PgConn().PID()), stop.waits)
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}

@@ -478,7 +478,7 @@ func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
 func newLifetimeRigOn(t *testing.T, database *store.Store, serviceClock clock.Clock) *lifetimeRig {
 	t.Helper()
 	rig := &lifetimeRig{facts: requirePostgres18(t, database), database: database, server: openServerLog(t)}
-	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{Clock: serviceClock, NoCompactionQueue: true})
+	rig.service, rig.logs = hookedTaskProgressService(t, database, Deps{faultDeps: faultDeps{NoCompactionQueue: true}, Clock: serviceClock})
 	rig.test = &taskProgressTest{taskProgressSeams: taskProgressSeams{afterTransaction: func(record taskProgressTransaction) {
 		rig.mu.Lock()
 		defer rig.mu.Unlock()

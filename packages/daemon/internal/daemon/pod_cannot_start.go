@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -178,6 +180,16 @@ func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updat
 func latest(at ...time.Time) time.Time { return slices.MaxFunc(at, time.Time.Compare) }
 
 var errPodTriesStopped = errors.New("its pod failed too often in a row")
+
+func (w *workflowRuntime) waitsForFailedPod(snapshot dispatch.WorkflowSnapshot, err error) bool {
+	if !errors.Is(err, runtime.ErrPodFailed) && !errors.Is(err, errPodTriesStopped) {
+		return false
+	}
+	if w.taskIssues != nil {
+		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+	}
+	return true
+}
 
 func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim) error {
 	if c.Issue == "" {

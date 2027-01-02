@@ -27,7 +27,7 @@ func TestTheFilteredPassVisitsNoItemOfAnotherProject(t *testing.T) {
 	options.Clock, options.Tracer = w.clock, tracer
 	_, _, _, w.served = testserver.NewRegisteredTestServer(t, options)
 	const rows = 100
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
 		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = rows
 		return budget
 	}
@@ -75,7 +75,7 @@ func TestTheFilteredPassReadsOneEntryPastItsRowLimit(t *testing.T) {
 	options := filteredServerOptions(t, w.database)
 	options.Clock, options.Tracer = w.clock, tracer
 	_, _, _, w.served = testserver.NewRegisteredTestServer(t, options)
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
 		*core.MeaningFilteredBudgetPassRowsForTest(&budget) = rows
 		return budget
 	}

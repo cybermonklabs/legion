@@ -76,6 +76,17 @@ Codex once. Until then nothing changes: after a `/resume` to a thread that Codex
 session that the person left keeps the Envoy registration and gets the messages. The notice that no
 messages come, and the one that they come again, show only at a tool call until then.
 
+The plugin's `PreToolUse` hook is new too, and needs the same approval.
+While the `dispatch` tool has a Dispatch server and a credential that it can read, or trade at the secrets broker, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
+So the model asks the person in Dispatch and not in the Codex terminal, and asks in its reply only when `dispatch ask` cannot post the question.
+Where the `dispatch` tool says that Dispatch is off, Codex keeps the three tools.
+It also keeps them where the `dispatch` tool cannot read its credential or trade it at the secrets broker, and where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
+The hook turns the tools down only while a plugin server of the same Codex process has recorded that it received the same `HOME`, and the same values of the variables in the plugin's `env_vars` list, as the hook.
+So Codex keeps the tools where the hook's login shell sets or changes one of those variables.
+It keeps them also where no plugin server of that Codex process has recorded this: before the server starts, and in a registered pod for a Codex other than the one in `CODEX_ENVOY_POD_REGISTRATION_PID`, whose server does not register.
+For `PATH`, `USER`, `TMPDIR`, `TEMP`, `TMP`, `LANG` and `LC_ALL` the hook uses the values that the server recorded, so a `!command` token finds the same programs as in the `dispatch` tool, whatever `PATH` the login shell sets.
+Until a person approves the hook, and while Codex runs with its hooks off, the tools still work beside Dispatch.
+
 ```bash
 codex plugin marketplace add cybermonklabs/legion
 codex plugin add codex-envoy@legion-plugins

@@ -38,7 +38,7 @@ const WindowRunes = longestWholeReferenceRunes + 1
 // same on a text of any length - which every read of the replies, the backlinks and the id
 // prefixes pays for each row it cuts. The references in them are the ones Dispatch holds
 // (cutReferences): a `dispatch://` address and a dashboard URL of one of origins as
-// text.Extract reads them, a bare issue key and a `#id` as Mentions reads its candidates, each taken
+// text.ExtractAt reads them, a bare issue key and a `#id` as Mentions reads its candidates, each taken
 // with the inline link around it whole, as goldmark reads links - a title, an address in angle
 // brackets, brackets in the words and words over a line break included. A URL of anywhere else
 // names nothing Dispatch holds, so it is cut as text is. What a cut reads goes to afterHeadRead.
@@ -348,11 +348,11 @@ type cutReference struct {
 }
 
 // cutReferences is every reference body writes that Dispatch holds, in the reader's own terms:
-// each reference span text.Extract reads as a `dispatch://` address or a page of the dashboard at one of
+// each reference span text.ExtractAt reads as a `dispatch://` address or a page of the dashboard at one of
 // origins (text.SpanReference, text.LocateSpan), a URL of anywhere else left out, and each bare key and
 // `#id` Mentions would ask about (bareCandidates), whether or not it names anything, since a cut
 // that splits one changes what the text says. Each is widened over the inline link or picture
-// that holds it (linkRanges). A span that is a link's address is read as text.Extract reads it too,
+// that holds it (linkRanges). A span that is a link's address is read as text.ExtractAt reads it too,
 // not as the link parser's destination: text.SpanReference ends it at the link's own `)` and drops the
 // punctuation a sentence leaves on it, so `[w](dispatch://CORE-1.)` names CORE-1 and a cut in it
 // moves back to the link's `[`, where the destination `dispatch://CORE-1.` would name nothing.

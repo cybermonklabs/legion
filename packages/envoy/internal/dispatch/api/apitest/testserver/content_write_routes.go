@@ -58,14 +58,22 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
+// DeclaredContentWriteRoutes is the routes that declare a content write, each by the name that a
+// write carries (core.RouteNameForTest).
 func DeclaredContentWriteRoutes() map[string]bool {
-	declared := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+	declared, _ := contentWriteRoutes()
+	return declared
+}
+
+func contentWriteRoutes() (names, addresses map[string]bool) {
+	names, addresses = map[string]bool{}, map[string]bool{}
+	for served, route := range ServedWithRows(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))) {
 		if route.WritesContent {
-			declared[route.Method+" "+route.Pattern] = true
+			names[route.Method+" "+route.Pattern] = true
+			addresses[served.Method+" "+served.Pattern] = true
 		}
 	}
-	return declared
+	return names, addresses
 }
 
 func undeclaredContentWrites() []string {
@@ -90,11 +98,11 @@ func undeclaredContentWrites() []string {
 }
 
 func takeContentWriteCensus() apitest.ContentWriteCensus {
-	routes := DeclaredContentWriteRoutes()
+	routes, addresses := contentWriteRoutes()
 	census := apitest.ContentWriteCensus{Declared: len(routes)}
-	for route := range routes {
-		census.Requested += apitest.RequestsTo(route)
-		census.Answered += apitest.AnsweredTo(route)
+	for address := range addresses {
+		census.Requested += apitest.RequestsTo(address)
+		census.Answered += apitest.AnsweredTo(address)
 	}
 	apitest.RecordedContentWrites.Lock()
 	defer apitest.RecordedContentWrites.Unlock()
@@ -139,7 +147,8 @@ func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	apitest.ReachedRoutes.Lock()
 	defer apitest.ReachedRoutes.Unlock()
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method == http.MethodGet || route.WritesContent {
+		if route.Method == http.MethodGet || route.WritesContent ||
+			slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool { return entry.Route.WritesContent }) {
 			continue
 		}
 		undeclared++

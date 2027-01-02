@@ -14,8 +14,8 @@ import (
 // gives way (Snapshot.GiveWay, GivesWay): its events, not its reads, are behind. A read one pull
 // request has owed for longer than the bound makes only that pull request unread
 // (PullRequest.ReadOwedSince).
-// Before any complete read, GiveWayUnreadSince uses persistent merge_window_passes.watched_at.
-// The first evaluator pass sets it. Pre-existing rows use the migration's time.
+// A repository not read yet (no read_at, or no GitHubReadinessCompleteAt) gives way the bound after
+// merge_window_passes.not_read_since, the first pass that found it not read yet (GiveWayUnreadSince).
 // Pull-request heads without a known queued pull request get action_required until a fresh read.
 // Within the bound, a repository never read completely is Not judged.
 // Startup then posts no success to withdraw at its first complete read.
@@ -133,11 +133,12 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 const notReadYet = "GitHub not read yet"
 
 // GiveWayUnreadSince applies GitHubReadBound to a repository not read yet (Unread notReadYet): it
-// gives way when now is more than the bound after watched, with an unread reason that names
-// watched. Otherwise, s is unchanged.
-func GiveWayUnreadSince(s Snapshot, watched, now time.Time) Snapshot {
-	if s.Unread == notReadYet && now.Sub(watched) > GitHubReadBound {
-		giveWay(&s, watched)
+// gives way when now is more than the bound after since, the time of the first pass that found it
+// not read yet (merge_window_passes.not_read_since), with an unread reason that names since.
+// Otherwise, s is unchanged.
+func GiveWayUnreadSince(s Snapshot, since, now time.Time) Snapshot {
+	if s.Unread == notReadYet && now.Sub(since) > GitHubReadBound {
+		giveWay(&s, since)
 	}
 	return s
 }
@@ -146,14 +147,14 @@ func giveWay(s *Snapshot, since time.Time) {
 	s.Unread, s.GiveWay = "GitHub not read since "+since.UTC().Format(time.RFC3339), true
 }
 
-func giveWayAt(s Snapshot, watched time.Time) time.Time {
+func giveWayAt(s Snapshot, notReadSince time.Time) time.Time {
 	switch {
 	case s.GiveWay:
 		return time.Time{}
 	case s.readAt != nil:
 		return sooner(s.readAt.Add(GitHubReadBound+time.Nanosecond), s.owedReadDue)
 	case s.Unread == notReadYet:
-		return watched.Add(GitHubReadBound + time.Nanosecond)
+		return notReadSince.Add(GitHubReadBound + time.Nanosecond)
 	}
 	return time.Time{}
 }

@@ -122,6 +122,13 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if wants("check_in") || wants("check_in_reminders") {
+		answer.CheckIn, answer.CheckInReminders, err = (&apiissues.Server{Server: s.Server}).IssueCheckInParts(r.Context(), key, wants("check_in"), wants("check_in_reminders"))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	if wants("approval_gate") {
 		gate := parts.ApprovalGate()

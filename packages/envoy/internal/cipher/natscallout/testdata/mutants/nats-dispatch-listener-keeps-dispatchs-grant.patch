@@ -1,4 +1,4 @@
-# nats-dispatch-listener-keeps-dispatchs-grant: the entry of the listener beside Dispatch starts from Dispatch's whole grant, so it holds every right that its kind leaves out but the write of the private projects.
+# nats-dispatch-listener-keeps-dispatchs-grant: the entry of the listener beside Dispatch starts from Dispatch's whole grant, so it holds every right that its kind leaves out but the writes that the auth service denies it.
 # package: ./internal/cipher/natscallout/
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/dispatchs-lane
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/githubs-lane
@@ -13,7 +13,7 @@
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-records-of-ci-and-merges
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-spent-proofs
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-refusal-history
-# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-last-seen-records
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-create-of-the-last-seen-records
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/dispatchs-replies
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-document-rooms
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/subscribe/the-live-view-of-agents

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -65,33 +66,45 @@ func TestAHigherQueueEntryAtAnOlderCommitLeavesTheSubjectNotJudged(t *testing.T)
 // so where a queued entry was last read as a draft and its state is not read now, the window cannot
 // tell whether it holds: #2 conflicts with #1. Where #2 ranks above #1, queued #2 holds #1, and
 // queued #2 read as a draft holds nobody. Where queued #2 was last read as a draft and the read of its
-// state then failed, #1 is Not judged, and its line names #2's state as the fact that decides whether
-// #2 holds it, also beside a third pull request whose unread checks decide another hold. #2 outside
-// the queue, last read as a draft with its state not read now, holds nobody, as a draft whose state
-// was not read does. Where #2 ranks below #1, #2 holds nothing.
+// state then failed, or a read of it is owed past GitHubReadBound, #1 is Not judged, and its line
+// names #2's state as the fact that decides whether #2 holds it, also beside a third pull request
+// whose unread checks decide another hold. That wait is for another pull request's GitHub read
+// (PeerReadDeferred), so the held label keeps to the check. #2 outside the queue, last read as a
+// draft with its state not read now, holds nobody, as a draft whose state was not read does. Where
+// #2 ranks below #1, #2 holds nothing.
 func TestAQueuedPullRequestWhoseDraftStateIsUnreadLeavesTheSubjectNotJudged(t *testing.T) {
 	t.Parallel()
 	const fact = "the GitHub facts of #2 at its current head and base"
+	owedAt := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
+	owedFact := "the GitHub facts of #2, not read since " + owedAt.Format(time.RFC3339)
 	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
 	stateUnread := func(p *mergewindow.PullRequest) { p.Draft, p.Unread = true, []string{mergewindow.UnreadState} }
+	owed := func(p *mergewindow.PullRequest) { p.Draft, p.ReadOwedSince = true, &owedAt }
 	for _, row := range []struct {
 		name   string
 		change []func(*mergewindow.PullRequest)
 		above  mergewindow.VerdictKind
+		fact   string
 	}{
-		{"queued, no draft", []func(*mergewindow.PullRequest){queued}, mergewindow.Held},
-		{"queued, draft read", []func(*mergewindow.PullRequest){queued, draft}, mergewindow.Free},
-		{"queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){queued, stateUnread}, mergewindow.NotJudged},
-		{"not queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){stateUnread}, mergewindow.Free},
+		{"queued, no draft", []func(*mergewindow.PullRequest){queued}, mergewindow.Held, fact},
+		{"queued, draft read", []func(*mergewindow.PullRequest){queued, draft}, mergewindow.Free, fact},
+		{"queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){queued, stateUnread}, mergewindow.NotJudged, fact},
+		{"queued, last read as draft, a read of it owed past the bound", []func(*mergewindow.PullRequest){queued, owed}, mergewindow.NotJudged, owedFact},
+		{"not queued, last read as draft, state now unread", []func(*mergewindow.PullRequest){stateUnread}, mergewindow.Free, fact},
 	} {
 		for _, place := range []int{10, 40} {
 			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", place), row.change...))
-			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+			a := answer(s, conflictEdges(headOf(1), headOf(2))...)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 1)
 			want := mergewindow.Free
 			if place < 20 {
 				want = row.above
 			}
-			requireHolderOrFact(t, fmt.Sprintf("%s, #2 at place %d", row.name, place), h, v, want, 2, fact)
+			label := fmt.Sprintf("%s, #2 at place %d", row.name, place)
+			requireHolderOrFact(t, label, h, v, want, 2, row.fact)
+			if deferred := mergewindow.PeerReadDeferred(s, a)[1]; want == mergewindow.NotJudged && !deferred {
+				t.Errorf("%s: #1 does not wait for #2's read as for another pull request's GitHub read; want it to, so its held label keeps to its check", label)
+			}
 		}
 	}
 	s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 10), queued, stateUnread), pull(3, issueAt("ACME", 20), unreadChecks))

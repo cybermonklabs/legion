@@ -1,16 +1,13 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
-import { artifactVersionPath } from "../../api/client";
+import { isPlainClick } from "../../lib/plain-click";
 import { borderDefault } from "../../theme/shell-classes";
-import { isPlainClick, openPictureLightbox } from "./picture-lightbox";
+import { openPictureLightbox, type PictureLightbox } from "./PictureViewer";
 import { pictureThumbnailClassName, RefLink } from "./RefLink";
-import { useReferenceHref, useReferenceTarget } from "./reference-target";
-import {
-  type DispatchReferenceRoute,
-  parseNodeReference,
-  referencedArtifact,
-  shortForm,
-} from "./routes";
+import { usePicturePath, useReferenceHref, useReferenceTarget } from "./reference-target";
+import { referenceTriggerProps } from "./reference-trigger";
+import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
+import { WorkspaceLink } from "./WorkspaceLink";
 
 export const PICTURE_SOURCE = "data-picture-src";
 export const PICTURE_CAPTION = "data-picture-caption";
@@ -88,7 +85,7 @@ function BlockPicture({
     if (element === null || linked) return;
     const host = framed ? element.parentElement : null;
     const pressed = host ?? element;
-    let lightbox: HTMLDialogElement | undefined;
+    let lightbox: PictureLightbox | undefined;
     const show = () => {
       lightbox = openPictureLightbox(element.ownerDocument, src, caption) ?? lightbox;
     };
@@ -170,12 +167,14 @@ export function FramedPicture({
 
 export function DispatchPicture({
   caption,
+  inText = false,
   linked = false,
   linkRoute,
   route,
   variant,
 }: {
   caption: string;
+  inText?: boolean;
   linked?: boolean;
   linkRoute?: DispatchReferenceRoute | undefined;
   route: DispatchReferenceRoute;
@@ -183,25 +182,26 @@ export function DispatchPicture({
 }): ReactNode {
   const [failedSrc, setFailedSrc] = useState<string>();
   const page = useReferenceHref(route);
+  const { missing } = useReferenceTarget(route, { text: false });
   const opensLink = useOpensLink(linked, linkRoute);
-  const named = referencedArtifact(route);
-  const pinned = named?.version;
-  const latest = useReferenceTarget(
-    named !== undefined && pinned === undefined ? route : undefined,
-    { text: false }
-  ).picture;
-  const src =
-    named === undefined
-      ? undefined
-      : pinned === undefined
-        ? latest
-        : artifactVersionPath(named.owner, named.slug, pinned);
+  const src = usePicturePath(route);
   if (src === undefined || src === failedSrc) {
     if (opensLink) {
       return <span>{shortForm(route)}</span>;
     }
-    const name = <RefLink address reads="name" route={route} text={caption} />;
-    return linked ? <a href={page}>{name}</a> : name;
+    const words = caption === "" ? shortForm(route) : caption;
+    const name = <RefLink address reads="name" route={route} text={words} />;
+    if (linked) return <a href={page}>{name}</a>;
+    if (inText || missing || page === undefined) return name;
+    return (
+      <WorkspaceLink
+        {...referenceTriggerProps(route)}
+        className="dispatch-inline-link break-words underline underline-offset-[3px]"
+        to={page}
+      >
+        {name}
+      </WorkspaceLink>
+    );
   }
   return variant === "inline" ? (
     <>

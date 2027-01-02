@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -42,6 +44,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
 		{"public.dispatch_event_actor(bigint)", true},
+		{"public.dispatch_meaning_owners_queued(text)", true},
 		{"public.dispatch_conversation_first(text,uuid)", true},
 		{"public.dispatch_session_of_another(text,text)", true},
 		{"public.dispatch_session_hidden(text,jsonb)", true},

@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -136,7 +136,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
-	}{{keySetWalkReader, issues.V2ReaderCutsForTest}, {keySetCutReader, issues.V2ReaderCutsForTest}} {
+	}{{keySetWalkReader, lists.V2ReaderCutsForTest}, {keySetCutReader, lists.V2ReaderCutsForTest}} {
 		viewer := resolve(reader.login)
 		var holds bool
 		if err := database.Pool.QueryRow(ctx, `select `+strings.ReplaceAll(reader.clause, "$19", "$1"), access.VisibilityArgument(viewer)).Scan(&holds); err != nil || !holds {

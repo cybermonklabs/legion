@@ -232,7 +232,7 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 		t.Errorf("the record's shape is %q, fallback %q and vector set %v, want %q, %q and none",
 			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, searchkit.SearchShapeKeywordDegradedForTest, searchkit.SearchFallbackEmbedFailedForTest)
 	}
-	requireEmbeddingBesideRead(t, record, searchkit.SearchOutcomeFailedForTest, 0)
+	requireEmbeddingBesideRead(t, record, core.SearchOutcomeFailedForTest, 0)
 }
 
 func bm25ReadWaits(t *testing.T, database *store.Store, trace *apitest.StatementTrace, mark int) uint32 {
@@ -329,9 +329,9 @@ func TestASearchWhoseBM25ReadTimedOutRecordsNoTimeOfItsEmbedding(t *testing.T) {
 		code         string
 		reason       string
 	}{
-		{"its embedding still runs", nil, apitest.PastTheRun, searchkit.SearchOutcomeCanceledForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed", refused, apitest.PastTheRun, searchkit.SearchOutcomeFailedForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
-		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, searchkit.SearchOutcomeFailedForTest, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailedForTest},
+		{"its embedding still runs", nil, apitest.PastTheRun, core.SearchOutcomeCanceledForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
+		{"its embedding failed", refused, apitest.PastTheRun, core.SearchOutcomeFailedForTest, http.StatusOK, contracts.SearchDegradedMeaningTimeout, "", searchkit.SearchFallbackMeaningTimeoutForTest},
+		{"its embedding failed and no time is left for its keywords", refused, time.Nanosecond, core.SearchOutcomeFailedForTest, http.StatusServiceUnavailable, "", apicode.SearchTimeout.V1Name(), searchkit.SearchFallbackEmbedFailedForTest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -367,8 +367,8 @@ func TestASearchItsClientLeavesDuringItsBM25ReadNamesItsShape(t *testing.T) {
 	held.release()
 	api.ServerDetachedForTest(held.served).Wait()
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
-	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != searchkit.SearchOutcomeCanceledForTest {
+	if record.Shape != searchkit.SearchShapeMeaningEveryForTest || record.Status != core.SearchOutcomeCanceledForTest {
 		t.Errorf("the search its client left records the shape %q and the status %s, want %q and %s",
-			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, searchkit.SearchOutcomeCanceledForTest)
+			record.Shape, record.Status, searchkit.SearchShapeMeaningEveryForTest, core.SearchOutcomeCanceledForTest)
 	}
 }

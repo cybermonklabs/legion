@@ -103,7 +103,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					response := tour.Send(t, route, request, "")
 					visits.Add(route)
 					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
-						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
+						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (sightkit.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
 					if response.Code != step.Status {
 						t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
@@ -231,31 +231,18 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
 		t.Parallel()
 		tour := witnessedTour(t)
-		sent := map[string]bool{}
-		for _, step := range testserver.TourSteps() {
-			for _, missing := range step.Missing {
-				route := tour.StepRoute(t, step)
-				if !testserver.JudgesItsWriterByBody(route.Caller.Kind) || missing.Param != "key" {
-					continue
-				}
-				request := step.Setup(t, tour)
-				if request.As != testserver.TourBearer("agent-token") {
-					continue
-				}
-				request.Path = maps.Clone(request.Path)
-				request.Path[missing.Param] = missing.Value
-				answer := tour.Send(t, route, request, "")
-				sent[route.Method+" "+route.Pattern] = true
-				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != core.CallerRuleRefusalCodeForTest(route.Caller).Name() {
-					t.Errorf("%s: a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", step.NameMethod(), missing.Value,
-						answer.Code, answer.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller).Name())
-				}
-			}
-		}
+		sent, steps := map[string]bool{}, testserver.TourSteps()
 		var daemonWrites []string
-		for _, route := range apptest.ReadOnlyTable() {
-			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
-				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
+		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
+			daemonWrites = append(daemonWrites, mount.Name())
+			refusal := core.CallerRuleRefusalCodeForTest(mount.Route.Caller).Name()
+			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
+				answer := write.tour.Send(t, write.route, write.request, "")
+				sent[mount.Name()] = true
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
+					t.Errorf("%s, for %s: a writer the rule refuses, on a key of no issue: answered %d %s, want 403 %s", write.step, mount.Name(),
+						answer.Code, answer.Body.String(), refusal)
+				}
 			}
 		}
 		slices.Sort(daemonWrites)
@@ -375,6 +362,13 @@ func refusalBody(name string, value any) func(*testing.T, *testserver.RouteTour,
 		body := maps.Clone(request.Body.(map[string]any))
 		body[name] = value
 		request.Body = body
+		return request
+	}
+}
+
+func refusalRoundTripOfFile(text string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"file": []byte(text)}
 		return request
 	}
 }

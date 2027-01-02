@@ -86,12 +86,12 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, artifactAsksRoute, "", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{apitest.BeginSnapshot, "asks.OfDocument"}), lastDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{apitest.BeginSnapshot, "asks.OfDocument count", "asks.OfDocument page"}), lastDetailsStage}},
 	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", []apitest.ReadStage{slices.Concat(readDocumentStage, apitest.ReadStage{apitest.BeginSnapshot, "asks.OfDocument count", "asks.OfDocument page"}), slices.Concat(apitest.AskDetailsStage, apitest.AnsweredThreadStage), apitest.ReadReplySides, {apitest.CommitRead}}},
-	{http.MethodGet, apitest.MyRepliesRoute, "", myRepliesStages(false, false)},
-	{http.MethodGet, apitest.MyRepliesRoute, "limit=50", myRepliesStages(true, false)},
-	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50", myRepliesStages(true, true)},
-	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50&offset=10000", myRepliesStages(true, true)},
-	{http.MethodGet, myThreadsRoute, "", myRepliesStages(true, false)},
-	{http.MethodGet, myThreadsRoute, "kind=reply,agent", myRepliesStages(true, true)},
+	{http.MethodGet, apitest.MyRepliesRoute, "", myRepliesStages(false, false, true)},
+	{http.MethodGet, apitest.MyRepliesRoute, "limit=50", myRepliesStages(true, false, true)},
+	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50", myRepliesStages(true, true, true)},
+	{http.MethodGet, apitest.MyRepliesRoute, "kind=reply,agent&limit=50&offset=10000", myRepliesStages(true, true, false)},
+	{http.MethodGet, myThreadsRoute, "", myRepliesStages(true, false, true)},
+	{http.MethodGet, myThreadsRoute, "kind=reply,agent", myRepliesStages(true, true, true)},
 	{http.MethodGet, openAsksRoute, "project=RINB", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, openAsksRoute, "author_session=session-0123456789abcdef", []apitest.ReadStage{{"asks.ListOpen"}}},
 	{http.MethodGet, apitest.V2AsksRoute, "project=RINB&state=open&include=thread", apitest.V2InboxStages("all")},
@@ -115,7 +115,7 @@ func (r roundTripRoute) missingRootStages() []apitest.ReadStage {
 	return r.stages[:1]
 }
 
-func myRepliesStages(count, agent bool) []apitest.ReadStage {
+func myRepliesStages(count, agent, comments bool) []apitest.ReadStage {
 	page := apitest.ReadStage{apitest.ClockRead}
 	if count {
 		page = append(page, "myRepliesCountQuery")
@@ -124,7 +124,12 @@ func myRepliesStages(count, agent bool) []apitest.ReadStage {
 	if agent {
 		page = append(page, "myAgentPageQuery")
 	}
-	return []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, page, {"inboxsql.MyReplyAnswers", "resolveSessionTitlesQuery"}, {apitest.CommitRead}}
+	details := apitest.ReadStage{"inboxsql.MyReplyAnswers"}
+	if comments {
+		details = append(details, "inboxsql.PageCheckIns")
+	}
+	details = append(details, "resolveSessionTitlesQuery")
+	return []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, page, details, {apitest.CommitRead}}
 }
 
 func inboxStages() []apitest.ReadStage {
@@ -547,6 +552,7 @@ func requireDetailReadIDs(t *testing.T, route roundTripRoute, n int, when string
 	case when == "present" && (route.pattern == apitest.MyRepliesRoute || route.pattern == myThreadsRoute) &&
 		strings.Contains(route.query, "kind=reply,agent") && !strings.Contains(route.query, "offset="):
 		wantIDs["inboxsql.MyReplyAnswers"] = true
+		wantIDs["inboxsql.PageCheckIns"] = true
 		wantIDs["resolveSessionTitlesQuery"] = n > 1
 	default:
 		return

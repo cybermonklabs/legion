@@ -42,6 +42,7 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 		merged     bool
 		under      string
 		reads      []string
+		pending    bool
 		historical *record.CheckOutcome
 	}{
 		{name: "a person's todo", merged: true, reads: []string{live}},
@@ -52,13 +53,16 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 		{name: "the startup snapshot with a production check that did not run", merged: true, reads: []string{boot, live}, historical: new(record.CheckNotRun)},
 		{name: "the startup snapshot with a production check that found a defect", merged: true, reads: []string{boot, live}, historical: new(record.CheckDefect)},
 		{name: "the startup snapshot of the controller's todo", controller: true, merged: true, reads: []string{boot}},
+		{name: "admission carries a pending request", merged: true, pending: true, reads: []string{live, boot}},
 		{name: "a person's todo read by its event and then at the daemon's start", merged: true, reads: []string{live, boot}},
 		{name: "the controller's todo read at the daemon's start and then by its event", controller: true, merged: true, reads: []string{boot, live}},
 		{name: "a person's todo on a merged child of a running parent", under: "running", merged: true, reads: []string{live}},
-		{name: "the controller's todo on a merged child of a running parent read by its event and then at the daemon's start",
-			under: "running", controller: true, merged: true, reads: []string{live, boot}},
+		{name: "the controller's rerun of a merged child of a running parent replayed by its echo and on boot",
+			under: "running", controller: true, merged: true, reads: []string{live, live, boot}},
 		{name: "a person's todo on a merged child whose open parent is in backlog", under: "backlog", merged: true, reads: []string{live}},
 		{name: "the controller's todo on a merged child whose open parent is in backlog", under: "backlog", controller: true, merged: true, reads: []string{live}},
+		{name: "a person's todo on a legacy child already handed over as a root", under: "legacy root", merged: true, reads: []string{boot, live}},
+		{name: "a person's todo on a closed child whose work never merged", under: "running", reads: []string{live, boot}},
 		{name: "a person's todo on a closed root whose work never merged", reads: []string{live, boot}},
 		{name: "the controller's todo on a closed root whose work never merged", controller: true, reads: []string{live, boot}},
 	} {
@@ -102,6 +106,12 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 				close.Payload["parent"], todo.Payload["parent"] = parentKey, parentKey
 				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parentKey, TaskKey: "task-" + key}
 				issues = []record.Issue{parent, closed}
+				if tc.under == "legacy root" {
+					closed.Tree, closed.Parent, closed.HandedOverFrom = key, nil, parentKey
+					close.Payload["parent"], todo.Payload["parent"] = nil, nil
+					snapshot.Parent = nil
+					issues[1] = closed
+				}
 			}
 			r := newLateFailRig(t, issues, []dispatch.WorkflowSnapshot{snapshot,
 				{Issue: parentKey, Project: lateFailProject, Revision: parent.LastDispatchSeq, Status: parent.Status, Open: true, Labeled: true}},
@@ -125,6 +135,24 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 					return err
 				}); err != nil {
 					t.Fatalf("record the merge of %s: %v", key, err)
+				}
+			}
+			var pendingID int64
+			if tc.pending {
+				if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					pendingID, err = r.records.PutDefect(ctx, tx, record.Defect{
+						Issue: key, Generation: closed.Generation, Kind: record.DefectKindRequest,
+						Role: record.RequesterPerson, Person: "alice", ReportedAt: closedAt,
+						Text: "person alice set " + key + " to todo (issue.updated, Dispatch sequence 16)",
+					})
+					return err
+				}); err != nil {
+					t.Fatalf("record a pending request: %v", err)
+				}
+				held, _ := r.requestsAndGate(key)
+				if len(held) != 1 || held[0].ID != pendingID || held[0].CarriedBy != 0 {
+					t.Fatalf("before admission: requests = %+v, want pending request %d", held, pendingID)
 				}
 			}
 			if tc.historical != nil {
@@ -187,7 +215,7 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 				key, tc.reads, got.Phase, got.Status, got.Tree, got.Generation, got.ReadmittedGeneration, got.NextChange, got.NextChanges,
 				got.NextChangeFollows, requests, gate.ApprovedVersion)
 			wantTree, wantParent, gotParent := key, "", ""
-			if tc.under != "" {
+			if tc.under != "" && tc.under != "legacy root" {
 				wantTree, wantParent = parentKey, parentKey
 			}
 			if got.Parent != nil {
@@ -244,8 +272,15 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 				t.Fatalf("%s's next change follows #%d of %q with merge %+v; want it to follow #43 of acme/widgets, whose merge %s it keeps",
 					key, got.NextChangeFollows, got.NextChangeFollowsRepo, got.Merge, mergeSHA)
 			}
-			if gate.ApprovedVersion == nil || *gate.ApprovedVersion != approved {
-				t.Fatalf("%s's primary document after its next change started is approved at %v; want version %d as before", key, gate.ApprovedVersion, approved)
+			if gate.ArtifactID != "spec-"+key || gate.ApprovedVersion == nil || *gate.ApprovedVersion != approved {
+				t.Fatalf("%s after its next change started has document %s approved at %v, want spec-%s at version %d",
+					key, gate.ArtifactID, gate.ApprovedVersion, key, approved)
+			}
+			if got.LingerUntil != nil || got.TreeGeneration != 0 && got.TreeGeneration != closed.Generation {
+				t.Fatalf("%s's continuation added a linger or changed its tree generation: %+v", key, got)
+			}
+			if tc.under == "legacy root" && got.HandedOverFrom != parentKey {
+				t.Fatalf("%s lost its handover from %s: %+v", key, parentKey, got)
 			}
 			if tc.under != "" {
 				if held := r.issue(parentKey); held.Generation != parent.Generation || held.Phase != parent.Phase || held.Status != parent.Status ||
@@ -256,6 +291,9 @@ func TestEachDoorOfARequestOnMergedWorkStartsOneNextChange(t *testing.T) {
 			}
 			if len(requests) != 1 || requests[0].Role != requester || requests[0].CarriedBy != 4 {
 				t.Fatalf("%s's next change carries the requests %+v; want one request of the %s, carried by generation 4", key, requests, requester)
+			}
+			if tc.pending && requests[0].ID != pendingID {
+				t.Fatalf("admission replaced pending request %d with %+v", pendingID, requests)
 			}
 		})
 	}

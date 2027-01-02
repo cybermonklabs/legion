@@ -63,3 +63,28 @@ func ReadThreadFollowState(ctx context.Context, q core.Queryer, root, sessionID 
 	}
 	return state, nil
 }
+
+func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
+	var rootID, ask *string
+	if err := q.QueryRow(ctx, `
+		with recursive up as (
+			select id, reply_to, ask_id, 0 as depth from comments where id = $1
+			union
+			select c.id, c.reply_to, c.ask_id, u.depth + 1
+			from up u
+			join comments c on c.id = u.reply_to
+			where u.depth < $2
+		)
+		select (select id::text from up where reply_to is null order by depth limit 1),
+		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
+	`, commentID, recipients.MaxDepth).Scan(&rootID, &ask); err != nil {
+		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
+	}
+	if ask != nil {
+		return "", *ask, nil
+	}
+	if rootID == nil {
+		return "", "", nil
+	}
+	return *rootID, "", nil
+}

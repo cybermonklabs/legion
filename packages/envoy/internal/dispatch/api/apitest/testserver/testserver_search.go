@@ -31,12 +31,12 @@ func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTe
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)
 	served.KeywordListWideRows = options.KeywordListWideRows
-	served.MeaningVectorExactWindows = options.MeaningVectorExactWindows
-	served.MeaningWalkSettings = options.MeaningWalkSettings
-	served.MeaningGraphTuning = options.MeaningGraphTuning
+	served.Hooks.MeaningVectorExactWindows = options.MeaningVectorExactWindows
+	served.Hooks.MeaningWalkSettings = options.MeaningWalkSettings
+	served.Hooks.MeaningGraphTuning = options.MeaningGraphTuning
 	served.MeaningColdBudget = options.MeaningColdBudget
-	served.MeaningQueueHelpers = options.MeaningQueueHelpers
-	served.ForceMeaningVectorWalk = options.ForceMeaningVectorWalk
+	served.Hooks.MeaningQueueHelpers = options.MeaningQueueHelpers
+	served.Hooks.ForceMeaningVectorWalk = options.ForceMeaningVectorWalk
 }
 
 func searchTestRelatedBound(options apitest.SearchTestOptions, served *api.ServerForTest) {

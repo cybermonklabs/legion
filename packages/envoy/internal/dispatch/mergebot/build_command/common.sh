@@ -13,7 +13,7 @@ mb_put() {
 	local name=$1 file=$2 object answer generation digest token size
 	object=$MB_PREFIX$MB_JOB/$name
 	token=$(mb_token)
-	answer=$(curl -fsS --max-time 300 -X POST -H "Authorization: Bearer $token" \
+	answer=$(curl -fsS --max-time 300 -X POST -H @<(printf 'Authorization: Bearer %s' "$token") \
 		-H 'Content-Type: application/octet-stream' --data-binary "@$file" \
 		"https://storage.googleapis.com/upload/storage/v1/b/$MB_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$(jq -rn --arg o "$object" '$o|@uri')")
 	generation=$(jq -er --arg o "$object" 'select(.name == $o) | .generation' <<<"$answer")

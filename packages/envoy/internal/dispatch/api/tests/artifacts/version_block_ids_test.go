@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -126,21 +127,12 @@ func requireSameIDs(t *testing.T, what string, first, second map[string]string) 
 	}
 }
 
-func versionRoutePatterns() []string {
+func versionRoutePatterns(table []core.ApiRouteForTest) []string {
 	var patterns []string
-	for _, declaration := range core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()) {
-		if declaration.Method == http.MethodGet && strings.HasSuffix(declaration.Pattern, "/versions/{number}") {
-			patterns = append(patterns, declaration.Method+" "+declaration.Pattern)
+	for _, route := range core.RoutesAndEntries(table) {
+		if route.Method == http.MethodGet && strings.HasSuffix(route.Pattern, "/versions/{number}") {
+			patterns = append(patterns, route.Method+" "+route.Pattern)
 		}
-	}
-	for _, row := range api.ServerRouteRowsForTest(&api.ServerForTest{Server: &core.Server{}}) {
-		if row.Method != http.MethodGet || !strings.HasSuffix(row.Pattern, "/versions/{number}") {
-			continue
-		}
-		if row.Versions != core.OnlyV2ForTest {
-			patterns = append(patterns, row.Method+" /api/v1"+row.Pattern)
-		}
-		patterns = append(patterns, row.Method+" /api/v2"+row.Pattern)
 	}
 	slices.Sort(patterns)
 	return patterns
@@ -155,7 +147,12 @@ func TestEveryVersionRouteCarriesAStableIDOnEveryBlock(t *testing.T) {
 		"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
 		"GET /api/v2/artifacts/{id}/versions/{number}",
 	}
-	served := versionRoutePatterns()
+	server := &api.ServerForTest{Server: &core.Server{}}
+	onlyACase := requestkit.MountRowForTest(testserver.OnlyACaseOf(t, server, http.MethodGet, "/artifacts/{id}/versions/{number}"))
+	if read := versionRoutePatterns(onlyACase); !slices.Equal(read, []string{"GET /api/v2/_test/artifacts/{id}/versions/{number}"}) {
+		t.Fatalf("a numbered version that only a case serves is found as %v", read)
+	}
+	served := versionRoutePatterns(api.ServerRoutesForTest(server))
 	for _, pattern := range served {
 		if !slices.Contains(wantRoutes, pattern) {
 			t.Fatalf("%s answers a numbered version and no reading below covers it; cover it here or say why it carries no tree", pattern)
@@ -397,7 +394,7 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
-func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
+func TestAStoredTreeIsAnsweredAsItStandsWithItsIDs(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + apitest.UnshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
@@ -409,7 +406,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("the version answers no markdown")
 	}
 	var tree map[string]any
-	if err := json.Unmarshal(pmdoc.DisplayTreeToStore(stored, pmdoc.DisplayVersion), &tree); err != nil {
+	if err := json.Unmarshal(pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(stored), stored, pmdoc.DisplayVersion), &tree); err != nil {
 		t.Fatalf("decode the version's own tree: %v", err)
 	}
 	content, _ := tree["content"].([]any)
@@ -434,7 +431,7 @@ func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
 		t.Fatalf("encode the tree another build stored: %v", err)
 	}
 	if err := texttrees.For(database).StoreModeTrees(t.Context(), []texttrees.ModeTree{{
-		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Tree: encoded,
+		Key: texttrees.Key{Sum: pmdoc.TextSum(stored), Mode: pmdoc.DisplayVersion}, Schema: pmdoc.ServedSchema(), Tree: encoded,
 	}}); err != nil {
 		t.Fatalf("store the tree another build wrote: %v", err)
 	}

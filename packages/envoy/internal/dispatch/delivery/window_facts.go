@@ -35,7 +35,7 @@ type PullRequestReview struct {
 	SubmittedAt      time.Time
 }
 
-// WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
+// WindowFacts is a pull request's facts as readWindow answers them, at the head its head row
 // holds. HeadSHA is the head the row's draft flag was read at. Queued is the newest read of the
 // merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
 // where none did; a queue move no read has answered since, a failed queue read of a queued row, or
@@ -195,15 +195,6 @@ func (e windowEnvelope) number() (int, error) {
 		return 0, fmt.Errorf("%w: window %s payload has no pull request number", errWindowMalformed, e.p["kind"])
 	}
 	return number, nil
-}
-
-func recordWindowEventFacts(ctx context.Context, tx pgx.Tx, source windowSource) (bool, error) {
-	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
-	wrote, err := recordWindowFields(ctx, tx, e)
-	if err != nil {
-		return false, err
-	}
-	return wrote, invalidateWindowReadiness(ctx, tx, source)
 }
 
 func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, error) {
@@ -497,12 +488,21 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 }
 
 func windowPushMovesBase(p map[string]string) (branch string, moved, uncertain bool) {
-	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
+	before, after, forced := p["before"], p["after"], windowPushForced(p)
 	created, deleted := commitid.Zero(before), commitid.Zero(after)
 	uncertain = forced == "" && !created && !deleted && before != "" && before != after
 	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
 	moved = isBranch && branch != "" && (forced == "true" || created || deleted || uncertain)
 	return branch, moved, moved && uncertain
+}
+
+func windowPushForced(p map[string]string) string {
+	switch forced := p[contracts.GithubPushForcedField]; forced {
+	case "true", "false":
+		return forced
+	default:
+		return ""
+	}
 }
 
 func windowPushTime(value string, received time.Time) *time.Time {
@@ -574,14 +574,6 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writ
 
 func windowReviewer(login string) string {
 	return strings.TrimSuffix(login, "[bot]")
-}
-
-// ReadWindow reads stored facts for the window without deriving eligibility, with the open merge
-// groups and the CI serving mode (WindowRead.EventCIEvidence). CI evidence is looked up by
-// repository, pull request and head. The selected raw projection is materialized before its
-// freshness check so malformed historical or unselected payloads cannot fail a current head's read.
-func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
-	return readWindow(ctx, q, windowPullRequests, repo, false)
 }
 
 // ReadWindowRepository answers repo's row of merge_window_repositories, nil where no read recorded
@@ -807,7 +799,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
 				then f.github_readiness end,
-			coalesce(w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+			coalesce(w.default_branch = h.base_ref and (f.github_readiness->>'base' is distinct from w.base_sha
+					or f.github_readiness->>'base_behind_read' = 'true')
 				and not exists (select from (` + windowReadinessLandingMembers + `) l
 					where l.number = h.number and l.head = h.head_sha), false)
 		from pull_request_heads h

@@ -16,7 +16,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			markdown: "Waits on (the gate on v46). The workflows run.\n\n- Passes (the gate on v46).\n- The errors are read.\n",
 			quote:    "v46). The",
 			find: func(f *QuoteFinder, quote string) (Range, error) {
-				r, _, err := f.FindSpelling(quote, nil, nil)
+				r, _, err := f.FindSpelling(quote, nil)
 				return r, err
 			},
 		},
@@ -25,7 +25,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			markdown: "Waits on (the gate on v46). **The** workflows run.\n\n- Passes (the gate on v46).\n- **The** errors are read.\n",
 			quote:    "v46). **The**",
 			find: func(f *QuoteFinder, quote string) (Range, error) {
-				r, _, err := f.FindSpelling(quote, nil, nil)
+				r, _, err := f.FindSpelling(quote, nil)
 				return r, err
 			},
 		},
@@ -68,18 +68,18 @@ func TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst(t *testing.T) {
 	doc := parseFixture(t, "- Passes (the gate on v46).\n- The errors are read.\n\n- Fails (the gate on v46).\n- The errors are kept.\n")
 	finder := validOf(t, doc).EditQuoteFinder()
 	var ambiguous *ErrTargetAmbiguous
-	if _, err := NewQuoteFinder(doc).Find("v46). The", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+	if _, err := NewQuoteFinder(doc).Find("v46). The", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("the anchor finder = %v, want both joins as two places", err)
 	}
-	first, err := finder.Find("v46). The", nil, nil)
+	first, err := finder.Find("v46). The", nil)
 	if err != nil || !finder.SpansBlocks(first) {
 		t.Fatalf("the edit finder = %v, %v; want the first join, which spans blocks", first, err)
 	}
 	occurrence := 1
-	if got, err := finder.Find("v46). The", &occurrence, nil); err != nil || got != first {
+	if got, err := finder.Find("v46). The", &occurrence); err != nil || got != first {
 		t.Fatalf("occurrence 1 = %v, %v; want the first join, %v", got, err, first)
 	}
-	if _, err := finder.Find("(the gate on v46).", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+	if _, err := finder.Find("(the gate on v46).", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("a quote inside two items = %v, want them as two places", err)
 	}
 }

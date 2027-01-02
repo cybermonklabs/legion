@@ -7,9 +7,13 @@ import (
 	"unsafe"
 )
 
-var displayTreeBuilds atomic.Uint64
+var displayTreeBuilds, displayNodes, displayBytes atomic.Uint64
 
 func countDisplayTreeBuild() { displayTreeBuilds.Add(1) }
+
+func countDisplayNode() { displayNodes.Add(1) }
+
+func countDisplayBytes(encoded int) { displayBytes.Add(uint64(encoded)) }
 
 func DisplayTreeBuilds() uint64 { return displayTreeBuilds.Load() }
 

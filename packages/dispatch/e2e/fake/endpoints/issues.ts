@@ -34,17 +34,11 @@ import {
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
-import { issueAskRow } from "./threads";
+import { issueAskRow, repliesOf } from "./threads";
 
 type IssueMark = Result<"/api/v1/me/issues/{key}/state", "put">;
 
-interface KeptWrite {
-  readonly request: string;
-  readonly answer: Answer;
-}
-
 const issueMarks = new WeakMap<World, Map<string, IssueMark>>();
-const keptWrites = new WeakMap<World, Map<string, KeptWrite>>();
 
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
@@ -222,7 +216,7 @@ const issueRead: Endpoint = {
     const artifacts = spec === undefined ? [] : [spec];
     const comments = world.threads
       .filter((thread) => thread.issue.key === issue.key)
-      .reduce((count, thread) => count + thread.replies.length, 0);
+      .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
     return answers({
       ...patchAnswer(world, issue, state),
       approval_gate:
@@ -331,24 +325,7 @@ function writeStatus(world: World, ask: Ask): Answer {
 }
 
 const issueStatusWrite: Endpoint = {
-  answer: (world, ask) => {
-    const key = ask.headers.get("idempotency-key");
-    const request = `${ask.method} ${ask.path}\n${ask.body?.toString("utf8") ?? ""}`;
-    const writes = keptWrites.get(world) ?? new Map<string, KeptWrite>();
-    keptWrites.set(world, writes);
-    const kept = key === null ? undefined : writes.get(key);
-    if (kept !== undefined) {
-      if (kept.request !== request) {
-        throw new UnmodelledRequest(
-          "unmodelled: an Idempotency-Key sent again with another request"
-        );
-      }
-      return kept.answer;
-    }
-    const answer = writeStatus(world, ask);
-    if (key !== null && answer.status < 300) writes.set(key, { answer, request });
-    return answer;
-  },
+  answer: writeStatus,
   method: "PATCH",
   path: "/api/v1/issues/{key}",
 };
@@ -494,10 +471,14 @@ const threadAsks = issueAsksRead((world, key) =>
         .map((thread) => issueAskRow(thread, world))
 );
 
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  heldIssue(world, named(issueSubscribers, ask).key);
-  return [];
-});
+const issueSubscribers: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/subscribers",
+  (world, ask) => {
+    heldIssue(world, named(issueSubscribers, ask).key);
+    return { items: [], limit: 200, offset: 0, total: 0 };
+  },
+  ["limit", "offset", "sort"]
+);
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,

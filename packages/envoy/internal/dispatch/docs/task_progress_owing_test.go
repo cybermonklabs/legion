@@ -341,7 +341,7 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
-		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)), NoCompactionQueue: true,
+		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)), faultDeps: faultDeps{NoCompactionQueue: true},
 	})
 	testcleanup.Add(t, func() {
 		drainToGiveUp(t, service)

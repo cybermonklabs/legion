@@ -1331,12 +1331,38 @@ func TestPlanTwinsStartOnTheReportedRevisionOrOnTheProtectedDelivery(t *testing.
 				t.Fatalf("%s started on %+v, want a's reported revision %s", onA, used, aHead)
 			}
 			take(onM, http.StatusConflict)
+			intermediate := strings.Repeat("e", 40)
+			w.land(t, 70, mHead, "intermediate", intermediate, true)
+			w.requireOutcome(t, 70, false)
+			if got := ready(); got[onM] {
+				t.Fatalf("intermediate delivery released %s: %v", onM, got)
+			}
+			take(onM, http.StatusConflict)
+			oldReadiness := w.producer.Revision(t, onM)
+			w.Record(t, 70, mHead, "main", "")
 			w.land(t, 70, mHead, "main", mMerge, true)
 			w.requireOutcome(t, 70, true)
 			if got := ready(); !got[onM] {
 				t.Fatalf("readiness after m's protected merge = %v, want %s ready", got, onM)
 			}
 			taken := take(onM, http.StatusOK)
+			currentReadiness := w.producer.Revision(t, onM)
+			if oldReadiness <= 0 || oldReadiness == currentReadiness {
+				t.Fatalf("protected delivery did not advance readiness for %s: before %d, after %d", onM, oldReadiness, currentReadiness)
+			}
+			worker := w.producer.Worker(t, "session-protected-dependent")
+			confirmation := report.Binding{TeamRun: w.team, BindingID: uuid.NewString(), Session: worker.Token, AgentKey: worker.Token,
+				Repository: apitest.ProtectedDeliveryRepo, Revision: mMerge, ReadinessRevision: oldReadiness}
+			confirm := func(want int) *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.WantStatus(t, "confirm the dependent's first launch", w.producer.Call(t, http.MethodPut,
+					"/runs/"+taken+"/launches/1"+apitest.DurableReportBind, w.producer.Daemon, confirmation), want)
+			}
+			confirm(http.StatusConflict)
+			confirmation.ReadinessRevision = currentReadiness
+			if launched := apitest.DecodeBody[report.Confirmation](t, confirm(http.StatusOK)); launched.Placement == nil || launched.Placement.Revision != mMerge {
+				t.Fatalf("%s launch = %+v, want the accepted protected revision %s", onM, launched.Placement, mMerge)
+			}
 			if used := startedOn(onM, "m"); !used.Delivered {
 				t.Fatalf("%s started on %+v, want m's protected delivery", onM, used)
 			}

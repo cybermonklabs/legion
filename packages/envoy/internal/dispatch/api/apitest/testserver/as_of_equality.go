@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
@@ -43,6 +46,7 @@ type AsOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	Hidden                                                    string
+	startedStep                                               string
 	parentOwner                                               model.SearchOwner
 }
 
@@ -165,6 +169,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		t.Fatalf("upload the agent's brief: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	w.uploadSlug = apitest.DecodeBody[apitest.UploadedArtifact](t, upload).Artifact.Slug
+	w.startedStep = uuid.NewString()
+	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.AsOfProject)))
 	return w
 }
 
@@ -200,7 +206,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 		Actor: model.Actor{Kind: "user", ID: "alice"}, At: apitest.DatabaseClock(t, database)}
 	payload["state"], payload["answer"], payload["resolution"] = asks.StateResolved, nil, resolution
 	apitest.AppendAskEventAsAnEarlierRelease(t, database, w.Parent, "ask.resolved", payload)
-	change := asks.Recorded(asks.StateResolved, nil, &resolution)
+	change := asks.Change{State: asks.StateResolved, Resolution: &resolution}
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, w.resolved, change)
 }
@@ -263,6 +269,9 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
+	daemon := apitest.DaemonSessionOf(apitest.AsOfProject)
+	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerEnd(daemon, "passed", apitest.StepEnd))
+	apitest.PutStepOK(t, handler, w.Parent, uuid.NewString(), apitest.ImplementerStart(daemon))
 	apitest.UnmarkDeleted(t, database, w.withdrawn)
 	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
 		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {
@@ -282,6 +291,31 @@ type AsOfRow struct {
 	Route  string
 	Reads  func(w *AsOfWorld) []apitest.AsOfRead
 	Window func(cut asof.Cut, then, asOf any) []string
+}
+
+// ReadsAt is the reads of row in w at each address where table serves the row's route: its own, and
+// for the entry of a case the address of the route with cases, with the query that chooses it.
+func (row AsOfRow) ReadsAt(t *testing.T, table []core.ApiRouteForTest, w *AsOfWorld) []apitest.AsOfRead {
+	t.Helper()
+	rows := GetRowsOf(table)
+	var reads []apitest.AsOfRead
+	for route := range core.AnsweringRoutes(table) {
+		if route.Method+" "+route.Pattern != row.Route {
+			continue
+		}
+		method, pattern := route.CalledAddress()
+		for _, read := range row.Reads(w) {
+			read.Target = AtPublicAddress(t, table, *route, read.Target, nil).Target
+			if _, reached := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); reached != method+" "+pattern {
+				t.Fatalf("%s: the read %s reaches %q, not %s %s", row.Route, read.Target, reached, method, pattern)
+			}
+			reads = append(reads, read)
+		}
+	}
+	if len(reads) == 0 {
+		t.Fatalf("no address of the table answers %s", row.Route)
+	}
+	return reads
 }
 
 func asOfOne(target func(w *AsOfWorld) string) func(w *AsOfWorld) []apitest.AsOfRead {
@@ -414,6 +448,11 @@ var AsOfEqualityRows = []AsOfRow{
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
+
+// MadeUpAsOfRow is the case of MadeUpCases that answers a past time.
+var MadeUpAsOfRow = AsOfRow{Route: MadeUpReadingOfAnIssue, Reads: asOfOne(func(w *AsOfWorld) string {
+	return "/api/v2/_test/issues/" + w.Parent + "/made-up-readings"
+})}
 
 func asOfRoute(row AsOfRow) string { return row.Route }
 

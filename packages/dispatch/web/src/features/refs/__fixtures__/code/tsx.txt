@@ -1,0 +1,46 @@
+import { type ReactNode, useState } from "react";
+
+type Row1 = { id: number; name?: string; enabled: boolean };
+export function RowLine1({ row }: { row: Row1 }): ReactNode {
+  const [open, setOpen] = useState<boolean>(false);
+  return (
+    <div className="row" data-id={row.id} onClick={() => setOpen(!open)}>
+      <p>Don't fold {row.name ?? "unknown"} until it's done</p>
+      {open ? <RowBody1 row={row} /> : null}
+    </div>
+  );
+}
+function RowBody1({ row }: { row: Row1 }): ReactNode {
+  return <span title={`row ${row.id}`}>{row.enabled ? "on" : "off"}</span>;
+}
+
+type Row2 = { id: number; name?: string; enabled: boolean };
+export function RowLine2({ row }: { row: Row2 }): ReactNode {
+  const [open, setOpen] = useState<boolean>(false);
+  return (
+    <div className="row" data-id={row.id} onClick={() => setOpen(!open)}>
+      <p>Don't fold {row.name ?? "unknown"} until it's done</p>
+      {open ? <RowBody2 row={row} /> : null}
+    </div>
+  );
+}
+function RowBody2({ row }: { row: Row2 }): ReactNode {
+  return <span title={`row ${row.id}`}>{row.enabled ? "on" : "off"}</span>;
+}
+
+type Row3 = { id: number; name?: string; enabled: boolean };
+export function RowLine3({ row }: { row: Row3 }): ReactNode {
+  const [open, setOpen] = useState<boolean>(false);
+  return (
+    <div className="row" data-id={row.id} onClick={() => setOpen(!open)}>
+      <p>Don't fold {row.name ?? "unknown"} until it's done</p>
+      {open ? <RowBody3 row={row} /> : null}
+    </div>
+  );
+}
+function RowBody3({ row }: { row: Row3 }): ReactNode {
+  return <span title={`row ${row.id}`}>{row.enabled ? "on" : "off"}</span>;
+}
+
+const list = <T,>(items: readonly T[]): T[] => [...items];
+export const rows = list([{ id: 1, enabled: true } satisfies Row1]);

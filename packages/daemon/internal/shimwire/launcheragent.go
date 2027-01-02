@@ -29,10 +29,12 @@ const (
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
-// adapter. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries one.
+// adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
+// one.
 const (
 	AgentProgramClaudeCode = "claude-code"
 	AgentProgramCodex      = "codex"
+	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
@@ -53,7 +55,8 @@ const LauncherExitConversationUnknown = -4
 // Conversation is what the launcher last told the daemon in LauncherAgent. Only the program knows what
 // it means. Empty orders a new conversation, whatever the launcher has on its disk.
 //
-// Executable is the program behind an adapter. ProviderEnvDir is the directory of the pod's provider
+// Executable is the program behind an adapter. Oh My Pi has no adapter: there it is Oh My Pi's own file, by which the
+// launcher knows its process, and an order for Oh My Pi must name it. ProviderEnvDir is the directory of the pod's provider
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
@@ -298,12 +301,12 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code,
-// which tells the agent itself, as agentrun.Admission says. ResultWaiting says that the end of a job, or
-// what the agent has to read about a cancelled call, waits to go into the conversation; the jobs that a
-// person's stop ended do not count, a result that waits after a person's stop counts for now, and a result
-// that only the program has stops counting once the model has read what the runner told of its job, as
-// agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
+// for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
+// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
+// conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
+// now, and a result that only the program has stops counting once the model has read what the runner told of its job,
+// as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
 // goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
 // a turn of the program's own.

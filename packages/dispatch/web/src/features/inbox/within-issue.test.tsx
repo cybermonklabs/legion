@@ -160,7 +160,7 @@ for (const [withinIssue, named] of [
     const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsk>>>();
     restores.push(
       spyOn(api, "getAsk").mockReturnValue(read.promise),
-      spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
       spyOn(api, "getIssue").mockResolvedValue({
         closed_at: null,
         status: "todo",

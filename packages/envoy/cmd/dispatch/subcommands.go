@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,9 +56,6 @@ var subcommands = []subcommand{
 	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{name: "graph-copies", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return graphCopies(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
 	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
@@ -97,10 +95,10 @@ var subcommands = []subcommand{
 		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "redelivery-handoff", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return redeliveryHandoff(ctx, args, env, stdout, stderr, nil)
+		return redeliveryHandoff(ctx, args, env, stdout, stderr, slog.Default())
 	}},
 	{name: "redeliver-webhooks", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return redeliverWebhooks(ctx, args, env, stdout, stderr, nil)
+		return redeliverWebhooks(ctx, args, env, stdout, stderr, slog.Default())
 	}},
 	{name: "merge-window-tail", run: mergeWindowTail},
 	{name: "versions-repack-check", run: versionsRepackCheck},

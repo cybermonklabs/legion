@@ -818,7 +818,7 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 		})
 	}
 	checked := map[string]int{}
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
