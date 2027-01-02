@@ -210,6 +210,7 @@ func readLaneProjects(p *dispatchProcess, want string) (int, error) {
 
 func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	b := unmigratedPair(t, openPreviousBuild(t))
 	old := b.startPrevious(t, nil)
 	if _, err := readLaneProjects(old, "[]"); err != nil {
@@ -224,6 +225,7 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 
 func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	_, commit := twoBuildCurrentSource(t)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	standIn := twoBuildExecutable{path: binary}

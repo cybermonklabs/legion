@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/twobuild/contract"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -330,6 +331,7 @@ func uploadForwardRepairDocument(t *testing.T, process *dispatchProcess, key, na
 
 func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	evidencePath, emitEvidence := os.LookupEnv("DISPATCH_FORWARD_REPAIR_EVIDENCE")
 	if emitEvidence {
 		if err := prepareForwardRepairEvidence(evidencePath); err != nil {
@@ -535,6 +537,7 @@ func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepair
 
 func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	broker, set := openForwardRepairBuild(t, "DISPATCH_BROKER_BUILD", "envoy-broker")
 	binary := broker.executable.path
 	if !set {

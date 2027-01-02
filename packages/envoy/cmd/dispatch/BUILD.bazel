@@ -2451,6 +2451,71 @@ dispatch_build_test(
     ],
 )
 
+# keep
+_TWOBUILD_TRANSITION_SOURCES = [
+    "twobuild_step_test.go",
+    "twobuild_forward_repair_test.go",
+    "twobuild_migrations_test.go",
+]
+
+# keep
+_TWOBUILD_TRANSITION = {
+    "step_migrates": "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    "step_rollback": "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+    "step_planted_migration": "TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair",
+    "step_lane_record": "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+    "repair_broker_callout": "TestForwardRepairTransitionThroughBrokerCallout",
+    "repair_listener_grant": "TestForwardRepairDeniesDispatchPublishWithListenerGrant",
+    "migrations_replaced_file": "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
+    "migrations_edited_shipped": "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+    "migrations_lane_seed_census": "TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement",
+}
+
+[
+    dispatch_build_test(
+        name = "dispatch_twobuild_transition_%s_test" % part,
+        size = "medium",
+        builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+        data = _CURRENT_DATA,
+        deadline = 120,
+        declare = _CURRENT_DECLARE,
+        env = dict(
+            _CURRENT_ENV,
+            DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        ),
+        inner = ":dispatch_twobuild_inner",
+        services = ["postgres"],
+        tags = [
+            "cpu:5",
+            "manual",
+            "release-comparison",
+            "x86_64",
+        ],
+        test = test,
+        tools = [
+            "bun",
+            "postgresql",
+        ],
+    )
+    for part, test in _TWOBUILD_TRANSITION.items()
+]
+
+test_suite(
+    name = "dispatch_twobuild_transition_test",
+    tags = ["manual"],
+    tests = [":dispatch_twobuild_transition_%s_test" % part for part in _TWOBUILD_TRANSITION],
+)
+
+harness_test(
+    name = "dispatch_twobuild_transition_parts_test",
+    size = "small",
+    timeout = "short",
+    src = "dispatch-twobuild-transition-parts.test.sh",
+    args = ["--sources"] + ["$(rootpath %s)" % source for source in _TWOBUILD_TRANSITION_SOURCES] + ["--cases"] + _TWOBUILD_TRANSITION.values(),
+    data = _TWOBUILD_TRANSITION_SOURCES,
+    deadline = 60,
+)
+
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
 
 _BASEBUILD_ENV = {
