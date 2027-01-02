@@ -292,31 +292,18 @@ SERVER_FILES = {
     'packages/envoy-client': {
         'bun_test': {DISPATCH + '/model/testdata/cases/ask-answer-lines.json',
                      ENVOY + '/internal/bus/testdata/private-stream-subjects.json'},
-        'bun_test_base_release': {RELEASE_ONE_FRAMES},
         'bun_test_connections': {ENVOY + '/natscred/testdata/refusals.json'},
-        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
         'bun_test_dispatch': {DISPATCH + '/asof/testdata/absent-fields.json', API + '/testdata/status-change/*.json',
                               API + '/testdata/main-answer-shapes/*.shape.json'},
         'bun_test_dispatch_io': {ENVOY + '/internal/cipherclient/testdata/github-actions-token.json'},
     },
-    'packages/cipher-client': {
-        'bun_test': {
-            REFUSAL_DESCRIPTIONS, ENVOY + '/cmd/cipher/testdata/settings-file-keys.json',
-            ENVOY + '/internal/cipher/api/testdata/unreadable-key-set-answers.json',
-            ENVOY + '/internal/cipher/oauth/testdata/refusal-codes.json',
-            *(ENVOY + f'/internal/cipherclient/testdata/{name}.json' for name in (
-                'github-actions-token', 'machine-identities', 'renewal', 'wire')),
-            *(ENVOY + f'/internal/ciphertoken/testdata/connection-proof-{name}.json' for name in ('go', 'ts'))},
-        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
-    },
     'packages/contracts': {
         'bun_test': {
-            RELEASE_ONE_FRAMES,
             *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
                 'block-id-encodings', 'code-ranges', 'text-references')),
             ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
             PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
-        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json', RELEASE_ONE_FRAMES},
+        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json'},
     },
     PMDOC + '/gen': {'check': {BLOCK_SCHEMA, *(PMDOC + '/testdata/' + name for name in (
         'browser-attributes.json', 'corpus/*.md', 'engine-answers.json', 'fixtures.json', 'plan-with-pull-request.json',
