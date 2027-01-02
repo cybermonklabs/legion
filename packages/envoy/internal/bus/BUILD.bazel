@@ -336,6 +336,7 @@ go_test(
         "own_reply_handshake_test.go",
         "own_reply_test.go",
         "owner_lookup_test.go",
+        "private_projects_marker_test.go",
         "private_projects_unopened_test.go",
         "production_clocks_test.go",
         "program_roots_test.go",

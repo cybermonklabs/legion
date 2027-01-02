@@ -166,8 +166,6 @@ func TestASessionOfAPrivateProjectLooksLikeNone(t *testing.T) {
 	require.Len(t, h.mailOf("ses_hidden"), 2)
 }
 
-// TestAFaultTellsNoSessionOfAPrivateProjectFromNone asks for such a session and for one that never was, in the
-// lookup, in the list by id and with a send, while a read fails that only one of the two needs.
 func TestTheSourceCheckRefusesAMessageUnderAPublishersName(t *testing.T) {
 	for name, on := range map[string]bool{"off": false, "on": true} {
 		t.Run(name, func(t *testing.T) {
@@ -218,6 +216,8 @@ func TestTheSourceCheckRefusesAMessageUnderAPublishersName(t *testing.T) {
 	}
 }
 
+// TestAFaultTellsNoSessionOfAPrivateProjectFromNone asks for such a session and for one that never was, in the
+// lookup, in the list by id and with a send, while a read fails that only one of the two needs.
 func TestAFaultTellsNoSessionOfAPrivateProjectFromNone(t *testing.T) {
 	for name, row := range map[string]struct {
 		breaks func(t *testing.T, h *hub) []func(*Config)
