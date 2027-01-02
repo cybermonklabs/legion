@@ -40,6 +40,7 @@ type StreamHello struct {
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	SendID     string
 	Generation uint64
 	Again      bool
 	NoWork     bool
@@ -87,6 +88,7 @@ type StreamPromptResult struct {
 	Outcome      runtime.Outcome
 	TurnSequence uint64
 	Generation   uint64
+	OriginSendID string
 }
 
 type StreamClosed struct{ Claim claim.Token }
@@ -1438,9 +1440,6 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	persist, task := m.persist, ""
 	if own {
-		if start.DeliveryID == p.ID || basis == turnByAsk {
-			m.markKeptRead(p)
-		}
 		confirm := m.confirmCarrying
 		switch {
 		case basis == turnByAsk:
@@ -1702,7 +1701,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	ran, acknowledged := m.promptNews(r.DeliveryID)
 	m.forgetOutstanding()
 	m.waitedOut = waitedOut{}
-	keptRead := m.markKeptRead(m.claim.Pending)
 	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
 		return err
 	}
@@ -1741,11 +1739,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 			ran = m.acknowledgedNews(p)
 		}
 		if err := m.confirmCarrying(ctx, ran); err != nil {
-			return err
-		}
-	} else if keptRead {
-		method := m.pendingWriteMethod()
-		if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 			return err
 		}
 	}

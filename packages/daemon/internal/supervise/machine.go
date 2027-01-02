@@ -413,6 +413,7 @@ type Deps struct {
 	WorkerEvent             func(context.Context, workerevent.Event) error
 	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
+	KeptPrompts             KeptPromptStore
 	WorkerRelease           string
 	ControllerSessionMaxAge time.Duration
 	WakePace                WakePace
@@ -769,6 +770,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if deps.Log == nil {
 		deps.Log = slog.Default()
 	}
+	if deps.KeptPrompts == nil {
+		deps.KeptPrompts, _ = deps.Store.(KeptPromptStore)
+	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
 	m.build(c, doubtEventRestart)
@@ -1047,6 +1051,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
+	}
+	if receiptErr := m.readKeptPrompt(ctx, ev); receiptErr != nil {
+		defer func() { err = errors.Join(err, receiptErr) }()
 	}
 	m.repair(ctx)
 	if m.refusal != nil {

@@ -100,7 +100,8 @@ type Hello2 struct {
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
 	// TurnEnds says the shim numbers each agent_end (turnEnd) and, after this hello, sends again
 	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
-	TurnEnds bool `json:"turnEnds,omitempty"`
+	TurnEnds            bool `json:"turnEnds,omitempty"`
+	PromptResultOrigins bool `json:"promptResultOrigins,omitempty"`
 }
 
 // AgentSecretsEnrollment asks for the enrolment to be written. Generation names the run it belongs to,
@@ -623,6 +624,7 @@ type Handoff struct {
 
 type AgentStart struct {
 	DeliveryID string `json:"deliveryId,omitempty"`
+	SendID     string `json:"sendId,omitempty"`
 }
 
 // AgentEnd is the end of a turn, or from the agent also an end it goes on from, which Continues
@@ -661,6 +663,7 @@ type PromptResult struct {
 	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
 	TurnSequence uint64       `json:"turnSequence,omitempty"`
+	OriginSendID string       `json:"originSendId,omitempty"`
 }
 
 type PromptError struct {

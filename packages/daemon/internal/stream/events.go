@@ -25,6 +25,8 @@ type Hello struct {
 type TurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
+	SendID     string
+	Generation uint64
 }
 
 type TurnEnd struct {
@@ -58,6 +60,7 @@ type PromptResult struct {
 	Outcome      runtime.Outcome
 	TurnSequence uint64
 	Generation   uint64
+	OriginSendID string
 }
 
 type LateRefusal struct {

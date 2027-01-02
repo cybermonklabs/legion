@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -119,8 +120,6 @@ type Delivery struct {
 	AnsweredTold            bool
 	IssuedSends             []IssuedSend
 	Kept                    []byte
-	KeptReadBy              string    `json:"-"`
-	KeptReadAt              time.Time `json:"-"`
 	Resume                  []byte
 	News                    []byte
 	Carried                 []byte
@@ -144,6 +143,12 @@ type IssuedSend struct {
 	Request    string
 	Generation uint64
 	Answered   bool
+}
+
+// KeptPromptStore binds a prompt's kept decisions to the exact send and records proof that its session received it.
+type KeptPromptStore interface {
+	SaveKeptPrompt(ctx context.Context, c Claim, send runtime.Send, kept []byte, first bool) error
+	ReadKeptPrompt(ctx context.Context, c Claim, generation uint64, send runtime.Send, exact bool, at time.Time) error
 }
 
 type StartAt struct {
@@ -1490,6 +1495,16 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
 	prompted.TaskLaunch = d.TaskLaunch
+	if receipts := m.deps.KeptPrompts; receipts != nil && m.claim.treeRoot() && m.claim.Session != "" && d.TaskLaunch == nil && len(d.Kept) != 0 {
+		first := !d.Prompted && d.DeliveredAt.IsZero() && len(m.issuedOf(d.ID)) == 0
+		writing, cancel := m.bounded(ctx)
+		err := receipts.SaveKeptPrompt(writing, m.claim, prompted, d.Kept, first)
+		cancel()
+		if err != nil {
+			m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+			return nil
+		}
+	}
 	live := m.issued
 	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
 	if err := m.putPending(ctx); err != nil {
@@ -1644,13 +1659,37 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 	return !held && err == nil, err
 }
 
-func (m *Machine) markKeptRead(p *Delivery) bool {
-	session := m.claim.Session
-	if !m.claim.treeRoot() || len(p.Kept) == 0 || session == "" || p.KeptReadBy == session {
-		return false
+func (m *Machine) readKeptPrompt(ctx context.Context, ev Event) error {
+	receipts := m.deps.KeptPrompts
+	if receipts == nil || !m.claim.treeRoot() {
+		return nil
 	}
-	p.KeptReadBy, p.KeptReadAt = session, m.deps.Clock.Now()
-	return true
+	var delivery, sendID string
+	var generation uint64
+	var exact bool
+	switch r := ev.(type) {
+	case StreamTurnStart:
+		if r.NoWork {
+			return nil
+		}
+		delivery, sendID, generation, exact = r.DeliveryID, r.SendID, r.Generation, true
+	case StreamPromptResult:
+		if !r.AgentInvoked {
+			return nil
+		}
+		delivery, sendID, generation, exact = r.DeliveryID, cmp.Or(r.OriginSendID, r.SendID), r.Generation, r.OriginSendID != ""
+	default:
+		return nil
+	}
+	if delivery == "" || runtime.SendDelivery(sendID) != delivery {
+		return nil
+	}
+	if generation == 0 {
+		generation = m.claim.Generation
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	return receipts.ReadKeptPrompt(writing, m.claim, generation, runtime.Send{ID: sendID, Delivery: delivery}, exact, m.deps.Clock.Now())
 }
 
 func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
@@ -2209,7 +2248,7 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	untold := m.untellBy(p.ID)
 	method := "PutDelivery"
 	var err error
-	if untold || handshakeMoved || p.KeptReadBy != "" {
+	if untold || handshakeMoved {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, m.stored(), *p)
 		m.recorded(ctx, err)

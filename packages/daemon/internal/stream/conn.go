@@ -118,6 +118,7 @@ type Conn struct {
 	generation     uint64
 	modelTotals    bool
 	taskScopeEnded bool
+	resultOrigins  bool
 	claim          claim.Token
 	nc             net.Conn
 	writer         *shimwire.Writer
@@ -639,7 +640,11 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 func (c *Conn) dispatch(frame shimwire.Frame) {
 	switch frame := frame.(type) {
 	case shimwire.AgentStart:
-		c.events.push(TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID)})
+		start := TurnStart{Claim: c.claim, DeliveryID: paneuser.CutText(frame.DeliveryID), SendID: paneuser.CutText(frame.SendID)}
+		if start.SendID != "" {
+			start.Generation = c.generation
+		}
+		c.events.push(start)
 	case shimwire.AgentEnd:
 		c.mu.Lock()
 		c.acked = nil
@@ -656,6 +661,10 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 			event := PromptResult{
 				Claim: c.claim, DeliveryID: paneuser.CutText(delivery), SendID: paneuser.CutText(frame.ID), AgentInvoked: frame.AgentInvoked,
 				Status: frame.Status, Error: paneuser.CutText(frame.Reason()), TurnSequence: frame.TurnSequence, Generation: c.generation,
+			}
+			event.OriginSendID = paneuser.CutText(frame.OriginSendID)
+			if c.resultOrigins && event.OriginSendID == "" {
+				event.OriginSendID = event.SendID
 			}
 			if frame.Error != nil {
 				event.Retryable = frame.Error.Retryable

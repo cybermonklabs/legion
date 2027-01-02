@@ -525,7 +525,7 @@ func (b *bridge) toolActivity(frame shimwire.Frame) error {
 
 func (b *bridge) begin(turnID string, prompt shimwire.Prompt) error {
 	b.active = &activeTurn{id: turnID, promptID: prompt.ID, promptText: prompt.Message}
-	if err := b.shim.WriteFrame(shimwire.AgentStart{DeliveryID: prompt.DeliveryID}); err != nil {
+	if err := b.shim.WriteFrame(shimwire.AgentStart{DeliveryID: prompt.DeliveryID, SendID: prompt.ID}); err != nil {
 		return err
 	}
 	b.lifecycle(roleEvent{Event: "turn-started", Text: prompt.Message})

@@ -96,6 +96,12 @@ func ApprovalTakeBackSubject(document string) string {
 // told.
 func TellTakenBackOfCatchUp(ctx context.Context, tx pgx.Tx, store Store, root, key, architect, session string, kept KeptDecisions,
 	now time.Time) (KeptDecisions, error) {
+	return TellTakenBackOfCatchUpWithGateApprovals(ctx, tx, store, root, key, architect, session, kept, nil, now)
+}
+
+// TellTakenBackOfCatchUpWithGateApprovals records both owed decisions and approvals printed in a gate summary.
+func TellTakenBackOfCatchUpWithGateApprovals(ctx context.Context, tx pgx.Tx, store Store, root, key, architect, session string,
+	kept KeptDecisions, approvals []KeptApproval, now time.Time) (KeptDecisions, error) {
 	named := make([]keptToldTo, 0, len(kept.Decisions)+1)
 	for _, mark := range kept.Decisions {
 		subject := DecisionTakeBackSubject(mark.Ref)
@@ -110,6 +116,13 @@ func TellTakenBackOfCatchUp(ctx context.Context, tx pgx.Tx, store Store, root, k
 		named = append(named, keptToldTo{Subject: ApprovalTakeBackSubject(approval.Artifact), Key: key, Root: root, Architect: architect,
 			Session: session, Approval: &approval})
 	}
+	namedKept := len(named)
+	for _, approval := range approvals {
+		if approval.Approved > 0 && approval.Artifact != "" {
+			named = append(named, keptToldTo{Subject: ApprovalTakeBackSubject(approval.Artifact), Key: key,
+				Root: root, Architect: architect, Session: session, Approval: &approval})
+		}
+	}
 	subjects := make([]string, 0, len(named))
 	for _, told := range named {
 		subjects = append(subjects, told.Subject)
@@ -118,13 +131,17 @@ func TellTakenBackOfCatchUp(ctx context.Context, tx pgx.Tx, store Store, root, k
 		return KeptDecisions{}, err
 	}
 	var opened KeptDecisions
-	for _, told := range named {
+	for i, told := range named {
 		fresh, err := told.tellOnce(ctx, tx, store)
 		if err != nil {
 			return KeptDecisions{}, err
 		}
 		if fresh {
-			opened = told.add(opened)
+			if i < namedKept {
+				opened = told.add(opened)
+			} else if err := enqueueTakenBack(ctx, tx, store, root, architect, session, told.add(KeptDecisions{}), now); err != nil {
+				return KeptDecisions{}, err
+			}
 			continue
 		}
 		record, err := json.Marshal(told)

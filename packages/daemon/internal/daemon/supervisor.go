@@ -780,7 +780,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		}
 		return hello, nil
 	case stream.TurnStart:
-		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
+		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Generation: ev.Generation}, nil
 	case stream.TurnEnd:
 		return supervise.StreamTurnEnd{Claim: ev.Claim, Number: ev.Number, Generation: ev.Generation}, nil
 	case stream.ToolStep:
@@ -790,7 +790,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID,
 			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
 			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome,
-			TurnSequence: ev.TurnSequence, Generation: ev.Generation}, nil
+			TurnSequence: ev.TurnSequence, Generation: ev.Generation, OriginSendID: ev.OriginSendID}, nil
 	case stream.LateRefusal:
 		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error, Outcome: ev.Outcome,
 			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence}, nil

@@ -61,6 +61,7 @@ func (d *Dedupe) DaemonFrame(frame Frame) (forward bool, replies []Frame) {
 	}
 	if result := d.delivery.result; result != nil {
 		replay := *result
+		replay.OriginSendID = result.ID
 		replay.ID = prompt.ID
 		replies = append(replies, replay)
 	}

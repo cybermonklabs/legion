@@ -30,6 +30,7 @@ type ArchitectStart struct {
 	Runs               []record.Run
 	Gate               record.TreeGate
 	WithdrawnApprovals map[record.DesignStep]bool
+	reportedApprovals  []record.KeptApproval
 	Served             uint64
 	ServedEntry        int64
 	MembersRun         bool
@@ -47,7 +48,12 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		return ArchitectStart{}, err
 	}
 	for _, step := range start.Gate.Required() {
-		withdrawn, err := record.GateApprovalWithdrawn(ctx, tx, store, start.Gate.Rows[step])
+		gate := start.Gate.Rows[step]
+		approval, err := record.GateApprovalIdentity(ctx, tx, gate)
+		if err != nil {
+			return ArchitectStart{}, err
+		}
+		withdrawn, err := store.KeptApprovalWithdrawn(ctx, tx, approval)
 		if err != nil {
 			return ArchitectStart{}, err
 		}
@@ -56,6 +62,8 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 				start.WithdrawnApprovals = map[record.DesignStep]bool{}
 			}
 			start.WithdrawnApprovals[step] = true
+		} else if len(steps) > 0 && approval.Approved > 0 && record.ToldStanding(gate) {
+			start.reportedApprovals = append(start.reportedApprovals, approval)
 		}
 	}
 	project, err := claim.ProjectToken(claim.ProjectOfKey(root.Key))
@@ -104,6 +112,14 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		start.PhaseFinished = finishedBy != nil
 	}
 	return start, nil
+}
+
+// ReportedGateApprovals returns the personal approvals named by ArchitectStartTask's gate summary.
+func (start ArchitectStart) ReportedGateApprovals() []record.KeptApproval {
+	if start.Root.Phase != phase.Admitted || len(start.CarriedRequests) != 0 || len(start.RetainedChecks) != 0 {
+		return nil
+	}
+	return start.reportedApprovals
 }
 
 func ArchitectStartTask(start ArchitectStart) string {

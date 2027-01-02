@@ -137,6 +137,12 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 		return "", nil, err
 	}
 	start.Decided = decided
+	if approvals := start.ReportedGateApprovals(); len(approvals) > 0 {
+		if kept == nil {
+			kept = &record.KeptDecisions{}
+		}
+		kept.GateApprovals = approvals
+	}
 	return ArchitectStartTask(start), kept, nil
 }
 

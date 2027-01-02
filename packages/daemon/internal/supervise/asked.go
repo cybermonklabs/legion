@@ -116,13 +116,8 @@ func (m *Machine) AskCarried(ctx context.Context, asker Claim, id string) error 
 			"delivery", id, "issue", m.claim.Issue)
 		return nil
 	}
-	keptRead := m.markKeptRead(p)
 	if m.claim.State != StateWorking {
 		m.asked.carried = true
-		if keptRead {
-			method := m.pendingWriteMethod()
-			return m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx)))
-		}
 		return nil
 	}
 	news := bytes.Clone(m.asked.news)

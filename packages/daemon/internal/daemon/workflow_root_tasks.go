@@ -102,6 +102,13 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		}
 		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
 			!strings.Contains(d.Task, decided)
+		for _, approval := range named.GateApprovals {
+			withdrawn, err := w.records.KeptApprovalWithdrawn(ctx, tx, approval)
+			if err != nil {
+				return err
+			}
+			narrowed = narrowed || withdrawn
+		}
 		if narrowed || d.Entry > 0 {
 			if start, err = w.readRootStart(ctx, tx, c.Tree); err != nil {
 				return err
@@ -125,12 +132,15 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	task := decided
 	if start.Root.Key != "" {
 		task = workflow.NarrowRootTask(start, d.Entry, decided)
+		if d.Entry > 0 {
+			stays.GateApprovals = start.ReportedGateApprovals()
+		}
 	}
 	if task == "" {
 		return "", nil, nil, nil
 	}
 	var kept []byte
-	if len(stays.Decisions) > 0 || stays.Approved != 0 {
+	if len(stays.Decisions) > 0 || stays.Approved != 0 || len(stays.GateApprovals) > 0 {
 		var err error
 		if kept, err = keptJSON(&stays); err != nil {
 			return "", nil, nil, fmt.Errorf("encode what the task held for %s still names: %w", c.Token, err)

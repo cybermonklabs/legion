@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/keptapproval"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -41,8 +43,10 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 		return nil
 	}
 	var confirmed bool
-	switch err := tx.QueryRow(ctx, `select confirmed_at is not null from pending_task_deliveries
-		where claim_token = $1 for update`, string(token)).Scan(&confirmed); {
+	var priorDelivery, tree string
+	switch err := tx.QueryRow(ctx, `select prior.confirmed_at is not null, prior.delivery_id, holder.tree
+		from pending_task_deliveries prior join claims holder on holder.token = prior.claim_token
+		where prior.claim_token = $1 for update of prior`, string(token)).Scan(&confirmed, &priorDelivery, &tree); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
@@ -65,7 +69,17 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 		string(token), delivery, kept); err != nil {
 		return fmt.Errorf("put back what the task queued on %s as delivery %s named and its confirmation told: %w", token, delivery, err)
 	}
-	return nil
+	if priorDelivery != delivery {
+		return nil
+	}
+	var approval keptapproval.Approval[string]
+	if err := json.Unmarshal(kept, &approval); err != nil {
+		return fmt.Errorf("read the approval named by delivery %s on %s: %w", delivery, token, err)
+	}
+	if approval.Approved == 0 {
+		return nil
+	}
+	return keptapproval.OweAgain(ctx, tx, tree, approval)
 }
 
 func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
