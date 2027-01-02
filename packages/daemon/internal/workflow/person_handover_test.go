@@ -609,4 +609,28 @@ func TestARefusedPersonsHandoverIsWarnedAndKeptForTheTree(t *testing.T) {
 			t.Error("the parked approval is still owed after its answer was taken back")
 		}
 	})
+
+	t.Run("a legacy parked approval stays owed and logs the unmatched take-back", func(t *testing.T) {
+		const ref = "dispatch://LEGION-208/spec"
+		pool := migratedPool(t)
+		root := lingeringRoot("icebox")
+		seedAt(t, pool, root, phase.Done)
+		seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 2,
+			ApprovedVersion: new(2), ApprovedMark: record.EventMark{Seq: 9, At: takenBackAt}})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().AddParkedDecision(t.Context(), tx, record.ParkedDecision{Issue: root.Key,
+				Ref: ref, Decision: record.DecisionDesignApproved, Actor: "user:alice", At: takenBackAt.Add(time.Minute)})
+		})
+		var logged bytes.Buffer
+		engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logged, nil)))
+		at := takenBackAt
+		applyFacts(t, pool, engine)("take back with legacy parked approval", intake.DispatchAskOpened{Key: root.Key, Ask: "ask-spec",
+			Kind: record.AskApproval, Artifact: "artifact-208", Mark: record.EventMark{Seq: 20, At: at.Add(time.Hour)}, WithdrawnAnswerAt: &at})
+		if keptDecision(t, pool, ref) == nil {
+			t.Fatal("the take-back removed a legacy parked approval with no exact answer identity")
+		}
+		if !strings.Contains(logged.String(), "a take-back could not be matched to a parked approval") || !strings.Contains(logged.String(), ref) {
+			t.Fatalf("take-back logs = %s, want an unmatched warning naming %s", logged.String(), ref)
+		}
+	})
 }
