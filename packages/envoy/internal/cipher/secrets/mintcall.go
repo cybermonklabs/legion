@@ -57,6 +57,7 @@ type mintTransportError struct {
 	what, who, class string
 	read             bool
 	sent             bool
+	cancelled        bool
 	status           int
 }
 
@@ -182,7 +183,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
-		return nil, nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
+		return nil, nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err), cancelled: errors.Is(err, context.Canceled)}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
@@ -190,7 +191,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 		observe(response, body, err == nil && int64(len(body)) <= limit)
 	}
 	if err != nil {
-		return body, response.Header, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
+		return body, response.Header, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, cancelled: errors.Is(err, context.Canceled), status: response.StatusCode}
 	}
 	if int64(len(body)) > limit {
 		return body[:limit], response.Header, &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
@@ -275,15 +276,17 @@ func beforeConnection(err error) bool {
 }
 
 // TransportFailure is the class of err, a failed request or read under ctx, such as "could not be
-// reached" or "did not answer in time". err can carry a host, a signed query or a token; the class
-// carries none of them.
+// reached" or "did not answer in time". It is "was cancelled before it answered" where err reports
+// a cancellation, or where ctx was cancelled and err has no class of its own; a failure of the
+// connection's own that came after ctx ended keeps its class. err can carry a host, a signed query
+// or a token; the class carries none of them.
 func TransportFailure(ctx context.Context, err error) string {
 	var dns *net.DNSError
 	var op *net.OpError
 	var certificate *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
 	switch {
-	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+	case errors.Is(err, context.Canceled):
 		return "was cancelled before it answered"
 	case nettimeout.InChain(err):
 		return "did not answer in time"
@@ -297,6 +300,8 @@ func TransportFailure(ctx context.Context, err error) string {
 		return "could not be reached"
 	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
 		return "ended its answer early"
+	case errors.Is(ctx.Err(), context.Canceled):
+		return "was cancelled before it answered"
 	}
 	return "gave no usable HTTP answer"
 }

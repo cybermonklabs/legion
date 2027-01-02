@@ -135,9 +135,10 @@ func (k *KMS) logFingerprint(ctx context.Context, logger *slog.Logger, version s
 }
 
 // checkApp asks GitHub's GET /app which App token, a JSON Web Token Cloud KMS signed, is of. A call
-// that reached no answer of GitHub's because the cancellation of ctx ended it also holds that
-// cancellation (errors.Is), which its text does not show, so a caller can tell its own leaving from a
-// failure of GitHub's; an answer GitHub gave is GitHub's, whoever waits for it.
+// whose connection to GitHub a cancellation ended, as that connection's own error reports, also holds
+// that cancellation (errors.Is), which its text does not show, so a caller can tell its own leaving
+// from a failure of GitHub's; a connection that failed on its own, though its caller left meanwhile,
+// and an answer GitHub gave are GitHub's, whoever waits for them.
 func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, secret GitHubAppKMSValue) error {
 	const what = "read the GitHub App a Cloud KMS key version signs for"
 	request, err := githubRequest(withMintCallLine(ctx, m.logger(), secret.AppID, 0), http.MethodGet, m.base()+"/app", token, nil)
@@ -147,8 +148,8 @@ func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, 
 	payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(secret.AppID), http.StatusOK, mintResponseLimit, true, nil)
 	var transport *mintTransportError
 	switch {
-	case errors.As(err, &transport) && errors.Is(ctx.Err(), context.Canceled):
-		return endedCall{err, ctx.Err()}
+	case errors.As(err, &transport) && transport.cancelled:
+		return endedCall{err, context.Canceled}
 	case err != nil:
 		return err
 	}

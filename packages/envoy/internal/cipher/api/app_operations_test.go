@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -159,6 +160,38 @@ func (b beganBody) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// ownFailureTransport holds the first request the broker sends until that request ends, and then
+// fails it as a connection to GitHub that failed on its own meanwhile: with no status, before any
+// answer, as a name that does not resolve; with one, after GitHub's headers of that status, as an
+// answer that ends early. Neither error holds the request's end.
+type ownFailureTransport struct {
+	status  int
+	arrived func()
+}
+
+func (o ownFailureTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if o.status == 0 {
+		o.arrived()
+		<-request.Context().Done()
+		return nil, &net.DNSError{Err: "no such host", Name: request.URL.Hostname(), IsNotFound: true}
+	}
+	body := endsEarlyBody{arrived: o.arrived, ended: request.Context().Done()}
+	return &http.Response{StatusCode: o.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body, Request: request}, nil
+}
+
+type endsEarlyBody struct {
+	arrived func()
+	ended   <-chan struct{}
+}
+
+func (b endsEarlyBody) Read([]byte) (int, error) {
+	b.arrived()
+	<-b.ended
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (endsEarlyBody) Close() error { return nil }
 
 func (g *appGitHub) requests() []appSeen {
 	g.mu.Lock()
@@ -860,14 +893,18 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 // five steps an App operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no
 // ERROR line and counted cancelled, and the broker's own bound is answered the step's failure with one
 // and counted failed, each once and as nothing else. A store that answers a failure of its own once the
-// caller has left is answered, logged and counted as that failure, as at the bound. Either way, a 429
-// that GitHub had begun to send still writes its github_quota_refusal and github_quota_inspection_gap,
-// each once at WARN. Controls: have kmssign's signature or checkApp's call to GitHub drop the
-// cancellation it keeps, and a caller that leaves while Cloud KMS signs or while GitHub checks a new
-// binding is a failure; ask only the request for the cancel, and the store's own refusal after its
-// caller left is cancelled; note no caller's end, and only the count of each caller that leaves is
-// wrong; note one for every failure, and only the count of each bound is; write no quota line for a
-// caller that left, and only the 429 whose caller leaves is wrong.
+// caller has left, and a connection to GitHub that fails on its own meanwhile, at the check of a new
+// binding or at the operation, before GitHub's answer or after its headers, are answered, logged and
+// counted as that failure, as at the bound. Either way, a 403 or 429 that GitHub had begun to send
+// still writes its github_quota_refusal and github_quota_inspection_gap, each once at WARN. Controls:
+// have kmssign's signature or checkApp's call to GitHub drop the cancellation it keeps, and a caller
+// that leaves while Cloud KMS signs or while GitHub checks a new binding is a failure; ask only the
+// request for the cancel, and the store's own refusal after its caller left is cancelled; have checkApp
+// or AppFailure take the cancellation from the request's context, not from the connection's error, and
+// the connection's own failure after its caller left is cancelled; note no caller's end, and only the
+// count of each caller that leaves is wrong; note one for every failure, and only the count of each
+// bound is; write no quota line for a caller that left, and only the 403 and the 429 whose caller
+// leaves are wrong.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -879,6 +916,13 @@ func TestAnAppOperationThatEndsEarlyIsCancelledOnlyWhenItsFailureIsTheCallersLea
 		code    string
 		lines   int
 		counted string
+	}
+	ownFailure := func(secretType string, status int) func(*testing.T) (*appOpsRig, <-chan struct{}) {
+		return func(t *testing.T) (*appOpsRig, <-chan struct{}) {
+			arrived := make(chan struct{})
+			client := &http.Client{Transport: ownFailureTransport{status: status, arrived: sync.OnceFunc(func() { close(arrived) })}}
+			return newAppOpsRig(t, appOpsSetup{secretType: secretType, unchecked: true, client: client}), arrived
+		}
 	}
 	for _, row := range []struct {
 		waitsOn string
@@ -910,10 +954,14 @@ func TestAnAppOperationThatEndsEarlyIsCancelledOnlyWhenItsFailureIsTheCallersLea
 			rig := newAppOpsRig(t, appOpsSetup{unchecked: true})
 			return rig, rig.github.holdOnce("GET /app")
 		}, http.StatusBadGateway, "APP_JWT_UNSIGNED", nil, false},
+		{"the check of a new binding, whose connection fails on its own", ownFailure(policy.TypeGitHubAppKMS, 0), http.StatusBadGateway, "APP_JWT_UNSIGNED", nil, true},
+		{"the check of a new binding, whose 403 ends early on its own", ownFailure(policy.TypeGitHubAppKMS, http.StatusForbidden), http.StatusBadGateway, "APP_JWT_UNSIGNED", []string{"WARN " + githubrate.QuotaInspectionGapMsg, "WARN " + githubrate.QuotaRefusalMsg}, true},
 		{"GitHub's answer", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			rig := newAppOpsRig(t, appOpsSetup{})
 			return rig, rig.github.holdOnce("GET /app/installations/7")
 		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", nil, false},
+		{"GitHub's answer, whose connection fails on its own", ownFailure(policy.TypeGitHubApp, 0), http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", nil, true},
+		{"GitHub's answer, which ends early on its own", ownFailure(policy.TypeGitHubApp, http.StatusOK), http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", nil, true},
 		{"the rest of GitHub's 429", func(t *testing.T) (*appOpsRig, <-chan struct{}) {
 			reading := make(chan struct{})
 			// A github-app source is not checked with GET /app first, so the first body read is the 429's.
