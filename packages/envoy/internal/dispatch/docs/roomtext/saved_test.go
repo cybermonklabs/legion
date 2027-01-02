@@ -14,7 +14,7 @@ import (
 )
 
 const nested = document + "\n> Quoted\n>\n> 1. one\n>\n>    more of one\n> 2. two\n\nWords[^a]\n\n[^a]: A note.\n\n" +
-	":::question{#ask}\nWhich one?\n\n- This\n- That\n:::\n\nEnd\n"
+	":::ask{#ask}\nWhich one?\n\n- This\n- That\n:::\n\nEnd\n"
 
 func empty(id string) *pmdoc.Node {
 	paragraph := &pmdoc.Node{Type: "paragraph"}
@@ -159,16 +159,17 @@ func TestAStretchThatReadsOtherwiseKeepsItsBytesUntilItChanges(t *testing.T) {
 	}
 }
 
-func TestASavedTextThatCannotBeKeptIsWritten(t *testing.T) {
+func TestASavedTextInAnotherFormIsKeptOrWritten(t *testing.T) {
 	t.Parallel()
 	now := blocksOf(t, document, "b")
 	text := textOf(t, doctext.Go(), 3, now)
 	for name, test := range map[string]struct {
-		markdown, written string
+		markdown, want, written string
 	}{
-		"a text that no reader takes": {strings.Repeat("> ", 2000) + "deep\n", "paragraph+ table++++ callout+++ bullet_list+ paragraph+"},
-		"more lines between blocks":   {strings.Replace(text.Document.Markdown, "\n\nAfter", "\n\n\nAfter", 1), ""},
-		"no line end":                 {strings.TrimSuffix(text.Document.Markdown, "\n"), ""},
+		"a text that no reader takes": {strings.Repeat("> ", 2000) + "deep\n", text.Document.Markdown, "paragraph+ table++++ callout+++ bullet_list+ paragraph+"},
+		"more lines between blocks":   {strings.Replace(text.Document.Markdown, "\n\nAfter", "\n\n\nAfter", 1), strings.Replace(text.Document.Markdown, "\n\nAfter", "\n\n\nAfter", 1), ""},
+		"more lines before the text":  {"\n\n\n" + text.Document.Markdown, text.Document.Markdown, ""},
+		"no line end":                 {strings.TrimSuffix(text.Document.Markdown, "\n"), text.Document.Markdown, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -178,8 +179,8 @@ func TestASavedTextThatCannotBeKeptIsWritten(t *testing.T) {
 				if written != test.written {
 					t.Errorf("the codec wrote %q, want %q", written, test.written)
 				}
-				if test.written == "" && got.Document.Markdown != text.Document.Markdown {
-					t.Errorf("the text is\n%s\nwant one blank line between blocks:\n%s", got.Document.Markdown, text.Document.Markdown)
+				if got.Document.Markdown != test.want && test.written == "" {
+					t.Errorf("the text is\n%s\nwant\n%s", got.Document.Markdown, test.want)
 				}
 				if got.Whole != (test.written != "") {
 					t.Errorf("the text is whole: %v", got.Whole)

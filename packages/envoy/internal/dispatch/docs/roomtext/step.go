@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -367,7 +368,7 @@ func (s Step) nameAgain(ctx context.Context, codec doctext.Codec, document *pmdo
 				continue
 			}
 			if s.from.entries != nil {
-				if entry := s.from.entries[was+index]; entry.text == document.Markdown[at.From:at.To] {
+				if entry := s.from.entries[was+index]; entry.text == strings.TrimRight(document.Markdown[at.From:at.To], "\r\n") {
 					offsets[place] = withItsTop(placesIn(entry.source, block, at.From-entry.start, false), block, at)
 					continue
 				}
