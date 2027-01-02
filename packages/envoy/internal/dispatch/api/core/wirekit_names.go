@@ -688,7 +688,6 @@ func tooLongToIndex(err error) bool {
 	return wirekit.TooLongToIndex(err)
 }
 
-
 func v2AsOf(entry routing.Read) routing.Read {
 	return wirekit.V2AsOf(entry)
 }
