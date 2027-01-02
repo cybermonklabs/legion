@@ -77,7 +77,7 @@ func TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnansweredForward(t *te
 
 // TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits runs the twin route
 // of l-v-dispatch-lines, as TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute runs the
-// others: its event, read again after its forward while its other copy waits on a mention.
+// others: its event, read again after its forward while the copy for the issue's claimant waits.
 func TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits(t *testing.T) {
 	t.Parallel()
 	rig := newEventLinesRig(t, false)
@@ -246,15 +246,18 @@ func (r *eventLinesRig) behind(t *testing.T) {
 }
 
 func (r *eventLinesRig) twin(t *testing.T) {
-	_, eventID := r.comment(t, r.issues[twinRole], "For the twin route.", "session:"+twinClaimant)
+	if _, err := r.database.Pool.Exec(context.Background(), `update projects set owner = $2, visibility = 'private' where key = $1`, r.project, dispatchTestLogin); err != nil {
+		t.Fatalf("make the project %s private: %v", r.project, err)
+	}
+	_, eventID := r.comment(t, r.issues[twinRole], "For the twin route.")
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
-	r.awaitEvent(t, eventID, "its role route reached while the event waits on its claimant's mention",
+	r.awaitEvent(t, eventID, "its role route reached while the event waits on its claimant's copy",
 		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(subjectnamestest.RoleTopic(twinRole))))
 	forwarded := time.Now()
-	r.requireRoleSend(t, fact, "its route is forwarded while its event waits on a mention")
+	r.requireRoleSend(t, fact, "its route is forwarded while its event waits on its claimant's copy")
 	if r.published(t, eventID) {
-		t.Fatalf("event %s was published while its claimant's copy waits on the claimant's mention", eventID)
+		t.Fatalf("event %s was published while nobody says whether its claimant may get its copy", eventID)
 	}
 	r.run.mark("twin waiting", r.linesBefore(t, forwarded))
 }
@@ -472,7 +475,7 @@ func answerNotGiven(message ackFact, outcome any) string {
 const (
 	unavailableLate = "the unavailable route has no line before the role service came back"
 	behindEarly     = "the behind route has a line while its forward is held behind its holder's mention"
-	twinLate        = "the twin route has no line at its forward, while its event waits on a mention"
+	twinLate        = "the twin route has no line at its forward, while its event waits on its claimant's copy"
 )
 
 func noRoleSendLine(fact routeFact) string {

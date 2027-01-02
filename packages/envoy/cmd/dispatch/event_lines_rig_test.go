@@ -420,7 +420,8 @@ func newEventLinesListener(t *testing.T, natsURL string) *eventLinesListener {
 	l.Before(func(_ context.Context, call envoytest.Call) error {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskRoleSend && l.away[call.Role] {
+		if call.Ask == envoytest.AskResolve || call.Ask == envoytest.AskRoleSend && l.away[call.Role] ||
+			call.LooksUp(twinClaimant) {
 			return envoytest.Unavailable("service starting")
 		}
 		return nil
