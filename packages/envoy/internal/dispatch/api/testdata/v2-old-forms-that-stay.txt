@@ -17,6 +17,7 @@ GET /api/v2/artifacts/{id}/changes
 GET /api/v2/artifacts/{id}/versions
 GET /api/v2/artifacts/{id}/versions/{number}
 GET /api/v2/asks
+GET /api/v2/comments/{id}
 GET /api/v2/deploys
 GET /api/v2/events
 GET /api/v2/issues

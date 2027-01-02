@@ -15,6 +15,7 @@ import (
 
 // A program can edit a person's post with that person's login. The agent that then gets the post reads the
 // program's words, so its frame names the program; a post that the person edited names the person.
+// An older build tells of a message's edit by message.edited alone, so the frame names that editor too.
 func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.PartyListener(t)
@@ -87,6 +88,24 @@ func TestTheFrameOfAnEditedPostNamesWhoWroteItsWords(t *testing.T) {
 			}
 			words := "Corrected by " + name + "."
 			edit(t, "/api/v1/messages/"+message.ID, words, byProgram)
+			again := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+			if again.Code != http.StatusCreated {
+				t.Fatalf("send it again: status=%d body=%s", again.Code, again.Body)
+			}
+			if second := testserver.SettledMessageDelivery(t, database, message.ID, 2); second.State != "sent" {
+				t.Fatalf("the second attempt = %#v, want it sent", second)
+			}
+			check(t, last(t, message.ID), words)
+		})
+		t.Run("a message that "+name+" edited in an older build", func(t *testing.T) {
+			message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "First words.", "target": "session:s1", "delivery": "steer"}, "alice")
+			if first := testserver.SettledMessageDelivery(t, database, message.ID, 1); first.State != "sent" {
+				t.Fatalf("the first attempt = %#v, want it sent", first)
+			}
+			words := "Corrected in an older build by " + name + "."
+			edit(t, "/api/v1/messages/"+message.ID, words, byProgram)
+			apitest.SeedExec(t, database, "name the edit as an older build does",
+				`update events set type = 'message.edited' where type = 'comment.edited' and payload->>'id' = $1`, message.ID)
 			again := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 			if again.Code != http.StatusCreated {
 				t.Fatalf("send it again: status=%d body=%s", again.Code, again.Body)

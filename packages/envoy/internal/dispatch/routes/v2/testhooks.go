@@ -35,7 +35,6 @@ var SharedLayerRefusals = []apicode.Refusal{
 	{Code: apicode.NotFound},
 	{Code: apicode.SessionScope},
 	{Code: apicode.StateInvalid},
-	{Code: apicode.ThreadForbidden},
 }
 
 // RefusalFaults is each route of refusalfaults/ with the lines of its file.
