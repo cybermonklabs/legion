@@ -59,7 +59,7 @@ func TestANewPullRequestsMergeIsRecordedAsTheRunsDelivery(t *testing.T) {
 		if serveQuietHistory(w, r, key, snapshot.Revision) {
 			return
 		}
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key+"/workflow" {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/internal/issues/"+key+"/workflow" {
 			http.NotFound(w, r)
 			return
 		}

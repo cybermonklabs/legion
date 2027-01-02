@@ -79,6 +79,13 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 			blocked: waitsOnBlocker(named),
 		},
 		{
+			name:    "a Dispatch with no workflow route admits nothing new",
+			refusal: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"},
+			slots:   []string{free},
+			waiting: []string{named, hidden},
+			blocked: waitsOnBlocker(named),
+		},
+		{
 			name:    "an older answer that admits arrives after the current refusal",
 			answers: map[string]answer{named: {revision: 2, eligible: true}, hidden: {revision: 2, eligible: true, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
 			slots:   []string{free},
@@ -103,13 +110,6 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 			answers: map[string]answer{named: {revision: 4, eligible: true, shown: []string{blocker}}, hidden: {revision: 4}, free: {revision: 4, eligible: true}},
 			slots:   []string{free, named},
 			waiting: []string{hidden},
-		},
-		{
-			name:    "a Dispatch with no workflow route leaves the daemon's own copy to decide",
-			refusal: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"},
-			slots:   []string{free, named},
-			waiting: []string{hidden},
-			blocked: waitsOnBlocker(hidden),
 		},
 	} {
 		answers, refusal = pass.answers, pass.refusal

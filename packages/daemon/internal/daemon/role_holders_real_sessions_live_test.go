@@ -1036,11 +1036,11 @@ func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 }
 
 func rhrRolePutIssue(path string) (string, bool) {
-	key, ok := strings.CutPrefix(path, "/api/v2/issues/")
+	key, ok := strings.CutPrefix(path, "/api/internal/issues/")
 	if !ok {
 		return "", false
 	}
-	return strings.CutSuffix(key, "/role-holder-session-set")
+	return strings.CutSuffix(key, "/role-holders")
 }
 
 func rhrRolePuts(lines []rhrAccess) []rhrAccess {
