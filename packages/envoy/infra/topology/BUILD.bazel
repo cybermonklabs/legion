@@ -82,7 +82,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":topology"],
     env = _CALLOUTD_ENV,  # keep
-    shards = 12,  # keep
+    shards = 14,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/testwait",
