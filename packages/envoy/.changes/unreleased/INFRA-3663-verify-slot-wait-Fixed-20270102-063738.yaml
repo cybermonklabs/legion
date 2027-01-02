@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A CI reconcile verify request now waits for the App call's slot before it takes its turn of the
+  verify pace and before it checks its start-by time. A slot wait no longer uses a turn. A request
+  whose slot wait ends after its start-by time sends nothing to GitHub.
+time: 2027-01-02T06:37:38Z
+custom:
+  Issue: INFRA-3663

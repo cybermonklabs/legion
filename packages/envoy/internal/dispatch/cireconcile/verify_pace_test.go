@@ -283,7 +283,7 @@ func TestALimitedRequestThatStartsLateSendsNothingToGitHub(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			github, client := inMemoryGitHub(t, pem)
 			r := &Reconciler{VerifyPace: VerifyRequestPace}
-			r.verifyTurn(context.Background())
+			_ = r.verifyTurn(context.Background(), nil)
 			late, done := r.requestBudget(context.Background(), time.Now())
 			defer done()
 
@@ -303,7 +303,7 @@ func TestALimitedRequestThatStartsLateSendsNothingToGitHub(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			github, client := inMemoryGitHub(t, pem)
 			r := &Reconciler{VerifyPace: VerifyRequestPace}
-			r.verifyTurn(context.Background())
+			_ = r.verifyTurn(context.Background(), nil)
 			late, doneLate := r.requestBudget(context.Background(), time.Now())
 			defer doneLate()
 			onTime, doneOnTime := r.requestBudget(context.Background(), time.Time{})
@@ -326,5 +326,78 @@ func TestALimitedRequestThatStartsLateSendsNothingToGitHub(t *testing.T) {
 				t.Fatalf("GitHub answered %d installation lookups, want the on-time request's one", got)
 			}
 		})
+	})
+}
+
+type clearLimits struct{ githubapp.Limits }
+
+func (clearLimits) Wait(context.Context, string) (time.Duration, time.Time, error) {
+	return 0, time.Time{}, nil
+}
+
+func (clearLimits) SharedWait(context.Context, string) (time.Duration, time.Time, error) {
+	return 0, time.Time{}, nil
+}
+
+// An App call admitted with no slot of the App holds waits for the slot in its admission's
+// Confirm. The verify permit reads the holds (RequestPermit's held) before it takes its turn and
+// checks its start-by, as the CI repair's permit does: the turn starts when the wait ends, and a
+// wait past the start-by sends nothing.
+func TestAnAppSlotWaitComesBeforeTheVerifyTurnAndTheStartBy(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		const slotWait = time.Second
+		var mu sync.Mutex
+		var slotTaken time.Time
+		confirm := func(context.Context) (*githubapp.AppAdmission, error) {
+			time.Sleep(slotWait)
+			mu.Lock()
+			slotTaken = time.Now()
+			mu.Unlock()
+			return &githubapp.AppAdmission{Release: func() {}}, nil
+		}
+		var first sync.Once
+		holds := func(context.Context) (githubapp.AppAdmission, error) {
+			withoutSlot := false
+			first.Do(func() { withoutSlot = true })
+			if withoutSlot {
+				return githubapp.AppAdmission{Confirm: confirm}, nil
+			}
+			return githubapp.AppAdmission{Release: func() {}}, nil
+		}
+		github := newFakeGitHub(t)
+		github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem}, "https://github.test",
+			githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Handler(http.HandlerFunc(github.serve))}),
+			githubapp.WithLimits(clearLimits{}), githubapp.WithAppHolds(holds))
+		if err != nil || client == nil {
+			t.Fatalf("new client: %v", err)
+		}
+		r := &Reconciler{VerifyPace: VerifyRequestPace}
+		began := time.Now()
+		late, done := r.requestBudget(context.Background(), began.Add(slotWait/2))
+		defer done()
+
+		_, _, err = client.RepositoryTokenWithStatuses(late, gitHubOwner, gitHubName)
+		synctest.Wait()
+
+		if sent := github.received(); len(sent) != 0 {
+			t.Fatalf("a limited request whose App slot wait ended %v after its start-by sent %+v (its error: %v); want nothing sent",
+				slotWait/2, sent, err)
+		}
+		if cause := context.Cause(late); cause != errVerifyStartLate {
+			t.Fatalf("the request whose slot wait crossed its start-by ended with %v, want %v", cause, errVerifyStartLate)
+		}
+		mu.Lock()
+		taken := slotTaken
+		mu.Unlock()
+		r.verifyPaceMu.Lock()
+		turn := r.verifyStartedAt
+		r.verifyPaceMu.Unlock()
+		if taken.IsZero() || turn.Before(taken) {
+			t.Fatalf("the verify turn began at +%v, before the App slot wait ended at +%v: the wait used the turn",
+				turn.Sub(began), taken.Sub(began))
+		}
 	})
 }
