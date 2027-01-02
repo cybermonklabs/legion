@@ -257,6 +257,10 @@ func (e workflowBehindError) Error() string {
 
 const dispatchNoticeSource = "dispatch-notice"
 
+func dispatchNoticeKey(issue string, event int64) string {
+	return issue + "/" + intake.DispatchEventID(event)
+}
+
 type notifiedEvent struct {
 	hint     intake.IssueHint
 	read     bool
@@ -270,24 +274,24 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 		!claim.KeyOfProject(q.work.dispatchProject, hint.Issue) || q.work.dispatch == nil {
 		return notifiedEvent{hint: hint}, nil
 	}
+	applied := false
 	if q.work.pool != nil {
 		id := intake.DispatchEventID(hint.Event)
 		sources, err := store.ReadOnly(ctx, q.work.pool, "read the receipts of "+id, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-			rows, err := tx.Query(ctx, `select source from processed_events where source = any($1) and event_id = $2`,
-				[]string{"dispatch", dispatchNoticeSource}, id)
+			rows, err := tx.Query(ctx, `select source from processed_events where (source = $1 and event_id = $2) or (source = 'dispatch' and event_id = $3)`,
+				dispatchNoticeSource, dispatchNoticeKey(hint.Issue, hint.Event), id)
 			if err != nil {
 				return nil, err
 			}
 			return pgx.CollectRows(rows, pgx.RowTo[string])
 		})
-		switch {
-		case err != nil:
+		if err != nil {
 			return notifiedEvent{}, err
-		case slices.Contains(sources, dispatchNoticeSource):
-			return notifiedEvent{settled: true}, nil
-		case len(sources) != 0:
-			return notifiedEvent{hint: intake.IssueHint{Issue: hint.Issue, Reload: true}, numbered: true}, nil
 		}
+		if slices.Contains(sources, dispatchNoticeSource) {
+			return notifiedEvent{settled: true}, nil
+		}
+		applied = len(sources) != 0
 	}
 	raw, found, err := events.read(ctx, hint.Issue, hint.Event)
 	if err != nil {
@@ -298,6 +302,9 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 		if err != nil {
 			return notifiedEvent{}, err
 		}
+		if matched && applied {
+			return notifiedEvent{hint: intake.IssueHint{Issue: hint.Issue, Reload: true}, read: true, numbered: true}, nil
+		}
 		if matched {
 			return notifiedEvent{hint: stored, read: true, numbered: true}, nil
 		}
@@ -305,13 +312,13 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 	return notifiedEvent{hint: hint, read: true, absent: true}, nil
 }
 
-func (q *taskIssueQueue) settleNotice(ctx context.Context, event int64) error {
+func (q *taskIssueQueue) settleNotice(ctx context.Context, issue string, event int64) error {
 	if q.work.pool == nil {
 		return nil
 	}
 	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`,
-			dispatchNoticeSource, intake.DispatchEventID(event))
+			dispatchNoticeSource, dispatchNoticeKey(issue, event))
 		return err
 	})
 }
@@ -333,7 +340,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			Read: notified.read, Found: notified.numbered, Err: err}
 	}
 	if err == nil && notified.numbered && ctx.Err() == nil {
-		err = q.settleNotice(ctx, hint.Event)
+		err = q.settleNotice(ctx, hint.Issue, hint.Event)
 	}
 	if err == nil && ctx.Err() == nil {
 		if _, owed := q.owedIssues.Load(hint.Issue); owed {

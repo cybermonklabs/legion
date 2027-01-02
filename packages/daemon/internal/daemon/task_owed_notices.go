@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -56,7 +57,7 @@ func (q *taskIssueQueue) oweNotice(ctx context.Context, hint intake.IssueHint, s
 	if q.work.pool == nil {
 		return errors.New("the issue worker has no store to keep a notice in")
 	}
-	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.ForConcurrentWorker(ctx), q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`,
 			dispatchOwedSource, owedNoticeKey(hint, subject))
 		return err
@@ -186,18 +187,22 @@ func (q *taskIssueQueue) settleOwedNotice(ctx context.Context, notice owedNotice
 		return
 	}
 	absent, _ := intake.SoleIssueNotificationError(err).(*intake.DispatchEventNotStoredError)
-	switch {
-	case err == nil:
-		q.work.log.Info(owedNoticeTakenLine, "subject", notice.subject, "event_id", intake.DispatchEventID(notice.hint.Event),
-			"issue", notice.hint.Issue, "seq", notice.hint.Revision)
-	case absent != nil && absent.Issue == notice.hint.Issue && absent.Event == notice.hint.Event && absent.Revision == notice.hint.Revision:
-		q.work.log.Warn(intake.DispatchEventNotStoredLine, "subject", notice.subject, "event_id", intake.DispatchEventID(notice.hint.Event),
-			"issue", notice.hint.Issue, "project", "", "seq", notice.hint.Revision, "dispatch_answer", "[]")
-	default:
+	missing := absent != nil && absent.Issue == notice.hint.Issue && absent.Event == notice.hint.Event && absent.Revision == notice.hint.Revision
+	if err != nil && !missing {
 		return
 	}
-	if err := q.forgetOwedNotice(ctx, key); err != nil && ctx.Err() == nil {
-		q.work.log.Warn("could not forget a notice kept for a read-back", "issue", notice.hint.Issue,
-			"event_id", intake.DispatchEventID(notice.hint.Event), "error", err)
+	if err := q.forgetOwedNotice(pg.ForConcurrentWorker(ctx), key); err != nil {
+		if ctx.Err() == nil {
+			q.work.log.Warn("could not forget a notice kept for a read-back", "issue", notice.hint.Issue,
+				"event_id", intake.DispatchEventID(notice.hint.Event), "error", err)
+		}
+		return
 	}
+	if missing {
+		q.work.log.Warn(intake.DispatchEventNotStoredLine, "subject", notice.subject, "event_id", intake.DispatchEventID(notice.hint.Event),
+			"issue", notice.hint.Issue, "project", "", "seq", notice.hint.Revision, "dispatch_answer", "[]")
+		return
+	}
+	q.work.log.Info(owedNoticeTakenLine, "subject", notice.subject, "event_id", intake.DispatchEventID(notice.hint.Event),
+		"issue", notice.hint.Issue, "seq", notice.hint.Revision)
 }
