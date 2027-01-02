@@ -39,32 +39,6 @@
       "count": 8
     }
   },
-  "packages/dispatch/web/src/api/github-account.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/api/model-draft.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    },
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/api/pending-writes.test.tsx": {
-    "react-hooks/immutability": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/api/pending-writes.ts": {
-    "react-hooks/immutability": {
-      "count": 1
-    },
-    "react-hooks/refs": {
-      "count": 16
-    }
-  },
   "packages/dispatch/web/src/api/withdrawn-items.ts": {
     "react-hooks/refs": {
       "count": 3
@@ -1991,39 +1965,9 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/hooks/textarea-history.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/hooks/useMarkedKeys.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 1
-    }
-  },
-  "packages/dispatch/web/src/hooks/useQueriesOnScreen.ts": {
-    "react-hooks/exhaustive-deps": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/hooks/useReadAgainOnFocus.ts": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/hooks/userPreference.ts": {
-    "react-hooks/refs": {
-      "count": 2
-    }
-  },
-  "packages/dispatch/web/src/lib/near-cards.test.tsx": {
-    "react-hooks/globals": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/lib/near-cards.ts": {
-    "react-hooks/refs": {
-      "count": 2
     }
   },
   "packages/dispatch/web/src/route-table.test.ts": {
