@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  A person can take a message back from an agent that runs behind the launcher, in the live view.
+  A person can take back a message that a person sent to an agent behind the launcher, in the live view.
   The message and all that came after it leave the agent's conversation, through
   `POST /api/v2/agents/{session_id}/rewinds` with the body `{cursor, seq}`: cursor is the
   message's `takeBackCursor`, and seq is the highest seq that the view has.

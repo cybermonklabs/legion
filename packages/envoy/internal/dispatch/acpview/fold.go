@@ -224,7 +224,7 @@ func (f *fold) add(l line) {
 		f.endTurn(l, true)
 		f.stale = f.stale || l.number > f.log.takenBack
 	case legionacp.UpdateCursor:
-		if r := f.sent[u.Meta.DeliveryID]; r != nil && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && r.author != nil && r.author.Kind == "user" && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
 			r.takeBack = u.Cursor
 			r.touch(l)
 		}

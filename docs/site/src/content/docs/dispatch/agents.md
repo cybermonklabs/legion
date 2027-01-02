@@ -521,7 +521,7 @@ If a different row holds focus, it keeps focus.
 - **Withdrawn** means the agent does not have this message: a stop removed it before the session ran it, or a person took it back.
   The message keeps that mark when anyone opens the conversation again.
   **Send again** sends its text as a new message in the current **Send as** mode.
-- **Take back** at a message removes it from the agent's conversation, with everything after it.
+- **Take back** at a message that a person sent removes it from the agent's conversation, with everything after it.
   Dispatch first says how many later messages go too, and the running turn stops.
   What the agent has changed or sent stays.
   The button shows only for an agent that Legion's launcher runs, and only at a message that this agent can take back.
