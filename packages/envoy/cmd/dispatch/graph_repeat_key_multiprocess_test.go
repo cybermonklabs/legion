@@ -356,6 +356,7 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	letTheBuildsEnd := holdOlderSnapshot(t, rig.database)
 	builds := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	waitReadyz(t, builds)
+	time.Sleep(20 * time.Second)
 	pid := waitForBuild(t, rig.database, smallRepeatKey)
 	requireBuiltByTheJob(t, rig.database, pid)
 	requireNoWriteWaitsForTheBuild(t, rig.database, pid)
@@ -364,6 +365,7 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	}
 	testwait.Eventually(t, "the cancelled build to end", func() bool { return !slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid) })
 
+	time.Sleep(20 * time.Second)
 	pid = waitForBuild(t, rig.database, smallRepeatKey)
 	requireTheOlderKeys("after the cancelled build,", true)
 	requireNoWriteWaitsForTheBuild(t, rig.database, pid)
