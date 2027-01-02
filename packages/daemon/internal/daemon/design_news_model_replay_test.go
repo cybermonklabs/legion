@@ -6,10 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// newsModelSeed5Steps are the steps seed 5 of TestTheModelsFailedArchitectsAndTheirRetriesComeToRest took on the
-// INFRA-10393 branch at ab87daa0, through a restart where the root's architect held a news start whose prompt its agent
-// had acknowledged and which was sent again with other news. The model draws nothing at random but the choice of
-// step, so the same names take the same steps on any commit that enables them.
 var newsModelSeed5Steps = []string{
 	"handover", "turn-start", "reconcile", "approve-changed", "close-and-reopen", "result", "reconcile",
 	"tester-provider-error", "root-task", "handover", "approve-ask-only", "turn-start", "root-task-result", "readmit",

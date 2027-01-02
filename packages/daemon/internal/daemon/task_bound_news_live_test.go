@@ -35,11 +35,8 @@ import (
 const (
 	taskNewsTree        = "task-bound"
 	taskNewsDesignThird = "The reader takes three pages at a time, and keeps the third for the next read."
-	// The line settleNews logs on commit for a worker its seam (QueueTaskClaimApprovalNews) takes, written out here
-	// and not read from the constant, so the proof builds on a tree without the seam (the control on main).
-	taskNewsSeamLine = "outbox design_changes queued no news-only start of a worker whose claim holds an active task binding; the told row stays owed"
-	// The line settleNews logs on commit for each legacy news-only start it queued.
-	taskNewsLegacyLine = "outbox design_changes queued a news-only start"
+	taskNewsSeamLine    = "outbox design_changes queued no news-only start of a worker whose claim holds an active task binding; the told row stays owed"
+	taskNewsLegacyLine  = "outbox design_changes queued a news-only start"
 )
 
 const (
@@ -50,9 +47,6 @@ const (
 	taskNewsStepFive  = "v-the-confirmed-resend-credits-no-old-news"
 )
 
-// How a connection of the proof answers a prompt: as the harness's claimants do (the agent takes it and ends its
-// turn), by acknowledging it with no turn (hold), or by acknowledging it and beginning its turn, which the proof ends
-// once it has read the confirmation (read). In hold and read the connection first reads the claim's stored pending.
 type taskNewsMode int
 
 const (
@@ -68,16 +62,13 @@ type taskNewsLive struct {
 	seen  map[claim.Token][]taskNewsSend
 }
 
-// taskNewsSend is a prompt a hold or read connection was sent, with the claim's stored pending as the store held it
-// when the prompt arrived, before the connection answered it.
 type taskNewsSend struct {
 	at       time.Time
 	prompt   string
 	delivery string
 	pending  *supervise.Delivery
 	err      error
-	// told is the architect told rows of the claim's issue at the send, read for an architect's claim alone.
-	told []taskNewsTold
+	told     []taskNewsTold
 }
 
 type taskNewsTold struct {
@@ -163,8 +154,6 @@ func TestATaskBoundWorkersNewsGoesOnlyThroughTheTaskPathLive(t *testing.T) {
 		r.quiet([]*versionNewsClaimant{implementer}, mark, news.at.Add(liveSettle))
 		r.held("%s's connection was sent nothing from the approval to %s after the architect's news arrived", implementer.name(), liveSettle)
 		after := r.told(root.key, record.AudienceHolder)
-		// The gate's opening at version 2 marks its opening owed to each holder (opening_owed), which owes more, not
-		// less; what a delivery credits is the versions, so those must not move.
 		if !reflect.DeepEqual(taskNewsToldVersions(after), taskNewsToldVersions(before)) || len(after) == 0 || !taskNewsToldBelow(after, 2) {
 			r.fail("%s's holder told rows are %+v after the settlement (before it %+v), want their versions unchanged and below version 2 of the spec, owed",
 				root.key, after, before)
@@ -365,7 +354,6 @@ func (r *taskNewsLive) startDaemon() {
 	r.d = startDaemonLogging(r.t, r.cfg, o, r.log())
 }
 
-// connect brings the claim to ready as versionNewsLive.connect does, its connection answered by r.serve.
 func (r *taskNewsLive) connect(member *versionNewsIssue, role claim.Role) *versionNewsClaimant {
 	t := r.t
 	t.Helper()
@@ -408,8 +396,6 @@ func (r *taskNewsLive) connect(member *versionNewsIssue, role claim.Role) *versi
 	return c
 }
 
-// reconnect dials the claim's process again after a restart, with the boot token of its last launch, as
-// parent_waits_restart_live_test.go's liveSession.reconnect does, and answers it by r.serve.
 func (r *taskNewsLive) reconnect(old *versionNewsClaimant) *versionNewsClaimant {
 	t := r.t
 	t.Helper()
@@ -436,7 +422,6 @@ func (r *taskNewsLive) mode(token claim.Token) taskNewsMode {
 	return r.modes[token]
 }
 
-// serve answers the connection as versionNewsClaimant.serve does, except in the claim's hold and read modes.
 func (r *taskNewsLive) serve(c *versionNewsClaimant, d *daemon, st *store.Store) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -499,8 +484,6 @@ func (r *taskNewsLive) arrived(c *versionNewsClaimant) {
 	}
 }
 
-// keepSend reads the claim's stored pending as the prompt arrives, before the connection answers it, then records
-// the prompt where awaitPrompt reads it.
 func (r *taskNewsLive) keepSend(ctx context.Context, st *store.Store, c *versionNewsClaimant, f shimwire.Prompt) {
 	reading, cancel := context.WithTimeout(ctx, 30*time.Second)
 	held, found, err := st.ReadClaim(reading, c.token)
@@ -542,7 +525,6 @@ func (r *taskNewsLive) sendOf(token claim.Token, delivery string, after time.Tim
 	return taskNewsSend{}
 }
 
-// endReadTurn ends the turn a read connection began for send, as versionNewsClaimant.workPrompt ends one.
 func (r *taskNewsLive) endReadTurn(c *versionNewsClaimant, send taskNewsSend) {
 	r.t.Helper()
 	r.await(c.name()+" in its turn", versionNewsWait, func() (bool, string) {
@@ -566,7 +548,6 @@ func (r *taskNewsLive) endReadTurn(c *versionNewsClaimant, send taskNewsSend) {
 	})
 }
 
-// settle waits until each claim holds no task and its connection no open prompt turn.
 func (r *taskNewsLive) settle(claimants ...*versionNewsClaimant) {
 	r.t.Helper()
 	time.Sleep(liveSettle)
@@ -614,7 +595,6 @@ func (r *taskNewsLive) outboxMark() int64 {
 	return id
 }
 
-// newsStarts counts the news-only supervise starts written for role in tree after the outbox row after.
 func (r *taskNewsLive) newsStarts(role claim.Role, tree string, after int64) (int, string) {
 	r.t.Helper()
 	var count int
@@ -658,7 +638,6 @@ func (r *taskNewsLive) storedPending(token claim.Token) *supervise.Delivery {
 	return held.Pending
 }
 
-// taskNewsToldBelow reports whether each told row holds the spec at a version below want.
 func taskNewsToldBelow(rows []taskNewsTold, want int) bool {
 	for _, row := range rows {
 		if row.Versions[string(record.DesignStepSpec)] >= want {
@@ -668,12 +647,10 @@ func taskNewsToldBelow(rows []taskNewsTold, want int) bool {
 	return true
 }
 
-// taskNewsToldReaches reports whether any told row holds the spec at version want or later.
 func taskNewsToldReaches(rows []taskNewsTold, want int) bool {
 	return !taskNewsToldBelow(rows, want)
 }
 
-// taskNewsToldVersions returns the versions of each told row, in the rows' order.
 func taskNewsToldVersions(rows []taskNewsTold) []map[string]int {
 	versions := make([]map[string]int, len(rows))
 	for i, row := range rows {
@@ -721,7 +698,6 @@ func taskNewsBytes(b []byte) string {
 	return string(b)
 }
 
-// taskNewsLogged returns the lines of the daemon's log whose message is msg and whose attributes hold match.
 func taskNewsLogged(d *daemon, msg string, match map[string]string) []string {
 	var found []string
 	for line := range strings.Lines(d.logs.String()) {

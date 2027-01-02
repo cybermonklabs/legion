@@ -648,10 +648,6 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	}
 }
 
-// reserveLaunch gives the claim the launch after its newest one where every launch of it has ended, as the task
-// workflow's reservation does when it launches an attempt again (store reserveTaskLaunch). The news rigs give a worker
-// an ended launch, so its news takes the legacy start; a relaunch through the task path binds the claim again, and
-// from then its news waits for the task path (QueueTaskClaimApprovalNews).
 func (m *newsModel) reserveLaunch(token claim.Token) {
 	m.t.Helper()
 	m.r.inTx(func(tx pgx.Tx) error {
@@ -664,7 +660,6 @@ func (m *newsModel) reserveLaunch(token claim.Token) {
 	})
 }
 
-// taskBound says whether the claim holds an active task binding, as settleNews reads it (taskClaimBindingTx).
 func (m *newsModel) taskBound(token claim.Token) bool {
 	m.t.Helper()
 	var binding taskClaimBinding

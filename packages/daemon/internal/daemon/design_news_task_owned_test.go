@@ -31,7 +31,7 @@ func TestNewsOfAWorkerFollowsItsClaimsTaskBinding(t *testing.T) {
 	merger := fmt.Sprintf("%s/%s@%s", newsMergingMember, claim.RoleMerger, phase.Merging)
 	for _, tc := range []struct {
 		name   string
-		launch string // the worker's launch row: "active", "ended" or none
+		launch string
 		starts []string
 		seam   int
 		owned  int
@@ -120,8 +120,6 @@ func TestNewsOfAWorkerFollowsItsClaimsTaskBinding(t *testing.T) {
 	}
 }
 
-// launch gives the claim a task launch on issue, as the task workflow's start of it does; ended marks the
-// launch ended, as the end of its process does.
 func (r *newsReconcileRig) launch(issue string, token claim.Token, ended bool) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {

@@ -219,24 +219,16 @@ func (r *newsReconcileRig) reconcile(attempts int) error {
 	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
 }
 
-// holdTaskLaunches gives each worker claim a launch the task path holds and that has ended. Design news
-// starts a worker claim by the legacy news-only start only where the task path holds a launch of it and,
-// but for a merger, none is active (design_news.go settleNews): an active binding leaves the news to the
-// task path. A claim the case marks left by an earlier release keeps none.
 func (r *newsReconcileRig) holdTaskLaunches() {
 	r.t.Helper()
 	holdEndedWorkerLaunches(r.t, r.ctx, r.pool, r.leftByEarlierRelease)
 }
 
-// holdWorkerLaunches gives each worker claim in the store that has no task launch an active one, except the
-// claims in left.
 func holdWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool) {
 	t.Helper()
 	giveWorkerLaunches(t, ctx, pool, left, false)
 }
 
-// holdEndedWorkerLaunches gives each worker claim in the store that has no task launch an ended one, except
-// the claims in left.
 func holdEndedWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool) {
 	t.Helper()
 	giveWorkerLaunches(t, ctx, pool, left, true)

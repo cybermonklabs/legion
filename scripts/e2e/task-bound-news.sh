@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# The live proof of INFRA-10393: a worker whose claim holds an active task binding hears an approved design's news
-# only through the task path, and a held start sent again after a restart credits no old news once confirmed.
-# Runs TestATaskBoundWorkersNewsGoesOnlyThroughTheTaskPathLive as approved-version-news.sh runs part one, through
-# lib/live-daemon-proof.sh: its own nats-server, the daemon's e2e driver built from this checkout, and the PostgreSQL
-# LEGION_TEST_PG_DSN names (loopback).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

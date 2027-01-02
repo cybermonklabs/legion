@@ -316,8 +316,6 @@ func taskClaimHeldTx(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, e
 	return held, err
 }
 
-// taskClaimBinding is what the task path holds of a claim: held, any launch of it, open or ended (store.TaskClaimHeld);
-// active, a launch that has not ended, as store.ActiveTaskLaunches reads an active launch (ended_at is null).
 type taskClaimBinding struct{ held, active bool }
 
 func taskClaimBindingTx(ctx context.Context, tx pgx.Tx, token claim.Token) (taskClaimBinding, error) {

@@ -355,8 +355,7 @@ type newsModelRow struct {
 	run      int
 	records  []*newsModelRecord
 	prompts  map[string]*newsModelPrompt
-	// sends are the prompts of each delivery, oldest first; prompts keeps the newest of them.
-	sends map[string][]*newsModelPrompt
+	sends    map[string][]*newsModelPrompt
 }
 
 type newsModelRecord struct {
@@ -976,17 +975,15 @@ func (m *newsModel) quiesce() {
 		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
 		told := m.r.toldOf(pathChild, record.AudienceHolder)
 		took, _ := told.Took(record.DesignStepSpec)
-		// A reviewer whose claim holds an active task binding gets no legacy start: its news waits for the task path
-		// (QueueTaskClaimApprovalNews), so it comes to rest owed, and check holds the record to what it was told. It
-		// rests only once its step took the launch's entry and no start of it waits in the outbox, so a relaunch that
-		// delivered nothing, or a legacy start queued before the binding, does not pass for rest.
 		toldLatest := took == m.latest && !told.OpeningOwed
 		bound := !toldLatest && m.taskBound(rev.token) && !m.launchOwed &&
 			rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) >= rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry &&
 			!slices.ContainsFunc(m.r.observe(), reviewerStarts)
 		if rev.turn == "" && rev.next == "" && rev.machine.Claim().Pending == nil && (toldLatest || bound) {
-			if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); toldLatest && upper != m.latest {
-				m.fail("at quiescence the record says version %d and the model %d", took, upper)
+			if toldLatest {
+				if upper := m.truth(rev.reads(), m.child.toldPrompts(rev.reads(), false), true); upper != m.latest {
+					m.fail("at quiescence the record says version %d and the model %d", took, upper)
+				}
 			}
 			m.rest()
 			return
