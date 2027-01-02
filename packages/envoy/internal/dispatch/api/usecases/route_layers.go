@@ -39,7 +39,7 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if !requestkit.SightReadsPathRow(route.Sight) || (&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(route) || apiaccess.BrowserRefusedLater(route, caller.Human) {
 		return requestkit.LayerJudgement{Marked: ctx}, nil
 	}
-	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
+	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(ctx, route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
 		return requestkit.LayerJudgement{Marked: ctx}, nil
 	}
 	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Viewer)

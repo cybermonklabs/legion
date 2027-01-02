@@ -80,7 +80,7 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
-			if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
+			if s.SightPassesUnread(r.Context(), route, r.PathValue("key"), caller, human, viewer, resolved) {
 				next(w, r)
 				return
 			}
@@ -113,7 +113,7 @@ func (s *Server) ViewerNow(r *http.Request) (now model.Viewer, refusal, err erro
 		return model.Viewer{}, nil, err
 	}
 	now, err = s.ViewerOf(r.Context(), caller)
-	if err != nil || s.SightPassesUnread(*route, r.PathValue("key"), caller, human, now, true) {
+	if err != nil || s.SightPassesUnread(r.Context(), *route, r.PathValue("key"), caller, human, now, true) {
 		return now, nil, err
 	}
 	refusal, err = SightRowRefusal(r.Context(), s.Deps.Store.Pool, *route, r, now)
@@ -124,12 +124,12 @@ func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
 	return human && core.CallerKindFactsOf(route.Caller.Kind).BrowserLate
 }
 
-func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
+func (s *Server) SightPassesUnread(ctx context.Context, route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
 		route.Caller.Kind == routing.CallerExclusionRosterReader && s.ReadsExclusionRoster(caller, key) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
-		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
-		route.AccessAccountsReach && ListsServiceAccount(caller, s.Deps.AccessAccounts)
+		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.AdminsOrNone(ctx)) ||
+		route.AccessAccountsReach && s.ListsAccessAccount(caller)
 }
 
 func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, viewer model.Viewer) (refusal, err error) {

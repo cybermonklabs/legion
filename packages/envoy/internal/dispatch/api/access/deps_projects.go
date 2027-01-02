@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type ProjectsDepsInput struct {
@@ -16,4 +17,5 @@ type ProjectsDepsInput struct {
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
+	RoleFront                rolefront.Front
 }

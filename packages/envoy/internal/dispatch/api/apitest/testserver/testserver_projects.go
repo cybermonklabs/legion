@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type ProjectsTestOptions struct {
@@ -19,6 +20,7 @@ type ProjectsTestOptions struct {
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
+	RoleFront                rolefront.Front
 }
 
 func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
@@ -32,5 +34,6 @@ func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
 		SessionMoveConsumers:     options.SessionMoveConsumers,
 		SessionMoveLegacy:        options.SessionMoveLegacy,
 		ExclusionRosterReaders:   options.ExclusionRosterReaders,
+		RoleFront:                options.RoleFront,
 	}
 }

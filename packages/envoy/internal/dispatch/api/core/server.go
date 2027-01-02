@@ -722,9 +722,11 @@ var (
 
 // serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
 // service-account token to key its database-time charge: its jti, else the bound pod's uid
-// under kubernetes.io.
+// under kubernetes.io; and a Google ID token's email, which the role front's refusal of a workload
+// principal reads.
 type serviceTokenClaims struct {
 	JTI        string `json:"jti"`
+	Email      string `json:"email"`
 	Kubernetes struct {
 		Pod struct {
 			UID string `json:"uid"`
@@ -777,16 +779,24 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 			"service-account token rejected (%s)", reason)
 	}
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
-	if !s.mountServesServiceToken(r.Context(), issuer, claims.Subject) {
-		return model.Actor{}, false, ErrServiceTokenOffItsRoute
-	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	credential := serviceAccountCredential
-	if issuer != "" {
+	switch {
+	case s.Deps.RoleFront.Enforced():
+		roles, err := s.frontRoles(r, claims.Issuer, extra.Email)
+		if err != nil {
+			return model.Actor{}, false, err
+		}
+		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer, Roles: roles}
+	case issuer != "":
 		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}
 	}
-	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
+	actor := model.Actor{Service: &claims.Subject, Credential: credential}
+	if !s.mountServesServiceToken(r.Context(), actor) {
+		return model.Actor{}, false, ErrServiceTokenOffItsRoute
+	}
+	return actor, false, nil
 }
 
 func mountedServiceLists(ctx context.Context) []ServiceList {
@@ -809,12 +819,18 @@ func mountedServiceLists(ctx context.Context) []ServiceList {
 // every account while it is empty.
 func (s *Server) DecidesServiceTokens(ctx context.Context) bool {
 	lists := s.ServiceSubjectLists()
-	return lists.AnySubject() || slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return lists[served].HeldWhenEmpty })
+	return s.Deps.RoleFront.Enforced() || lists.AnySubject() ||
+		slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return lists[served].HeldWhenEmpty })
 }
 
-func (s *Server) mountServesServiceToken(ctx context.Context, issuer, subject string) bool {
+func (s *Server) mountServesServiceToken(ctx context.Context, caller model.Actor) bool {
+	if s.Deps.RoleFront.Enforced() {
+		return slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return s.ServiceListAdmits(served, caller) })
+	}
 	lists := s.ServiceSubjectLists()
-	return slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool { return servesServiceToken(served, lists, issuer, subject) })
+	return slices.ContainsFunc(mountedServiceLists(ctx), func(served ServiceList) bool {
+		return servesServiceToken(served, lists, caller.Credential.ServiceAccountIssuer, *caller.Service)
+	})
 }
 
 // HoldServiceAccountToEntry refuses a service account that the address of a route with cases
@@ -823,7 +839,7 @@ func (s *Server) HoldServiceAccountToEntry(next http.HandlerFunc) http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller)
 		if decided && caller.Err == nil && caller.Actor.Service != nil && caller.Actor.Credential != nil && caller.Actor.Credential.ServiceAccount &&
-			!s.mountServesServiceToken(r.Context(), caller.Actor.Credential.ServiceAccountIssuer, *caller.Actor.Service) {
+			!s.mountServesServiceToken(r.Context(), caller.Actor) {
 			s.WriteAuthenticationError(w, r, ErrServiceTokenOffItsRoute)
 			return
 		}

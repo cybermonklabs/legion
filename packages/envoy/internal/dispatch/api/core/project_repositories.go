@@ -6,5 +6,6 @@ func (s *Server) ServiceSubjectLists() serviceSubjectLists {
 		serviceListAccessAccounts:           {Entries: s.Deps.AccessAccounts},
 		serviceListPrivacyStores:            {Stores: s.Deps.PrivacyStores, HeldWhenEmpty: true},
 		serviceListSessionMoveConsumers:     {Entries: s.Deps.SessionMoveConsumers},
+		serviceListGroupSetters:             {HeldWhenEmpty: true},
 	}
 }

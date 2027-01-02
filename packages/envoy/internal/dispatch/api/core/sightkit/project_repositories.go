@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 var ErrServiceTokenOffItsRoute = wirekit.Errorf(apicode.Unauthorized, "invalid bearer token")
@@ -26,8 +27,39 @@ const (
 	ServiceListAccessAccounts
 	ServiceListPrivacyStores
 	ServiceListSessionMoveConsumers
+	ServiceListGroupSetters
 	serviceListCount
 )
+
+var serviceListRoles = [serviceListCount]string{
+	ServiceListProjectRepositoryReaders: "repo-read",
+	ServiceListAccessAccounts:           "access-read",
+	ServiceListSessionMoveConsumers:     "session-move",
+	ServiceListGroupSetters:             "group-set",
+}
+
+// PrivacyStoreRolePrefix begins the role of each privacy store: privacy-<store>.
+const PrivacyStoreRolePrefix = "privacy-"
+
+// HeldBy reports whether roles hold the role that takes the place of list under the role front.
+// ServiceListNone has no role, so no roles hold it.
+func (list ServiceList) HeldBy(roles rolefront.Roles) bool {
+	if list == ServiceListPrivacyStores {
+		return PrivacyStoreOfRoles(roles) != ""
+	}
+	role := serviceListRoles[list]
+	return role != "" && roles.Holds(role)
+}
+
+// PrivacyStoreOfRoles is the store whose role roles hold, or "" unless they hold exactly one
+// store's role: a caller represents one store.
+func PrivacyStoreOfRoles(roles rolefront.Roles) string {
+	stores := roles.Named(PrivacyStoreRolePrefix)
+	if len(stores) != 1 {
+		return ""
+	}
+	return stores[0]
+}
 
 type ServiceSubjectList struct {
 	Entries       []ServiceSubject `json:"-" dispatch:"private"`

@@ -11,5 +11,5 @@ func (s *Server) AdminReaches(r *http.Request, viewer model.Viewer, key string) 
 	if !ok {
 		return false
 	}
-	return AdminReachesCaller(viewer, caller, ownSignIn, key, s.Deps.Admins)
+	return AdminReachesCaller(viewer, caller, ownSignIn, key, s.AdminsOrNone(r.Context()))
 }

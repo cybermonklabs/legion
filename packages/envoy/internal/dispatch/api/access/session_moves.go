@@ -77,7 +77,7 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person := model.CanonicalLogin(*actor.Owner)
-	if len(s.Deps.SessionMoveConsumers) == 0 {
+	if len(s.Deps.SessionMoveConsumers) == 0 && !s.Deps.RoleFront.Enforced() {
 		core.WriteError(w, r, apicode.NotAuthor, "session move reservations are disabled until a consumer is configured")
 		return
 	}
@@ -340,7 +340,7 @@ func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	var source uuid.UUID
 	if input.LegacySourceSandboxUID != nil {
-		if !s.Deps.SessionMoveLegacy.Admits(caller) {
+		if !s.AdmitsLegacySessionMove(caller) {
 			core.WriteError(w, r, apicode.SessionMoveConsumerRequired, "only the configured central watch can assign a legacy move")
 			return
 		}

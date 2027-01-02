@@ -169,7 +169,7 @@ func (s *Server) tokenRevokeRule(r *http.Request) (ownerrule.Rule, agentTokenRea
 		return "", agentTokenReach{}, core.ErrNoAdmittedCaller
 	}
 	approveOnly := caller.Credential != nil && caller.Credential.ApproveOnly
-	if core.Administers(viewer, s.Deps.Admins) && !credentialListsProjects(r) && !approveOnly {
+	if core.Administers(viewer, s.AdminsOrNone(r.Context())) && !credentialListsProjects(r) && !approveOnly {
 		return store.OwnerRevokesAnyPersonalToken, agentTokenReach{every: true}, nil
 	}
 	reach, err := s.agentTokenReachOf(r)

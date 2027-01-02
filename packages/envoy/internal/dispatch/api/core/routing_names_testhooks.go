@@ -43,6 +43,7 @@ const (
 	CallerExclusionRosterReaderForTest   = routing.CallerExclusionRosterReader
 	CallerFenceRaiserForTest             = routing.CallerFenceRaiser
 	CallerFollowerForTest                = routing.CallerFollower
+	CallerGroupSetterForTest             = routing.CallerGroupSetter
 	CallerIssueCloserForTest             = routing.CallerIssueCloser
 	CallerIssueCreatorForTest            = routing.CallerIssueCreator
 	CallerIssuePlanForTest               = routing.CallerIssuePlan

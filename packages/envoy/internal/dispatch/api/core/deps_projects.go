@@ -1,6 +1,10 @@
 package core
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/rolefront"
+)
 
 type ProjectsDeps struct {
 	Admins                   []string
@@ -12,4 +16,5 @@ type ProjectsDeps struct {
 	SessionMoveConsumers     []ServiceSubject
 	SessionMoveLegacy        SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
+	RoleFront                rolefront.Front
 }

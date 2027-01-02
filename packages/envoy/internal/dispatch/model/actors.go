@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -139,6 +140,7 @@ type Credential struct {
 	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
+	Roles                rolefront.Roles `json:"-"`
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a

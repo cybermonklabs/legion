@@ -92,7 +92,7 @@ func (r *rig) provision(t *testing.T) {
 
 func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
 	return &Writer{
-		Bucket: r.bucket, DB: r.database.Pool, Events: events.NewBroker(), Admins: []string{firstAdmin, secondAdmin},
+		Bucket: r.bucket, DB: r.database.Pool, Events: events.NewBroker(), Admins: func(context.Context) []string { return []string{firstAdmin, secondAdmin} },
 		Wake: wake, Interval: interval, Logger: slog.New(slog.NewTextHandler(r.logs, nil)),
 	}
 }

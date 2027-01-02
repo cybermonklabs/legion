@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // These names go when their last user names them in core/sightkit.
@@ -123,6 +124,7 @@ const (
 	credentialSharedToken               = sightkit.CredentialSharedToken
 	ownedPodSessionsStatement           = sightkit.OwnedPodSessionsStatement
 	serviceListAccessAccounts           = sightkit.ServiceListAccessAccounts
+	serviceListGroupSetters             = sightkit.ServiceListGroupSetters
 	serviceListNone                     = sightkit.ServiceListNone
 	serviceListPrivacyStores            = sightkit.ServiceListPrivacyStores
 	serviceListProjectRepositoryReaders = sightkit.ServiceListProjectRepositoryReaders
@@ -750,6 +752,10 @@ func requestNativeSessionID(r *http.Request) (string, error) {
 
 func servesServiceToken(served sightkit.ServiceList, lists sightkit.ServiceSubjectLists, issuer string, subject string) bool {
 	return sightkit.ServesServiceToken(served, lists, issuer, subject)
+}
+
+func privacyStoreOfRoles(roles rolefront.Roles) string {
+	return sightkit.PrivacyStoreOfRoles(roles)
 }
 
 func signedInPerson(login string) model.Actor {

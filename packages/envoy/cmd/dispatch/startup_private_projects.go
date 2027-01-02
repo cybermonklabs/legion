@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 )
@@ -29,13 +31,24 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	compared := make(chan error, 1)
 	state.privateProjectsCompared = compared
 	state.privateProjects = &privateprojects.Writer{
-		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
+		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.restoreAdmins,
 		Wake: state.wakes.privateProjects, Compared: compared,
 	}
 	state.runner.startJob(jobPrivateProjects, func() {
 		state.privateProjects.Run(state.ctx)
 	})
 	return func() { closeNATSOnExit(clock.Real(), natsExitClient{"private-projects", bucket.Close}) }
+}
+
+func (state *startupState) restoreAdmins(ctx context.Context) []string {
+	admins, err := access.Admins(ctx, state.database.Pool, state.boot.RoleFront, state.boot.Admins, time.Now())
+	if err != nil {
+		if !errors.Is(err, access.ErrGroupSetStale) {
+			slog.Warn("dispatch: the private-projects writer reads no administrator this pass", "error", err)
+		}
+		return nil
+	}
+	return admins
 }
 
 func (state *startupState) awaitPrivateListed(ctx context.Context, project string) (visibility string, err error) {

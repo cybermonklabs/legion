@@ -57,6 +57,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
 	}
+	if IsWorkspaceGroup(name) {
+		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q begins with %s, which only the group set from Google Workspace writes", ErrPrincipalInput, name, WorkspaceGroupPrefix)
+	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
@@ -96,20 +99,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	`, name, ownerLogin).Scan(&created); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
 	}
-	var gone, listing []string
-	if err := tx.QueryRow(ctx, `
-		with gone as (
-			delete from access_group_members where group_name = $1 and person <> all($2)
-			returning person
-		), kept as (
-			insert into access_group_members (group_name, person)
-			select $1, person from unnest($2::text[]) as person
-			on conflict do nothing
-		)
-		select array(select gone.person from gone),
-			array(select project_key from project_access where principal_kind = 'group' and principal = $1)
-	`, name, people).Scan(&gone, &listing); err != nil {
-		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
+	gone, listing, err := writeGroupMembers(ctx, tx, name, people)
+	if err != nil {
+		return model.AccessGroup{}, model.Event{}, err
 	}
 	group, err := ReadGroup(ctx, tx, name)
 	if err != nil {
@@ -126,7 +118,6 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
-	slices.Sort(listing)
 	if err := loseProjects(ctx, tx, listing, gone); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
@@ -145,10 +136,6 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 		return fmt.Errorf("%w: the owner holds %d", ErrGroupsPerOwnerFull, held)
 	}
 	return nil
-}
-
-func groupChangeEvent(name, change string, by model.Actor) model.Event {
-	return model.AccessGroupChanged.New(model.Event{}, by.Recorded(), model.AccessGroupEventPayload{Name: name, Change: change})
 }
 
 // DeleteGroup deletes group name and takes it off every access list that named it, so a later

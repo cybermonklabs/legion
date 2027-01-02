@@ -61,7 +61,8 @@ var errNotListed = errors.New("the private-projects bucket does not hold the pro
 // Writer compares the private-projects bucket with the database: every Dispatch process runs one,
 // with no lease, since each pass is cheap, writes a key only where nothing was written or deleted
 // since it read the list, and repairs a project only as the database stands under the project's
-// lock. A project that the database lost whole goes to the first of Admins (DISPATCH_ADMINS) that
+// lock. A project that the database lost whole goes to the first of the administrators that Admins
+// answers at that pass (DISPATCH_ADMINS, or the role front's admin group; none when nil) that
 // may own one. A pass first repairs each project that no other transaction holds. Then it tries each
 // other one again, with an equal share of two seconds as the longest wait for any one lock, and the
 // next pass follows at once while one is still held: a project that somebody holds must not keep
@@ -80,7 +81,7 @@ type Writer struct {
 	Bucket   *envoybus.PrivateProjects
 	DB       *store.Pool
 	Events   *events.Broker
-	Admins   []string
+	Admins   func(context.Context) []string
 	Wake     <-chan struct{}
 	Compared chan<- error
 	Logger   *slog.Logger
@@ -345,7 +346,7 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 			return fmt.Errorf("bound the waits for its locks: %w", err)
 		}
 		var err error
-		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.Admins)
+		restored, err = access.RestorePrivate(ctx, tx, w.Events, access.LostPrivacy(project), w.admins(ctx))
 		if err == nil && restored.Did == access.PrivacyRestored {
 			w.logger().Warn("dispatch: restored a private project in the database", "project", project.Project, "found", found(restored.Found))
 		}
@@ -358,6 +359,13 @@ func (w *Writer) repairOne(ctx context.Context, project envoybus.UnexplainedProj
 		w.Events.Publish(restored.Event)
 	}
 	return restored.Did, err
+}
+
+func (w *Writer) admins(ctx context.Context) []string {
+	if w.Admins == nil {
+		return nil
+	}
+	return w.Admins(ctx)
 }
 
 func found(stood access.ProjectPrivacy) string {

@@ -533,6 +533,7 @@ var RowSecurityClasses = RowSecurityList{
 	"suggestion_outcome_cursor":                {Class: RowSecurityNone, Surface: "content"},
 	"text_tree_builds":                         {Class: RowSecurityNone, Surface: "content"},
 	"user_sessions":                            {Class: RowSecurityNone},
+	"workspace_group_set":                      {Class: RowSecurityNone},
 
 	"ci_lane_serving":                    {Class: RowSecurityNone, View: true},
 	"ci_receipt_uncovered":               {Class: RowSecurityServer, View: true},

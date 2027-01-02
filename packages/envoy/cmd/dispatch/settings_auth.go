@@ -38,23 +38,35 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Audience that Google ID tokens must carry, for example `dispatch`. Set, Dispatch verifies Google ID tokens as " +
 				"the issuer named `google`, beside the issuers of `DISPATCH_OIDC_ISSUER`, and records the token's `sub`, the account's " +
 				"unique ID, as its service account: a list names it `<unique ID>=google`. Startup refuses it beside a bare " +
-				"`DISPATCH_OIDC_ISSUER` URL, beside an entry named `google`, and beside an entry of Google's issuer URL."},
+				"`DISPATCH_OIDC_ISSUER` URL, beside an entry named `google`, and beside an entry of Google's issuer URL. " +
+				"Under `DISPATCH_ROLE_FRONT=enforce`, a Google ID token whose `email` is a workload principal " +
+				"(`DISPATCH_ROLE_PRINCIPAL_PREFIX`), or that carries no `email`, is refused `401 OIDC_TOKEN_INVALID`: " +
+				"a workload principal acts only through the front's mapping of its Kubernetes token."},
 		{Name: roleFrontSetting, Default: "off", Required: "no",
 			Description: "`enforce` makes the role front decide the roles of service accounts: the Envoy and Open Policy Agent front " +
-				"that checks each caller's Google ID token and sets the header `x-theorem-roles` to the addresses of its groups that " +
+				"that checks each caller's token and sets the header `x-theorem-roles` to the addresses of its groups that " +
 				"hold the caller, after it removes any copy that the client sent. Under `enforce`, a verified service-account token is " +
-				"refused `401 UNAUTHORIZED` when its request does not carry that header exactly once; the roles in it take the place " +
+				"refused `401 UNAUTHORIZED` when its request does not carry that header exactly once, or carries it in another " +
+				"form than comma-separated lowercase addresses; the roles in it take the place " +
 				"of `DISPATCH_ACCESS_ACCOUNTS` (role `access-read`), `DISPATCH_PROJECT_REPOSITORY_READERS` (`repo-read`), " +
-				"`DISPATCH_SESSION_MOVE_CONSUMERS` and the legacy watch (`session-move`) and `DISPATCH_PRIVACY_STORES` (one " +
-				"`privacy-<store>` role names the caller's store); `PUT /api/internal/groups` takes the group set from a caller " +
-				"with the role `group-set`; and the administrators are the members of the role `admin` in that set, not " +
-				"`DISPATCH_ADMINS`. Those lists are still read at startup and decide nothing. Unset or `off`, Dispatch reads no such " +
-				"header, and a client that sends one changes nothing. Set it only where every entrance reaches Dispatch through the front."},
+				"`DISPATCH_SESSION_MOVE_CONSUMERS` and the legacy watch (`session-move`) and `DISPATCH_PRIVACY_STORES` (exactly one " +
+				"`privacy-<store>` role names the caller's store), and `PUT /api/internal/groups` takes the group set from a caller " +
+				"with the role `group-set`. The administrators are then the members of the group of the role `admin` in the last " +
+				"group set that Google Workspace was read for within 15 minutes, not `DISPATCH_ADMINS`; while no such set is held, " +
+				"the routes only an administrator reaches answer `503 GROUP_SET_STALE`. Those lists are still read at startup and " +
+				"decide nothing. Unset or `off`, Dispatch reads no such header, a client that sends one changes nothing, and " +
+				"`PUT /api/internal/groups` admits no caller. Set it only where every entrance reaches Dispatch through the front."},
 		{Name: roleGroupSetting, Required: "when `DISPATCH_ROLE_FRONT` is `enforce`",
 			Description: "The group address of each role, with `{role}` where the role's name goes, such as " +
 				"`access-dispatch-{role}@example.com`: the role `admin` is then the group `access-dispatch-admin@example.com`. " +
-				"A group in `x-theorem-roles` that is not of this form gives no role. Startup refuses a value that is not one " +
+				"A group in `x-theorem-roles` that is not of this form gives no role, and `PUT /api/internal/groups` takes only " +
+				"groups of this address's domain. Startup refuses a value that is not one " +
 				"lowercase address with `{role}` once before the `@`."},
+		{Name: rolePrincipalPrefixSetting, Required: "when `DISPATCH_ROLE_FRONT` is `enforce`",
+			Description: "The start of the name of every workload principal, such as `wp-`: the disabled Google service accounts " +
+				"that the role front maps each workload's Kubernetes token to. Under `enforce`, Dispatch refuses a Google ID token " +
+				"whose `email` is a service-account address whose name begins with it (`DISPATCH_OIDC_GOOGLE_AUDIENCE`). " +
+				"Startup refuses a value that is not lowercase letters, digits and hyphens."},
 	},
 })
 

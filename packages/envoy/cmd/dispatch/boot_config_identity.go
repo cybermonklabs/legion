@@ -119,10 +119,11 @@ func collectBootIdentityServiceTokens(env settingValues, boot bootConfig, proble
 }
 
 const (
-	googleAudienceSetting = "DISPATCH_OIDC_GOOGLE_AUDIENCE"
-	googleIssuerName      = "google"
-	roleFrontSetting      = "DISPATCH_ROLE_FRONT"
-	roleGroupSetting      = "DISPATCH_ROLE_GROUP"
+	googleAudienceSetting      = "DISPATCH_OIDC_GOOGLE_AUDIENCE"
+	googleIssuerName           = "google"
+	roleFrontSetting           = "DISPATCH_ROLE_FRONT"
+	roleGroupSetting           = "DISPATCH_ROLE_GROUP"
+	rolePrincipalPrefixSetting = "DISPATCH_ROLE_PRINCIPAL_PREFIX"
 )
 
 func googleIssuerRefusal(issuers []oidc.NamedIssuer) error {
@@ -140,7 +141,7 @@ func googleIssuerRefusal(issuers []oidc.NamedIssuer) error {
 }
 
 func collectBootRoleFront(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	front, err := rolefront.Load(env.get, roleFrontSetting, roleGroupSetting)
+	front, err := rolefront.Load(env.get, roleFrontSetting, roleGroupSetting, rolePrincipalPrefixSetting)
 	var refused *rolefront.SettingError
 	if errors.As(err, &refused) {
 		problems.invalid(refused.Setting, err)

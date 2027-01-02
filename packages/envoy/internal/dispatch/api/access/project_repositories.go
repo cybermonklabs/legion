@@ -44,8 +44,3 @@ func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	}
 	routing.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
-
-func ListsServiceAccount(caller model.Actor, subjects []core.ServiceSubject) bool {
-	subject, proved := core.ServiceSubjectOf(caller)
-	return proved && slices.Contains(subjects, subject)
-}

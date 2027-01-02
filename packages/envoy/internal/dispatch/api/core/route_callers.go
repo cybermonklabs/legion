@@ -140,10 +140,10 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			Message: "start a run with your own sign-in or personal agent token", LateGate: (*Server).gateRunGrant}
 	case routing.CallerAdmin:
 		return CallerKindFacts{Name: "callerAdmin", Auth: "any", Scopes: V2PersonScope, code: apicode.AdminRequired,
-			Message: adminRequiredText, LateRefuses: refusesAllButAnAdmin}
+			Message: adminRequiredText, LateGate: (*Server).gateAdmin}
 	case routing.CallerAdminApprove:
 		return CallerKindFacts{Name: "callerAdminApprove", Auth: "any", Scopes: V2SettlesScope, code: apicode.AdminRequired,
-			Message: adminRequiredText, LateRefuses: refusesAllButAnAdmin}
+			Message: adminRequiredText, LateGate: (*Server).gateAdmin}
 	case routing.CallerSettings:
 		return CallerKindFacts{Name: "callerSettings", Auth: "any", Scopes: SettingsScope}
 	case routing.CallerSettingsOrController:
@@ -222,6 +222,10 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,
 			Message: "a signed-in person or a credential that proves its session must record the explanation",
 			Path:    "id", LateGate: (*Server).gateResultSupersession}
+	case routing.CallerGroupSetter:
+		return CallerKindFacts{Name: "callerGroupSetter", Auth: "bearer", code: apicode.GroupSetterRequired, BrowserLate: true,
+			Services: serviceListGroupSetters, LateRefusesUnlisted: true,
+			Message: "only a verified service-account token that the role front gave the role group-set sends the group set"}
 	}
 	return CallerKindFacts{}
 }
