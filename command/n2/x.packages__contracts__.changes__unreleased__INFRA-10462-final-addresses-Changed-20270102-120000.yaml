@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The example of the tool `dispatch_api` reads an issue's events at `GET /api/v2/events`.
+  `SEARCH_KINDS` holds the four kinds of `GET /api/v2/search`, and `SEARCH_KIND_ARGUMENTS` adds `message`, which is asked for as `comment`.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10462

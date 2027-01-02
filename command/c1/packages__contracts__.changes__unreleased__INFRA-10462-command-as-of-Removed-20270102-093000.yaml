@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `everyBuildReadsSearch` and `SEARCH_MEMBERS_EVERY_BUILD_READS` are gone: every search goes to one address, so nothing chooses between two.
+time: 2027-01-02T09:30:00Z
+custom:
+  Issue: INFRA-10462

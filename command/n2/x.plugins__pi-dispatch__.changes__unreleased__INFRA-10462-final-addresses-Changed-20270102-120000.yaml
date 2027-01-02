@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch read`, `dispatch doc-read` and `dispatch search` read events at `GET /api/v2/events` and search at `GET /api/v2/search`.
+  They print what they printed before.
+  `dispatch search --kind message` searches comments, since every message is a comment.
+  They need a Dispatch server that serves `GET /api/v2/search`, and `GET /api/v2/events` with `issue` and `artifact`.
+  `dispatch search --offset` past the first 50 hits makes one search for each 50 hits before the page.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10462
