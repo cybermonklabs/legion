@@ -18,9 +18,10 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
 import { writeRoute } from "./dispatch-commands/api";
 import type { ActiveDispatchConfig } from "./dispatch-config";
-import { DISPATCH_TOOL_DEADLINE_MS, tokenNotLive } from "./dispatch-http";
+import { DISPATCH_TOOL_DEADLINE_MS } from "./dispatch-http";
 import { proxyExitLine } from "./dispatch-proxy-command";
 import { hasErrnoCode, messageFor } from "./errors";
+import { tokenNotLive } from "./token-not-live";
 import { tradeFailureReason } from "./trade-failure";
 
 export interface DispatchProxyRun {

@@ -35,16 +35,37 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	presented := r.Clone(r.Context())
-	presented.Header.Set("Authorization", "DPoP "+token.AccessToken)
-	resp, err := t.signed.RoundTrip(presented)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized && refusedAsNotActive(resp) {
-		t.client.drop(r.Context(), token)
-		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
-		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
-			"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
+	resp, dropped, err := t.present(r.Clone(r.Context()), token)
+	readsOnce := r.Body != nil && r.Body != http.NoBody && r.GetBody == nil
+	if !dropped || readsOnce {
+		return resp, err
 	}
+	fresh, err := t.client.Token(r.Context())
+	if err != nil || fresh.AccessToken == token.AccessToken {
+		return resp, nil
+	}
+	again := r.Clone(r.Context())
+	if r.GetBody != nil {
+		if again.Body, err = r.GetBody(); err != nil {
+			return resp, nil
+		}
+	}
+	resp.Body.Close()
+	resp, _, err = t.present(again, fresh)
 	return resp, err
+}
+
+func (t *tokenTransport) present(r *http.Request, token *Token) (resp *http.Response, dropped bool, err error) {
+	r.Header.Set("Authorization", "DPoP "+token.AccessToken)
+	resp, err = t.signed.RoundTrip(r)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || !refusedAsNotActive(resp) {
+		return resp, false, err
+	}
+	t.client.drop(r.Context(), token)
+	origin := url.URL{Scheme: r.URL.Scheme, Host: r.URL.Host}
+	t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live",
+		"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
+	return resp, true, nil
 }
 
 func refusedAsNotActive(resp *http.Response) bool {
