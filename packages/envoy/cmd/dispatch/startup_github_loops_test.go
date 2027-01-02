@@ -125,8 +125,8 @@ func requireVerificationHeadAtBoot(t *testing.T, warm bool) {
 	database := branchBootDatabase(t)
 	ctx, pool := t.Context(), database.Pool
 	const issue = "NEWBR-1"
-	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, 'NEWBR', 1, 'Recover the open head', '{"kind":"user","id":"alice"}', 'U')`, issue); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank, repo)
+		values ($1, 'NEWBR', 1, 'Recover the open head', '{"kind":"user","id":"alice"}', 'U', 'acme/issue-home')`, issue); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
@@ -134,8 +134,10 @@ func requireVerificationHeadAtBoot(t *testing.T, warm bool) {
 		t.Fatal(err)
 	}
 	var held bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from pull_request_heads where repo = $1 and number = 7)`, branchBootRepo).Scan(&held); err != nil || held {
-		t.Fatalf("before boot, #%d has a head row: %t (%v)", 7, held, err)
+	var linked string
+	if err := pool.QueryRow(ctx, `select exists (select 1 from pull_request_heads where repo = $1 and number = 7),
+		coalesce(verification_pr_issue($1, 7), '')`, branchBootRepo).Scan(&held, &linked); err != nil || held || linked != issue {
+		t.Fatalf("before boot, #%d has a head row=%t and link owner=%q (%v); want no head row and link owner %s", 7, held, linked, err, issue)
 	}
 	var priorRead time.Time
 	if warm {

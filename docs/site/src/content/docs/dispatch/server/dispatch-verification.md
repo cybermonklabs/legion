@@ -72,7 +72,9 @@ A worker process runs the verification writer where `DISPATCH_VERIFICATION` is `
 With the setting off, or no entry, it starts no writer and listens on no channel of it.
 The writer posts as the merge window's primary GitHub App, the one that `DISPATCH_APP_PEM_B64` and `DISPATCH_APP_ID` give, and keys each post it stores by that App's id.
 If the App's private key or numeric ID is missing, or the API has no canonical origin, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
-The writer uses the API's first configured origin for decision links, taking `DISPATCH_SERVER_URL` or `dispatch.serverUrl` from `envoy.json` first, then the served origins, then the former origins.
+The writer uses the API's canonical origin for decision links.
+The API takes the first valid origin, checking the server URL first, then the served origins, then the former origins.
+Dispatch startup requires `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in `envoy.json` whenever served or former origins are configured, so a running Dispatch uses the server URL for these links.
 When the writer starts, it logs `dispatch: verification writer on` with the repositories, the check, the App's ID and the origin it uses.
 
 The writer runs under the lease `verification-writer`, so one process of a deployment writes at a time, on a lease-pool connection of its own.
