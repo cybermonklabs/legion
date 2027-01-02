@@ -40,6 +40,33 @@ func TestOnlyTheFailureThatUsesUpTheNewTriesIsTheLastTry(t *testing.T) {
 	})
 }
 
+func TestAModelThatRefusesEachTimeGetsTheNewTriesAndNoMore(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
+		}
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(2 * time.Hour)
+		wantPrompts(t, r, "Do it.", newTry, newTry, newTry)
+		ends := r.daemon.ends()
+		for i, end := range ends {
+			if last := i == r.settings.NewTries; end.Reason != launcherwire.EndReasonFailed || end.Error == nil || end.Error.Code != "model_refused" ||
+				end.LastTry != last || end.NextTry.IsZero() != last {
+				t.Fatalf("end %d of %d = %+v, want a refusal with a new try, and the last try only after %d new ones", i+1, len(ends), end, r.settings.NewTries)
+			}
+		}
+
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
+		r.turn("m2", "Go on.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Do it.", newTry, newTry, newTry, "Go on.")
+	})
+}
+
 func TestAFailedTurnThatSavedAReportAtTheLimitIsNoLastTry(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -90,7 +117,7 @@ func TestAModelErrorThatNoNewTryClearsIsTheLastTryAtOnce(t *testing.T) {
 		"a forbidden request":              {outcome: failsWith(http.StatusForbidden), next: true},
 		"too many requests":                {outcome: failsWith(http.StatusTooManyRequests), next: true},
 		"an overloaded model":              {outcome: agentruntest.Overloaded(), next: true},
-		"a model that refuses the content": {outcome: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, last: true},
+		"a model that refuses the content": {outcome: agentruntest.Outcome{Stop: acp.StopReasonRefusal}, next: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
