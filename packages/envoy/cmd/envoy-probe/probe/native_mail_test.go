@@ -412,7 +412,8 @@ func TestTheThirdSessionFollowsItsOwnTopicOnEachPath(t *testing.T) {
 			r.hub.mail.Refuses(nativeTopic, native.SessionTopicReasonNoRight)
 			r.run()
 			r.after(time.Minute)
-			r.topics(line{MailPath: MailPathNative, Result: TopicRefused, Code: native.SessionTopicReasonNoRight, Topics: []string{other}})
+			refused := line{MailPath: MailPathNative, Result: TopicRefused, Code: native.SessionTopicReasonNoRight, Topics: []string{other}}
+			r.topics(refused, missing(MailPathNative, other), refused)
 		})
 	})
 	t.Run("a topic that the read service refuses", func(t *testing.T) {
