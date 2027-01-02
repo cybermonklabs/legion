@@ -82,7 +82,7 @@ func dispatchDocEdit() Declaration {
 			},
 			{
 				Name: "related-ask", Role: Support, Writes: true,
-				Route: Route{Method: "POST", Path: "/api/v2/projects/{key}/related-searches", Document: Public, BodyMembers: []string{"text", "exclude_issue"}},
+				Route: Route{Method: "POST", Path: "/api/v2/projects/{key}/related-searches", Document: Public, QueryKeys: []string{"include"}, BodyMembers: []string{"text", "exclude_issue"}},
 				Final: []Route{
 					{Method: "POST", Path: "/api/v2/issues", Document: Public, QueryKeys: []string{"dry_run"}, BodyMembers: []string{"spec", "exclude_issue", "project"}},
 					{Method: "POST", Path: "/api/v2/asks", Document: Public, QueryKeys: []string{"dry_run"}, BodyMembers: []string{"question", "exclude_issue", "project"}},

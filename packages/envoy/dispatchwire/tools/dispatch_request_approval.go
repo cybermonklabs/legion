@@ -64,7 +64,7 @@ func dispatchRequestApproval() Declaration {
 			},
 			{
 				Name: "read-artifact-version", Role: Support,
-				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}/versions/{number}", Document: Public},
+				Route:     Route{Method: "GET", Path: "/api/v2/artifacts/{id}", Document: Public, QueryKeys: []string{"version", "include"}},
 				Final:     []Route{{Method: "GET", Path: "/api/v2/documents/{id}", Document: Public, QueryKeys: []string{"version"}}},
 				Condition: "when the document has ask blocks to check",
 			},
