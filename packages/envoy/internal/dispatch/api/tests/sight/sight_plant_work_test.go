@@ -216,9 +216,7 @@ func (p sightPlanter) plantCI() (proven apitest.ProjectFixture) {
 	for _, project := range []string{apitest.SightHidden, apitest.SightSeen} {
 		for _, sha := range []string{head, elsewhere, apitest.HeadCommit} {
 			p.call("GET /api/v1/projects/{key}/results", "/api/v1/projects/"+project+"/results", url.Values{"commit": {sha}}, project)
-			for _, read := range []string{"spec-check-results", "spec-check-run-reads"} {
-				p.call("GET /api/v2/projects/{key}/"+read, "/api/v2/projects/"+project+"/"+read, url.Values{"commit": {sha}}, project)
-			}
+			p.call("GET /api/v2/projects/{key}/spec-check-results", "/api/v2/projects/"+project+"/spec-check-results", url.Values{"commit": {sha}}, project)
 		}
 	}
 	return proven

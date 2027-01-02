@@ -31,7 +31,6 @@
 ["TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops"]	1800
 ["TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows"]	1800
 ["TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice"]	1800
-["TestARecordOfAMachineLoginRevocationTakesThePersonsApprovalLock"]	1800
 ["TestARefusalStampLogsNoDeliveryChange"]	1800
 ["TestAReleasedConnectionKeepsNoLargeArguments"]	1800
 ["TestARenameMovesTheTexts"]	1800

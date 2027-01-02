@@ -318,13 +318,13 @@ func TestAKeyWaitCutByItsBoundAnswersWhatItTookBefore(t *testing.T) {
 	}
 }
 
-// Two keys that share a number are both answered: two spellings of one person's machine-login key,
-// which Postgres folds to one number, are both listed and granted by a wait, and both granted by a
-// try, and the transaction holds the one lock.
+// Two keys that share a number are both answered: the owner keys of two issues whose keys hash to one
+// number are both listed and granted by a wait, and both granted by a try, and the transaction holds
+// the one lock.
 func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)
-	keys := append(LockMachineLoginApprovals("Alice@Example.com", Exclusive).Keys(), LockMachineLoginApprovals(" alice@example.com ", Exclusive).Keys()...)
+	keys := OwnerLocks(Exclusive, []string{"issue:ACME-176514", "issue:ACME-184695"}).Keys()
 	for _, c := range []struct {
 		name   string
 		s      KeyStatement
@@ -353,7 +353,7 @@ func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 			held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lockSnapshot])
 			must(t, err)
 			if len(held) != 1 {
-				t.Errorf("the transaction holds %+v, want the one lock of both spellings", held)
+				t.Errorf("the transaction holds %+v, want the one lock of both keys", held)
 			}
 		})
 	}

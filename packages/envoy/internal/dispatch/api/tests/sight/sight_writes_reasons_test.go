@@ -440,7 +440,6 @@ var sightUnsentWrites = map[string]string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}":                                                                 "the project's owner alone, who sees it, changes who else does; every other person is refused, the member too",
 	"POST /api/v2/projects/{key}/legion-outages":                                                                        "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/projects/{key}/legion/fence":                                                                           "the project's proven daemon alone; every person and every other session is refused",
-	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}":                                                             "a listed store alone; every person and every other session is refused",
 	"POST /api/v1/projects/{key}/results":                                                                               "a credential with the scope for results alone; every person is refused",
 	"POST /api/v2/projects/{key}/spec-check-results":                                                                    "a credential with the scope for results alone; every person is refused",
 	"POST /api/v2/session-moves/assign":                                                                                 "the one service that moves sessions alone; every person and every other session is refused",

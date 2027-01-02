@@ -40,12 +40,6 @@ var (
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "ac6d4737"}},
 		SQLModes:          []SQLMode{{Mode: Shared, Function: "events_row_security_stamp", KeyCapturedAt: "6a8d472f"}},
 	}
-	MachineLoginApprovals = Row{
-		Name: "machine-login-approvals", Key: single(KeyPart{Form: ExtendedHashInput, Text: "machine_login_approvals:", Transform: LowerBTrim}),
-		Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards: "A person's machine-login approvals in flight against revoking that person's grants.", ChanceMeeting: chance64,
-		Statements: []Statement{{Exclusive, Transaction, machineLoginExclusive}, {Tried, Transaction, machineLoginTry}},
-	}
 	AccessGroupName = Row{
 		Name: "access-group-name", Key: single(extendedHash("access_group:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Writes to an access group and its membership by name.", ChanceMeeting: chance64,
