@@ -35,6 +35,7 @@ go_library(
         "other_stores.go",
         "presence.go",
         "projects.go",
+        "public.go",
         "read_group.go",
         "seen.go",
         "send_bytes.go",
