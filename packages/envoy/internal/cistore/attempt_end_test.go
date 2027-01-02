@@ -630,6 +630,10 @@ func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testin
 			listed.RunAttempt = 1
 			return []contracts.CIObservation{zero(h), listed, completedSuite(h, older, 1, second)}
 		}, RunCounts{Passed: 1, Failed: 1}},
+		{"it holds a rerun's copy of a skipped job, and the rerun completed its suite again", true, func(h head) []contracts.CIObservation {
+			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 2, first),
+				concludedRun(h, "deploy", 102, older, "skipped", "11:00", "02:59"), completedSuite(h, older, 2, second)}
+		}, RunCounts{Passed: 1, Failed: 1, Skipped: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -740,9 +744,10 @@ func TestALateSkippedJobIsASignUntilGitHubCountsItsRunsJobs(t *testing.T) {
 	const suite, ended = "501", "2026-11-19T15:03:00Z"
 	r, h := newMissedRig(t), missedHead(4838)
 	r.attempt(h, suite, 1, "2026-11-19T15:01:00Z")
-	r.record(concludedRun(h, "test", 101, suite, "success", "01:00", "03:00"), concludedRun(h, "deploy", 102, suite, "skipped", "03:03", "02:59"), completedSuite(h, suite, 0, ended))
+	r.record(concludedRun(h, "test", 101, suite, "success", "01:00", "03:00"), concludedRun(h, "deploy", 102, suite, "skipped", "03:03", "02:59"),
+		concludedRun(h, "report", 103, suite, "skipped", "03:04", "02:59"), completedSuite(h, suite, 0, ended))
 	r.attemptEnds(h, suite, 1, ended)
-	for _, count := range []int{0, 2} {
+	for _, count := range []int{0, 3} {
 		if count > 0 {
 			r.record(completedSuite(h, suite, count, ended))
 		}
