@@ -143,6 +143,7 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 			fail(err)
 		}
 	}
+	path := filepath.Join("/state", agentConfigDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl")
 	var synced []string
 	syncDirectory = func(directory *os.File) error {
 		got, err := directory.Stat()
@@ -156,10 +157,9 @@ func TestRestoreUnderSlashHelper(t *testing.T) {
 		if !os.SameFile(got, named) {
 			return fmt.Errorf("the descriptor synced as %s holds another directory", directory.Name())
 		}
-		synced = append(synced, directory.Name())
+		synced = append(synced, directory.Name()+pathMark(directory.Name(), path))
 		return directory.Sync()
 	}
-	path := filepath.Join("/state", agentConfigDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl")
 	restored := writeRestored(path, []byte("{\"n\":1}\n"), nil, "/state")
 	var slash, state syscall.Stat_t
 	if err := syscall.Lstat("/", &slash); err != nil {

@@ -2147,11 +2147,7 @@ func directorySyncs(t *testing.T, file string) *[]string {
 		if named, err := os.Stat(which); err != nil || !os.SameFile(got, named) {
 			which = "a directory that is not " + which
 		}
-		if rel, err := filepath.Rel(directory.Name(), file); err != nil || !filepath.IsLocal(rel) {
-			which += " off the path"
-		} else if _, err := os.Lstat(filepath.Join(directory.Name(), strings.Split(rel, string(filepath.Separator))[0])); err != nil {
-			which += " before the next entry on the path existed"
-		}
+		which += pathMark(directory.Name(), file)
 		body, err := os.ReadFile(file)
 		if errors.Is(err, os.ErrNotExist) {
 			body = []byte("no file")
@@ -2162,6 +2158,17 @@ func directorySyncs(t *testing.T, file string) *[]string {
 		return fsync(directory)
 	}
 	return &synced
+}
+
+func pathMark(directory, file string) string {
+	rel, err := filepath.Rel(directory, file)
+	if err != nil || !filepath.IsLocal(rel) {
+		return " off the path"
+	}
+	if _, err := os.Lstat(filepath.Join(directory, strings.Split(rel, string(filepath.Separator))[0])); err != nil {
+		return " before the next entry on the path existed"
+	}
+	return ""
 }
 
 func syncOf(dir, body string) string { return fmt.Sprintf("%s, with %q", dir, body) }
@@ -2384,7 +2391,7 @@ func TestARestoreWithoutAClaimSyncsTheDirectoryOfALocalFileThatWins(t *testing.T
 	fsync := syncDirectory
 	t.Cleanup(func() { syncDirectory = fsync })
 	syncDirectory = func(directory *os.File) error {
-		if body, err := os.ReadFile(c.transcript); err == nil && string(body) == "{\"n\":2}\n" {
+		if body, err := os.ReadFile(c.transcript); err == nil && string(body) == "{\"n\":2}\n" && directory.Name() == filepath.Dir(c.transcript) {
 			return errors.New("the disk refused the sync")
 		}
 		return fsync(directory)

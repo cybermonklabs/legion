@@ -30,14 +30,14 @@ body: |-
   before the launcher starts the generation's agent and the keeper's save loop, so no process of the
   session writes in those directories then. If another process renamed or replaced a directory on the
   path after the restore synced the directory that holds it, that new entry would not be synced, and a
-  power loss could lose the path to the restored file. Third, as before, a restore of the transcript
-  removes its local source list before it writes the transcript. A restore that then fails before its
-  rename, now also when it cannot open or sync a directory, leaves the older transcript without its
-  list; one that fails at the last sync leaves the restored transcript without it. Either way the
-  start fails. Fourth, the restore syncs the directories of a file that it keeps, not the file's
-  bytes. The keeper's own restores sync the bytes that they write, and the host-record writer syncs
-  the file before it uses the records it read from it, so a kept phase reminder or transcript is as
-  durable as its writer made it, as before.
+  power loss could lose the path to the restored file. Third, as before, a restore that writes the
+  saved transcript first removes the transcript's local source list. If that restore then fails before
+  its rename, now also when it cannot open or sync a directory, an older transcript stays without its
+  list; if it fails at the last sync, the restored transcript stays without it. Either way the start
+  fails. Fourth, the restore syncs the directories of a file that it keeps, not the file's bytes. The
+  keeper's own restores sync the bytes that they write. The host-record writer syncs the records that
+  it reads, and each append, before it confirms them. The bytes of a kept phase reminder or transcript
+  are as durable as their writer made them, as before.
 
   A restore with a claim syncs no directories: that launch confirms each record against the session
   database. A launch with a claim whose CLAUDE_CONFIG_DIR is / fails as before, when it restores its
