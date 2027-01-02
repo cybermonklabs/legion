@@ -4,12 +4,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import {
-  Button,
-  PaletteScope,
-  SegmentedControl,
-  type SegmentedControlProps,
-} from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -29,17 +24,10 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  apiErrorMessage,
-  canReadAgain,
-  isAnchorMissing,
-  isCapExceeded,
-  isDecisionBlockInBody,
-} from "../../api/client";
+
 import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
-import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -56,9 +44,7 @@ import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  dangerText,
 } from "../../theme/shell-classes";
-import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import { useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
@@ -94,8 +80,9 @@ import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
 import { ComposerFoot } from "./ComposerFoot";
 import { ComposerForm } from "./ComposerForm";
 import { ComposerHeader } from "./ComposerHeader";
+import { ComposerKindSwitch, type KindRefusal } from "./ComposerKindSwitch";
 import { ComposerReplyRow } from "./ComposerReplyRow";
-import { ComposerRefusalRow, ComposerSendState } from "./ComposerSendState";
+import { ComposerSendStateSection } from "./ComposerSendState";
 import {
   effectiveTargetsOf,
   modeTargetsOf,
@@ -145,14 +132,8 @@ import {
   type ReplyTarget,
 } from "./composer-model";
 import { composeRequest, sentRequestOf } from "./composer-request";
-import { offersDiscard, resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
-import {
-  COMPOSER_WORDS,
-  CONFLICT_READ_FAILED,
-  EDIT_READ_FAILED,
-  KEPT_EDIT_WORDS,
-  OFFER_REFUSAL,
-} from "./composer-words";
+import { resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
+import { CONFLICT_READ_FAILED, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { type HeldSend, heldText } from "./held-sends";
 import { KeptDraftOffers } from "./KeptDraftOffers";
@@ -161,13 +142,10 @@ import { ReplyQuote } from "./ReplyQuote";
 import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
-  doubtedSendNote,
   heldSeeds,
   KeptEditNotHeldError,
-  KeptEditUncheckedError,
   offeredBesideComment,
   type SaveCommentEdit,
-  SendMovedError,
   type SentDraft,
   type SentRequest,
   unedited,
@@ -243,34 +221,6 @@ function ComposerSendHint({
   );
 }
 
-function keptCheckLine(refusal: Error): string {
-  return refusal instanceof KeptEditUncheckedError
-    ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, COMPOSER_WORDS.refused.unanswered)}`
-    : KEPT_EDIT_WORDS.stopped;
-}
-
-function refusalMessage(
-  refusal: Error,
-  request: SentRequest | undefined,
-  anchor: ComposerAnchor | undefined,
-  anchorRefusal: AnchorRefusal | undefined
-): string {
-  const anchorMissing = isAnchorMissing(refusal);
-  if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
-    return anchorRefusal.text;
-  }
-  if (request !== undefined && !(refusal instanceof SendMovedError)) {
-    const doubted = doubtedSendNote(refusal, request);
-    if (doubted !== undefined) return doubted;
-  }
-  return anchorMissing ||
-    refusal instanceof SendMovedError ||
-    isCapExceeded(refusal) ||
-    isDecisionBlockInBody(refusal)
-    ? refusal.message
-    : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
-}
-
 function isIssueComment(
   owner: ComposerOwner,
   kind: ComposerKind,
@@ -289,34 +239,6 @@ const ISSUE_COMMENT_ACTION = {
   "data-dd-action-name": TIMING_ACTION.issueComment,
   "data-timing-submit": "",
 };
-
-function ComposerRefusal({
-  message,
-  onRetry,
-  palette,
-  retryLabel,
-  retrying = false,
-}: {
-  readonly message: string;
-  readonly onRetry?: () => void;
-  readonly palette: keyof typeof TONES;
-  readonly retryLabel?: string;
-  readonly retrying?: boolean;
-}): ReactNode {
-  if (palette === "main") {
-    return (
-      <QueryError message={message} onRetry={onRetry} retryLabel={retryLabel} retrying={retrying} />
-    );
-  }
-  return (
-    <OutlineRefusal
-      message={message}
-      onRetry={onRetry}
-      retryLabel={retryLabel}
-      retrying={retrying}
-    />
-  );
-}
 
 interface PreparedComment {
   readonly body: string;
@@ -1263,115 +1185,6 @@ export function MentionComposer({
   );
 }
 
-function ComposerSendStateSection({
-  anchor,
-  anchorRefusal,
-  canSubmit,
-  changedSave,
-  children,
-  readFailure,
-  deletedReply,
-  discard,
-  elsewhere,
-  held,
-  homes,
-  inline,
-  keptEdit,
-  keptAway,
-  onCheckAgain,
-  palette,
-  quietTone,
-  refusal,
-  refusedKind,
-  rereadComment,
-  send,
-  sending,
-}: Pick<ComponentProps<typeof ComposerSendState>, "children" | "keptAway" | "quietTone"> & {
-  readonly anchor: ComposerAnchor | undefined;
-  readonly anchorRefusal: AnchorRefusal | undefined;
-  readonly canSubmit: boolean;
-  readonly changedSave: number | undefined;
-  readonly readFailure: { readonly error: unknown; readonly words: string } | undefined;
-  readonly deletedReply: string | undefined;
-  readonly discard: () => void;
-  readonly elsewhere: string | undefined;
-  readonly held: SentRequest | undefined;
-  readonly homes: DraftHomes;
-  readonly inline: boolean;
-  readonly keptEdit: "notHeld" | "unchecked" | undefined;
-  readonly onCheckAgain: () => void;
-  readonly palette: keyof typeof TONES;
-  readonly refusal: Error | undefined;
-  readonly refusedKind: boolean;
-  readonly rereadComment: () => void;
-  readonly sending: boolean;
-  readonly send: () => void;
-}): ReactNode {
-  const retry = canSubmit ? send : undefined;
-  const refusalText =
-    refusal === undefined || changedSave !== undefined || keptEdit === "unchecked"
-      ? undefined
-      : refusalMessage(refusal, held, anchor, anchorRefusal);
-  const readFailureText =
-    readFailure === undefined
-      ? undefined
-      : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
-  const conflictReadRefusal =
-    readFailureText === undefined ? null : (
-      <ComposerRefusal
-        message={readFailureText}
-        onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
-        palette={palette}
-      />
-    );
-  const keptCheckRefusal =
-    keptEdit === "unchecked" && refusal !== undefined ? (
-      <ComposerRefusal
-        message={keptCheckLine(refusal)}
-        onRetry={onCheckAgain}
-        palette={palette}
-        retryLabel={KEPT_EDIT_WORDS.checkAgain}
-        retrying={sending}
-      />
-    ) : null;
-  return (
-    <>
-      {homes.uploadOwner === undefined ? null : (
-        <DraftUploadStatus
-          showRefusal={homes.pastedElsewhere === undefined}
-          upload={homes.upload}
-        />
-      )}
-      {homes.pastedElsewhere === undefined ? null : (
-        <ComposerRefusal message={homes.pastedElsewhere} palette={palette} />
-      )}
-      <ComposerSendState
-        keptAway={keptAway}
-        landedElsewhere={homes.landedElsewhere}
-        quietTone={quietTone}
-      >
-        {children}
-      </ComposerSendState>
-      {conflictReadRefusal}
-      {keptCheckRefusal}
-      {refusalText === undefined ? null : (
-        <ComposerRefusalRow
-          discards={offersDiscard(refusedKind, elsewhere, deletedReply, refusal, inline)}
-          onDiscard={discard}
-          palette={palette}
-        >
-          <ComposerRefusal
-            message={refusalText}
-            onRetry={retry}
-            palette={palette}
-            retrying={sending}
-          />
-        </ComposerRefusalRow>
-      )}
-    </>
-  );
-}
-
 interface SharedControls {
   readonly body: string;
   readonly bodyLabel: string;
@@ -1399,61 +1212,6 @@ interface SharedControls {
   readonly unsentReply: ReturnType<typeof useUnsentReply>;
   readonly writes: DispatchWriting;
 }
-
-type KindRefusal = { markId: string | undefined; text: string };
-
-function ComposerKindSwitch({
-  anchor,
-  closed,
-  editing,
-  kind,
-  kindRefusal,
-  onKindChange,
-  owner,
-  setKindRefusal,
-}: {
-  readonly anchor: ComposerAnchor | undefined;
-  readonly closed: boolean;
-  readonly editing: boolean;
-  readonly kind: ComposerKind;
-  readonly kindRefusal: KindRefusal | undefined;
-  readonly onKindChange: MentionComposerProps["onKindChange"];
-  readonly owner: ComposerOwner;
-  readonly setKindRefusal: (refusal: KindRefusal | undefined) => void;
-}): ReactNode {
-  if (onKindChange === undefined || editing || owner.kind === "session" || closed) return null;
-  return (
-    <>
-      <SegmentedControl
-        label="Kind"
-        onChange={(next) => {
-          const refused = onKindChange(next);
-          setKindRefusal(
-            refused === undefined || anchor === undefined
-              ? undefined
-              : { markId: anchor.mark_id, text: refused }
-          );
-        }}
-        parts={KIND_PARTS}
-        size="page"
-        value={kind}
-      />
-      {}
-      {kindRefusal === undefined || kindRefusal.markId !== anchor?.mark_id ? null : (
-        <p className={`text-sm ${dangerText}`} role="status">
-          {}
-          {kindRefusal.text}
-        </p>
-      )}
-    </>
-  );
-}
-
-const KIND_PARTS: SegmentedControlProps<ComposerKind>["parts"] = [
-  { label: "Comment", value: "comment" },
-  { label: "Suggest", value: "suggestion" },
-  { label: "Ask", value: "ask" },
-];
 
 interface AskFields {
   readonly addAskOption: () => void;
