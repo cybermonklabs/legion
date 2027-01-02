@@ -814,7 +814,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.dispatch.issue.<KEY>.>` | The old form, which names no project. A session that follows it gets the same events. |
-| `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
+| `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. The plugins and `envoy-agent` show a part of them and end the follow after `closed` ([How GitHub events arrive](#how-github-events-arrive)). |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
