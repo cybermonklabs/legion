@@ -476,7 +476,7 @@ func TestTheCommittedOrderUsesTheBlockersVerifiedClose(t *testing.T) {
 	}
 	testserver.RequirePublishedOrder(t, rig.Handler, rig.Database, "the ordinary close", "CORE", 1, waiting, active)
 	apitest.PatchRankOrderIssue(t, rig.Handler, rig.Issue, map[string]any{"status": "in_progress"})
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 	rig.Verification(t, apitest.CloseDocumentCheck)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.PassStands(t, "d1", model.PassStandsYes)

@@ -30,12 +30,12 @@ import {
   requestApproval,
   resolveAsk,
   reviewArtifact,
-  setGatedSteps,
   withOpenedAsk,
 } from "./api";
 import { bodyOf } from "./bodies";
 import { coveredPresses } from "./design-audits";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
+import { setGatedSteps } from "./fake-broker-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {

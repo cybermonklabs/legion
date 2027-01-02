@@ -45,7 +45,7 @@ func NewParentApprovalFixtureOn(t *testing.T, options TestServerOptions) parentA
 	rig.Broker.Says(apitest.ParentApprovalDaemonToken, LiveDaemonToken(caller.Jkt))
 
 	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.BrokerTestProject, []string{"spec", "criteria"})
+	apitest.SetGatedSteps(t, rig.Database, apitest.BrokerTestProject, []string{"spec", "criteria"})
 	parent := apitest.AsOfIssue(t, rig.Handler, map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Serve archive entries",
 		"spec": ":::requirement{#read-entry}\nRead every archive entry.\n:::\n",

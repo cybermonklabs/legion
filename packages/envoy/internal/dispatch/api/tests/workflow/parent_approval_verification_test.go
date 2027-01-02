@@ -21,7 +21,7 @@ func TestUngatedChildResultsUseNewestApprovedVerification(t *testing.T) {
 	)
 	f := testserver.NewParentApprovalFixture(t)
 	handler := f.Rig.Handler
-	apitest.PublishGatedSteps(t, handler, f.Parent.Project, []string{})
+	apitest.SetGatedSteps(t, f.Rig.Database, f.Parent.Project, []string{})
 	if steps := apitest.ListedGatedSteps(t, handler, f.Parent.Project); len(steps) != 0 {
 		t.Fatalf("project %s gates %v, want no gated steps", f.Parent.Project, steps)
 	}

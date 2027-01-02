@@ -143,7 +143,7 @@ var sightWriteReasons = map[string]string{
 	"PUT /api/v2/projects/{key}/controller":                                  "a setting of the visible project, as the call wrote it",
 	"PUT /api/v1/projects/{key}/default-assignee":                            "a setting of the visible project, as the call wrote it",
 	"PUT /api/v1/projects/{key}/default-repository":                          "a setting of the visible project, as the call wrote it",
-	"PUT /api/v1/projects/{key}/gated-steps":                                 "a setting of the visible project, as the call wrote it",
+	"PUT /api/v1/projects/{key}/gated-steps":                                 "every caller is refused here: the project's proven daemon alone writes it",
 	"DELETE /api/v1/projects/{key}/legion/daemon":                            "a setting of the visible project, as the call wrote it",
 	"DELETE /api/v2/projects/{key}/legion/daemon":                            "a setting of the visible project, as the call wrote it",
 	"PUT /api/v1/projects/{key}/legion/daemon":                               "a setting of the visible project, as the call wrote it",
@@ -165,6 +165,7 @@ var sightWriteReasons = map[string]string{
 
 var sightRefusedSteps = map[string]string{
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id} a hidden agent's end on the visible issue": "the hidden agent does not follow the visible issue; it has to be refused as a session that nobody holds is",
+	"PATCH /api/v2/projects/{key} the project's gated steps":                                         "refused to every caller here: the project's proven daemon alone writes them",
 	"POST /api/v1/issues/{key}/comments a comment on a hidden document":                              "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a remark on a hidden question":                               "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v1/issues/{key}/comments a reply to a hidden comment":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",

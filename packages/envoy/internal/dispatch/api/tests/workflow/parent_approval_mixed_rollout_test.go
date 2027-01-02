@@ -20,7 +20,7 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	const check = "receipt"
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
 	ctx := poolguard.WithTransactionTracking(t.Context())
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{})
 	apitest.ApproveVersion(t, rig.Handler, rig.Verification, "alice", 1)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	testserver.EachHeadResult(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.EachHeadH1)

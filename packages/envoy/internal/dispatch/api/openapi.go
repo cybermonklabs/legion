@@ -888,7 +888,7 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if len(p.Authorities) > 0 {
 		authorities := make([]authorityExtension, 0, len(p.Authorities))
 		for _, rule := range p.Authorities {
-			if rule.Anyone {
+			if rule.Anyone || rule.Daemon {
 				continue
 			}
 			authorities = append(authorities, authorityExtension{

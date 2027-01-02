@@ -111,7 +111,7 @@ func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Read the two existing kinds of archive entry.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
 	draft := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md",
@@ -198,7 +198,7 @@ func TestFrozenApprovedVersionNamedCitationKeepsPublishedSpecHold(t *testing.T) 
 func TestFrozenApprovedVersionHigherApprovalDoesNotReleaseCitedDraft(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three archive entries.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 3)
@@ -215,7 +215,7 @@ func TestFrozenApprovedVersionRequestedSpecV3UnversionedTask(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 2, "Return two archive entries.")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
 	testserver.WriteTaskApprovalSpec(t, rig, rig.Issue, 3, "Return three archive entries.")
@@ -243,7 +243,7 @@ func TestAnApprovedRequirementChangeHoldsNoTaskAndAsksNoPlanVersion(t *testing.T
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	spec := func(limit, prose string) string {
 		return prose + ":::requirement{#limit}\n" + limit + "\n:::\n\n:::requirement{#order}\nReturn the entries newest first.\n:::\n"
 	}

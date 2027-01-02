@@ -37,7 +37,7 @@ func frozenSpecV3(t *testing.T, requestV3 bool) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
 	version := func(number int, words string) {
 		t.Helper()
 		body := ":::requirement{#limit}\n" + words + "\n:::\n"
@@ -87,7 +87,7 @@ func TestFrozenApprovedVersionChildWaitsForParentOwner(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	project := tour.Project(t)
 	handler := tour.Handler
-	apitest.PublishGatedSteps(t, handler, project, []string{"spec"})
+	apitest.SetGatedSteps(t, tour.Database, project, []string{"spec"})
 	create := func(title, spec, parent string) apitest.TourIssue {
 		t.Helper()
 		body := map[string]any{"project": project, "title": title, "spec": spec, "assignee": "alice", "force": true}

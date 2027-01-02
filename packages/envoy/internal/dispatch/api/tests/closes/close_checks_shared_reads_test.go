@@ -449,7 +449,7 @@ func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig, documents := testserver.NewParkingCloseRig(t, "VCLP")
-			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+			apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{})
 			verification := rig.Verification(t, "Nothing to check.\n")
 			rig.ProtectedMerge(t, 70)
 			testserver.AwaitBackgroundWrites(t, rig.Served)

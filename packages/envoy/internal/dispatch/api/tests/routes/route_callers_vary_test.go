@@ -309,11 +309,18 @@ var callerValueChecks = []callerValueCheck{
 		}),
 	callerAuthority("PATCH /api/v2/projects/{key}", "the body's default_assignee, or its proven_sessions set to false, which a person decides",
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
-			built := v.fresh(t)
-			return v.Send(t, callerBodyEdited(t, built.Send, func(body map[string]any) {
-				delete(body, "default_assignee")
-				delete(body, "proven_sessions")
-			}), built.Target)
+			publish := func(v callerVary) callerfixture.CallerReply {
+				built := v.fresh(t)
+				return v.Send(t, callerBodyEdited(t, built.Send, func(body map[string]any) {
+					clear(body)
+					body["gated_steps"] = []string{model.GatedStepSpec}
+				}), built.Target)
+			}
+			reply := publish(v)
+			if reply.Status == http.StatusForbidden && reply.Code == v.mount.CodeName(apicode.StepWriter) {
+				return publish(v.asIssueDaemon(t))
+			}
+			return reply
 		}),
 	callerAuthority("PUT /api/v2/asks/{id}/state", "the body's state answered or declined, a person's answer (askAnsweredAuthority, askDeclinedAuthority)",
 		func(t *testing.T, v callerVary) callerfixture.CallerReply {
@@ -406,6 +413,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 		why:     "the route's signed-in rule admits other identities, and the handler checks the writer against the stored issue's project",
 		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
 		witness: callerMounted{mount: "PUT /api/v1/issues/{key}/design-gates"},
+		admit:   admitAsIssueDaemon},
+	{code: apicode.StepWriter, check: "the gated steps' writer check for the project's proven daemon (refuseGatedStepsWriter)",
+		why:     "the route's signed-in rule admits other identities, and the handler checks the writer against the project it writes",
+		mounts:  []string{"PUT /api/v1/projects/{key}/gated-steps"},
+		witness: callerMounted{mount: "PUT /api/v1/projects/{key}/gated-steps"},
 		admit:   admitAsIssueDaemon},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
@@ -511,13 +523,19 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 }
 
-func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {
+func (v callerVary) asIssueDaemon(t *testing.T) callerVary {
 	t.Helper()
 	at := slices.IndexFunc(callerfixture.CapturedCallers(), func(kind callerfixture.CapturedCaller) bool { return kind.Id == "daemon" })
 	if at < 0 {
 		t.Fatalf("no issue daemon caller for the admission control of %s", v.mount.Name())
 	}
 	v.kind = callerfixture.CapturedCallers()[at]
+	return v
+}
+
+func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {
+	t.Helper()
+	v = v.asIssueDaemon(t)
 	built := v.fresh(t)
 	return v.Send(t, built.Send, built.Target)
 }

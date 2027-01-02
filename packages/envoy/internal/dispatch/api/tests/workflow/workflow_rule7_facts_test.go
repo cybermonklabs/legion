@@ -167,7 +167,7 @@ func checkAdmissionStatusReplay(t *testing.T, version string) {
 	blocker := dependency.Issue
 	rig := testserver.TaskWorkflowRig{RouteTour: dependency.RouteTour, Issue: apitest.TourIssue{Key: blocker}, Daemon: dependency.Daemon}
 	key := testserver.NewRule7Issue(t, rig, "Waiter for the verified dependency")
-	apitest.PublishGatedSteps(t, rig.Handler, dependency.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, dependency.Project, []string{model.GatedStepCriteria})
 	dependency.ApproveVerification(t, apitest.CloseDocumentCheck)
 	dependency.Record(t, "d1", "pass", apitest.MergeCommit)
 	dependency.PassStands(t, "d1", model.PassStandsYes)

@@ -113,6 +113,9 @@ var (
 	// DesignGateWriterNotTheDaemon is the documents of a design gate written by any caller but the
 	// Legion daemon of the issue's project.
 	DesignGateWriterNotTheDaemon = Condition{"design gates written by another than the project's daemon"}
+	// GatedStepsWriterNotTheDaemon is a project's gated steps written by any caller but the Legion
+	// daemon of that project.
+	GatedStepsWriterNotTheDaemon = Condition{"gated steps written by another than the project's daemon"}
 	PlanInputInvalid             = Condition{"plan input invalid"}
 	PlanOfAnotherIssue           = Condition{"plan of another issue"}
 )

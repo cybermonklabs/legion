@@ -50,7 +50,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{AdviceBound: testwait.UntilGiveUp(t)}, Tracer: limit})
 	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	apitest.CreateAdviceProject(t, handler, "DGATE")
-	apitest.PublishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
+	apitest.SetGatedSteps(t, database, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	spec := "# Design\n\nThe design, as approved.\n"
 
 	t.Run("a publish replaces the issue's whole set", func(t *testing.T) {
@@ -199,8 +199,8 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Run("two live issues' gates name both, each with its step", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEA")
 		apitest.CreateAdviceProject(t, handler, "GATEB")
-		apitest.PublishGatedSteps(t, handler, "GATEA", []string{model.GatedStepSpec})
-		apitest.PublishGatedSteps(t, handler, "GATEB", []string{model.GatedStepCriteria})
+		apitest.SetGatedSteps(t, database, "GATEA", []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, database, "GATEB", []string{model.GatedStepCriteria})
 		owner := testserver.CreateAdviceIssue(t, handler, "GATEA", "The issue the document belongs to", &spec)
 		other := testserver.CreateAdviceIssue(t, handler, "GATEB", "The issue handed that same document", &spec)
 		publishDesignGates(t, rig, owner.Key, []core.IssueDesignGateForTest{
@@ -288,7 +288,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a gate on a step the deployment does not gate names none", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEONE")
-		apitest.PublishGatedSteps(t, handler, "GATEONE", []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, database, "GATEONE", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEONE", "Gated on its spec alone", &spec)
 		publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepCriteria, ArtifactID: issue.PrimaryArtifactID},
@@ -306,7 +306,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a criteria row the daemon says holds its tree is named though the list gates the spec alone", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEHOLD")
-		apitest.PublishGatedSteps(t, handler, "GATEHOLD", []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, database, "GATEHOLD", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEHOLD", "Gated on its spec and its Verification document", &spec)
 		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		gates := []core.IssueDesignGateForTest{
@@ -331,7 +331,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("PATCH /api/v2/issues/{key}'s design_gates stores holds as the publish does", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEPATCH")
-		apitest.PublishGatedSteps(t, handler, "GATEPATCH", []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, database, "GATEPATCH", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEPATCH", "Gated through the /api/v2 write", &spec)
 		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		response := rig.Serve(rig.DaemonOf(t, "GATEPATCH")(http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{
@@ -361,7 +361,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a row the daemon says holds nothing names none though the list names its step", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEFREE")
-		apitest.PublishGatedSteps(t, handler, "GATEFREE", []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, database, "GATEFREE", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEFREE", "Recorded by a daemon whose gate holds nothing here", &spec)
 		publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID, Holds: new(false)},
@@ -374,7 +374,7 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("a row an older daemon published keeps the answer the list gives", func(t *testing.T) {
 		apitest.CreateAdviceProject(t, handler, "GATEOLD")
-		apitest.PublishGatedSteps(t, handler, "GATEOLD", []string{model.GatedStepSpec})
+		apitest.SetGatedSteps(t, database, "GATEOLD", []string{model.GatedStepSpec})
 		issue := testserver.CreateAdviceIssue(t, handler, "GATEOLD", "Recorded by an older daemon", &spec)
 		verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne check.\n")
 		publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{

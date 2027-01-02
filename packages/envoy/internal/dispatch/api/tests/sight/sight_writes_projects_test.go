@@ -62,8 +62,8 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 			ask("proven sessions on", put, v+key+"/proven-sessions", at+"/proven-sessions", map[string]any{})
 			ask("proven sessions off", remove, v+key+"/proven-sessions", at+"/proven-sessions", map[string]any{})
 		} else {
-			ask("the project's settings", patch, v+key, at, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}})
-			ask("the project's settings back", patch, v+key, at, map[string]any{"gated_steps": []string{}})
+			ask("the project's settings", patch, v+key, at, map[string]any{"default_assignee": "alice"})
+			ask("the project's gated steps", patch, v+key, at, map[string]any{"gated_steps": []string{"spec"}})
 		}
 		ask("a source of specs", put, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{"branch": "main"})
 		ask("the source of specs removed", remove, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{})

@@ -133,7 +133,7 @@ func TestAResultWhileADocumentInScopeCannotBeRead(t *testing.T) {
 				readable, unreadable = child, parent
 			}
 			if row.approved {
-				apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+				apitest.SetGatedSteps(t, database, project, []string{model.GatedStepSpec})
 			}
 			rig.upload(t, readable, plainCheck("both", "The check of the document that can be read."))
 			items := strings.Repeat("- item\n", blockBound)

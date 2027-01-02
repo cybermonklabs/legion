@@ -577,7 +577,7 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 	)
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RESW", repo, "Record a result during a draft")
-	apitest.PublishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, database, issue.Project, []string{model.GatedStepSpec})
 	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, firstWords)).Artifact.ID
 	apitest.ApproveVersion(t, handler, document, "alice", 1)
@@ -626,10 +626,10 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 
 func TestResultForDraftOnlyCheckIsRecordedBeforeApproval(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	const project = "RESDA"
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Record against a draft-only check", "A spec\n")
-	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, database, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key
 	approved := apitest.CheckStatesBlock("approved", apitest.CiCheckOrdinary, "The command runs.")
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", approved).Artifact.ID
@@ -666,7 +666,7 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 					}
 				}})
 			issue := testserver.IssueInRepository(t, handler, "RESRA", repo, action)
-			apitest.PublishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
+			apitest.SetGatedSteps(t, database, issue.Project, []string{model.GatedStepSpec})
 			owner := "/api/v1/issues/" + issue.Key
 			document := apitest.UploadDocument(t, handler, owner, "verification.md",
 				apitest.CheckStatesBlock("receipt", apitest.CiCheckOrdinary+` subject="code"`, "The command runs.")).Artifact.ID
@@ -723,7 +723,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 		words = "The command exits successfully."
 	)
 	rig := testserver.NewCheckStatesRigOf(t, "", apitest.CheckStatesRigOptions{DeferBlockIndexBlocks: bound}, apitest.SettlerServerOptions{}, nil)
-	apitest.PublishGatedSteps(t, rig.Handler, apitest.CiJobProject, []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, apitest.CiJobProject, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + rig.Issue
 	padding := "\n" + strings.Repeat("- item\n", bound)
 	first := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, words)+padding)

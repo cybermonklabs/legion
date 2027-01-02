@@ -5,7 +5,6 @@ import {
   type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
-  type GatedStep,
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
@@ -402,19 +401,6 @@ export function getDashboardBuilds(options: ApiOptions = {}) {
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
   return post("/api/v1/projects", { body: input }, options);
-}
-
-export function setGatedSteps(
-  project: string,
-  steps: GatedStep[],
-  options: ApiOptions = { as: "agent" }
-): Promise<{ project: string; steps: GatedStep[] }> {
-  return request<{ project: string; steps: GatedStep[] }>(
-    `/api/v1/projects/${encodeURIComponent(project)}/gated-steps`,
-    "PUT",
-    { steps },
-    options
-  );
 }
 
 export function putProjectDefaultRepository(

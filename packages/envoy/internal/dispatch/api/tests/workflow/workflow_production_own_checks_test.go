@@ -88,7 +88,7 @@ func TestVerifiedTaskCloseRequiresTheArchitectsPassOnABuildContainingTheMerge(t 
 			t.Parallel()
 			f := deliverProductionInput(t, "")
 			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-			apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+			apitest.SetGatedSteps(t, f.Database, close.Project, []string{model.GatedStepCriteria})
 			close.ApproveVerification(t, tc.verification)
 			merge := strings.Repeat("a", 40)
 			head := apitest.TaskWorkflowHead
@@ -140,7 +140,7 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 			work := nextChangeWork{head: apitest.TaskWorkflowHead, merge: apitest.MergeCommit, pull: apitest.SettlementPull}
 			openNextChangePulls(t, f, work)
 			closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-			apitest.PublishGatedSteps(t, f.Handler, closing.Project, []string{model.GatedStepCriteria})
+			apitest.SetGatedSteps(t, f.Database, closing.Project, []string{model.GatedStepCriteria})
 			const verification = ":::check{#k1 when=\"after_merge\"}\nThe deployed build answers GET /healthz with HTTP 200.\n:::\n"
 			closing.ApproveVerification(t, verification)
 			architect := f.Worker(t, "session-architect")
@@ -536,7 +536,7 @@ func TestAGatedStepsWriteDuringAVerifiedCloseMakesTheLiveCheckRequired(t *testin
 	t.Parallel()
 	f := deliverProductionInput(t, "")
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-	apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, f.Database, close.Project, []string{model.GatedStepCriteria})
 	listAfterMergeCheck(t, f)
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", strings.Repeat("a", 40))
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
@@ -554,7 +554,7 @@ func TestAnUnapprovedEditCannotRemoveTheRequiredPostMergeCheck(t *testing.T) {
 	t.Parallel()
 	f := deliverProductionInput(t, "")
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
-	apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, f.Database, close.Project, []string{model.GatedStepCriteria})
 	verification := close.Verification(t, ownCheckAfterMerge)
 	apitest.ApproveVersion(t, f.Handler, verification, "alice", 1)
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", apitest.MergeCommit)

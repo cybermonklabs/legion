@@ -38,7 +38,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewCloseRig(t, tc.project)
-			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+			apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 			recordingIssue := rig.Issue
 			if tc.childRecords {
 				childProject := rig.Project

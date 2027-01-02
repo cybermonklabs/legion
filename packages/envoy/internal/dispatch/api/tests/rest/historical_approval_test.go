@@ -287,7 +287,7 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	verification := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nOne.\n")
 	unrelated := apitest.UploadDocument(t, world.Handler, owner, "notes.md", "# Notes\n\nNot requested.\n")
-	apitest.PublishGatedSteps(t, world.Handler, "ACME", []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, database, "ACME", []string{model.GatedStepCriteria})
 	plans := []struct {
 		name     string
 		database *store.Store

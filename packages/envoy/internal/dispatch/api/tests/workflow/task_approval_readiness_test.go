@@ -26,7 +26,7 @@ func TestTaskApprovalChangesInvalidateReadiness(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "planning", "role": "planner"})
-	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 	apitest.WantStatus(t, "publish the source's spec gate", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 	}), http.StatusOK)
@@ -92,7 +92,7 @@ func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) 
 					"source": "default", "generation": 1,
 					"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
 				}), http.StatusOK)
-			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+			apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 			source := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "work-scope.md", "# Scope\n\nThe cited work.\n").Artifact.ID
 			revisions := func() map[string]int64 {
 				t.Helper()
@@ -217,7 +217,7 @@ func TestThePlannerRunsBeforeApprovalAndImplementationWaitsOnlyWhereApprovalIsOn
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			if approvalOn {
-				apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+				apitest.SetGatedSteps(t, rig.Database, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
 				apitest.WantStatus(t, "hold implementation on the spec's approval", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 					"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 				}), http.StatusOK)
