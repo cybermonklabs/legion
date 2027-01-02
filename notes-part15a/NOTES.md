@@ -10,14 +10,19 @@ Builder: LoginComponent. Plan version 28, "Part 15". Base of part 15: `a2296efca
 - Red, as it has to be: run `20270102T103209Z-206822d5dcb7-63f4`, 21 rows fail by assertions. It is in the description (`body-first.md` here), which is complete but for `@HEAD@` and `@MAIN@`. Main knows. Nothing is open at #22914.
 - Main was asked to pass the changed names on to the AWS builder (INFRA-10180).
 - Names of `infra/core` that changed for the AWS component: `EnvoyLoginCPU`, `EnvoyLoginMemory` and `EnvoyLoginConfig.RoutesNamespaces` are gone. `EnvoyLoginConfig.CPU` and `.Memory` are strings that may not be empty.
+- **#22914 is approved at `41997a88f09a` and with the merger. Nobody pushes to its branch.** The review (https://github.com/cybermonklabs/legion/pull/22914#pullrequestreview-6589618123) lists nine smaller points:
+  - 1 (each issuer of `BROKER_K8S_OIDC_ISSUER` is https), 2 (no `#` in the database's address), 3 (an empty `BROKER_NATIVE_NATS_SERVER_NAMES` is refused, a missing one beside `nativeNatsUrls` is warned of), 5 (the message on `@`) and 6 (the operator's own name for `$$`) are in the commit `legion/INFRA-9351.wip-component-19` on `41997a88f09a`. It goes into part 15's first pull request. Its red state: `wip-component-red19`.
+  - 4 (two clusters: the `connection-cut` entry needs the cluster's name) is a sentence in the guides of part 13 B, `legion/INFRA-9351.wip-component-20`, since no guide of `41997a88f09a` names the component.
+  - **Not done:** 7 (a server named twice, an audience listed twice, `TRUE` for `true` are refused only by the program), 8 (the preview checks no value while an address is unknown, and the ServiceAccount is made before the values are checked), 9 (the next line).
+  - For the AWS component: `EnvoyLoginWorkload.CutWarning` takes a second argument, whether the setup has `nativeNatsUrls`. `EnvoyLoginWorkload.Input` is new.
 - Left for a later change: `newEnvoyLoginKubernetes` repeats `newFanoutKubernetes` but for the Service and one rule, and in both the Deployment does not wait for its NetworkPolicy.
 
 ## Part 15 A
 
 - Steps 1 and 2 with their tests, target and stored faults: `legion/INFRA-9351.wip-part15a-2`. Their red state: `legion/INFRA-9351.wip-part15a-red2` (the three new faults at once, and the connection's name without `keys=`).
 - `step1.py` and `step2.py` make the code from the base's files, `mutants.py` the stored faults, `docs1.py` the two lines in the guides.
-- Last commit: `f1a3374a5fa6de165ae1bf6a671398709639455c` = `legion/INFRA-9351.wip-part15a-3`: the code of `wip-part15a-2`, the guides' two lines and the changelog entry.
-- Its first run was started at 10:46Z with `go-1.sh` (seven labels). Find it by its title "INFRA-9351 part 15 A: steps 1 and 2, the login with two sets of keys" or by the commit in the run's id.
+- First run at `f1a3374a5fa6` (`wip-part15a-3`), `20270102T105219Z-f1a3374a5fa6-abdc`: the package did not compile, since `joined` and `hubLogin` were taken. `airlock_mutants_apply_test`, `gazelle_test`, `changelog_fragments_test` and `bun_test_semantic_line_breaks_guides` passed.
+- Repaired in `legion/INFRA-9351.wip-part15a-4`. Next run: `go-2.sh <full sha>`.
 - To do after it: repairs, then the red state with `natscallout_login_keys_test`, then the six stored faults in full by `airlock-mutants.sh` (the three `nats-login-keys-*`, `nats-session-path-request-without-a-time-as-1970`, `nats-sets-lost-set-is-not-dialled-again`, `nats-sets-one-level-for-both`), then the report to Main.
 - Shape: `hub_login.go` has `Keys`, `loginKeys` (signing key, sealing key, the service's own user key, the eight letters that are shown) and `hubLogin` (one connection: `natsHub`, `loginStatus`, its loop's stop). `Service.logins` holds one or two. `answerer.keys` is the list of pairs.
 - `labelOwnKey` stands in `hub_login.go` and not in `decide.go`, so that no stored fault of `decide.go` moves and part 6 has less to join.
