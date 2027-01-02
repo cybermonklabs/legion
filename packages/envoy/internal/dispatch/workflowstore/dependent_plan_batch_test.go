@@ -196,14 +196,13 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(found, want) {
 		t.Fatalf("dependents of %d sources=%v,%v, want %v", sourceCount, found, err, want)
 	}
-	// Each plan that the needs are read from is read once more, as the newest of its issue.
 	for _, read := range []struct {
 		name      string
 		statement explaintest.Statement
 		plans     float64
 	}{
 		{"the issues whose plans name a source", recorded.Sent[0], sourceCount},
-		{"the needs into the sources", explaintest.Statement{SQL: QualifiedNeedsIntoStatement, Args: []any{sources}}, 2 * sourceCount},
+		{"the needs into the sources, each from a plan read again as the newest of its issue,", explaintest.Statement{SQL: QualifiedNeedsIntoStatement, Args: []any{sources}}, 2 * sourceCount},
 	} {
 		joined := read.statement
 		joined.SQL = strings.Replace(joined.SQL, "offset 0", "", 1)

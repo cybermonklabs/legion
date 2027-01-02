@@ -25,6 +25,8 @@ func DependentTaskPlans(ctx context.Context, q store.Queryer, source string) ([]
 }
 
 // DependentTaskPlansOfSources reads selected plans for all sources with one candidate and one plan query.
+// The `offset 0` of plansHolding keeps the candidate search of each source a step of its own: in one join
+// with the tuples, Postgres expects few plans behind those of issues, starts there and reads every plan.
 func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources []string) (map[string][]Plan, error) {
 	found := map[string][]Plan{}
 	if len(sources) == 0 {

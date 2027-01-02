@@ -193,7 +193,6 @@ func checkNodeChange(target NodeTarget, change NodeChange) error {
 	return nil
 }
 
-// fieldText is the value of a fact that states a field: a text as it is, and any other value as its JSON.
 func fieldText(value jsontext.Value) (string, error) {
 	if value.Kind() != '"' {
 		return string(value), nil

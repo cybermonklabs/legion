@@ -1230,12 +1230,15 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
-- `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
-  Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
-  Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
-  So no code writes a row of these kinds into the graph itself before that release.
-  The comparison would find such a node, and give no proof, but it looks only at the numbers of copied facts, so a fact or a link written there would stay unseen.
-  A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
+- Each priority, step, plan, milestone and attestation is a node of the graph with its facts, in `graph_nodes` and `graph_tuples`, and stands nowhere else.
+  `prioritystore` and `workflowstore` write them through `graphstore.ChangeNode`, which locks the node before the caller decides, so the second of two writers reads what the first one wrote.
+  It refuses a changed field or state whose value no fact of the same change states, because past times and histories are read from the facts.
+  `store.WorkRecordKinds` lists these kinds once, for `ChangeNode` and for the rule that says who may read a fact of such a node.
+  A priority's node names no project, so a clause that judges a node by its project would show each priority to every reader: the reads of priorities use the rule of the priority routes instead.
+  A fact that came from an older table has its old number and 10^12 or 1.5 × 10^12, and later facts go on from 2 × 10^12, so a later fact of a node still has the larger number.
+
+- `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` are views of these rows for the servers of the release before, which read and write through them.
+  No code of this build uses them, except the copy job and the triggers that the release before needed (`graphstore.CopyStores`): the job ends at once where such a name is a view.
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
@@ -1895,7 +1898,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - A `/api/v2` row answers a past time only where its own read class says so (`core.AnswersAtACut`), since a handler that reads the present for one part would show present data as past data.
   Its handler reads every part at the cut that the request's context carries (`asof.CutFrom`), except a part that the route's own text gives as a present value, through readers that answer at a cut whether or not the `/api/v1` route calls them there.
   The two issue lists send a statement of their own (`internal/dispatch/api/issues/lists/issue_list_v2_as_of.go`), because the statement of the present list reads tables that keep no past form.
-  `workflow_nodes` and `workflow_tuples` hold no row at a past time, except for a read whose cut asks for them with `WithWorkflowRecords` (`internal/dispatch/asof/shadows_workflow.go`): that read builds each node from the values that its tuples recorded by then.
+  A past time has no step, plan, milestone or attestation in `graph_nodes` and `graph_tuples`, except for a read whose cut asks for them with `WithWorkflowRecords` (`internal/dispatch/asof/shadows_workflow.go`): that read builds each node from the values that its tuples recorded by then.
   Each handler names each member that the records of that time do not give by its place in the `/api/v2` answer.
   The row declares those places in `AbsentFields`, and the `/api/v2` document then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
   The document states one requirement for each schema, so where two rows answer the same schema, each of them marks the member.
@@ -2410,7 +2413,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
-  Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
+  Those triggers are on `issues` and `graph_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
   None of them grants `EXECUTE` to `PUBLIC`.
   `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).

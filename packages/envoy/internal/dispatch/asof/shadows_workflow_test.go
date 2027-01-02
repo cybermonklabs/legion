@@ -24,8 +24,6 @@ func TestEveryWorkflowRecordShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	}
 }
 
-// The shadows that a server of the release before this one puts in place of workflow_nodes and workflow_tuples, where $cut is the time
-// of the read. It still runs them while the release rolls, when both names are views on the graph.
 const (
 	workflowTuplesOfTheReleaseBefore = `select * from public.workflow_tuples where at <= $cut`
 	workflowNodesOfTheReleaseBefore  = `select n.kind, n.id, n.supertag, n.visibility, n.state, held.attributes, n.made_at, n.made_by, n.source_event,

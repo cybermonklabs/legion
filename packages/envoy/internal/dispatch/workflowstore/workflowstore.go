@@ -84,8 +84,8 @@ const KindValue = "value"
 // node, to the issue; RelationReports is written once, by the write that sets a run's report, to
 // the handoff the ending role's completion named.
 const (
-	RelationPartOf  = "part_of"
-	RelationReports = "reports"
+	RelationPartOf  = graphstore.TuplePartOf
+	RelationReports = graphstore.TupleReports
 )
 
 // Visibility and state, the two base attributes every node carries. A run and a plan are visible

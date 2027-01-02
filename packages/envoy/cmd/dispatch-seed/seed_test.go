@@ -854,9 +854,7 @@ var checksums = []struct {
 	{"issue_sessions", `issue_key, session_id, first_at`},
 }
 
-// checksummedRows are the rows that the checksum of a table reads, where it does not read all. The seed writes the other
-// records of the graph several at once, so their numbers differ from run to run.
-var checksummedRows = map[string]string{
+var rowsTheSeedNumbersInOneOrder = map[string]string{
 	"graph_nodes":  "kind in (" + store.QuoteLiterals(store.WorkRecordKinds[:]) + ")",
 	"graph_tuples": "from_kind in (" + store.QuoteLiterals(store.WorkRecordKinds[:]) + ") or to_kind = '" + prioritystore.KindPriority + "'",
 }
@@ -884,7 +882,7 @@ func checksumsOf(database *store.Store) ([]string, error) {
 			query := fmt.Sprintf(
 				`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty')
 				 from (select concat_ws(':', %s) as row_text from %s where %s) sample`,
-				item.columns, pgx.Identifier{item.table}.Sanitize(), cmp.Or(checksummedRows[item.table], "true"))
+				item.columns, pgx.Identifier{item.table}.Sanitize(), cmp.Or(rowsTheSeedNumbersInOneOrder[item.table], "true"))
 			if err := database.Pool.QueryRow(ctx, query).Scan(&sums[index]); err != nil {
 				return fmt.Errorf("checksum %s: %w", item.table, err)
 			}

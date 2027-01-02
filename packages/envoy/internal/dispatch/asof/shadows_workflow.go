@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueRecordKinds are the kinds of the work records of an issue, as a list of SQL: each one but the priority.
 var issueRecordKinds = store.QuoteLiterals(slices.DeleteFunc(slices.Clone(store.WorkRecordKinds[:]), func(kind string) bool {
 	return kind == "priority"
 }))

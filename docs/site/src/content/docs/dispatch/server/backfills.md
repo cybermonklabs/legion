@@ -298,9 +298,14 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 
 ### The copy of the priorities and the work records into the graph
 
-The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
-Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
-Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
+Dispatch keeps the priorities, and the steps, plans, milestones and attestations of the issues, in `graph_nodes` and `graph_tuples`.
+In older releases they had tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+The release before this one copied them, and in this release the four names are views of the graph.
+So a database whose four tables hold rows has to run that release first, until its copy is proved.
+Without the proof, the migration of the first of these tables that holds rows stops with `… holds rows that the graph is not proved to hold`, and the tables stay as they are.
+An empty database needs no copy.
+
+In the release before, triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
 The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
 
 A node keeps its kind and id.
@@ -313,7 +318,10 @@ Its row of `table_copies`, `graph_stores`, holds its place, so the next step can
 It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
 Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
 After that it sets `proved_at` and ends.
-Where an old name is a view, as after the release that moves the reads, the job writes nothing and ends.
+Where an old name is a view, as in this release, the job writes nothing and ends.
+
+The migration that turns `workflow_tuples` into a view also starts the fill of `workflow_step_order` again, because the facts have new numbers in the graph.
+A new server, and an older one that starts then, is ready only once that fill is done; a server that was ready stays ready.
 
 - `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
   `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.

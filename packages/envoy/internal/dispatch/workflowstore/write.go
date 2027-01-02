@@ -330,18 +330,6 @@ func (e *OtherIssueError) Naming(holder string) string {
 	return fmt.Sprintf("%v: %s is part of %s, and this write names %s", e.refusal, e.record, holder, e.named)
 }
 
-// putNode is the one write of a node, a run's, a plan's, a milestone's or an attestation's, inside the
-// caller's transaction, through graphstore.ChangeNode. It answers the node as it stands after the
-// write, the number of its newest fact, and the attributes it set, in the order the write states them,
-// which a write that sets nothing answers none of. It sets each attribute the write states that the
-// node does not hold yet or that the write replaces (nodeWrite.replaces), where the write sets it
-// (nodeWrite.sets), stating one fact for each, and leaves every other the node holds, stating nothing
-// for it. The write that makes the node states its `part_of` link to the issue, whose project is the
-// node's. A refusal comes before anything is changed, but the node a refused write made is the
-// caller's to roll back with its transaction.
-//
-// Two writes of one id at one time take turns (ChangeNode), so the second one reads everything the
-// first wrote, its maker included.
 func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (graphstore.HeldNode, int64, []string, error) {
 	target := graphstore.NodeTarget{Type: write.node, ID: write.id}
 	if write.makes {
@@ -362,7 +350,6 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (graphstore.HeldNo
 	return node, newest, set, nil
 }
 
-// judge is what the write changes of the node that holds held, and the attributes it sets.
 func (write nodeWrite) judge(node graphstore.HeldNode) (graphstore.NodeChange, []string, error) {
 	named := write.node.Kind() + " " + write.id
 	var held map[string]json.RawMessage
@@ -426,7 +413,6 @@ func (write nodeWrite) judge(node graphstore.HeldNode) (graphstore.NodeChange, [
 	return graphstore.NodeChange{Attributes: attributes, Tuples: facts}, set, nil
 }
 
-// fact is stated as a fact of the write's node: every one of a write has one writer, one moment and no event.
 func (write nodeWrite) fact(stated graphstore.Tuple) graphstore.Tuple {
 	stated.FromKind, stated.FromID = write.node.Kind(), write.id
 	stated.At, stated.Who, stated.SourceEvent, stated.Asserted = write.at, write.actor, NoEvent, true
@@ -824,10 +810,10 @@ func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, err
 	return stepMadeBy(id, attributes, maker, madeAt)
 }
 
-// stepMadeBy reads one node row's attributes as the step they hold, which maker made. A rating of 0 is a run that holds none, since a write sets a rating
-// and its reason together or neither, an experiment of "" is a run that holds none, since a write
-// sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
-// pull request, for the same reason.
+// stepMadeBy reads one node row's attributes as the step they hold, which maker made. A rating of 0
+// is a run that holds none, since a write sets a rating and its reason together or neither, an
+// experiment of "" is a run that holds none, since a write sets an experiment and its variant
+// together or neither, and a repo of "" is a run that holds no pull request, for the same reason.
 func stepMadeBy(id string, attributes []byte, maker model.Actor, madeAt time.Time) (Step, error) {
 	var held graphstore.StepAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {

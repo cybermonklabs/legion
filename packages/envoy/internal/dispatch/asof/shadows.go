@@ -56,9 +56,6 @@ var shadows = [...]shadow{
 	{Table: "workflow_task_pull_requests", Definition: noRowAtAnyCut("workflow_task_pull_requests")},
 	{Table: "workflow_run_reports", Definition: noRowAtAnyCut("workflow_run_reports")},
 	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
-	// The node of a work record of an issue has no row at a cut, since the facts that give its fields then
-	// have none either (graphTuplesShadow), but for a read that asks for them (Cut.WithWorkflowRecords).
-	// Every other node reads as it is now.
 	{Table: "graph_nodes", Definition: graphNodesShadow},
 	// A read at a cut takes the facts of priorities off the tuples, and no other. It takes each ask's
 	// answer state off the asks shadow, which names no ask node (asksShadow's node_kind, which says why

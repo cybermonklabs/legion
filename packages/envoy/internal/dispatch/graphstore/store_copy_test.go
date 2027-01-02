@@ -21,8 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lastWithOldTables is the newest migration under which the four old names are tables.
-const lastWithOldTables = 20270102110100
+const lastWithOldTables = 20270102012457
 
 const copyMaker = `'{"kind":"session","id":"maker"}'::jsonb`
 

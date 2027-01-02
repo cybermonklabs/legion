@@ -55,10 +55,6 @@ func qualifiedNeedEdges(filter string) string {
 	order by waiter collate "C", target collate "C", task collate "C", reference collate "C"`
 }
 
-// plansHolding selects the id of each plan node whose attributes meet condition, an operator and its
-// operand, by the index on those attributes. Its `offset 0` keeps the search a step of its own for
-// each row beside it: in one join with the facts, PostgreSQL expects few plans behind those of
-// issues, starts there and reads every plan.
 func plansHolding(condition string) string {
 	return `(
 		  select n.id from graph_nodes n
@@ -67,8 +63,6 @@ func plansHolding(condition string) string {
 		)`
 }
 
-// planNeeding is the attributes of a plan with a task that needs issue, the SQL of a key, or one of
-// its tasks.
 func planNeeding(issue string) string {
 	return `jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
 		      'qualified_needs', jsonb_build_array(jsonb_build_object('issue', ` + issue + `)))))`
