@@ -142,7 +142,7 @@ func (t Take) SQL() (string, []any) {
 }
 
 // Fragment returns the take's statement as its row holds it, and its args, for a statement of the
-// caller's that embeds it (Embed).
+// caller's that embeds it (Embed), or for store.ExecLockWait, which lifts the statement_timeout itself.
 func (t Take) Fragment() (string, []any) { return t.statement.sql, t.args }
 
 const clockSQL = `select clock_timestamp()`
