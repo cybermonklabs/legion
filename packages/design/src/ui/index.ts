@@ -90,6 +90,7 @@ export {
   type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
+  ListboxStatus,
 } from "./Listbox";
 export {
   isPopupStop,
@@ -203,6 +204,7 @@ export {
   type ListboxReach,
   type ListboxRowsState,
   type ListboxState,
+  listboxOpeningWords,
   type UseListboxOptions,
   type UseListboxRowsOptions,
   useListbox,
