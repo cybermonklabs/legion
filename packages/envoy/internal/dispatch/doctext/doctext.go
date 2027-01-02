@@ -71,8 +71,9 @@ const (
 )
 
 // Piece is one text to read. Parent is the type of the block that the piece stands in, or empty for
-// the document. Footnotes are the labels that the document defines outside the piece. WriteBack asks
-// for the blocks' Markdown too, in the same call.
+// the document. Footnotes are the labels that the document defines outside the piece, as they are read: a
+// reference in the piece names one of them whatever escapes it is written with. WriteBack asks for the
+// blocks' Markdown too, in the same call.
 type Piece struct {
 	Markdown  string
 	Source    Source
