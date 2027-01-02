@@ -60,7 +60,7 @@ func TestCampaignMovesOnlyOnceTheRunsOfThePreparedCopyHaveTheirClones(t *testing
 	table["ladders"] = map[string]any{"alone": []any{}}
 	delete(table, "ladder_disk_limits")
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
-	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
+	tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "n4-48")
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
@@ -93,7 +93,7 @@ func TestCampaignStartsTheRunsThatAWordNamesWhileTheFirstRunsGoOn(t *testing.T) 
 	table["ladders"] = map[string]any{"alone": []any{}}
 	delete(table, "ladder_disk_limits")
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
-	tc.start = dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args")
+	tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "n4-48")
 	runOf := func(shape string, kind shapeRunKind) *fakeCampaignJob {
 		for _, j := range tc.cluster.jobs {
 			if j.role == campaignRoleShape && j.shape == shape && j.kind == kind {
