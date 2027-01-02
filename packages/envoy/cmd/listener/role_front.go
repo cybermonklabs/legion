@@ -36,6 +36,9 @@ func (d *listenerDeps) dispatchIdentity() dispatchIdentity {
 func (id dispatchIdentity) admits(r *http.Request) bool {
 	principal := verifiedPrincipal(r)
 	if !id.front.Enforced() {
+		if roles, err := id.front.Roles(r.Header); err == nil && roles.Holds(dispatchRole) {
+			return true
+		}
 		return id.principal != "" && principal == id.principal
 	}
 	if principal == "" {
