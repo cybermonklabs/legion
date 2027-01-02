@@ -121,7 +121,9 @@ function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
 }
 
 // newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
-// marks[bucket][repo] lists the commits and generations withdrawn there, or is an Error every mark read throws.
+// marks[bucket][repo] lists the commits marked withdrawn there, or is an Error every mark read throws.
+// indexes[bucket][repo][engine] lists the usable entries ({ commit, generation }) of that index, none when absent, or
+// is an Error its read throws.
 function trigger({
   tips,
   newest = {},
@@ -130,21 +132,22 @@ function trigger({
   engines = [E1],
   sourceBrokers,
   marks = {},
+  indexes = {},
   withdrawals = [],
 }) {
-  const held = (bucket, source, target) => {
-    const bucketMarks = marks[bucket]?.[source.repo];
-    if (bucketMarks instanceof Error) throw bucketMarks;
-    return (bucketMarks ?? []).includes(target);
+  const read = (value) => {
+    if (value instanceof Error) throw value;
+    return value;
   };
   return createTrigger({
     sources: [LEGION, INFRA],
     engines,
     productionBuckets: PAIR,
     withdrawn: {
-      commit: async (bucket, source, commit) => held(bucket, source, commit),
-      generation: async (bucket, source, engine, generation) =>
-        held(bucket, source, `${engine}:${generation}`),
+      commit: async (bucket, source, commit) =>
+        (read(marks[bucket]?.[source.repo]) ?? []).includes(commit),
+      usable: async (bucket, source, engine) =>
+        read(indexes[bucket]?.[source.repo]?.[engine]) ?? [],
     },
     withdrawals,
     withdrawImage: WITHDRAW_IMAGE,
@@ -170,6 +173,11 @@ function published(legion, infra, engines = [E1]) {
   const bucket = () => ({ [LEGION.repo]: one(legion), [INFRA.repo]: one(infra) });
   return { [PAIR.west]: bucket(), [PAIR.central]: bucket() };
 }
+
+// west's index of legion and E1 lists G1 usable: genItem() is not done there.
+const G1_USABLE = {
+  [PAIR.west]: { [LEGION.repo]: { [E1.hash]: [{ commit: A, generation: G1 }] } },
+};
 
 describe("one pass", () => {
   test("creates one Job of each engine for a tip no bucket has, named for repository, engine, commit and attempt", async () => {
@@ -457,14 +465,14 @@ describe("withdrawals", () => {
     );
   });
 
-  test("creates one withdrawal Job for each item that a bucket lacks, on the trigger's image, as the builder", async () => {
+  test("creates one withdrawal Job for each item not done in both buckets, on the trigger's image, as the builder", async () => {
     const kube = fakeKube();
     const records = [];
     const result = await trigger({
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem(), commitItem()],
-      marks: { [PAIR.west]: { [LEGION.repo]: [`${E1.hash}:${G1}`] } },
+      indexes: G1_USABLE,
       kube,
       log: (r) => records.push(r),
     }).tick();
@@ -491,24 +499,25 @@ describe("withdrawals", () => {
     );
   });
 
-  test("creates nothing for an item both buckets hold or while its Job is active; the next attempt after a failed Job; 409 as made", async () => {
-    const both = { [`${E1.hash}:${G1}`]: true };
+  test("creates nothing for an item done in both buckets or while its Job is active; the next attempt after a failed Job; 409 as made", async () => {
     const records = [];
     const done = fakeKube();
     await trigger({
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
-      marks: {
-        [PAIR.west]: { [LEGION.repo]: Object.keys(both) },
-        [PAIR.central]: { [LEGION.repo]: Object.keys(both) },
+      // Another generation stays usable in west; central has no index.
+      indexes: {
+        [PAIR.west]: {
+          [LEGION.repo]: { [E1.hash]: [{ commit: B, generation: crypto.randomUUID() }] },
+        },
       },
       kube: done,
       log: (r) => records.push(r),
     }).tick();
     assert.equal(done.state.created.length, 0);
     assert.deepEqual([records[0].event, records[0].generation], ["withdrawn", G1]);
-    assert.deepEqual(done.state.selectors, [], "no Job list once both buckets hold the mark");
+    assert.deepEqual(done.state.selectors, [], "no Job list once the item is done in both buckets");
 
     const active = fakeKube({
       jobs: [
@@ -521,6 +530,7 @@ describe("withdrawals", () => {
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
+      indexes: G1_USABLE,
       kube: active,
       log: (r) => lines.push(r),
     }).tick();
@@ -535,6 +545,7 @@ describe("withdrawals", () => {
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
+      indexes: G1_USABLE,
       kube: failed,
     }).tick();
     assert.deepEqual(
@@ -547,6 +558,7 @@ describe("withdrawals", () => {
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
+      indexes: G1_USABLE,
       kube: fakeKube({ conflict: true }),
       log: (r) => conflict.push(r),
     }).tick();
@@ -566,6 +578,7 @@ describe("withdrawals", () => {
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
+      indexes: G1_USABLE,
       kube,
     }).tick();
     assert.deepEqual(
@@ -574,16 +587,17 @@ describe("withdrawals", () => {
     );
   });
 
-  test("an unreadable mark reads as not withdrawn there: the idempotent Job is made and an error counted", async () => {
+  test("an unreadable index leaves the item not done there: the idempotent Job is made and an error counted", async () => {
     const kube = fakeKube();
     const records = [];
     const result = await trigger({
       tips: { [LEGION.repo]: A, [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
-      marks: {
-        [PAIR.west]: { [LEGION.repo]: Object.assign(new Error("HTTP 500"), { status: 500 }) },
-        [PAIR.central]: { [LEGION.repo]: [`${E1.hash}:${G1}`] },
+      indexes: {
+        [PAIR.west]: {
+          [LEGION.repo]: { [E1.hash]: Object.assign(new Error("HTTP 500"), { status: 500 }) },
+        },
       },
       kube,
       log: (r) => records.push(r),
@@ -618,6 +632,7 @@ describe("withdrawals", () => {
       tips: { [LEGION.repo]: new Error("exit"), [INFRA.repo]: B },
       newest: published(A, B),
       withdrawals: [genItem()],
+      indexes: G1_USABLE,
       kube,
     }).tick();
     assert.deepEqual(result, { created: 1, errors: 1 });

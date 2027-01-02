@@ -6,17 +6,20 @@
 // `git ls-remote --symref <url> HEAD`; for each engine it reads the newest usable entry (both objects live at the
 // generations it names) of index.json in both production buckets. When either bucket lacks the tip there and
 // neither marks the tip's commit withdrawn, it creates the builder Job of (repository, engine, commit) unless one is
-// active; the next attempt of that commit when none is. Each withdrawal item that a bucket does not yet hold gets
-// a Job that runs `codegraph-base withdraw` as the builder (R20), by the same rules. Job names are a function of
-// what they do and the attempt, and the pass keeps no state, so a restart or a rerun over the same state creates
-// nothing (R17). Every engine named keeps its builds: the pass never drops one (R32).
+// active; the next attempt of that commit when none is. Each withdrawal item that is not yet done in both buckets gets
+// a Job that runs `codegraph-base withdraw` as the builder (R20), by the same rules: an item is done in a bucket when
+// that bucket's index of (repository, engine) lists no usable entry of its generation or commit, and for a commit
+// when the bucket also holds the commit's mark. Job names are a function of what they do and the attempt, and the
+// pass keeps no state, so a restart or a rerun over the same state creates nothing (R17). Every engine named keeps
+// its builds: the pass never drops one (R32).
 //
 // Logs are JSON lines that carry the repository, commit, engine, Job name, bucket, counts, HTTP statuses and exit
 // codes alone: no server text, no path and no token.
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { indexName, usableEntries, validGeneration, validRepo } from "./lib/model.mjs";
-import { commitWithdrawn, generationWithdrawn } from "./lib/withdraw.mjs";
+import { readJson } from "./lib/store.mjs";
+import { commitWithdrawn } from "./lib/withdraw.mjs";
 
 export const BUILDER_LABEL = "builds.theorem.dev/codegraph-base-builder";
 export const REPOSITORY_LABEL = "codegraph-bases.theorem.dev/repository-id";
@@ -337,9 +340,10 @@ const nextAttempt = (jobs, stem) =>
 // One pass over the withdrawal items and the listed repositories and engines. Each item and each (repository,
 // engine) stands alone: an unreadable tip, Job list or create counts one error and creates nothing for it; an
 // unreadable bucket counts one error and reads as one that lacks the tip, since the builder publishes to each bucket
-// on its own. withdrawn.commit(bucket, source, commit) and withdrawn.generation(bucket, source, engine, generation)
-// read the marks: an unreadable commit mark creates no builder Job, and an unreadable item mark reads as not
-// withdrawn there, since withdraw is idempotent.
+// on its own. withdrawn.commit(bucket, source, commit) reads whether a bucket holds a commit's mark, and
+// withdrawn.usable(bucket, source, engine) the usable entries of its index of (repository, engine): an unreadable
+// commit mark creates no builder Job, and an unreadable read of an item leaves the item not done there, since
+// withdraw is idempotent.
 export function createTrigger({
   sources,
   engines,
@@ -372,6 +376,19 @@ export function createTrigger({
     return unread ? { errors: unread } : null;
   }
 
+  // Whether item is done in bucket: the bucket's index of the item's repository and engine lists no usable entry of its
+  // generation or commit, and for a commit the bucket holds the commit's mark. A read error throws.
+  async function doneIn(bucket, source, item) {
+    const [entries, marked] = await Promise.all([
+      withdrawn.usable(bucket, source, item.engine),
+      item.commit ? withdrawn.commit(bucket, source, item.commit) : true,
+    ]);
+    const listed = item.generation
+      ? (entry) => entry.generation === item.generation
+      : (entry) => entry.commit === item.commit;
+    return Boolean(marked) && !entries.some(listed);
+  }
+
   async function forWithdrawal(item) {
     const target = item.generation ? { generation: item.generation } : { commit: item.commit };
     const source = sources.find((listed) => String(listed.repositoryId) === item.repositoryId);
@@ -381,21 +398,21 @@ export function createTrigger({
       return { created: 0, errors: 1 };
     }
     const at = { repo: source.repo, engine: short, ...target };
+    const reads = await Promise.all(
+      buckets.map((bucket) =>
+        doneIn(bucket, source, item).then(
+          (done) => ({ bucket, done }),
+          (error) => ({ bucket, done: false, error })
+        )
+      )
+    );
     let errors = 0;
-    let done = true;
-    for (const bucket of buckets) {
-      try {
-        const held = item.generation
-          ? await withdrawn.generation(bucket, source, item.engine, item.generation)
-          : await withdrawn.commit(bucket, source, item.commit);
-        if (!held) done = false;
-      } catch (error) {
-        log({ event: "withdrawn-unreadable", ...at, bucket, ...failure(error) });
-        errors++;
-        done = false;
-      }
+    for (const { bucket, error } of reads) {
+      if (!error) continue;
+      log({ event: "withdrawn-unreadable", ...at, bucket, ...failure(error) });
+      errors++;
     }
-    if (done) {
+    if (reads.every((read) => read.done)) {
       log({ event: "withdrawn", ...at });
       return { created: 0, errors };
     }
@@ -694,13 +711,17 @@ export function createIndexReader({ backend, readJson }) {
   };
 }
 
-// The withdrawal marks of the buckets, as createTrigger reads them.
+// The withdrawal state of the buckets, as createTrigger reads it: whether a bucket holds a commit's mark, and the
+// usable entries (usableEntries of lib/model.mjs) of a bucket's index of (repository, engine), none without an index.
 export function createWithdrawnReader({ backend }) {
   return {
     commit: (bucket, source, commit) =>
       commitWithdrawn(backend, bucket, source.repo, source.repositoryId, commit),
-    generation: (bucket, source, engine, generation) =>
-      generationWithdrawn(backend, bucket, source.repo, source.repositoryId, engine, generation),
+    usable: async (bucket, source, engine) =>
+      usableEntries(
+        (await readJson(backend, bucket, indexName(source.repo, source.repositoryId, engine)))
+          ?.value
+      ),
   };
 }
 

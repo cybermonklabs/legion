@@ -270,6 +270,8 @@ export function triggerOver({
   readTip,
   newestUsable,
   kube,
+  withdrawals,
+  withdrawImage,
 }) {
   return createTrigger({
     sources,
@@ -280,7 +282,73 @@ export function triggerOver({
     withdrawn: createWithdrawnReader({ backend }),
     kube: kube ?? createKube({ endpoint: manager.url, token: async () => "manager-token" }),
     log,
+    withdrawals,
+    withdrawImage,
   });
+}
+
+// Kubernetes' expansion of a container's command and args (k8s.io/kubernetes third_party/forked/golang/expansion,
+// documented in "Define a Command and Arguments for a Container"): $(NAME) becomes the value of the container's variable
+// NAME when it has one and stays as written when it has none, $$ becomes $, and any other $ stays with the character
+// after it.
+export function kubeExpand(text, variables) {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "$" || i + 1 >= text.length) {
+      out += text[i];
+      continue;
+    }
+    const next = text[i + 1];
+    const close = next === "(" ? text.indexOf(")", i + 2) : -1;
+    if (close >= 0) {
+      const name = text.slice(i + 2, close);
+      out += Object.hasOwn(variables, name) ? variables[name] : `$(${name})`;
+      i = close;
+    } else {
+      out += next === "$" ? "$" : `$${next}`;
+      i++;
+    }
+  }
+  return out;
+}
+
+// The arguments the pod of job's one container receives: each arg as kubeExpand reads it, with the container's
+// variables, whose field references read the Job's UID, its name and the builds namespace.
+export function argsAsRun(job) {
+  const [container] = job.spec.template.spec.containers;
+  const fields = {
+    "metadata.uid": job.metadata.uid ?? "00000000-0000-4000-8000-000000000000",
+    "metadata.namespace": job.metadata.namespace,
+    "metadata.labels['batch.kubernetes.io/job-name']": job.metadata.name,
+    "spec.serviceAccountName": job.spec.template.spec.serviceAccountName,
+  };
+  const variables = Object.fromEntries(
+    (container.env ?? []).map((variable) => [
+      variable.name,
+      variable.value ?? fields[variable.valueFrom.fieldRef.fieldPath],
+    ])
+  );
+  return container.args.map((arg) => kubeExpand(arg, variables));
+}
+
+// Runs a withdrawal Job as its pod would: codegraph-base withdraw with the arguments the pod receives, as the builder's
+// account, over the file:// buckets.
+export function withdrawRunner({ buckets, env }) {
+  return (job) =>
+    new Promise((resolve) => {
+      const child = spawn(
+        process.execPath,
+        [
+          "--disable-warning=ExperimentalWarning",
+          TOOL,
+          ...argsAsRun(job),
+          "--backend",
+          `file://${buckets}`,
+        ],
+        { env: { ...env, CODEGRAPH_BASES_TEST_IDENTITY: BUILDER }, stdio: "ignore" }
+      );
+      child.on("close", (code) => resolve(code === 0 ? "Complete" : "Failed"));
+    });
 }
 
 // Runs a builder Job as its pod would: codegraph-base build with the Job's own arguments, as the builder's account,
