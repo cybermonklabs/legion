@@ -1,0 +1,4 @@
+# A read of the working directory planted in the constructor, in the dynamic, external link.
+
+! conformance read-boundary cmd/planted -mode dynamic -x main.plant=constructor:cwd
+stdout 'made calls beyond the baseline: .*openat clitest-fixture\.conf'

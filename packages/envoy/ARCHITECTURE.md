@@ -4870,6 +4870,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It answers help and `--version`, parses the server's own options, and refuses every other word before the server reads a setting or starts, so a job that names a word an old image lacks never boots that image.
   It imports the standard library alone, so a server links no cobra.
   It also holds what a program with commands shares with a server: the parse state and the settings accessor that refuses a read before parsing ends in a `testhooks` build, the logger constructor over the program's own handler, and the build identity.
+
 - `clitest`, at this module's root, checks a command-line program against the CLI contract from a Go test: `Conformance` for a command tree, `SensitiveConformance` for a program in sensitive mode, `ServerConformance` for a server on `serverentry`, and `ReadBoundaryConformance`, which traces a program with strace on Linux and fails when it reads a file or opens a connection before its arguments are parsed.
   A host that cannot prove conformance, such as one with no strace, fails the test with UNKNOWN.
   Its fixture programs under `testdata` import cobra and pflag, and `go mod tidy` reads no package under `testdata`, so `fixture_modules.go`, which the build tag `clitest_fixture_modules` excludes from every build but the vets, imports both and keeps them in this module's requirements.

@@ -1,0 +1,3 @@
+# A baseline that is not an empty main of the target's link-deciding imports fails UNKNOWN.
+! conformance read-boundary cmd/good -baseline cmd/normal
+stdout 'BaselinePackage \./clitest/testdata/cmd/normal is not an empty main of Target''s link-deciding imports: .*: UNKNOWN'

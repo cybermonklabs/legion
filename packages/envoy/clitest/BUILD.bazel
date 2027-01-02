@@ -38,9 +38,10 @@ _STATIC_TRACE_TOOLS = _STATIC_TOOLS + ["strace"]
 _DYNAMIC_TRACE_TOOLS = [
     "cc",
     "go",
-    "go_stdlib_cgo",
+    "go_stdlib",
     "source_tree",
     "strace",
+    "zig_cache",
 ]
 
 _FIXTURES = {

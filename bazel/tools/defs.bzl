@@ -42,7 +42,9 @@ cmd/legion and cmd/legiond for each release platform reads (bazel/go/module_cach
 listings fetch and unzip nothing. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
 (bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
 (bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
-library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
+library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache. zig_cache
+seeds that Zig cache alone, for a cgo test that names go_stdlib: its go builds without -trimpath,
+and go_stdlib_cgo's Go seed holds only -trimpath builds.
 """
 
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
@@ -277,6 +279,10 @@ TOOLS = {
     "weed": struct(path = ["//bazel/seaweedfs:weed"]),
     "wget": struct(path = ["@wget//:wget"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
+    "zig_cache": struct(
+        files = {"LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache"},
+        requires = ["cc"],
+    ),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
     "zstd": struct(path = ["@zstd//:zstd"]),
 }

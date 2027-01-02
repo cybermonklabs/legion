@@ -86,9 +86,7 @@ func straceOnPath(dir string) error {
 type fixtures struct {
 	module, goCommand, exe string
 	ctx                    context.Context
-	catalogueOnce          sync.Once
-	catalogue              catalogue
-	catalogueErr           error
+	catalogues             sync.Map
 	fakeOnce               sync.Once
 	fakeErr                error
 }
@@ -220,16 +218,24 @@ type catalogue struct {
 	takes           map[string]int
 }
 
-func (f *fixtures) commandCatalogue() (catalogue, error) {
-	f.catalogueOnce.Do(func() {
-		b, err := f.build(spec{pkg: "cmd/good"})
+type modeCatalogue struct {
+	once sync.Once
+	c    catalogue
+	err  error
+}
+
+func (f *fixtures) commandCatalogue(mode string) (catalogue, error) {
+	entry, _ := f.catalogues.LoadOrStore(mode, &modeCatalogue{})
+	m := entry.(*modeCatalogue)
+	m.once.Do(func() {
+		b, err := f.build(spec{pkg: "cmd/good", mode: mode})
 		if err != nil {
-			f.catalogueErr = err
+			m.err = err
 			return
 		}
-		f.catalogue, f.catalogueErr = readCatalogue(f.ctx, b.Binary)
+		m.c, m.err = readCatalogue(f.ctx, b.Binary)
 	})
-	return f.catalogue, f.catalogueErr
+	return m.c, m.err
 }
 
 func readCatalogue(ctx context.Context, bin string) (catalogue, error) {
@@ -288,7 +294,7 @@ func serverEndpoints() []clitest.Endpoint {
 }
 
 func (f *fixtures) sensitiveCase(bin, normal string) (clitest.SensitiveCase, error) {
-	c, err := f.commandCatalogue()
+	c, err := f.commandCatalogue("static")
 	if err != nil {
 		return clitest.SensitiveCase{}, err
 	}
@@ -358,7 +364,7 @@ func serverCase() clitest.ServerCase {
 	}
 }
 
-func (f *fixtures) readCase(pkg string, b clitest.Build) (clitest.ReadBoundaryCase, error) {
+func (f *fixtures) readCase(pkg, mode string, b clitest.Build) (clitest.ReadBoundaryCase, error) {
 	c := clitest.ReadBoundaryCase{Target: b, BaselinePackage: fixtureDir + "baseline"}
 	switch {
 	case strings.HasPrefix(pkg, "server/"):
@@ -377,7 +383,7 @@ func (f *fixtures) readCase(pkg string, b clitest.Build) (clitest.ReadBoundaryCa
 		}
 		return c, nil
 	case strings.HasPrefix(pkg, "cmd/"):
-		tree, err := f.commandCatalogue()
+		tree, err := f.commandCatalogue(mode)
 		if err != nil {
 			return c, err
 		}
@@ -596,7 +602,7 @@ func (f *fixtures) conformance(ts *testscript.TestScript, neg bool, args []strin
 		sc := serverCase()
 		c.Server = &sc
 	case "read-boundary":
-		rc, err := f.readCase(pkg, b)
+		rc, err := f.readCase(pkg, *mode, b)
 		ts.Check(err)
 		rc.BaselinePackage = fixtureDir + *baseline
 		c.ReadBoundary = &rc
@@ -653,7 +659,7 @@ func goodReadBoundaries(t *testing.T, mode string) {
 	f := newFixtures(t)
 	for _, pkg := range []string{"cmd/good", "server/good"} {
 		t.Run(strings.ReplaceAll(pkg, "/", "-"), func(t *testing.T) {
-			c, err := f.readCase(pkg, f.mustBuild(t, spec{pkg: pkg, mode: mode}))
+			c, err := f.readCase(pkg, mode, f.mustBuild(t, spec{pkg: pkg, mode: mode}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -675,7 +681,11 @@ func TestFixtureReadBoundaryPlantedStatic(t *testing.T) {
 }
 
 func TestFixtureReadBoundaryPlantedDynamic(t *testing.T) {
-	newFixtures(t).scripts(t, "readboundary/planted-dynamic")
+	f := newFixtures(t)
+	if _, err := f.commandCatalogue("dynamic"); err != nil {
+		t.Fatal(err)
+	}
+	f.scripts(t, "readboundary/planted-dynamic")
 }
 
 func TestFixtureEnvironmentReadPolicy(t *testing.T) {

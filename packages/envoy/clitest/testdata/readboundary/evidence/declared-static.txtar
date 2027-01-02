@@ -1,0 +1,8 @@
+# Evidence that cannot prove conformance fails UNKNOWN, before any call of the target is traced.
+# Each case has a script of its own, and the scripts run in parallel.
+
+# A dynamic, external-link target declared as a static build differs from its declaration and
+# from its baseline, the ELF interpreter among the differences.
+! conformance read-boundary cmd/good -mode dynamic -declare static
+stdout 'the target is not the declared build, so no trace is compared: .*ELF interpreter.*: UNKNOWN'
+! stdout 'baseline calls \('

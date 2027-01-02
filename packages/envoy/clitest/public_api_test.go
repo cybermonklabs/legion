@@ -58,7 +58,7 @@ func TestPublicConformanceAPI(t *testing.T) {
 			if pkg == "cmd/planted" {
 				x = "main.plant=init:etc"
 			}
-			c, err := f.readCase(pkg, f.mustBuild(t, spec{pkg: pkg, x: x}))
+			c, err := f.readCase(pkg, "static", f.mustBuild(t, spec{pkg: pkg, x: x}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,11 +93,11 @@ func TestPublicCrossModuleConformanceAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := serverCase()
-	goodRead, err := f.readCase("server/good", server)
+	goodRead, err := f.readCase("server/good", "static", server)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plantedRead, err := f.readCase("cmd/planted", f.mustBuild(t, spec{pkg: "cmd/planted", x: "main.plant=args:cwd"}))
+	plantedRead, err := f.readCase("cmd/planted", "static", f.mustBuild(t, spec{pkg: "cmd/planted", x: "main.plant=args:cwd"}))
 	if err != nil {
 		t.Fatal(err)
 	}

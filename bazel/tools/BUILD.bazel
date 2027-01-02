@@ -76,10 +76,7 @@ go_stdlib_cache(
 
 go_cgo_stdlib_cache(
     name = "go_cgo_stdlib_cache",
-    visibility = [
-        "//packages/envoy/clitest:__pkg__",
-        "//tools/models:__subpackages__",
-    ],
+    visibility = ["//tools/models:__subpackages__"],
 )
 
 filegroup(

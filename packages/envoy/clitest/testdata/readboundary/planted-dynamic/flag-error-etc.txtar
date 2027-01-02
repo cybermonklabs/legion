@@ -1,0 +1,4 @@
+# A read of /etc planted in the flag error handler, in the dynamic, external link.
+
+! conformance read-boundary cmd/planted -mode dynamic -x main.plant=flag-error:etc
+stdout 'planted-flag-error-etc secret list --clitest-unknown-flag before it exited, made calls beyond the baseline: .*openat /etc/clitest-fixture\.conf'

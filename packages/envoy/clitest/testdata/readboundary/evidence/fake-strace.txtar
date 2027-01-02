@@ -1,0 +1,3 @@
+# A strace whose trace holds no call fails UNKNOWN.
+! conformance read-boundary cmd/good -strace fake
+stdout 'the baseline''s trace: the trace holds no execve of .*: UNKNOWN'

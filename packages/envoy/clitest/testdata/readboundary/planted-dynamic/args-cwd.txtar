@@ -1,0 +1,5 @@
+# A read of the working directory planted in the positional-word check, in the dynamic, external
+# link.
+
+! conformance read-boundary cmd/planted -mode dynamic -x main.plant=args:cwd
+stdout 'planted-args-cwd secret show before it exited, made calls beyond the baseline: .*openat clitest-fixture\.conf'

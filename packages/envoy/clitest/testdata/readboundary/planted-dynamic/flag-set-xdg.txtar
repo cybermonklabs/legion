@@ -1,0 +1,4 @@
+# A read of XDG_CONFIG_HOME planted where secret put sets --value, in the dynamic, external link.
+
+! conformance read-boundary cmd/planted -mode dynamic -x main.plant=flag-set:xdg
+stdout 'planted-flag-set-xdg secret put --value v before it exited, made calls beyond the baseline: .*openat [^;]*/xdg_config_home/clitest-fixture/config'
