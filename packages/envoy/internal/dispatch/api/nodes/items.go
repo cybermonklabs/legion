@@ -158,7 +158,7 @@ func (read reading) item(ctx context.Context, r row) (item ops.Node, piece bool)
 		}
 	}
 	if read.in.Person != "" && item.Kind == graphstore.KindComment {
-		item.QuestionDocument = ops.TextScope{TextScope: node.QuestionDocument}
+		item.QuestionDocument = node.QuestionDocument
 	}
 	switch {
 	case item.Kind == graphstore.KindIssue && answer.Status != "":

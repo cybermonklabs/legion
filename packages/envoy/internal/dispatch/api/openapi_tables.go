@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/nodes"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
@@ -127,6 +128,23 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(model.SearchArtifact{}): "SearchArtifactRef",
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
+
+	reflect.TypeOf(nodes.Author{}):      "NodeAuthor",
+	reflect.TypeOf(nodes.Document{}):    "NodeDocument",
+	reflect.TypeOf(nodes.Constraint{}):  "NodeConstraint",
+	reflect.TypeOf(nodes.Lens{}):        "NodeLens",
+	reflect.TypeOf(nodes.LensKind{}):    "NodeLensKind",
+	reflect.TypeOf(nodes.LensFinding{}): "NodeLensFinding",
+	reflect.TypeOf(nodes.LensRisk{}):    "NodeLensRisk",
+	reflect.TypeOf(nodes.Risk{}):        "NodeRisk",
+	reflect.TypeOf(nodes.Finding{}):     "NodeFinding",
+	reflect.TypeOf(nodes.Decision{}):    "NodeDecision",
+	reflect.TypeOf(nodes.Decider{}):     "NodeDecider",
+	reflect.TypeOf(nodes.Reading{}):     "NodeReading",
+	reflect.TypeOf(nodes.Named{}):       "NodeIdentity",
+	reflect.TypeOf(nodes.Issue{}):       "NodeIssue",
+	reflect.TypeOf(nodes.Block{}):       "NodeBlock",
+	reflect.TypeOf(nodes.Ask{}):         "NodeAsk",
 
 	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
 	reflect.TypeOf(cipherwire.PendingEntry{}):      "CredentialPendingRow",

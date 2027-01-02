@@ -5,8 +5,6 @@ package nodes
 import (
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -44,7 +42,7 @@ type Node struct {
 	Ambiguous bool     `json:"ambiguous,omitempty" doc:"With ref alone: two nodes carry the short id that the address names."`
 	Relations []string `json:"relations,omitempty" enum:"authored_by,delivered_to" doc:"With person alone: how the person is tied to the node."`
 
-	QuestionDocument TextScope `json:"question_document,omitzero" doc:"With person alone, on a comment: the id of the document that an address such as #q1 in its text is of, or null where it is of none."`
+	QuestionDocument model.TextScope `json:"question_document,omitzero" doc:"With person alone, on a comment: the id of the document that an address such as #q1 in its text is of, or null where it is of none."`
 
 	Constraint *Constraint `json:"constraint,omitempty"`
 	Lens       *Lens       `json:"lens,omitempty"`
@@ -54,15 +52,6 @@ type Node struct {
 	Issue      *Issue      `json:"issue,omitempty"`
 	Block      *Block      `json:"block,omitempty"`
 	Ask        *Ask        `json:"ask,omitempty"`
-}
-
-// TextScope is the id of the document that the bare addresses of a text are of, null where they are of
-// none, and left out where no read named it.
-type TextScope struct{ model.TextScope }
-
-// Schema states the JSON that the scope is written as.
-func (TextScope) Schema(huma.Registry) *huma.Schema {
-	return &huma.Schema{Type: huma.TypeString, Nullable: true}
 }
 
 // Author is the person or the agent session that wrote a node.
@@ -187,7 +176,7 @@ type Decision struct {
 	FromAsk        []string                    `json:"from_ask"`
 	Readings       []Reading                   `json:"readings"`
 
-	QuestionDocument TextScope `json:"question_document,omitzero"`
+	QuestionDocument model.TextScope `json:"question_document,omitzero"`
 }
 
 // Decider is the person or the agent session that decided, with the title that a session gave itself.
