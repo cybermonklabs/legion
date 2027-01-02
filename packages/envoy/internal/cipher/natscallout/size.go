@@ -30,7 +30,15 @@ const measuredSession = "00000000-0000-7000-8000-000000000000"
 var measuredContext = strings.Repeat("0", sha256.Size*2)
 
 var measuredRights = native.TokenAnswer{
-	Scope: native.RoleScopeNamed, Member: native.TokenMemberFull, Projects: slices.Repeat([]string{"PROJECTKEY"}, oauthwire.MaxProjects),
+	Scope: native.RoleScopeNamed, Member: native.TokenMemberFull, Projects: measuredProjects(),
+}
+
+func measuredProjects() []string {
+	keys := make([]string, oauthwire.MaxProjects)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("PROJECT%03d", i)
+	}
+	return keys
 }
 
 // A label is as long whatever its record's id is, so any id measures it. Two equal records get one label,

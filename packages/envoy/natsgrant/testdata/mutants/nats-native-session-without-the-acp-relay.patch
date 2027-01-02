@@ -4,15 +4,15 @@
 # must fail: TestOnlyASessionAndDispatchReachTheACPRelay
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -3,6 +3,7 @@
- import (
+@@ -4,6 +4,7 @@
  	"slices"
+ 	"strings"
  
 +	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/contracts"
  	"github.com/sjawhar/envoy/listenerwire/native"
  )
- 
-@@ -25,7 +26,7 @@
+@@ -27,7 +28,7 @@
  	if err != nil {
  		return Permissions{}, err
  	}

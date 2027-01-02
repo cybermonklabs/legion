@@ -3195,6 +3195,8 @@ The six share one module, which pins their dependency versions, and one image; t
   At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more; a static user that the hub renders is judged by its rendered grant.
   At `native` it refuses a layout whose logins or crossings are not those that `reviewed` lists, a right on a store that nothing carries there, and a crossing that no right needs.
   It also refuses what would let the server's answer to a request reach a store that the request names as its reply address, or a session's live mail and its answers from the read service and the role service.
+  It does not judge the log's answer to a message that a session stores itself: the sender names the address for it, and can name one that another session hears, its live mail too.
+  So no session's program may take that answer for a message or for the answer to another request.
   What Dispatch sends a session for the live view crosses as streams, and a stream can carry such an answer.
   The read service's calls and answers may reach an account from both `SESSION` and `PROGRAMS`.
   Each answer reaches both accounts, and only the grants there keep a session from a program's answer, and a program from a session's.
@@ -4777,6 +4779,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
 
 - A session on `native` stores its own messages in the log only where its stack lets it (`BROKER_NATS_SESSION_SENDS`), by `natsgrant.SessionSends` beside `natsgrant.NativeSession`.
+  Only a full member's session gets that right, because the log's answer to a send says more of other projects than a limited member may know; the answer to the token asks the same question before it says `envoy_sends`.
   The way from the sessions' account to the log stands in the layout `native` whatever the setting says, since the servers take a change of their accounts only at a restart; the right alone opens it.
   A program's topics (`notifications.team.program.>`) have such a way from the programs' account too, and a program's own record gives it the right.
   The subjects that cross are patterns, because a server lets an answer that somebody aims at a crossing of one exact name through without asking for a right.

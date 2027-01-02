@@ -1417,11 +1417,12 @@ type Config struct {
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
 	//
-	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
-	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
-	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
-	// paths are set again after a restore of the login's database: no session is admitted, no token
-	// names a path, and the operator may set each session's path whatever is stored.
+	// The five from BROKER_NATS_SESSION_PROFILES to BROKER_NATS_PATHS_LET_IN are the sessions' mail paths
+	// (internal/cipher/sessionpath), legacy and native. Each session's path is stored, and no setting
+	// changes a stored one. BROKER_NATS_SESSION_PROFILES is legacy, the default; legacy,native, with which
+	// the stack offers native; or restore, while the paths are set again after a restore of the login's
+	// database: no session is admitted, no token names a path, and the operator may set each session's
+	// path whatever is stored.
 	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
 	// alone; empty, it holds for every session. Neither holds for an id that native cannot name
 	// (native.ValidNativeSessionID). BROKER_NATS_NEW_SESSION_PATH, legacy by default or
@@ -1441,10 +1442,11 @@ type Config struct {
 	// start where it leaves out legacy, and where native is offered and no servers let it in. A broker
 	// without BROKER_NATS_URLS lets nobody in, and takes it only to refuse a wrong value.
 	//
-	// BROKER_NATS_SESSION_SENDS lets a session on native store its own messages at the servers of
+	// BROKER_NATS_SESSION_SENDS lets a full member's session on native store its own messages at the servers of
 	// BROKER_NATIVE_NATS_URLS: empty, the default, gives no such right; allowed gives it; announced gives it
 	// and says so in the answer to the session's token. Every program that answers those servers holds allowed
-	// before a broker that gives out tokens holds announced.
+	// before a broker that gives out tokens holds announced. Neither is set before what infra/docs/nats-hub.md
+	// lists under "A session's own messages" is true on the stack.
 	NATS NATSCallout
 	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
 	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the

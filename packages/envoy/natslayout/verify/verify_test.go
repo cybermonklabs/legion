@@ -119,6 +119,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.CatchupAnswer()
 		case natslayout.KindSession:
 			grant = natsgrant.SessionPattern()
+		case natslayout.KindProgram:
+			grant = atNative[natslayout.KindProgram]
 		case natsgrant.KindOperator:
 			switch {
 			case p.Account == natslayout.SystemAccount:

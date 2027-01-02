@@ -95,7 +95,8 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 		}
 	}
 	session := newSession(t, "ses_a", time.Hour)
-	onNative, err := Decide(t.Context(), Deps{Introspect: introspector(session), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil), SessionSends: true}, nil, session.request(t, "nonce"))
+	full := newSession(t, "ses_a", time.Hour).saysMember(t, native.TokenMemberFull)
+	onNative, err := Decide(t.Context(), Deps{Introspect: introspector(full), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil), SessionSends: true}, nil, full.request(t, "nonce"))
 	require.NoError(t, err)
 	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, session)}, admittedGrant{admittedOnNative, onNative.Grant})
 }

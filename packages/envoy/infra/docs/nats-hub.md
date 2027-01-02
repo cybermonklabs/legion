@@ -1162,29 +1162,6 @@ Each copy that gives out tokens needs the same four values, the same `BROKER_NAT
 Otherwise two copies tell one session different paths, and a copy at the hub that offers `native` refuses an actor that was told `legacy`.
 A key, an account or an audience of the hub's logins without `BROKER_NATS_URLS` still stops the start.
 
-### A session's own messages
-
-On the new servers a session on `native` can store its messages to agents and to a team's topics itself.
-Without that it sends through the listener.
-The servers' file has the way for it in every stack, and one for the topics of programs.
-`BROKER_NATS_SESSION_SENDS` opens the first, and a program's record the second:
-
-| Value | What a session on `native` gets |
-| --- | --- |
-| empty, the default | no right to store a message, and no word of it |
-| `allowed` | the right, at its next sign-in at the new servers |
-| `announced` | the right, and the field `envoy_sends=own` in the answer to its token, which has its program use it |
-
-1. Set `allowed` in every program that answers the new servers.
-2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
-   By then each connection of a session has signed in again.
-
-To go back, set `allowed` again, and empty the setting once each session has a new token, which is after 15 minutes.
-A session writes to agents under its own projects and under `_`, which stands for no project.
-To a team's topics it writes only for a full member, and never to those under `notifications.team.program.`.
-A session whose token may not send gets no right.
-Today's servers give no such right, whatever the setting says.
-
 `native` can name only a session whose id is letters, digits, `-`, `_`, `=` and `/`. Any other session
 starts on `legacy` and stays there, whatever the settings say. A move of it to `native` is refused as
 `not_offered`, and the broker does not start where `BROKER_NATS_NATIVE_SESSIONS` names one.
@@ -1402,6 +1379,59 @@ Its program signs in again at once, but a running `envoy-infra` command stops wi
 The `path` label is made from the path's `link`. So after a new link a connection from before carries the
 old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the
 session's name, `session/<session>` as `authorized_user` in the hub's list, and not by that label.
+
+### A session's own messages
+
+On the new servers a full member's session on `native` can store its messages to agents and to a team's topics itself.
+Without that it sends through the listener.
+The servers' file has the way for it in every stack, and one for the topics of programs.
+`BROKER_NATS_SESSION_SENDS` opens the first, and a program's record the second:
+
+| Value | What a session on `native` gets |
+| --- | --- |
+| empty, the default | no right to store a message, and no word of it |
+| `allowed` | the right, at its next sign-in at the new servers |
+| `announced` | the right, and the field `envoy_sends=own` in the answer to its token, which has its program use it |
+
+With the right, an agent writes to the log with no listener between.
+So set neither value on a stack before all of this is true there:
+
+- The log stands on the new servers.
+
+- Every reader takes a source that only one program may state, such as Dispatch or GitHub, only from that program's own subjects.
+  The read service does so with `ENVOY_CATCHUP_SOURCE_CHECK=true`, and each listener of the hub with `ENVOY_LISTENER_SOURCE_CHECK=true`.
+  Fan-out has no such check in this release, so no stack meets this yet.
+  Without it an agent can store a message that its readers show as Dispatch's or GitHub's.
+
+- No agent can work out the id under which another program stores a message.
+  Dispatch and the listener make theirs with a key that no agent holds, and a program beside the agents takes random ones.
+  Otherwise an agent can make such a message vanish, since the log drops the second message under one id for 72 hours.
+
+- The broker's wakes come on their own subject.
+
+- No header on a message can stop a program that reads the log, hide a message from it, or have it publish or confirm something.
+
+- Every server of the log has the repair of [NATS issue 9120](https://github.com/nats-io/nats-server/issues/9120).
+
+- An alert fires when the log takes no more messages.
+
+Then:
+
+1. Set `allowed` in every program that answers the new servers.
+
+2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
+   By then each connection of a session has signed in again.
+   Every program that runs an agent first has to be of a release that drops an answer of the log that it did not ask for.
+   Whoever stores a message names the address for the log's answer, and can name another agent's.
+
+To go back, set `allowed` again, and empty the setting once each token given out before that has ended.
+A token lives for `BROKER_ACCESS_TOKEN_SECONDS`, 15 minutes by default and an hour at most.
+An agent whose token still says so sends by itself, and with an empty setting the servers refuse that.
+Turn a source check off only 72 hours after the setting is empty.
+Only a full member's session gets the right, and only such a session is told of it.
+An invited person's session and one whose token may not send go on as without the setting.
+The session writes to agents under its own projects and under `_`, which stands for no project, and to the teams' topics but those under `notifications.team.program.`.
+Today's servers give no such right, whatever the setting says.
 
 ## The hub's listener
 

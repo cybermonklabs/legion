@@ -41,21 +41,18 @@ const (
 )
 
 // SessionSends is what a stack that lets its sessions store their own messages adds to NativeSession. rights is
-// the authority of the session's token. It may write to an agent under each of its projects and under the word
-// for none, which names no project. Whoever may follow a team's topics may write to them, but for those of the
-// deployment's programs. A token that may not send adds nothing. A message to a role is none of these: the role
-// service stores it.
+// the authority of the session's token. It adds something for the session of a full member alone, since the log's
+// answer to a send says more of other projects than a limited member may know. Such a session may write to an
+// agent under each of its projects and under the word for none, which names no project, and to the teams' topics
+// but for those of the deployment's programs. A token that may not send adds nothing. A message to a role is none
+// of these: the role service stores it.
 func SessionSends(rights native.TokenAnswer) Permissions {
-	if !rights.MaySend() {
+	if !rights.MaySendToTeams() {
 		return Permissions{}
 	}
-	var grant Permissions
+	grant := Permissions{Publish: []string{SessionTeamSends}, PublishDeny: []string{native.ProgramTopicPrefix + ">"}}
 	for _, project := range append([]string{contracts.NoProject}, rights.Projects...) {
 		grant.Publish = append(grant.Publish, strings.Replace(SessionAgentSends, "*", project, 1))
-	}
-	if rights.MaySendToTeams() {
-		grant.Publish = append(grant.Publish, SessionTeamSends)
-		grant.PublishDeny = []string{native.ProgramTopicPrefix + ">"}
 	}
 	return built(grant)
 }
