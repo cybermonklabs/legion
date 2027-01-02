@@ -141,7 +141,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
 });
 
 const NARROWED_ONCE_DRAWN =
-  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 120px) !important; }';
+  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.opacity-0):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 120px) !important; }';
 
 interface LabelLine {
   chips: number;
@@ -164,7 +164,7 @@ function recordLabelLines(): void {
       if (box === null) return;
       const line = {
         chips: box.querySelectorAll(":scope > [data-header-label]").length,
-        hidden: box.classList.contains("invisible"),
+        hidden: box.classList.contains("opacity-0"),
         maxWidth: getComputedStyle(box).maxWidth,
       };
       if (JSON.stringify(lines.at(-1)) !== JSON.stringify(line)) lines.push(line);
@@ -206,7 +206,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
           const drawn = await page.evaluate(
             () =>
               document.fonts.status === "loaded" &&
-              document.querySelector('[data-testid="issue-header-labels"]:not(.invisible)') !== null
+              document.querySelector('[data-testid="issue-header-labels"]:not(.opacity-0)') !== null
           );
           const now = await countReadings();
           const agreed = drawn && now === readings;
@@ -263,7 +263,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
     await expect(
       page.getByTestId("issue-header-labels"),
       "the labels' box is drawn"
-    ).not.toHaveClass(/\binvisible\b/);
+    ).not.toHaveClass(/\bopacity-0\b/);
     const where = "at 949 px, the box narrowed in the frame of the reading that drew its fit";
     const drawn = await settledValue(`the header's labels ${where}`, async () => ({
       ...(await labelsAgainstTheCount(page)),

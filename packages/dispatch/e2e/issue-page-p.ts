@@ -791,7 +791,7 @@ export async function holdLabelsAtTheirChips(page: Page): Promise<void> {
           const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
           const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
           if (box === null || last === undefined) throw new Error("the header draws no label");
-          if (box.classList.contains("invisible")) return "still reading its labels";
+          if (box.classList.contains("opacity-0")) return "still reading its labels";
           const width = Math.ceil(
             last.getBoundingClientRect().right - box.getBoundingClientRect().left
           );

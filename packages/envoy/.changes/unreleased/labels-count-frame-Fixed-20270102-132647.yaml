@@ -3,7 +3,8 @@ body: |-
   When the line of an issue's header changes width, or the page's typefaces finish loading, the
   labels' box and their count are hidden in that same frame until the labels are measured again.
   Before, for a moment, the line could draw the labels as they now fall with the count of the
-  earlier measure, so the count did not name each label left out.
+  earlier measure, so the count did not name each label left out. A focused count now keeps the
+  focus while the labels are measured.
 time: 2027-01-02T13:26:47Z
 custom:
   Issue: labels-count-frame

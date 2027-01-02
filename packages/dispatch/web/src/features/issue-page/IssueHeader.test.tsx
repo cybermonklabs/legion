@@ -3622,7 +3622,7 @@ function labelsLaidOut(
   const space = moved ? across : room;
   const countWidth = count === null ? 0 : Math.max(words(count), least(count));
   const beside = count !== null && boxLeast + itemGap + countWidth <= space;
-  const narrowing = box.classList.contains("invisible") ? 0 : narrowWhenDrawn;
+  const narrowing = box.classList.contains("opacity-0") ? 0 : narrowWhenDrawn;
   const width = Math.max(0, (beside ? space - itemGap - countWidth : space) - narrowing);
   laid.set(line, new DOMRect(-padding, 0, across + 2 * padding, 3 * row));
   laid.set(box, new DOMRect(left, top, width, 20));
@@ -3839,10 +3839,9 @@ test("a typeface that loads hides the labels in the frame of its loadingdone, so
 });
 
 function lookInTheFrame(box: HTMLElement, drawn: DrawnLabels): string {
+  const unseen = (element: Element) => element.classList.contains("opacity-0");
   const count = screen.queryByTestId("issue-labels-left");
-  if (box.classList.contains("invisible") && count?.classList.contains("invisible") !== false) {
-    return "hidden while the labels are read";
-  }
+  if (unseen(box) && (count === null || unseen(count))) return "hidden while the labels are read";
   return `${drawn.shown.length - drawn.hidden.length} drawn whole, count ${drawn.count}`;
 }
 
@@ -3972,8 +3971,8 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
     ...drawn,
     place,
     boxRow: outer.top > LINE.row ? 1 : 0,
-    boxInvisible: box.classList.contains("invisible"),
-    countInvisible: count?.classList.contains("invisible") === true,
+    boxInvisible: box.classList.contains("opacity-0"),
+    countInvisible: count?.classList.contains("opacity-0") === true,
   };
 }
 
@@ -4231,8 +4230,8 @@ async function expectLabelsFitAfterInFrameChange() {
       sizes.resize(box);
     };
     const labelsHidden = () =>
-      box.classList.contains("invisible") &&
-      screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
+      box.classList.contains("opacity-0") &&
+      screen.queryByTestId("issue-labels-left")?.classList.contains("opacity-0") === true;
     const readFrame = (boxChanged = false) => {
       const before = box.getBoundingClientRect().width;
       sizes.resize(document.documentElement);
@@ -4420,7 +4419,7 @@ async function expectLabelsFitAfterInFrameChange() {
     await nextReadingFrame(true);
     await nextReadingFrame();
     expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
-    expect(box.classList.contains("invisible"), "the labels' box is drawn").toBe(false);
+    expect(box.classList.contains("opacity-0"), "the labels' box is drawn").toBe(false);
     const settled = { count: "+3 labels", hidden: [], shown: [] };
     expect(afterRereading, "the trim and count are right before paint").toEqual(settled);
     expect(labelsDrawn(room.width, room.narrowWhenDrawn)).toEqual(settled);

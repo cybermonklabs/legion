@@ -217,10 +217,10 @@ export function HeaderLabels({
       flushSync(() => setFit(next));
     };
     // A render here would observe the root inside the observer's delivery, and the browser
-    // defers that with a loop error; the classes hide this frame until React draws the reset.
+    // defers that with a loop error, so this adds by hand the classes the reset will draw.
     const readAgain = () => {
-      element.classList.add("invisible");
-      count.current?.classList.add("invisible");
+      element.classList.add("opacity-0", "pointer-events-none");
+      count.current?.classList.add("opacity-0", "pointer-events-none");
       setFit(null);
     };
     const observer = new ResizeObserver((entries) => {
@@ -298,7 +298,7 @@ export function HeaderLabels({
     <>
       {}
       <div
-        className={`flex h-5 min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "invisible" : ""}`}
+        className={`flex h-5 min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "opacity-0 pointer-events-none" : ""}`}
         data-testid="issue-header-labels"
         ref={box}
         style={drawn?.boxMinWidth === undefined ? undefined : { minWidth: drawn.boxMinWidth }}
@@ -310,7 +310,7 @@ export function HeaderLabels({
       </div>
       {left === 0 ? null : (
         <span
-          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums any-pointer-coarse:my-2 md:any-pointer-coarse:my-1 ${pageInkText} ${measuring ? "invisible" : ""}`}
+          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums any-pointer-coarse:my-2 md:any-pointer-coarse:my-1 ${pageInkText} ${measuring ? "opacity-0 pointer-events-none" : ""}`}
           data-testid="issue-labels-left"
           ref={count}
           style={drawn?.countWidth === undefined ? undefined : { minWidth: drawn.countWidth }}
