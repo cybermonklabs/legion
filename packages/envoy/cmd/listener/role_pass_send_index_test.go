@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -188,19 +187,20 @@ func TestARoleSendPassesOverACopyTheStreamGaveUp(t *testing.T) {
 	}
 }
 
-// TestARoleSendWaitsAtACopyTheLeaderCannotRead names two copies of the send's role in the index
-// and deletes the first from the stream while its keep time runs, with the stream's first sequence
-// below it, so the index read answers that the leader holds nothing there and nothing shows that
-// the copy left (keptCopyUnread). The drain waits at such a copy; the send must wait too: it is
-// behind the copy, and it does not pass the lane over as it does for a message NATS lists and
-// cannot read (passUnreadKept). The control row deletes nothing: the check finds the copy itself.
-func TestARoleSendWaitsAtACopyTheLeaderCannotRead(t *testing.T) {
+// TestARoleSendPassesOverANamedCopyTheStreamNoLongerHolds names two copies of the send's role in the
+// index and deletes the first from the stream while its keep time runs, with the stream's first
+// sequence below it. The index read asks the leader's state, with its list of removed messages,
+// whether the stream holds the copy (KeptMessageAt), as main's drain does, so it answers the copy as
+// a gap (keptGap, given up missing). The send's check must pass over the gap, as the sweep's wake
+// check does, and find the later copy as the older one it waits behind. The control row deletes
+// nothing: the check finds the copy itself.
+func TestARoleSendPassesOverANamedCopyTheStreamNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		unread bool
+		name    string
+		removed bool
 	}{
-		{name: "the leader holds nothing at the named copy", unread: true},
+		{name: "the named copy left the stream while its keep time runs", removed: true},
 		{name: "control: the named copy stands"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -212,28 +212,21 @@ func TestARoleSendWaitsAtACopyTheLeaderCannotRead(t *testing.T) {
 			_, seq := rig.keep(t, rig.role, "the named copy")
 			_, laterSeq := rig.keep(t, rig.role, "a later copy")
 			publishIndexNaming(t, rig.cfg, keptLane{role: rig.role}, seq, laterSeq)
-			if row.unread {
+			want := seq
+			if row.removed {
 				if err := client.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(ctx)); err != nil {
 					t.Fatalf("delete the named copy at %d: %v", seq, err)
 				}
 				if _, first, _, err := client.StreamPosition(ctx); err != nil || first >= seq {
 					t.Fatalf("UNKNOWN: after the delete the stream's first sequence is %d (%v), want below the named copy at %d", first, err, seq)
 				}
+				want = laterSeq
 			}
 			send := indexSend(t, rig, listenerTestEnvelope(contracts.RoleTopicPrefix+rig.role, "the send."+id.New()))
-			if !row.unread {
-				// behindKept would start a drain of the lane here; the check it runs is readOlderKept.
-				older, err := send.readOlderKept(ctx)
-				if err != nil || older == nil || older.stored.Sequence != seq {
-					t.Fatalf("the send's check of its lane answered %+v, %v; want the older copy at %d", older, err, seq)
-				}
-				return
-			}
-
-			behind := send.behindKept(ctx)
-			var unread *keptCopyUnread
-			if !behind || send.older == nil || send.warnedUnread || !errors.As(send.older.err, &unread) {
-				t.Fatalf("the send's check answered behind=%v with %+v and passed the lane over=%v; want it behind the named copy with a keptCopyUnread error, not passed over", behind, send.older, send.warnedUnread)
+			// behindKept would start a drain of the lane here; the check it runs is readOlderKept.
+			older, err := send.readOlderKept(ctx)
+			if err != nil || older == nil || older.stored.Sequence != want {
+				t.Fatalf("the send's check of its lane answered %+v, %v; want the older copy at %d", older, err, want)
 			}
 		})
 	}

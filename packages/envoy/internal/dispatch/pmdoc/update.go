@@ -21,7 +21,7 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, heldInFragment(frag), nil)
+	return writeDocument(txn, frag, want, heldInFragment(frag), nil, nil)
 }
 
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
@@ -31,14 +31,14 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, func() *Node { return held }, nil)
+	return writeDocument(txn, frag, want, func() *Node { return held }, nil, nil)
 }
 
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil)
+	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil, nil)
 }
 
 // UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
@@ -46,11 +46,19 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 // ReadUnshared read from frag, and neither may have changed since. runs is what
 // RenderedDocument.RunsTo answered for this edit: of other runs only a wrong number of blocks is
 // noticed. Then, and where before was made another way, the whole document is compared.
-func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) error {
+//
+// It answers what ReadUnshared reads from frag after the write. Each node that the write left alone
+// is the node of before itself, so nothing may change either document. The answer is empty where
+// before was made another way or under another schema, and where the written document breaks a rule.
+func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) (ValidDocument, error) {
 	if err := updateShape(txn, frag, want.doc); err != nil {
-		return err
+		return ValidDocument{}, err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc))
+	edited := &editedElements{}
+	if err := writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc), edited); err != nil {
+		return ValidDocument{}, err
+	}
+	return edited.read(txn, frag, before), nil
 }
 
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
@@ -63,11 +71,11 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, unchanged map[*Node]*crdt.YXmlElement) error {
+func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, unchanged map[*Node]*crdt.YXmlElement, edited *editedElements) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	buffers := writeBuffers{unchanged: unchanged}
+	buffers := writeBuffers{unchanged: unchanged, edited: edited}
 	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
@@ -149,6 +157,7 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 type writeBuffers struct {
 	attrs     []attrEntry
 	unchanged map[*Node]*crdt.YXmlElement
+	edited    *editedElements
 }
 
 func (b *writeBuffers) attributes(node *Node) []attrEntry {
@@ -189,6 +198,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	var childBuffer [8]normalizedChild
 	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
+	buffers.edited.hold(frag, ychildren)
 	countUpdateWork(len(ychildren))
 	y, p, yEnd, pEnd := unequalMiddle(ychildren, pchildren, buffers.unchanged)
 	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
@@ -476,6 +486,7 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
+	buffers.edited.create(element)
 	for _, attr := range buffers.attributes(node) {
 		if attr.value != nil && attr.name != "ychange" {
 			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
@@ -692,14 +703,8 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node, unchanged
 }
 
 func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(ytext)
-	if err != nil {
+	if _, err := yTextDeltaInTransaction(ytext); err != nil {
 		return err
-	}
-	for _, operation := range operations {
-		if _, ok := operation.Insert.(string); !ok {
-			return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, operation.Insert)
-		}
 	}
 
 	size := 0

@@ -308,13 +308,13 @@ func (p *outboxReadsPair) feedAnHourFromItsRetry(t *testing.T) []model.Event {
 	testwait.Until(t, "the feed of an unclaimed controller role waiting for a retry", func() (bool, bool) {
 		var waiting bool
 		if err := p.database.Pool.QueryRow(t.Context(),
-			`select published_at is null and next_attempt_at is not null from events where id = $1`, written[0].ID).Scan(&waiting); err != nil {
+			`select published_at is null and next_attempt_at is not null from event_delivery where id = $1`, written[0].ID).Scan(&waiting); err != nil {
 			t.Fatalf("read the pending feed: %v", err)
 		}
 		return waiting, waiting
 	})
 	if _, err := p.database.Pool.Exec(t.Context(),
-		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, written[0].ID); err != nil {
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, written[0].ID); err != nil {
 		t.Fatalf("move the feed's retry an hour away: %v", err)
 	}
 	return written

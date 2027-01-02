@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
@@ -31,6 +33,38 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 // table to which it adds rows.
 func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
 
+// RowSecurityClosingSQLForTest renders the key columns that the named tables lack, and the key stamps and the row policies that
+// they get once a migration closes them.
+func RowSecurityClosingSQLForTest(names ...string) (string, error) {
+	classes := maps.Clone(RowSecurityClasses)
+	for _, name := range names {
+		table := classes[name]
+		table.Unkeyed, table.Activated = false, true
+		classes[name] = table
+	}
+	keyed, err := rowSecuritySQL(classes, names)
+	if err != nil {
+		return "", err
+	}
+	var closing strings.Builder
+	for _, name := range names {
+		closing.WriteString(keyed.Columns[name])
+		if len(classes[name].Parents) != 0 {
+			stamp, err := classes.stampSQL(name)
+			if err != nil {
+				return "", err
+			}
+			closing.WriteString(stamp)
+		}
+		policies, err := rowSecurityPolicySQL(classes, name)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&closing, "drop policy if exists %s on %s;\n%s", openRolePolicy.Name, pgx.Identifier{"public", name}.Sanitize(), policies)
+	}
+	return closing.String(), nil
+}
+
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted
@@ -40,10 +74,16 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 
 func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
+func (r retiredIndex) unique() bool { return strings.HasPrefix(r.definition, "CREATE UNIQUE ") }
+
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
-		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+		create := "create index"
+		if index.unique() {
+			create = "create unique index"
+		}
+		statements[i] = create + " concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
 	}
 	return statements
 }
@@ -53,6 +93,11 @@ func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.R
 // ConnForTest is the connection that tx runs on, which a transaction of a Pool refuses to hand out.
 // What a test sends there reaches no record of the transaction.
 func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
+
+// PeopleSeeingProjectsSQLForTest is the set form of accessrule.PersonSeesProjectSQL, whose package holds the two equal.
+func PeopleSeeingProjectsSQLForTest(schema, projects string) string {
+	return peopleSeeingProjectsSQL(schema, projects)
+}
 
 // PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
 func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
@@ -94,13 +139,25 @@ func (s *Store) standingOwableIndexes(ctx context.Context) (owable int, standing
 
 // DropOwableIndexesForTest drops each index of the store's owable set that stands on its database
 // (standingOwableIndexes) and no other index, and answers how many it dropped of how many the set
-// holds.
+// holds. Where one of them replaces a retired index, it first builds the retired one again: a
+// deployment's stands until its replacement is built, and a unique one keeps its rule until then.
 func (s *Store) DropOwableIndexesForTest(ctx context.Context) (dropped, owable int, err error) {
 	owable, standing, err := s.standingOwableIndexes(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
 	if len(standing) > 0 {
+		rebuilds := RetiredIndexRebuildsForTest()
+		for i, index := range retiredIndexes {
+			if !slices.ContainsFunc(standing, func(owable pgx.Identifier) bool {
+				return owable[0] == index.schema && owable[1] == index.replacement
+			}) {
+				continue
+			}
+			if _, err := s.Pool.Exec(ctx, rebuilds[i]); err != nil {
+				return 0, owable, fmt.Errorf("build the retired index %s again before its replacement goes: %w", index.name, err)
+			}
+		}
 		names := make([]string, len(standing))
 		for i, index := range standing {
 			names[i] = index.Sanitize()
@@ -185,6 +242,23 @@ func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
 	return waiting
 }
 
+// StepsWaitingForOwnerForTest is how many steps of the server (InBackground) that need owner's lock
+// wait on p and let the writes go first, and how many wait at their place in the order.
+func (p *Pool) StepsWaitingForOwnerForTest(owner Owner) (givingWay, placed int) {
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	for _, turn := range p.turns.byLock[turnLock{owner: owner}] {
+		switch {
+		case !turn.step || turn.state == turnWorking:
+		case turn.number == stepWithoutNumber:
+			givingWay++
+		default:
+			placed++
+		}
+	}
+	return givingWay, placed
+}
+
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {
@@ -256,6 +330,26 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 	}
 }
 
+// EventKeyFunctionsForTest names the functions that give a request the ids of the events its policy admits.
+func EventKeyFunctionsForTest() []string {
+	names := make([]string, len(eventKeyReads))
+	for index, read := range eventKeyReads {
+		names[index] = read.function
+	}
+	return names
+}
+
+// SendRequestStatementForTest runs sql with args on q from a production file of package store,
+// so the request index check sees it as a statement that the server sent.
+func SendRequestStatementForTest(ctx context.Context, q Queryer, sql string, args ...any) error {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return err
+	}
+	rows.Close()
+	return rows.Err()
+}
+
 // SessionUseStatementsForTest returns what RecordSessionUse sends of a session that it knows: the limits of its
 // transaction, the look for the session and the record. The session is the first argument of the last two.
 func SessionUseStatementsForTest() (limit, known, record string) {
@@ -265,6 +359,7 @@ func SessionUseStatementsForTest() (limit, known, record string) {
 type openHooks struct {
 	budget          *int
 	idle            *time.Duration
+	applicationName *string
 	largeTableBytes *int64
 	extraMigrations fs.FS
 	retired         []string
@@ -281,6 +376,13 @@ func WithPoolBudget(budget int) OpenOption {
 // for one every fifth of it, though no more often than every second.
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) { options.hooks.idle = &idle }
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) { options.hooks.applicationName = &application }
 }
 
 func (h *openHooks) check(failed error) error {
@@ -314,6 +416,9 @@ func (h *openHooks) configure(config *pgxpool.Config) {
 		config.MaxConnIdleTime = *h.idle
 		config.HealthCheckPeriod = max(*h.idle/5, time.Second)
 	}
+	if h.applicationName != nil {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", *h.applicationName)
+	}
 }
 
 var productionPoolSizes = PoolLimits{
@@ -323,7 +428,7 @@ var productionPoolSizes = PoolLimits{
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 
@@ -345,9 +450,9 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
 // (LeaseCallers.Complete). Three lease connections already avoid a deadlock: each of the two
 // intakes' take-overs holds one and needs a second. The fourth lets them finish while a long leased
-// pass, such as the key fill, keeps one. The shared pool's minimum, 3, is the pool its setting's
-// floor opens in every process, and the background index builds' pool is never scaled
-// (unscaledConnections).
+// pass, such as the key fill, keeps one. The shared pool's minimum is the pool its setting's floor
+// opens in every process, the floors of its two parts together, and the background index builds'
+// pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {
@@ -455,4 +560,30 @@ func (p *Pool) Reset() {
 			pool.Reset()
 		}
 	}
+}
+
+// KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
+// use: they add an agent's project to its words in somebody else's item.
+func KeyFillStepsToBeginAgain() []string {
+	return []string{
+		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
+		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
+		"message_deliveries_error_author", "message_deliveries_error_receipts",
+		"definitions_answer_author",
+	}
+}
+
+func MigrationText(version int) (string, error) {
+	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
+	if err != nil {
+		return "", fmt.Errorf("find migration %d: %w", version, err)
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
+	}
+	text, err := migrationFiles.ReadFile(names[0])
+	if err != nil {
+		return "", fmt.Errorf("read migration %d: %w", version, err)
+	}
+	return string(text), nil
 }

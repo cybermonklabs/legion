@@ -57,20 +57,20 @@ func TestAKeptRoleDrainForwardsWhileTheIndexEndCannotBeRead(t *testing.T) {
 			}
 			sweepAgain(t, cfg, sweep)
 			newest, err := harness.client.LastStoredSequence(ctx, bus.KeptTopicPrefix+">")
-			if err != nil || newest != sweep.through || newest == kept.sequence {
-				t.Fatalf("the newest kept message is %d (%v) and the sweep's index ends at %d; want the index to end at the newest kept message, past the copy at %d", newest, err, sweep.through, kept.sequence)
+			if err != nil || newest != sweep.mark.Sequence || newest == kept.sequence {
+				t.Fatalf("the newest kept message is %d (%v) and the sweep's index ends at %d; want the index to end at the newest kept message, past the copy at %d", newest, err, sweep.mark.Sequence, kept.sequence)
 			}
 			claimRoleWith(t, harness, "ses_unread_index_holder", role, liveRoleActEntry)
-			reads.FailSequence(sweep.through, -1)
+			reads.FailSequence(sweep.mark.Sequence, -1)
 			ended := startDrain(ctx, cfg, role, time.Now)
 			if forwarded := testwait.Receive(t, "the copy's forward while the index end cannot be read", forwards); forwarded != item.EventID {
 				t.Fatalf("the drain forwarded event %s, want %s", forwarded, item.EventID)
 			}
 			if err := testwait.Receive(t, "the drain's end", ended); err != nil {
-				t.Fatalf("the drain ended with %v while only the index end at %d was unreadable", err, sweep.through)
+				t.Fatalf("the drain ended with %v while only the index end at %d was unreadable", err, sweep.mark.Sequence)
 			}
-			if !unreadAt(reads, sweep.through) {
-				t.Errorf("the drain never read the index end at %d, so it did not meet the fault:\n%s", sweep.through, harness.logs.String())
+			if !unreadAt(reads, sweep.mark.Sequence) {
+				t.Errorf("the drain never read the index end at %d, so it did not meet the fault:\n%s", sweep.mark.Sequence, harness.logs.String())
 			}
 		})
 	}
@@ -270,8 +270,8 @@ func TestASweepPassThatCannotReadItsStateStillRunsPendingHandovers(t *testing.T)
 				sweep = newKeptRoleSweep()
 			case "the kept end":
 				end, err := harness.client.LastStoredSequence(ctx, bus.KeptTopicPrefix+">")
-				if err != nil || end == sweep.through {
-					t.Fatalf("the newest kept message is %d (%v); want one past the sweep's mark at %d", end, err, sweep.through)
+				if err != nil || end == sweep.mark.Sequence {
+					t.Fatalf("the newest kept message is %d (%v); want one past the sweep's mark at %d", end, err, sweep.mark.Sequence)
 				}
 				reads.FailSequence(end, -1)
 				faulted = func(read bustest.StoredRead) bool { return read.Kind == bustest.SequenceRead && read.Seq == end }

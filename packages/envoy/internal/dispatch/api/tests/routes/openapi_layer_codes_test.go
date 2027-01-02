@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -248,6 +248,13 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 				project := tour.Project(t)
 				caller, token := brokerToken(t, func(jkt string) ciphertoken.Introspection { return testserver.LiveDaemonTokenOf(jkt, project) })
 				return caller.Presenting(t, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", token, map[string]any{"epoch": 0})
+			},
+		},
+		{
+			layer: "the as_of gate of a row that no query decoder reads", method: http.MethodGet, pattern: "/settings/delivery",
+			code: apicode.AsOfNotServed.Name(),
+			request: func(*testing.T) *http.Request {
+				return asPerson(httptest.NewRequest(http.MethodGet, "/api/v2/settings/delivery?as_of=2026-01-01T00:00:00Z", nil))
 			},
 		},
 		{

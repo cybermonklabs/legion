@@ -123,12 +123,22 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			logsOnlyACommittedFilePickerUpload(t, version)
+		})
+	}
+}
+
+func logsOnlyACommittedFilePickerUpload(t *testing.T, version string) {
+	t.Helper()
 	logged, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
-	base := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	base := version + "/agents/" + apitest.AgentSession + "/artifacts"
 
 	checkLine := func(t *testing.T, line string, want []string) {
 		t.Helper()
@@ -175,6 +185,9 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			path, mime, wantStatus := base, "text/plain", http.StatusCreated
 			if row.queryAndHeader {
 				path += "?upload_source=file-picker"
+				if version == "/api/v2" {
+					wantStatus = http.StatusBadRequest
+				}
 			}
 			if row.bearer {
 				fields["actor"] = `{"kind":"session","id":"uploader-session"}`
@@ -236,7 +249,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
 				}
 				want = []string{
-					"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
+					"method=POST", "route=" + version + "/agents/{session_id}/artifacts", "path=" + base,
 					"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
 					"upload_source=file-picker", "artifact_id=" + created.Artifact.ID, fmt.Sprintf("artifact_version=%d", created.Version.Number),
 				}
@@ -1124,7 +1137,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	}
 }
 
-func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, uint32) {
+func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, storetest.CurrentPID) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	deps.Store = callStore
@@ -1278,7 +1291,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, searchkit.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchkit.SearchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1359,34 +1372,12 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("fallback wrote %d access lines, want one", len(lines))
 		}
+		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != "keyword" {
+			t.Errorf("the request line did not record the failed keyword fallback: %s", lines[0])
+		}
 		key := accesslogtest.Field(lines[0], "search_key")
 		if key == "" {
 			t.Fatalf("fallback request line has no search key: %s", lines[0])
-		}
-	})
-
-	t.Run("failed hedged keyword read keeps the meaning timeout", func(t *testing.T) {
-		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
-		w := testserver.NewHedgeWorld(t, hedge)
-		testserver.EndSearchStatementsAt(t, w.Served, bound)
-		settings := (*searchkit.SearchKeywordScanForTest)
-		(*searchkit.SearchKeywordScanForTest) = []string{`set local statement_timeout = 'not a duration'`}
-		testcleanup.Add(t, func() { (*searchkit.SearchKeywordScanForTest) = settings })
-		release := apitest.HoldMeaningStatements(t, w.Database)
-		defer release()
-		before := len(apitest.AccessLines(t, logged))
-		answer := apitest.SearchBeforeTheBinaryDeadline(t, w.Handler, apitest.AliceSearch(t.Context(), "/api/v1/search", "q="+apitest.HedgeQuery))
-		apitest.RequireSearchTimedOut(t, answer, bound, w.Issue)
-		lines := apitest.AccessLines(t, logged)[before:]
-		if len(lines) != 1 {
-			t.Fatalf("hedged search wrote %d access lines, want one", len(lines))
-		}
-		if fallback := accesslogtest.Field(lines[0], "search_fallback"); fallback != searchkit.SearchFallbackKeywordForTest {
-			t.Fatalf("hedged search request line names search_fallback=%q, want %q: %s", fallback, searchkit.SearchFallbackKeywordForTest, lines[0])
-		}
-		key := accesslogtest.Field(lines[0], "search_key")
-		if key == "" {
-			t.Fatalf("hedged search request line has no search key: %s", lines[0])
 		}
 	})
 }
@@ -1538,13 +1529,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a number of nine digits",
 			url.Values{"q": {nineDigitNumber}},
-			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a run ID at a cut",
 			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1561,7 +1552,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
-		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKindsForTest[:]}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKinds[:]}, false)
 		if unnamed == named {
 			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}

@@ -40,7 +40,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	registeredUnder := func(t *testing.T, consumer bool, projects []string, topics ...string) (rig *privateRig, token string, logs *logtest.Buffer) {
 		t.Helper()
 		rig = newPrivateRig(t)
-		rig.relays.setOwned(false)
+		rig.relays.clearOwned(nil)
 		logs = &logtest.Buffer{}
 		rig.harness.config.logger = logging.NewWithWriter("test", logs)
 		rig.rebuildRoutes()
@@ -393,7 +393,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				if consumer {
 					standIn = startSessionStandIn(t, a.url, sessionID, answerDone)
 				} else {
-					a.relays.setOwned(false)
+					a.relays.clearOwned(nil)
 				}
 				a.makePrivate(t, "PRIV")
 				requireStatus(t, a.subscribe(t, a.personToken(sessionID, "INFRA", "PRIV"), sessionID, public), http.StatusOK, "the broad registration")
@@ -1130,7 +1130,7 @@ func TestARefusedPrivateRegistrationCompletesAnUnknownRemovalBeforeIts503(t *tes
 	const privateTopic = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const publicTopic = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	a := newPrivateRig(t)
-	a.relays.setOwned(false)
+	a.relays.clearOwned(nil)
 	a.makePrivate(t, "PRIV")
 	requireStatus(t, a.subscribe(t, a.personToken(target, "INFRA", "PRIV"), target, privateTopic, publicTopic), http.StatusOK, "the broad registration")
 	rows := &rowReads{}

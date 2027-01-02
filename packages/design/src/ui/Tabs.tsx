@@ -8,7 +8,7 @@ import {
   useLayoutEffect,
   useState,
 } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { CONTROL_FACE, CONTROL_TARGET, MD_CLEARANCE_FOR_28 } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 
 interface ListedTab {
@@ -20,7 +20,7 @@ interface TabsState {
   readonly selected: string;
   readonly select: (value: string) => void;
   readonly stop: string;
-  readonly setStop: (value: string) => void;
+  readonly setStop: (value: string | undefined) => void;
   readonly join: (tab: ListedTab) => () => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
@@ -130,12 +130,23 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
 
 export type TabListProps = ComponentPropsWithRef<"div"> & { readonly lineBelow?: boolean };
 
-export function TabList({ className, lineBelow = true, onKeyDown, ...props }: TabListProps) {
+export function TabList({
+  className,
+  lineBelow = true,
+  onBlur,
+  onKeyDown,
+  ...props
+}: TabListProps) {
+  const { setStop } = useTabs();
   return (
     <div
       {...props}
       {...usePaletteMark()}
-      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 ${MD_CLEARANCE_FOR_28} ${className ?? ""}`}
+      onBlur={(event) => {
+        onBlur?.(event);
+        if (!event.currentTarget.contains(event.relatedTarget)) setStop(undefined);
+      }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
         moveFocus(event);
@@ -192,7 +203,7 @@ export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...prop
 
 export type TabPanelProps = ComponentPropsWithRef<"div"> & { readonly value: string };
 
-export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPanelProps) {
+export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
   const { selected, setPanelId, tabId } = useTabs();
   const paletteMark = usePaletteMark();
   const ownId = useId();
@@ -209,7 +220,6 @@ export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPa
       data-design-focus=""
       id={panelId}
       role="tabpanel"
-      tabIndex={tabIndex}
     />
   );
 }

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -20,6 +21,7 @@ import (
 
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.IssuePodDeleter  = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
 	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
@@ -471,10 +473,18 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := due(ctx); err != nil {
 		return err
 	}
+	if err := r.evictRoundPod(ctx, name, v.pod.UID); err != nil {
+		if errors.Is(err, errPodNotTheTarget) {
+			r.log.Info("sandbox runtime: the pod a finished update round would replace is already gone or replaced", "sandbox", name, "pod", v.pod.UID, key, of, "error", err)
+			return nil
+		}
+		return fmt.Errorf("replace %s's pod: %w", of, err)
+	}
 	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
+		r.tellFailure(ctx, s, runtime.PodFailure{Update: true}, err)
 		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
 	}
 	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)

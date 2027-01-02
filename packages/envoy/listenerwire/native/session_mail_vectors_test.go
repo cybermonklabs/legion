@@ -25,6 +25,8 @@ type sessionMailVector struct {
 	Reason   string          `json:"reason"`
 	Faults   []string        `json:"faults"`
 	Session  string          `json:"session"`
+	Subject  string          `json:"subject"`
+	Request  string          `json:"request_id"`
 	Headers  [][2]string     `json:"headers"`
 	Written  *struct {
 		Headers [][2]string `json:"headers"`
@@ -65,7 +67,7 @@ func takeFaults(value any) (faults []string) {
 			faults = append(faults, fault)
 			delete(value, "fault")
 		}
-		for _, name := range []string{"result", "given_again", "copies", "copy"} {
+		for _, name := range []string{"result", "given_again", "copies", "copy", "messages"} {
 			faults = append(faults, takeFaults(value[name])...)
 		}
 	}

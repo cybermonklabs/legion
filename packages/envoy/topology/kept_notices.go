@@ -13,11 +13,17 @@ import (
 // subject, so a read of a rare notice walks no block of ENVOY_NOTIFICATIONS. The row, its durable,
 // its sizing input (keptNoticesLimit) and the grants (natsgrant's keptNoticesPublish and
 // keptNoticesDurable) retire together.
+//
+// The row stores a second subject, MarkedExpirySubject, for Dispatch's marked role expiries
+// (dispatch://INFRA-9487 keeps them here, not in a stream of their own), so the one row declares
+// the stream either change finds on the hub. Dispatch's durable keeps its filter, the notices' own
+// subjects: it reads no marked expiry.
 const (
 	KeptNoticesStream        = "ENVOY_KEPT_NOTICES"
 	KeptNoticesSubjectPrefix = "envoy.kept.notices."
 	KeptNoticesSubjects      = KeptNoticesSubjectPrefix + ">"
 	KeptNoticesDurable       = "dispatch-kept-notices"
+	MarkedExpirySubject      = "envoy.dispatch.marked-expiry.v1"
 )
 
 // KeptGivenUpPerHour is the most given-up notices one listener stores in an hour: cmd/listener's
@@ -76,7 +82,7 @@ func keptNotices() Store {
 	return Store{
 		Stream: &nats.StreamConfig{
 			Name:       KeptNoticesStream,
-			Subjects:   []string{KeptNoticesSubjects},
+			Subjects:   []string{KeptNoticesSubjects, MarkedExpirySubject},
 			Retention:  nats.LimitsPolicy,
 			Storage:    nats.FileStorage,
 			Replicas:   3,
@@ -98,11 +104,9 @@ func keptNotices() Store {
 				MaxAckPending: 1000,
 				AckWait:       2 * time.Minute,
 			},
-			Owner:  "dispatch://INFRA-3663",
-			Source: "internal/dispatch/outbox, takeKeptNotices: acked once the notice's holder transaction commits",
+			Source: "dispatch://INFRA-3663; internal/dispatch/outbox, takeKeptNotices: acked once the notice's holder transaction commits",
 		}},
-		Owner:  "dispatch://INFRA-3663",
-		Source: "the listeners' kept notices to Dispatch; the limits are keptNoticesLimit's",
+		Source: "dispatch://INFRA-3663; the listeners' kept notices to Dispatch; the limits are keptNoticesLimit's",
 		Limit:  keptNoticesLimit(),
 	}
 }

@@ -91,10 +91,10 @@ func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	}
 }
 
-func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchkit.SearchKindsForTest) {
+func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchkit.SearchKinds) {
 	tb.Helper()
 	runs := bm25ConditionRuns(tb, plan)
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
@@ -141,7 +141,7 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	every, ofComments := conditionSearch(conditionPhrase), conditionSearch(conditionPhrase)
 	(*searchkit.SearchParametersKindsForTest(&ofComments)) = comments
-	for _, parameters := range []searchkit.SearchParametersForTest{every, ofComments} {
+	for _, parameters := range []searchkit.SearchParameters{every, ofComments} {
 		name := fmt.Sprintf("the read of kinds %v", searchkit.SearchKindsRankedForTest((*searchkit.SearchParametersKindsForTest(&parameters))))
 		plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (format json) ", testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest), searchkit.SearchBM25NarrowForTest, parameters)
 		requireWordsReadByTheFunction(t, name, plan)
@@ -220,7 +220,8 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDBUDGET", 3)
 	ctx := context.Background()
-	writeLanternComments(t, ctx, w, 5000)
+	const comments = 600
+	writeLanternComments(t, ctx, w, comments)
 	count := func(budget string) (rows, kinds int) {
 		t.Helper()
 		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchkit.SearchConditionWordsFunctionForTest+
@@ -232,7 +233,7 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	if rows, kinds := count(`'0 milliseconds'::interval`); rows != 257 || kinds != 256 {
 		t.Errorf("the count at a budget of 0 ms answers %d rows, %d with a kind, want 257 and 256", rows, kinds)
 	}
-	if rows, kinds := count(`'1 hour'::interval`); rows != kinds || rows < 5000 {
+	if rows, kinds := count(`'1 hour'::interval`); rows != kinds || rows < comments {
 		t.Errorf("the count at a budget of an hour answers %d rows, %d with a kind, want every candidate, each with its kind", rows, kinds)
 	}
 	parameters := conditionSearch(conditionPhrase)

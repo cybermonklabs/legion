@@ -1,0 +1,16 @@
+# nats-edge-listener-takes-listener-families: the service issues an edge listener's login with the families of a listener that holds sessions, so it is refused the relay replies that it alone writes.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginLevelRecordIssued
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -304,9 +304,7 @@
+ 		return natsgrant.FamilyGrantDispatch
+ 	case config.NATSDispatchListener:
+ 		return natsgrant.FamilyGrantDispatchListener
+-	case config.NATSEdgeListener:
+-		return natsgrant.FamilyGrantEdge
+-	case config.NATSListener, config.NATSWebhookListener:
++	case config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
+ 		return natsgrant.FamilyGrantListener
+ 	case config.NATSRoleStorage:
+ 		return natsgrant.FamilyGrantRoleStorage

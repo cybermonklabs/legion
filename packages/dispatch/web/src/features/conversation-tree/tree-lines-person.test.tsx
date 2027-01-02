@@ -15,7 +15,15 @@ import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
-import { conversationPage, KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
+import {
+  conversationPage,
+  IDS,
+  KEY,
+  onShortWait,
+  READ_MARK_ANSWERS,
+  READER,
+  treeNode,
+} from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -564,7 +572,7 @@ const made =
   () =>
     Promise.resolve(
       kind === "requirement"
-        ? { nodes: [{ address: "dispatch://requirement/r1", revision: "1" }] }
+        ? { nodes: [{ address: `dispatch://requirement/${IDS.r1}`, revision: "1" }] }
         : { id: "c1" }
     );
 
@@ -632,7 +640,7 @@ const STORED = { post: "comment", question: "ask", requirement: "requirement" } 
 function madeRow(
   kind: keyof typeof STORED,
   words: string,
-  id = "n1",
+  id: string = IDS.r2,
   parent: ConversationNode | null = null
 ): ConversationNode {
   return treeNode(
@@ -1466,7 +1474,7 @@ for (const kind of ["post", "question", "requirement"] as const) {
       expect(sent).toHaveLength(1);
 
       const again = open("alice", {
-        nodes: [madeRow(kind, "The first words.", kind === "requirement" ? "r1" : "c1")],
+        nodes: [madeRow(kind, "The first words.", kind === "requirement" ? IDS.r1 : "c1")],
       });
       expect(wordsOf(again.view)).toEqual(["The later words."]);
       expect(again.view.result.current.live).toBe(key);
@@ -1490,12 +1498,12 @@ function nodeServer(answers: Answer[]) {
     ops.push(request.body.ops ?? [request.body]);
     const answer = answers.shift();
     if (answer !== undefined) await answer();
-    return { nodes: [{ address: "dispatch://check/k1", revision: String(ops.length) }] };
+    return { nodes: [{ address: `dispatch://check/${IDS.c1}`, revision: String(ops.length) }] };
   }) as never);
   return { ops, restore: () => send.mockRestore() };
 }
 
-const checkRow = (text: string, negative: string, id = "k1", hour = 10) =>
+const checkRow = (text: string, negative: string, id = IDS.c1, hour = 10) =>
   treeNode(
     {
       attributes: { negative_control: negative },
@@ -1506,13 +1514,13 @@ const checkRow = (text: string, negative: string, id = "k1", hour = 10) =>
       revision: "88",
       text,
     },
-    madeRow("requirement", "The requirement.", "r1")
+    madeRow("requirement", "The requirement.", IDS.r1)
   );
 
 function writeCheck(view: View): string {
   let key = "";
   act(() => {
-    key = view.result.current.open({ after: null, parent: "requirement/r1" }, "check");
+    key = view.result.current.open({ after: null, parent: `requirement/${IDS.r1}` }, "check");
   });
   act(() => view.result.current.type(key, "The check."));
   act(() => view.result.current.setNegative(key, "It fails so."));
@@ -1523,7 +1531,7 @@ function writeCheck(view: View): string {
 test("a check whose Fails-when words change while its first send has no answer sends them once the check is stored, at the revision its write gave it", async () => {
   const { ops, restore } = nodeServer([lost]);
   try {
-    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
     const key = writeCheck(alice.view);
     await waitFor(() =>
       expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
@@ -1535,7 +1543,7 @@ test("a check whose Fails-when words change while its first send has no answer s
     expect(ops[2]).toEqual([
       {
         fields: { negative_control: "It fails otherwise." },
-        node: "dispatch://check/k1",
+        node: `dispatch://check/${IDS.c1}`,
         op: "set",
         revision: "2",
       },
@@ -1544,7 +1552,7 @@ test("a check whose Fails-when words change while its first send has no answer s
       expect(alice.view.result.current.lines[0]?.savedNegative).toBe("It fails otherwise.")
     );
     expect(alice.view.result.current.lines[0]?.stored).toEqual({
-      id: "k1",
+      id: IDS.c1,
       kind: "check",
       revision: "3",
     });
@@ -1569,11 +1577,11 @@ test("words written over a requirement's edit that has no answer wait for it: th
     rewrite(alice.view, key, "The words.");
     await waitFor(() => expect(ops).toHaveLength(4));
     expect(ops[1]).toEqual([
-      { node: "dispatch://check/k1", op: "text", revision: "1", text: "Other words." },
+      { node: `dispatch://check/${IDS.c1}`, op: "text", revision: "1", text: "Other words." },
     ]);
     expect(ops[2]).toEqual(ops[1] as Record<string, unknown>[]);
     expect(ops[3]).toEqual([
-      { node: "dispatch://check/k1", op: "text", revision: "3", text: "The words." },
+      { node: `dispatch://check/${IDS.c1}`, op: "text", revision: "3", text: "The words." },
     ]);
     alice.view.unmount();
   } finally {
@@ -1588,9 +1596,9 @@ for (const [landing, answer] of [
   test(`words written over a check's edit whose send is answered ${landing} wait for the next read of the tree and go out at the revision it shows`, async () => {
     const { ops, restore } = nodeServer([async () => undefined, lost, answer]);
     try {
-      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
       const key = writeCheck(alice.view);
-      await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
+      await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe(IDS.c1));
       rewrite(alice.view, key, "Other words.");
       await waitFor(() =>
         expect(alice.view.result.current.lines[0]?.failed).toBe(
@@ -1602,7 +1610,7 @@ for (const [landing, answer] of [
       await waitFor(() => expect(ops).toHaveLength(4));
       expect(ops[2]).toEqual(ops[1] as Record<string, unknown>[]);
       expect(ops[3]).toEqual([
-        { node: "dispatch://check/k1", op: "text", revision: "88", text: "The last words." },
+        { node: `dispatch://check/${IDS.c1}`, op: "text", revision: "88", text: "The last words." },
       ]);
       await waitFor(() =>
         expect(alice.view.result.current.lines[0]?.savedText).toBe("The last words.")
@@ -1623,9 +1631,11 @@ for (const [landing, answer] of [
     test(`Fails-when words of a check left ${leaves} the read that follows an edit answered ${landing} are not sent over somebody else's: they stay in the line, which says the row changed meanwhile, and other words go out at the revision read`, async () => {
       const { ops, restore } = nodeServer([async () => undefined, answer]);
       try {
-        const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+        const alice = open("alice", {
+          nodes: [madeRow("requirement", "The requirement.", IDS.r1)],
+        });
         const key = writeCheck(alice.view);
-        await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
+        await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe(IDS.c1));
         alice.tree.nodes = [
           ...alice.tree.nodes,
           checkRow("Other words.", "Somebody else's way to fail."),
@@ -1652,7 +1662,7 @@ for (const [landing, answer] of [
         expect(ops[2]).toEqual([
           {
             fields: { negative_control: "Alice's last way to fail." },
-            node: "dispatch://check/k1",
+            node: `dispatch://check/${IDS.c1}`,
             op: "set",
             revision: "88",
           },
@@ -1668,7 +1678,9 @@ for (const [landing, answer] of [
     onShortRetry(async () => {
       const { ops, restore } = nodeServer([lost, answer]);
       try {
-        const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+        const alice = open("alice", {
+          nodes: [madeRow("requirement", "The requirement.", IDS.r1)],
+        });
         const key = writeCheck(alice.view);
         await waitFor(() =>
           expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
@@ -1780,7 +1792,7 @@ test("later Fails-when words of a new check whose answer was lost stay in its li
   onShortRetry(async () => {
     const { ops, restore } = nodeServer([lost, committed]);
     try {
-      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
       const key = writeCheck(alice.view);
       await waitFor(() =>
         expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
@@ -1810,12 +1822,12 @@ test("later words of a check that somebody changed since are refused, stay in it
       throw new ApiError(409, {
         code: "NODE_CHANGED",
         error: "The node changed.",
-        ...({ current_revision: "77", node: "dispatch://check/k1" } as object),
+        ...({ current_revision: "77", node: `dispatch://check/${IDS.c1}` } as object),
       });
     },
   ]);
   try {
-    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
     const key = writeCheck(alice.view);
     await waitFor(() =>
       expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
@@ -1833,7 +1845,7 @@ test("later words of a check that somebody changed since are refused, stay in it
     rewrite(alice.view, key, "The last words.");
     await waitFor(() => expect(ops).toHaveLength(4));
     expect(ops[3]).toEqual([
-      { node: "dispatch://check/k1", op: "text", revision: "77", text: "The last words." },
+      { node: `dispatch://check/${IDS.c1}`, op: "text", revision: "77", text: "The last words." },
     ]);
     alice.view.unmount();
   } finally {
@@ -1851,7 +1863,7 @@ for (const landing of ["KEY_COMMITTED", "its answer"] as const) {
       },
     ]);
     try {
-      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+      const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
       const key = writeCheck(alice.view);
       act(() => alice.view.result.current.reopen(key));
       act(() => alice.view.result.current.type(key, ""));
@@ -1880,7 +1892,7 @@ for (const landing of ["KEY_COMMITTED", "its answer"] as const) {
           [
             {
               fields: { negative_control: "It fails otherwise." },
-              node: "dispatch://check/k1",
+              node: `dispatch://check/${IDS.c1}`,
               op: "set",
               revision: "1",
             },
@@ -1898,7 +1910,7 @@ const changedSince = async () => {
   throw new ApiError(409, {
     code: "NODE_CHANGED",
     error: "The node changed.",
-    ...({ current_revision: "88", node: "dispatch://check/k1" } as object),
+    ...({ current_revision: "88", node: `dispatch://check/${IDS.c1}` } as object),
   });
 };
 
@@ -1928,10 +1940,12 @@ for (const [what, written, kept] of WRITTEN_WHILE_OUT) {
         },
       ]);
       try {
-        const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+        const alice = open("alice", {
+          nodes: [madeRow("requirement", "The requirement.", IDS.r1)],
+        });
         const key = writeCheck(alice.view);
         const live = () => alice.view.result.current;
-        await waitFor(() => expect(live().lines[0]?.stored?.id).toBe("k1"));
+        await waitFor(() => expect(live().lines[0]?.stored?.id).toBe(IDS.c1));
         act(() => live().reopen(key));
         act(() => live().setNegative(key, "Alice's way to fail."));
         rewrite(alice.view, key, "Alice's words.");
@@ -1952,7 +1966,7 @@ for (const [what, written, kept] of WRITTEN_WHILE_OUT) {
         rewrite(alice.view, key, "Alice's last words.");
         await waitFor(() => expect(ops).toHaveLength(3));
         expect(ops[2]?.[0]).toEqual({
-          node: "dispatch://check/k1",
+          node: `dispatch://check/${IDS.c1}`,
           op: "text",
           revision: "88",
           text: "Alice's last words.",
@@ -1975,10 +1989,10 @@ test("a check left with its words emptied while an edit of it is out does not se
     },
   ]);
   try {
-    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
     const key = writeCheck(alice.view);
     const live = () => alice.view.result.current;
-    await waitFor(() => expect(live().lines[0]?.stored?.id).toBe("k1"));
+    await waitFor(() => expect(live().lines[0]?.stored?.id).toBe(IDS.c1));
     act(() => live().reopen(key));
     act(() => live().setNegative(key, "Alice's way to fail."));
     rewrite(alice.view, key, "Alice's words.");
@@ -2001,9 +2015,9 @@ test("a check left with its words emptied while an edit of it is out does not se
 test("leaving a stored check with its words emptied puts them back and saves the Fails-when words written with it", async () => {
   const { ops, restore } = nodeServer([]);
   try {
-    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
     const key = writeCheck(alice.view);
-    await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
+    await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe(IDS.c1));
     act(() => alice.view.result.current.reopen(key));
     act(() => alice.view.result.current.setNegative(key, "It fails otherwise."));
     rewrite(alice.view, key, "");
@@ -2023,10 +2037,13 @@ test("leaving a stored check with its words emptied puts them back and saves the
 test("a new check that holds Fails-when words alone stays when it is left, and goes once both are empty", async () => {
   const { ops, restore } = nodeServer([]);
   try {
-    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", "r1")] });
+    const alice = open("alice", { nodes: [madeRow("requirement", "The requirement.", IDS.r1)] });
     let key = "";
     act(() => {
-      key = alice.view.result.current.open({ after: null, parent: "requirement/r1" }, "check");
+      key = alice.view.result.current.open(
+        { after: null, parent: `requirement/${IDS.r1}` },
+        "check"
+      );
     });
     act(() => alice.view.result.current.setNegative(key, "It fails so."));
     act(() => alice.view.result.current.leave(key));
@@ -2051,7 +2068,10 @@ for (const kept of [undefined, "Words from before."]) {
       const line = { after: null, key: "line:kept", kind: "post", parent: null, text: kept };
       window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify([line]));
     }
-    answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+    answerRequests(
+      ...READ_MARK_ANSWERS,
+      http.get("/api/v1/issues/:key/asks", () => Response.json([]))
+    );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const known = Promise.withResolvers<void>();
     const who = spyOn(api, "whoAmI").mockImplementation(async () => {
@@ -2134,12 +2154,12 @@ for (const kind of ["post", "requirement"] as const) {
   };
   const answerAt = (revision: string) =>
     kind === "requirement"
-      ? { nodes: [{ address: "dispatch://requirement/n1", revision, state: "proposed" }] }
+      ? { nodes: [{ address: `dispatch://requirement/${IDS.r2}`, revision, state: "proposed" }] }
       : { id: "c1" };
   const answer = answerAt("1");
   const rowMade = (text: string, revision: string) =>
     treeNode({
-      id: kind === "post" ? "c1" : "n1",
+      id: kind === "post" ? "c1" : IDS.r2,
       kind: kind === "post" ? "comment" : kind,
       made_at: "2026-12-30T10:01:00Z",
       parent: { first_line: "A post.", id: "top", kind: "comment", supertag: "" },
@@ -2230,7 +2250,7 @@ for (const kind of ["post", "requirement"] as const) {
           onFakeClock(async () => {
             const row = treeNode({
               author: [READER],
-              id: "row",
+              id: IDS.r3,
               kind: kind === "post" ? "comment" : kind,
               made_at: "2026-12-30T10:01:00Z",
               parent: { first_line: "A post.", id: "top", kind: "comment", supertag: "" },
@@ -2239,7 +2259,7 @@ for (const kind of ["post", "requirement"] as const) {
             });
             const edited = rowLine(
               assembleTree([top, row]).rows.get(
-                kind === "post" ? "comment/row" : "requirement/row"
+                kind === "post" ? `comment/${IDS.r3}` : `requirement/${IDS.r3}`
               ) as never
             ) as Line;
             const held = Promise.withResolvers<unknown>();
@@ -2264,11 +2284,11 @@ for (const kind of ["post", "requirement"] as const) {
                 revision += 1;
                 return Promise.resolve(
                   kind === "post"
-                    ? { id: "row" }
+                    ? { id: IDS.r3 }
                     : {
                         nodes: [
                           {
-                            address: "dispatch://requirement/row",
+                            address: `dispatch://requirement/${IDS.r3}`,
                             revision: String(revision),
                             state: "proposed",
                           },
@@ -2670,7 +2690,7 @@ for (const kind of ["post", "requirement"] as const) {
     onFakeClock(async () => {
       const row = treeNode({
         author: [READER],
-        id: "row",
+        id: IDS.r3,
         kind: kind === "post" ? "comment" : kind,
         made_at: "2026-12-30T10:01:00Z",
         revision: "1",
@@ -2680,7 +2700,7 @@ for (const kind of ["post", "requirement"] as const) {
       const [first, second] = [tabOf([top, row]), tabOf([top, row])];
       const closes = [first.attach(), second.attach()];
       const saved = first.store;
-      const shown = assembleTree([top, row]).rows.get(`${row.kind}/row`);
+      const shown = assembleTree([top, row]).rows.get(`${row.kind}/${IDS.r3}`);
       const opened = shown === undefined ? undefined : rowLine(shown);
       if (opened === undefined) throw new Error("the row takes no edit");
       try {

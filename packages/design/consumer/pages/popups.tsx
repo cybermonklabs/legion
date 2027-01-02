@@ -19,12 +19,12 @@ import {
   DialogPopup,
   DialogTitle,
   DialogTrigger,
-  Icon,
   innermostModal,
   Menu,
   MenuItem,
   MenuPopup,
   MenuTrigger,
+  PickerTrigger,
   Popover,
   PopoverClose,
   PopoverPopup,
@@ -48,6 +48,7 @@ const PRIORITIES = ["Low", "Normal", "Urgent"] as const;
 const LABELS = ["Red", "Green", "Lime"];
 const REFRESHED_LABELS = ["Green", "Red", "Brick red", "Lime"];
 const ASSIGNEES = ["Ari", "Jo"];
+const PLAN = "Version 2 - the plan after the second review";
 
 function LabelPicker() {
   const [labels, setLabels] = useState(LABELS);
@@ -194,7 +195,6 @@ export function Page() {
       <Select<string> defaultValue="Normal">
         <SelectTrigger aria-label="Priority" sizing="content">
           <SelectValue />
-          <Icon name="chevron-down" />
         </SelectTrigger>
         <SelectPopup aria-label="Priorities" align="start">
           {PRIORITIES.map((priority) => (
@@ -235,14 +235,31 @@ export function Page() {
           <Tab value="overview">Overview</Tab>
           <Tab value="notes">Notes</Tab>
         </TabList>
-        <TabPanel id="example-overview" value="overview">
+        <TabPanel id="example-overview" tabIndex={0} value="overview">
           Project overview
         </TabPanel>
-        <TabPanel id="example-notes" value="notes">
+        <TabPanel id="example-notes" tabIndex={0} value="notes">
           Notes for the next review
         </TabPanel>
       </Tabs>
       <ChangingRows />
+      <div className="w-48">
+        <Popover>
+          <PopoverTrigger
+            render={
+              <PickerTrigger aria-label={`Plan: ${PLAN}`} wordsTitle={PLAN}>
+                {PLAN}
+              </PickerTrigger>
+            }
+          />
+          <PopoverPopup aria-label="Plans" align="start">
+            <PopoverClose>Close plans</PopoverClose>
+          </PopoverPopup>
+        </Popover>
+      </div>
+      <div>
+        <PickerTrigger look="head">Snooze</PickerTrigger>
+      </div>
     </div>
   );
 }

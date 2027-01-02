@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -177,14 +179,17 @@ func (s *Server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	}
 	summary := query.Get("summary") == "true"
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
-	body, _, err := s.ReadPriorities(r.Context(), projects, summary)
+	if !summary {
+		httpanswer.DeclareReadBound(w, priorityReadBound)
+	}
+	body, _, err := s.ReadPriorities(r.Context(), w, projects, summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
 	s.readPriorityReferences(r, body.Priorities)
-	core.WriteJSON(w, http.StatusOK, body)
+	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 type createPriorityInput struct {
@@ -196,16 +201,8 @@ type createPriorityInput struct {
 	Actor       *model.Actor `json:"actor"`
 }
 
-func (s *Server) createPriority(w http.ResponseWriter, r *http.Request) {
-	var input createPriorityInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.createPriorityFrom(w, r, input)
-}
-
-func (s *Server) createPriorityFrom(w http.ResponseWriter, r *http.Request, input createPriorityInput) {
+func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
+	input := core.V2Body[createPriorityInput](r)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -275,7 +272,7 @@ func (s *Server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		MadeBy:      actor,
 	}, texttrees.Wanted(r))
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, input.Description)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type patchPriorityInput struct {
@@ -436,7 +433,7 @@ func (s *Server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if input.Description != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {
@@ -502,43 +499,6 @@ func priorityChangedQuote(value string) string {
 	return fmt.Sprintf("%q", head)
 }
 
-func (s *Server) deletePriority(w http.ResponseWriter, r *http.Request) {
-	var input core.ActorInput
-	if !s.DecodeOptionalJSON(w, r, &input) {
-		return
-	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.deletePriorityAs(w, r, actor)
-}
-
-func (s *Server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	id := r.PathValue("id")
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
-		s.RefusePriorityWrite(w, r, id, err)
-		return
-	}
-	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func priorityEvent(actor model.Actor, id, change string) model.Event {
 	return model.PriorityUpdated.New(model.Event{}, actor, model.PriorityEventPayload{ID: id, Change: change})
 }
@@ -563,7 +523,7 @@ func (s *Server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, acts)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, acts)
+	routing.WriteJSON(w, http.StatusOK, acts)
 }
 
 func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {
@@ -670,6 +630,6 @@ func (EveryKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
 	return issues, nil
 }
 
-func (EveryKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
+func (EveryKeyIsAnIssue) Questions() (mentions.Questions, error) { return mentions.Questions{}, nil }
 
 func (EveryKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

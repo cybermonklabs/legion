@@ -39,7 +39,8 @@ func TestAGiveUpWithNoKeptNoticesStreamLeavesTheCursorAndStoresNothing(t *testin
 		t.Fatalf("store a message past the copy: %v", err)
 	}
 	// A kept message past the filler, which the first pass reads through: the passes after the
-	// removal go on from that pass's state, which names the copy, rather than list the lanes again.
+	// removal go on from that pass's state, which names the copy, rather than walk every kept copy
+	// again.
 	keepEnded(t, harness.client, role+"-other", 0)
 	cfg.roleKeptNoticesUnavailable = newRoleKeptNoticesUnavailable(harness.metrics)
 	unavailable := func() int64 {

@@ -50,10 +50,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-			if err != nil {
-				t.Fatal(err)
-			}
+			stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 			holder, age := "", 2*time.Hour
 			if row.conflict {
 				holder, age = "ses_notice_holder", time.Second
@@ -168,10 +165,7 @@ func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
 	if err != nil {
@@ -186,7 +180,7 @@ func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	if judged.step != keptCopyDeadLetter {
 		t.Fatalf("the expired copy called for step %v, want a dead letter", judged.step)
 	}
-	cursor := &roleKeepLaneCursor{cfg: listener.cfg, role: role, subject: lane.cursorSubject(), seq: head.cursorSeq, stored: head.cursor}
+	cursor := &roleKeepLaneCursor{cfg: listener.cfg, role: role, subject: lane.cursorSubject(), seq: head.cursorSeq, cursor: head.cursor}
 	if err := server.Reload(t, listenerGrantConfig("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
 		t.Fatalf("leave the stream's reads out of the grant: %v", err)
 	}
@@ -289,7 +283,7 @@ func TestARefusedLookAtTheStreamLeavesOnlyWhatTheListenerKnows(t *testing.T) {
 				if judged.step != keptCopyDeadLetter {
 					t.Fatalf("the claimed copy called for step %v, want its dead letter again", judged.step)
 				}
-				laneCursor := &roleKeepLaneCursor{cfg: listener.cfg, role: role, holder: holder, subject: lane.cursorSubject(), seq: head.cursorSeq, stored: head.cursor}
+				laneCursor := &roleKeepLaneCursor{cfg: listener.cfg, role: role, holder: holder, subject: lane.cursorSubject(), seq: head.cursorSeq, cursor: head.cursor}
 				refuse()
 				_, _, err = endKeptCopyWithDeadLetter(t.Context(), laneCursor, next, judged)
 			} else {
@@ -338,10 +332,7 @@ func TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	publish := first.cfg.publishDeadLetter
 	first.cfg.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {

@@ -8,7 +8,9 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+part whose tests need the race detector comes before it. The parts caller_writes_N,
+document_refusals_N, held_refusals_N, keyed_writes_N, sight_walk_N and limited_walk_N run plain
+because the race detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -35,11 +37,12 @@ API_DATA = [
     "//packages/envoy/cmd/listener:testdata/stalled-session-read-answer.json",
     "//packages/envoy/internal/dispatch/api:testdata",
     "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",
-    "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:testdata/ask-block-scanner.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",
 ]
@@ -71,6 +74,7 @@ _CONTRACTS_DATA = [
     "//packages/contracts:fixtures/live/event.json",
     "//packages/contracts:fixtures/priority-ids.json",
     "//packages/contracts:fixtures/references-sections.json",
+    "//packages/contracts:fixtures/session-delivery-modes.json",
     "//packages/contracts:srcs",
 ]
 
@@ -111,6 +115,7 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
+        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -124,6 +129,7 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
+        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -154,7 +160,10 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
+        "other_project_walk_%d" % part
+        for part in range(1, 5)
+    ] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
@@ -162,6 +171,7 @@ _PARTS = {
         "listener_results",
         "open_head_states",
         "published_states",
+        "read_class_drive",
         "read_only_results",
         "settle_stops",
         "settler_ci_record",
@@ -178,10 +188,69 @@ _PARTS = {
     )
     for part in range(1, 6)
 } | {
+    group + "_test": _part(
+        [group],
+        check = _SKIPS_CHECK,
+    )
+    for group in [
+        "condition_words",
+        "cut_asks_messages",
+        "cut_candidate_reads",
+        "cut_task_comments",
+        "hidden_direct_messages",
+        "hidden_keyword_answers",
+        "hidden_keyword_stopped",
+        "hidden_mark_rows",
+        "hidden_meaning_stopped",
+        "hidden_token_answers",
+        "index_builds",
+        "index_missing",
+        "joined_meaning_plans",
+        "moving_vectors",
+        "one_list_depth",
+        "one_list_depth_counts",
+        "one_list_equal_scores",
+        "one_list_hidden_meaning",
+        "one_list_index_builds",
+        "one_list_indexes",
+        "one_list_kind_scan_ends",
+        "one_list_kind_scans",
+        "one_list_live_mean",
+        "one_list_long_texts",
+        "one_list_lookup",
+        "one_list_main_asks",
+        "one_list_main_comments",
+        "one_list_main_documents",
+        "one_list_main_issues",
+        "one_list_main_keywords",
+        "one_list_main_messages",
+        "one_list_order",
+        "one_list_pages",
+        "one_list_private_full",
+        "one_list_private_full_routes",
+        "one_list_private_full_stopped",
+        "one_list_private_keyword_routes",
+        "one_list_private_keywords",
+        "one_list_reader_cost",
+        "one_list_scan_counts",
+        "one_list_scores",
+        "one_list_settings",
+        "one_list_ties",
+        "one_list_totals",
+        "one_list_twins",
+        "one_list_upkeep",
+        "one_list_ways",
+        "one_list_word_index_twins",
+        "ownerless_comments",
+        "project_items",
+        "word_counts",
+    ]
+} | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        parallel = 4,
         tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
@@ -204,21 +273,6 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
-    ),
-    "capability_checks_test": _part(
-        ["capability_checks"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
-    ),
-    "capability_matrix_issues_test": _part(
-        ["capability_matrix_issues"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
-    ),
-    "capability_matrix_posts_test": _part(
-        ["capability_matrix_posts"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
     ),
     "ci_failures_test": _part(
         ["ci_failures"],
@@ -245,6 +299,28 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_copies_answers_test": _part(
+        ["cut_copies_answers"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_copies_reads_test": _part(
+        ["cut_copies_reads"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_few_items_test": _part(
+        ["cut_few_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_nearest_items_test": _part(
+        ["cut_nearest_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -297,6 +373,43 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_full_answers_test": _part(
+        ["hidden_full_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_route_answers_test": _part(
+        ["hidden_full_route_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_worker_stopped_test": _part(
+        ["hidden_full_worker_stopped"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_meaning_answers_test": _part(
+        ["hidden_meaning_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_other_answers_test": _part(
+        ["hidden_other_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_targets_test": _part(
+        ["hidden_targets"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
+    "walk_templates_test": _part(
+        ["walk_templates"],
+        check = _SKIPS_CHECK,
+        parallel = 4,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
     "issue_key_census_test": _part(
         ["issue_key_census"],
         check = _CASES_CHECK,
@@ -308,6 +421,14 @@ _PARTS = {
     ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
         check = _SKIPS_CHECK,
     ),
     "kept_items_test": _part(
@@ -354,57 +475,13 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
-    "one_list_depth_test": _part(
-        ["one_list_depth"],
+    "one_list_counted_test": _part(
+        ["one_list_counted"],
         check = _SKIPS_CHECK,
     ),
-    "one_list_indexes_test": _part(
-        ["one_list_indexes"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_kind_scans_test": _part(
-        ["one_list_kind_scans"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_order_test": _part(
-        ["one_list_order"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_private_full_test": _part(
-        ["one_list_private_full"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_private_keywords_test": _part(
-        ["one_list_private_keywords"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_scores_test": _part(
-        ["one_list_scores"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_settings_test": _part(
-        ["one_list_settings"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_ties_test": _part(
-        ["one_list_ties"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_totals_test": _part(
-        ["one_list_totals"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_twins_test": _part(
-        ["one_list_twins"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_upkeep_test": _part(
-        ["one_list_upkeep"],
-        check = _SKIPS_CHECK,
-    ),
-    "one_list_ways_test": _part(
-        ["one_list_ways"],
+    "one_source_test": _part(
+        ["one_source"],
+        limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
@@ -422,6 +499,14 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "phrase_bound_test": _part(
+        ["phrase_bound"],
+        check = _SKIPS_CHECK,
+    ),
+    "reader_cost_test": _part(
+        ["reader_cost"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -484,6 +569,34 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "search_rerank_test": _part(
+        ["search_rerank"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_callers_test": _part(
+        ["search_rerank_callers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_timeouts_test": _part(
+        ["search_rerank_timeouts"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_attempts_test": _part(
+        ["session_answers_attempts"],
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_writers_test": _part(
+        ["session_answers_writers"],
+        check = _SKIPS_CHECK,
     ),
     "task_take_races_test": _part(
         ["task_take_races"],
@@ -666,9 +779,6 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
             "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
@@ -678,6 +788,8 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
+            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -717,14 +829,35 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+    "write_matrix_test": _part(
+        ["write_matrix"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "write_rows_test": _part(
+        ["write_rows"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
 } | {
-    "sight_walk_%d_test" % part: _part(
-        ["sight_walk_%d" % part],
+    group + "_test": _part(
+        [group],
         check = _SKIPS_CHECK,
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for part in range(1, 13)
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
+} | {
+    # Each test keeps three servers and their databases until it ends, so two run at one time: four
+    # fill the room that a small test's PostgreSQL has in /dev/shm.
+    "keyed_writes_%d_test" % part: _part(
+        ["keyed_writes_%d" % part],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 25)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
@@ -773,7 +906,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -789,7 +922,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         args = [
             "-test.run",
             pattern,
-        ],
+        ] + (["-test.parallel=%d" % part.parallel] if part.parallel else []),
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,
@@ -800,16 +933,17 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + extra_tools,
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -820,10 +954,18 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(
+            name,
+            part,
+            part.pattern or anchored(tests),
+            plain,
+            name in long_parts,
+            name in capped_parts,
+            part_tools.get(name, []),
+        )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))

@@ -18,7 +18,7 @@ import * as classes from "./classes";
 import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
-const EXEMPT_TEXT_IDENTIFIERS = new Set(["checkboxAccent", "disclosureButtonText"]);
+const EXEMPT_TEXT_IDENTIFIERS = new Set(["checkboxAccent"]);
 const EXEMPT_PAIRS = new Set(["errorCodeBlockText|errorCodeBlockBg"]);
 
 const THEME_DIR = import.meta.dir;

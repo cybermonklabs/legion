@@ -62,10 +62,6 @@ func newConfirmedRecord(t *testing.T) *dedupe.Cache[bus.MsgKey] {
 
 func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Helper()
-	cache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	t.Cleanup(cache.Stop)
-	attempts := dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(attempts.Stop)
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -75,11 +71,10 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
 		clock:               heldBoundsToTheGiveUp(t),
-		forwardRole:         startRoleForward(d.client, clock.Real()),
+		forwardRole:         startRoleForward(d.client, clock.Real(), servesEachRole),
 		registry:            d.registry,
 		sessions:            d.sessions,
-		dedupeCache:         cache,
-		attemptCache:        attempts,
+		ledger:              dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin),
 		logger:              logging.NewWithWriter("test", logs),
 		messagesDelivered:   metrics.New().NewCounter("test_messages_delivered", "test"),
 		roleKeptExpired:     metrics.New().NewCounter("test_role_kept_expired", "test"),
@@ -416,7 +411,7 @@ func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("status %d, want 403; body %s", recorder.Code, recorder.Body.String())
 	}
-	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only () does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
+	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
 		t.Fatalf("body %q", body)
 	}
 	noFurtherFrame(t, harness.client.Conn, "ses_aside_only", frames)
@@ -488,7 +483,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
 
-	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
+	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy-"+id.New())
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
 	var last *natsgo.ConsumerInfo
@@ -503,11 +498,15 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 		last = info
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if harness.config.dedupeCache.Seen(bus.MsgIDKey(forwardCopy), "ses_subscriber") {
-		t.Fatalf("the durable delivered the stored copy to the topic's subscriber, which is sent nothing for it")
+	key := bus.MsgIDKey(forwardCopy).String()
+	if ledgerAttempted(t, harness.config, key, "ses_subscriber") || ledgerDelivered(t, harness.config, key, "ses_subscriber") {
+		t.Fatalf("the durable recorded an attempt or delivery of the stored copy to the topic's subscriber, which is sent nothing for it")
 	}
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != "ses_self_subscribed" {
 		t.Fatalf("want one wake line naming the copy's session ses_self_subscribed, which has no record, got %+v", reports)
+	}
+	if !ledgerDelivered(t, harness.config, bus.MsgIDKey(forwardCopy).String(), "ses_self_subscribed") {
+		t.Fatalf("the delivery ledger holds no delivered record of the wake reported for the copy to ses_self_subscribed: another pod would report it again")
 	}
 }
 
@@ -527,7 +526,6 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		later  error
 		keep   error
 		status int
-		takes  bool
 		agent  bool
 		both   bool
 		noLead bool
@@ -542,8 +540,8 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		{name: "the next forward is refused", later: refused, status: http.StatusForbidden, both: true},
 		{name: "the bus refuses to keep the message", change: release, keep: bus.ErrSubjectNotDeployed, status: http.StatusServiceUnavailable},
 		{name: "the message is too large to keep", change: release, keep: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
-		{name: "the message is kept for the next holder", change: release, status: http.StatusAccepted, takes: true},
-		{name: "the message is handed to the role's daemon", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, takes: true, agent: true},
+		{name: "nobody holds the role, so the message would be kept", change: release, status: http.StatusAccepted},
+		{name: "nobody holds the role, so its daemon would take the message", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, agent: true},
 	} {
 		for _, earlier := range []struct {
 			name  string
@@ -611,7 +609,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 				}
 				var body listenerwire.APIError
 				_ = json.Unmarshal(answer.Body.Bytes(), &body)
-				if earlier.maybe && !exit.takes {
+				if earlier.maybe {
 					if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored || answer.Header().Get("Retry-After") != "1" {
 						t.Fatalf("the send answered %d %s (Retry-After %q), want 503 %s to be sent again under its key: its first forward may be stored",
 							answer.Code, answer.Body, answer.Header().Get("Retry-After"), listenerwire.CodeMaybeStored)

@@ -1,4 +1,4 @@
-import { ask, isDue, pause, recall, repeatPause, startAgain, type Wait } from "./wait";
+import { ask, isDue, PAUSES, pause, recall, repeatPause, startAgain, type Wait } from "./wait";
 
 export interface Pace {
   readonly wait?: Wait;
@@ -12,17 +12,17 @@ export function sent(
   call: number,
   now: number,
   random: () => number,
-  most = 30_000
+  pauses = PAUSES
 ): Pace {
   const { refused } = before;
   const { wait: last } = before.hold === "repair" ? heard(before, now) : before;
-  const wait = ask(call, now, random, last, most);
+  const wait = ask(call, now, random, last, pauses);
   return { wait, ...(refused === undefined ? {} : { refused }) };
 }
 
 export function refusedAgain(before: Pace, call: number, now: number, random: () => number): Pace {
   const { wait, refused = 0, closedUntil = now } = before;
-  const pause = ask(call, now, random, wait && { ...wait, tries: refused }, 30_000);
+  const pause = ask(call, now, random, wait && { ...wait, tries: refused }, PAUSES);
   const until = Math.max(Math.min(wait?.until ?? Infinity, pause.until), closedUntil);
   return { ...before, wait: { ...pause, until }, refused: pause.tries };
 }
@@ -95,9 +95,10 @@ export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-export function readAtOnce(before: Pace, now: number): Pace | undefined {
+/** @internal The pause of a read that found no list belongs to its mailbox, so with `isLeft` only the number of such reads counts on. */
+export function readAtOnce(before: Pace, now: number, isLeft = false): Pace | undefined {
   const { refused } = before;
-  if ((refused ?? 0) >= 2) return undefined;
+  if ((refused ?? 0) >= 2 && !isLeft) return undefined;
   const pace = unmoved(before, opened(before, now), now);
   if (refused === undefined || pace.wait === undefined) return pace;
   return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
@@ -135,9 +136,17 @@ export function idle(before: Pace, now: number): Pace {
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
+/** @internal The call is wanted and waits for something else than its own pause. */
+export function heldUp(before: Pace, now: number): Pace {
+  const wait = { since: now, missingSince: now, tries: 0, until: now };
+  return before.wait === undefined ? { ...before, wait } : before;
+}
+
 export function wanted(before: Pace, now: number): Pace {
   const { hold, wait } = before;
-  if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
+  if (wait !== undefined && wait.since <= now) return before;
+  if (hold !== "blocked")
+    return wait === undefined ? before : { ...before, wait: { ...wait, since: now } };
   return {
     ...before,
     wait: { ...wait, since: now, missingSince: now, tries: 0, until: wait?.until ?? now },

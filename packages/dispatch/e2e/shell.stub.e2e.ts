@@ -41,7 +41,7 @@ declare global {
 
 const abortsUnanswered = knownMisses({
   project: "stub",
-  request: "GET //stub/api/v1/issues/CORE-3/subscribers",
+  request: "GET //stub/api/v2/issues/CORE-3/subscribers?limit=200&offset=0&sort=session_id",
   row: "a page whose main stylesheet fails once reloads and renders styled",
 });
 
@@ -308,7 +308,7 @@ test("the column scrolls, so Settings is reachable with a navigation taller than
 
 const MARGIN_OR_ENGINE =
   /\/assets\/(Margin|ThreadCard|lib-headless|block-ids|linked-image|markdown-serializer|proof-schema)-/;
-const ENGINE = /\/assets\/(block-ids|linked-image)-/;
+const ENGINE = /\/assets\/lib-headless-/;
 const ENGINE_FILES =
   /\/assets\/(lib-headless|block-ids|linked-image|empty-list-paragraph|syntax|hard-break-before-html|task-check-outside-item|proof-schema|markdown-serializer)-/;
 

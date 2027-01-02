@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,14 +78,14 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	logged := apitest.CaptureLog(t)
+	visits := apptest.VisitsOf(t, false, apptest.EveryRoute)
 
 	walked, requests := 0, 0
 	var failures []string
-	for row, route := range api.ServerRoutesForTest(served) {
+	for row, route := range testserver.ServedRoutes(served) {
 		name := route.Method + " " + route.Pattern
-		handler := api.ServerRouteHandlerForTest(served, route)
 		for _, sender := range closedClientSenders {
 			if sender.keyedOnly && !usecases.KeyedMethodForTest(route) {
 				continue
@@ -104,6 +105,8 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 			switch {
 			case len(requestLines) != 1:
 				wrong = append(wrong, fmt.Sprintf("wrote %d request lines, want one (answered %d)", len(requestLines), response.Code))
+			case accesslogtest.Field(requestLines[0], "route") != route.Pattern:
+				wrong = append(wrong, "another route answered: "+requestLines[0])
 			case accesslogtest.Field(requestLines[0], "status") == "500":
 				wrong = append(wrong, "its request line reads status 500: "+requestLines[0])
 			}
@@ -114,10 +117,11 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 				failures = append(failures, fmt.Sprintf("%s as %s: %s", name, sender.name, strings.Join(wrong, "; ")))
 			}
 		}
+		visits.Add(route)
 		walked++
 	}
 
-	if mounted := len(api.ServerRouteIndexForTest(served)) + len(api.ServerRouteIndexV2ForTest(served)); walked == 0 || walked != mounted {
+	if mounted := api.ServerMountedRoutesForTest(served); walked == 0 || walked != mounted {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	if len(failures) > 0 {

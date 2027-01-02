@@ -27,6 +27,7 @@ const (
 	catchupAccount = "system:serviceaccount:example-ns:example-read-service"
 
 	catchupHeartbeat   = "envoy.catchup.v1.heartbeat.session.ses_a.context-a"
+	catchupQuestion    = "envoy.catchup.v1.old_mail.service.ses_a.context-a"
 	catchupReply       = "_INBOX_envoy.session.ses_a.context-a.catchup.reply"
 	catchupImportReply = "_R_.x"
 
@@ -71,18 +72,19 @@ func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 			}
 			for user, login := range map[string]struct {
 				grant    natsgrant.Permissions
+				owner    natsgrant.ConsumerOwner
 				families natsgrant.FamilyGrant
 				denied   []string
 			}{
-				"catchup-store": {natsgrant.CatchupStore(), natsgrant.FamilyGrantCatchupStore,
+				"catchup-store": {natsgrant.CatchupStore(), natsgrant.CatchupStoreOwner(), natsgrant.FamilyGrantCatchupStore,
 					[]string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier", "$KV.envoy_presence._listeners", "$KV.envoy_presence.hold.barrier.*", "$KV.envoy_session_records.hold.barrier.*"}},
-				"catchup-answer": {natsgrant.CatchupAnswer(), natsgrant.FamilyGrantNone, nil},
+				"catchup-answer": {grant: natsgrant.CatchupAnswer(), families: natsgrant.FamilyGrantNone},
 			} {
 				req := requestAs(user, "token")
 				req.Received = now
 				decision, err := Decide(t.Context(), deps, catchupServices(t), req)
 				require.NoError(t, err, user)
-				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: login.grant, Families: login.families, Expires: now.Add(row.login), Drawn: true}, decision)
+				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: login.grant, Owner: login.owner, Families: login.families, Expires: now.Add(row.login), Drawn: true}, decision)
 				want := login.grant
 				want.PublishDeny = login.denied
 				require.Equal(t, want, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
@@ -133,7 +135,7 @@ func TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther(t *testing.T) {
 	for _, user := range []string{"stepdown", "capture-read", "hold-census"} {
 		refused(both, catchupAccount, user, labelServiceNotListed, "service not listed: "+catchupAccount+" as user "+user)
 	}
-	for _, user := range []string{"catchup", "catchup-census", "fanout", "Catchup-store", "catchup-answer "} {
+	for _, user := range []string{"catchup", "catchup-census", "fanout-other", "Catchup-store", "catchup-answer "} {
 		refused(both, catchupAccount, user, labelNoCredential, "no credential this hub admits")
 	}
 	refused(storeAlone, catchupAccount, "catchup-answer", labelServiceNotListed, "service not listed: "+catchupAccount+" as user catchup-answer")
@@ -231,7 +233,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		natsgrant.CatchupStoreInbox + ".reply", catchupImportReply, catchupHeartbeat,
 	}
 	refusedSubscribes := []string{
-		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* another-queue",
+		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.old_mail.session.*.*", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* another-queue",
 		catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply",
 	}
 	for _, row := range []struct {
@@ -265,6 +267,11 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 				require.Equal(t, row.reaches, hub.storesPresence(t, key), "%s is stored", key)
 			}
 			require.True(t, hub.receives(t, login, natsgrant.CatchupHeartbeats, "", catchupHeartbeat), "the heartbeats with no queue")
+			for _, subject := range []string{catchupQuestion, natsgrant.CatchupAnswerInbox + ".a.b"} {
+				require.True(t, hub.publishes(t, login, subject), "a publish on %s", subject)
+			}
+			require.True(t, hub.receives(t, login, natsgrant.CatchupOldMail, "", catchupQuestion), "the questions for old mail with no queue")
+			require.True(t, hub.receives(t, login, natsgrant.CatchupAnswerInbox+".>", "", natsgrant.CatchupAnswerInbox+".a.b"), "the word that comes back")
 			for _, subject := range []string{"envoy.catchup.v1.list.session.*.*", "envoy.catchup.v1.mail.session.*.*", "envoy.catchup.v1.receipt.session.*.*", "envoy.catchup.v1.refuse.session.*.*", "envoy.catchup.v1.read.session.*.*"} {
 				probe := strings.ReplaceAll(subject, "*.*", "ses_a.context-a")
 				require.True(t, hub.receives(t, login, subject, natsgrant.CatchupQueue, probe))
@@ -299,13 +306,14 @@ func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T
 	t.Parallel()
 	refusedPublishes := []string{
 		catchupReply, catchupImportReply, "_INBOX_envoy.session.ses_a.context-a.roles.reply", "_INBOX.other.reply", catchupHeartbeat,
-		"$KV.envoy_role_claims.INFRA.controller", "$KV.envoy_session_positions.ses_a.a1", "$O.envoy_intake_bodies.C.x",
+		catchupQuestion, natsgrant.CatchupAnswerInbox + ".reply",
+		"$KV.envoy_role_claims.INFRA.controller", "$O.envoy_intake_bodies.C.x",
 		"$JS.API.DIRECT.GET." + presenceStream, "$JS.API.DIRECT.GET." + presenceStream + "." + presenceKey,
 		"$JS.API.INFO", "$JS.API.STREAM.MSG.DELETE." + presenceStream, "$JS.API.STREAM.PURGE." + presenceStream,
 		"$JS.API.STREAM.DELETE." + presenceStream, "$JS.API.CONSUMER.CREATE." + presenceStream + ".reader",
 		"notifications.agent.ses_a",
 	}
-	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, catchupReply, natsgrant.CatchupAnswerInbox + ".reply", "_INBOX.other.reply", presenceKey}
+	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, natsgrant.CatchupOldMail, catchupReply, natsgrant.CatchupAnswerInbox + ".reply", "_INBOX.other.reply", presenceKey}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions

@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const givenUpFiller = "notifications.team.given-up-filler"
@@ -119,7 +119,7 @@ func TestAGivenUpStretchIsToldToTheRolesLiveHolder(t *testing.T) {
 		t.Fatalf("%s holds %d system messages while no session holds role %s, want none", target, len(told), role)
 	}
 
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	dueGivenUpNotes(t, rig, role)
 	outbox.passKeptExpiries(ctx, unfenced{})
 	told := directSystemMessages(t, rig.database, target)
@@ -168,7 +168,7 @@ func TestAGivenUpStretchOfAReplacedStreamIsStillToldToTheHolder(t *testing.T) {
 	if live.notice.Stream == replaced.notice.Stream {
 		t.Fatalf("UNKNOWN: both notices name the stream %q, so no notice is of a replaced stream", live.notice.Stream)
 	}
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.passKeptExpiries(ctx, unfenced{})
 	dueGivenUpNotes(t, rig, role)

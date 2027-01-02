@@ -99,6 +99,129 @@ func endOf(identity StepWrite, result string, ended time.Time) StepWrite {
 	return identity
 }
 
+func TestMilestoneFactsFollowIndividualWrites(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	const issue, id = "LEG-1", "first-eval"
+	write := func(before *Milestone, after Milestone, remove bool) {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := PutMilestone(ctx, tx, issue, before, after, remove)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(at *time.Time) Milestone {
+		t.Helper()
+		got, err := IssueMilestones(ctx, pool, issue, at)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("milestones at %v = %+v, %v, want one", at, got, err)
+		}
+		return got[0]
+	}
+	seen := 0
+	facts := func(want ...string) {
+		t.Helper()
+		var got []string
+		log := wholeLog(t, pool)
+		for _, entry := range log[seen:] {
+			if entry.fromKind == KindMilestone && entry.fromID == issue+"/"+id && entry.toKind == KindValue {
+				got = append(got, entry.kind)
+			}
+		}
+		seen = len(log)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("logged %v, want %v", got, want)
+		}
+	}
+	created := Milestone{ID: id, Name: "Evaluation", Tasks: []string{"evaluate"}, UpdatedAt: minute(0), UpdatedBy: daemon}
+	created.DoneAt = new(minute(0))
+	write(nil, created, false)
+	facts("done_at", "due_date", "issue", "name", "order", "removed", "tasks")
+
+	order := created
+	order.Order, order.UpdatedAt = 4, minute(1)
+	write(&created, order, false)
+	facts("order")
+	due := created
+	due.DueDate, due.UpdatedAt, due.UpdatedBy = new("2030-04-05"), minute(1), model.Actor{Kind: "user", ID: "ada"}
+	write(&created, due, false)
+	facts("due_date")
+
+	past := read(&due.UpdatedAt)
+	if past.Order != 4 || past.DueDate == nil || *past.DueDate != *due.DueDate ||
+		past.DueDateBy == nil || past.DueDateBy.ID != "ada" || past.DueDateSetAt == nil || !past.DueDateSetAt.Equal(due.UpdatedAt) ||
+		past.UpdatedBy.ID != "ada" || !slices.Equal(past.Tasks, []string{"evaluate"}) {
+		t.Errorf("same-time facts and their writers = %+v", past)
+	}
+	current := read(nil)
+	repeated := current
+	repeated.DueDate, repeated.UpdatedAt, repeated.UpdatedBy = new(*due.DueDate), minute(2), daemon
+	repeated.DoneAt = new(created.DoneAt.In(time.FixedZone("same instant", 0)))
+	requireSetsNothing(t, pool, "repeating a milestone write", KindMilestone, issue+"/"+id, func() {
+		write(&current, repeated, false)
+	})
+	facts()
+
+	deleted := current
+	deleted.UpdatedAt = minute(3)
+	write(&current, deleted, true)
+	facts("removed")
+	recreated := Milestone{ID: id, Name: "Follow-up", Tasks: []string{}, UpdatedAt: minute(4), UpdatedBy: daemon}
+	write(nil, recreated, false)
+	facts("done_at", "due_date", "name", "order", "removed", "tasks")
+	if got := read(nil); got.Name != "Follow-up" || got.Order != 0 || got.Tasks == nil || len(got.Tasks) != 0 ||
+		got.DoneAt != nil || got.DueDate != nil || got.DueDateBy != nil || got.DueDateSetAt != nil {
+		t.Errorf("recreated milestone inherited an earlier fact: %+v", got)
+	}
+	if got, err := IssueMilestones(ctx, pool, issue, &deleted.UpdatedAt); err != nil || len(got) != 0 {
+		t.Errorf("between removal and recreation got %+v, %v", got, err)
+	}
+	if got := read(&created.UpdatedAt); got.Name != "Evaluation" || got.Order != 0 || got.DueDate != nil {
+		t.Errorf("the initial milestone changed: %+v", got)
+	}
+	write(nil, Milestone{ID: "second", Name: "Review", Order: -1, UpdatedAt: minute(5), UpdatedBy: daemon}, false)
+	write(nil, Milestone{ID: "ahead", Name: "Publish", UpdatedAt: minute(5), UpdatedBy: daemon}, false)
+	list, err := IssueMilestones(ctx, pool, issue, nil)
+	var ordered []string
+	for _, item := range list {
+		ordered = append(ordered, item.ID)
+	}
+	if err != nil || !slices.Equal(ordered, []string{"second", "ahead", id}) {
+		t.Errorf("milestone order = %v, %v", ordered, err)
+	}
+}
+
+func TestMilestoneWritesRollBackTogether(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	const issue = "LEG-1"
+	first := Milestone{ID: "first", Name: "Evaluation", Tasks: []string{}, UpdatedAt: minute(0), UpdatedBy: daemon}
+	second := Milestone{ID: "second", Name: "Handoff", Tasks: []string{}, UpdatedAt: minute(0), UpdatedBy: daemon}
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := PutMilestone(ctx, tx, issue, nil, first, false); err != nil {
+			return err
+		}
+		inside, err := IssueMilestones(ctx, tx, issue, nil)
+		if err != nil || len(inside) != 1 || inside[0].ID != first.ID {
+			t.Fatalf("first write inside the transaction = %+v, %v", inside, err)
+		}
+		_, err = PutMilestone(ctx, tx, issue, nil, second, true)
+		return err
+	})
+	if !errors.Is(err, errNoNode) {
+		t.Fatalf("the second write returned %v, want a missing milestone", err)
+	}
+	if got, err := IssueMilestones(ctx, pool, issue, nil); err != nil || len(got) != 0 {
+		t.Fatalf("the refused transaction left %+v, %v", got, err)
+	}
+	if log := wholeLog(t, pool); len(log) != 0 {
+		t.Fatalf("the refused transaction left %d tuples", len(log))
+	}
+}
+
 func TestAStepIsANodePartOfItsIssue(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -556,7 +679,7 @@ func TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst(t *testing.T) {
 			return
 		}
 		defer second.Rollback(ctx)
-		backend <- store.BackendPID(second)
+		backend <- storetest.ConnOf(second).PgConn().PID()
 		if _, _, err := PutStep(ctx, second, end(ResultPassed, minute(2)), daemon, minute(2)); err != nil {
 			answered <- err
 			return
@@ -628,7 +751,14 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 
 	attempts := map[string][]int{}
 	var order []string
-	for _, step := range issueSteps(t, pool, "LEG-1") {
+	steps := issueSteps(t, pool, "LEG-1")
+	for _, step := range steps {
+		if seen := AttemptSeen(steps, step.ID, func(model.Actor) bool { return true }); seen != step.Attempt {
+			t.Errorf("a reader who sees every run reads the attempt %d of %s, want %d", seen, step.ID, step.Attempt)
+		}
+		if seen := AttemptSeen(steps, step.ID, func(model.Actor) bool { return false }); seen != 1 {
+			t.Errorf("a reader who sees no other run reads the attempt %d of %s, want 1", seen, step.ID)
+		}
 		key := step.Task + "/" + step.Kind + "/" + strconv.Itoa(step.Place)
 		attempts[key] = append(attempts[key], step.Attempt)
 		order = append(order, step.ID)
@@ -652,30 +782,18 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 		t.Errorf("the read answers the records in the order %v, want generation then start: %v", order, wantOrder)
 	}
 
-	runs, err := IssuesSteps(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
+	runs, err := IssuesStepReads(context.Background(), pool, []string{"LEG-1", "LEG-2", "LEG-3"})
 	if err != nil {
 		t.Fatalf("read the steps of three issues: %v", err)
 	}
-	batched := make([]string, 0, len(runs["LEG-1"].Steps))
-	for _, step := range runs["LEG-1"].Steps {
+	batched := make([]string, 0, len(runs["LEG-1"]))
+	for _, step := range runs["LEG-1"] {
 		batched = append(batched, step.ID)
 	}
-	other, never := runs["LEG-2"].Steps, runs["LEG-3"].Steps
+	other, never := runs["LEG-2"], runs["LEG-3"]
 	if !slices.Equal(batched, wantOrder) || len(other) != 1 || other[0].ID != elsewhere.ID || len(never) != 0 {
 		t.Errorf("the read of three issues answers LEG-1 %v, LEG-2 %+v and LEG-3 %+v; want %v, the one run %s, and none",
 			batched, other, never, wantOrder, elsewhere.ID)
-	}
-	for _, issue := range []string{"LEG-1", "LEG-2", "LEG-3"} {
-		revision, err := IssueRunsRevision(context.Background(), pool, issue)
-		if err != nil {
-			t.Fatalf("read the runs' revision of %s: %v", issue, err)
-		}
-		if runs[issue].Tuples != revision {
-			t.Errorf("the read of three issues counts %d tuples of %s's runs, and their revision is %d", runs[issue].Tuples, issue, revision)
-		}
-	}
-	if runs["LEG-1"].Tuples == 0 || runs["LEG-3"].Tuples != 0 {
-		t.Errorf("the read of three issues counts %d tuples of LEG-1's runs and %d of LEG-3's, want some and none", runs["LEG-1"].Tuples, runs["LEG-3"].Tuples)
 	}
 }
 
@@ -739,36 +857,14 @@ func TestTheFirstRunOrdersFractionalStartsInYearZero(t *testing.T) {
 }
 
 func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testing.T) {
-	const orderVersion = 20261228222140
-	const aggregateViewsVersion = 20261229230807
 	ctx := t.Context()
-	versions, err := store.EmbeddedVersions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var previous int
-	for _, migration := range versions {
-		if migration.Version < orderVersion {
-			previous = max(previous, migration.Version)
-		}
-	}
-	if previous == 0 {
-		t.Fatal("no migration precedes workflow step order")
-	}
-	db := storetest.OpenFrom(t, "before workflow step order", func(dsn string) error {
-		old, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer old.Pool.Close()
-		return storetest.MigrateThrough(ctx, old, previous)
-	})
+	db := storetest.Open(t)
 	pool := db.Pool
 	late := implementer("00000000-0000-4000-8000-000000000002")
 	first := implementer("00000000-0000-4000-8000-000000000001")
 	first.Task = new("other")
 	put(t, pool, endOf(late, ResultPassed, minute(5)), minute(0))
-	if err := storetest.MigrateThrough(ctx, db, orderVersion); err != nil {
+	if _, err := pool.Exec(ctx, `truncate workflow_step_order; update workflow_step_fill set after_id = '', done = false`); err != nil {
 		t.Fatal(err)
 	}
 	put(t, pool, startOf(first, minute(1)), minute(1))
@@ -787,10 +883,6 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 		}
 	}
 	want(2, late.ID)
-	if err := storetest.MigrateThrough(ctx, db, aggregateViewsVersion); err != nil {
-		t.Fatal(err)
-	}
-	want(2, late.ID)
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(2, first.ID)
@@ -807,17 +899,9 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 }
 
 func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
-	const previous = 20261229230807
 	const writerProjects = 20261231110022
 	ctx := t.Context()
-	db := storetest.OpenFrom(t, "before workflow step writer projects", func(dsn string) error {
-		old, err := store.Open(ctx, dsn)
-		if err != nil {
-			return err
-		}
-		defer old.Pool.Close()
-		return storetest.MigrateThrough(ctx, old, previous)
-	})
+	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, writerProjects))
 	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
 	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
 	put(t, db.Pool, startOf(private, minute(1)), minute(1))
@@ -1044,6 +1128,23 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 				t.Errorf("write %d appended seq %d, not above the log's last %d", index, tuple.seq, last)
 			}
 		}
+	}
+}
+
+func TestARetriedStepWriteAppendsOnce(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	write := endOf(startOf(implementer(uuid.NewString()), minute(0)), ResultPassed, minute(1))
+	write.Report = new(uuid.NewString())
+	put(t, pool, write, minute(1))
+	first := wholeLog(t, pool)
+	for _, relation := range []string{RelationPartOf, RelationReports} {
+		if !slices.ContainsFunc(first, func(tuple loggedTuple) bool { return tuple.kind == relation }) {
+			t.Fatalf("the first write appended %+v, want a %s tuple among them", first, relation)
+		}
+	}
+	put(t, pool, write, minute(2))
+	if again := wholeLog(t, pool); !slices.Equal(again, first) {
+		t.Fatalf("the same write again left the log at %d tuples, want the first write's %d, unchanged", len(again), len(first))
 	}
 }
 

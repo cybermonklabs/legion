@@ -249,22 +249,12 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		sweep := newKeptRoleSweep()
 		sweepAgain(t, cfg, sweep)
 		if got := rig.count(sweepWalkedSeries); got != 1 {
-			t.Errorf("the first pass whose connection closed read %d of four copies, want one: its stretch reads take the default lane first, name its first copy, and lose the read past it", got)
+			t.Errorf("the failed scan read %d of four copies, want exactly the first copy", got)
 		}
 		// The pass cannot read back the newest kept message, which its next walk would start past, so
-		// it keeps no state: the next pass lists the lanes again. The index it published after its
-		// stretch reads shows what those reads left.
-		if sweep.through != 0 || len(sweep.held.open) != 0 {
-			t.Errorf("the pass whose connection closed left the sweep through %d with the stretches %+v, want neither: the next pass lists the lanes again", sweep.through, sweep.held.open)
-		}
-		defaultLane := keptLane{role: role}
-		if open := cfg.keptIndex.view(defaultLane).open; open.from != before.sequence+1 || open.unseen {
-			t.Errorf("after the read past role %s's first copy failed, its default lane's stretch in the index is %+v, want it open from %d, past the copy the pass named", role, open, before.sequence+1)
-		}
-		for _, keepFor := range []time.Duration{30 * time.Minute, 3 * time.Hour} {
-			if open := cfg.keptIndex.view(keptLane{role: role, keepFor: keepFor}).open; !open.unseen {
-				t.Errorf("role %s's %v lane's stretch in the index is %+v after reads that got no answer, want it still unseen", role, keepFor, open)
-			}
+		// it keeps no state: the next pass walks every kept copy again.
+		if sweep.mark.Sequence != 0 || len(sweep.held.open) != 0 {
+			t.Errorf("the pass whose connection closed left the sweep through %d with the stretches %+v, want neither: the next pass walks every kept copy again", sweep.mark.Sequence, sweep.held.open)
 		}
 		if _, found, err := listener.cfg.client.ReadKeptSweepStart(rig.ctx); err != nil || found {
 			t.Errorf("after a pass whose connection closed the stream holds a recorded sweep state (found %v, %v), want none", found, err)
@@ -290,8 +280,8 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		}
 		walked := rig.count(sweepWalkedSeries)
 		sweepAgain(t, listener.cfg, sweep)
-		if got := rig.count(sweepWalkedSeries) - walked; got != 0 {
-			t.Errorf("scan held at %d read %d copies, want none: it carries the copies from that position (through %d and %d) and the stream stored none since the last pass", waiting.Sequence, got, ends.Sequence, after.sequence)
+		if got := rig.count(sweepWalkedSeries) - walked; got != 3 {
+			t.Errorf("scan held at %d read %d copies, want all three from that position (through %d and %d)", waiting.Sequence, got, ends.Sequence, after.sequence)
 		}
 		rig.holdClock(waiting.Time.Add(3*time.Hour + time.Minute))
 		sweepAgain(t, listener.cfg, sweep)
@@ -302,14 +292,17 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	})
 }
 
-// TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen keeps two copies on
-// a role's lane, both past their hour, and holds at a proxy the read of the kept prefix from the
-// first copy that a fresh pass's read of the lane's open stretch sends (NextKeptMessage reads from
-// one kept message to the next). While the read waits, the stream removes every message below the
-// second copy, as age removes them, so the server answers it with the second copy. The pass cannot
-// show that the stream held the read's start, so the stretch must stay open over the first copy,
-// and the drain the pass hands the lane to must give that copy up in a notice before it ends the
-// second. The control row removes nothing: the drain ends both copies, and no notice is stored.
+// TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen runs a first pass
+// and, with a read floor one second back set two seconds later, keeps an ended copy on a role's
+// lane and then two more copies, both past their hour. The next pass's last read lies below the
+// floor, so it lists the lanes and reads the role's open stretch from past the cursor, and the test
+// holds at a proxy that stretch read's read of the kept prefix from the first of the two copies
+// (NextKeptMessage reads from one kept message to the next). While the read waits, the stream
+// removes every message below the second copy, as age removes them, so the server answers it with
+// the second copy. The pass cannot show that the stream held the read's start, so the stretch must
+// stay open over the first copy, and the drain the pass hands the lane to must give that copy up in
+// a notice before it ends the second. The control row removes nothing: the drain ends both copies,
+// and no notice is stored.
 func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -326,6 +319,15 @@ func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(
 			rig := newHourRigEach(t, [2]string{proxy.URL(), uri})
 			direct := rig.listeners[1].harness.client
 			const role = "sweep-stretch-read-below-first"
+			const stretchReadsSeries = "test_role_kept_sweep_stretch_reads"
+			keepEnded(t, direct, role+"-before", 0)
+			testwait.Receive(t, "listener 0's first pass, which walks the kept copies from the stream's start", rig.startPass(0))
+			if _, err := direct.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(rig.ctx)); err != nil {
+				t.Fatalf("store a message past the first pass's end: %v", err)
+			}
+			time.Sleep(2 * time.Second)
+			rig.listeners[0].cfg.keptFloorAge = time.Second
+			keepEnded(t, direct, role, 0)
 			gone := rig.keep(role, outboxCopy(role, "", "The copy the stream removes"))
 			answer := rig.keep(role, outboxCopy(role, "", "The copy the read answers"))
 			rig.holdClock(answer.stored.Add(time.Hour + time.Minute))
@@ -335,6 +337,7 @@ func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(
 			}
 			read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Sprintf(`{"seq":%d,"next_by_subj":%s`, gone.sequence, prefix))
 			t.Cleanup(read.Release)
+			stretchReads := rig.count(stretchReadsSeries)
 			ended := rig.startPass(0)
 			testwait.Receive(t, "the pass's read of the kept prefix from role "+role+"'s first copy", read.Held())
 			if row.removed {
@@ -344,6 +347,9 @@ func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(
 			}
 			read.Release()
 			testwait.Receive(t, "the pass and the drain it handed role "+role+" to", ended)
+			if reads := rig.count(stretchReadsSeries) - stretchReads; reads == 0 {
+				t.Fatalf("the pass whose last read lies below the floor made no read of the lanes it listed, want its reads of role %s's lane head and open stretch", role)
+			}
 
 			first, err := direct.FirstStoredSequence(rig.ctx)
 			if err != nil {

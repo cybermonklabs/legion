@@ -35,7 +35,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 			t.Fatal(err)
 		}
 		m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project,
-			Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: role, State: supervise.StateQueued})
+			Issue: custodyTestIssue, Tree: custodyTestIssue, Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -353,7 +353,7 @@ func TestARelaysEndSettlesTheRoleReceiptOfAReplacedStreamsMessage(t *testing.T) 
 			if out := len(publishing); out != 0 {
 				t.Fatalf("the relay sent %d role receipts before its end, want none beside the one held", out)
 			}
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			releaseJudging()
 			testwait.Eventually(t, "the relay to end", func() bool {
 				rig.relays.framesMu.Lock()
@@ -401,7 +401,7 @@ func TestARelaysEndSettlesTheRoleReceiptOfAReplacedStreamsMessage(t *testing.T) 
 func TestAReadOfAnotherStreamClearsTheMessagesOfARunThatEndedAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newOutcomeRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_replaced_run_ended"
 	standIn, open := rig.openReceipt(t, sessionID)
 	returnRun(t, relayEndCase{rig: rig, sessionID: sessionID, standIn: standIn, open: open})
@@ -429,7 +429,7 @@ func TestARunTheLoopKeepsAfterItsSessionCameBackKeepsNothingOfItsEndedRelay(t *t
 			looked <- rig.relays.relays[sessionID]
 		}
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn, open := rig.openReceipt(t, sessionID)
 	run := rig.runOf(t, open)
 	stays, _ := rig.harness.sessions.Lookup(sessionID)
@@ -520,7 +520,7 @@ func TestAStaleReadOfTheStreamBeforeKeepsTheNextStreamsFloor(t *testing.T) {
 		}
 		return publish(ctx, subject, item, msgID)
 	}
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
@@ -564,7 +564,7 @@ func TestAStaleReadOfTheStreamBeforeKeepsTheNextStreamsFloor(t *testing.T) {
 	later, _ := storeAs(t, rig.relayRig, sessionID, "done-")
 	standIn.reply(standIn.next(t, later), bus.RelayReplyDone)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	testwait.Until(t, "the relay's receipts to end", func() (int, bool) {
 		pending := rig.relays.lines.pending()
 		return pending, pending == 0

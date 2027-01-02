@@ -8,11 +8,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-const broadcastResolveConcurrency = 8
+const broadcastResolveConcurrency = contracts.MaxBroadcastRecipients
 
 const broadcastResolveTimeout = 5 * time.Second
 
@@ -53,7 +54,7 @@ func (s *Server) ResolveBroadcastSessions(
 	}
 	if decided != len(requested) {
 		return nil, fmt.Errorf(
-			"%w: decided %d of %d selected sessions within the %s resolution budget (%v)",
+			"%w: decided %d of %d selected sessions within the %s resolution budget (%w)",
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
 	}

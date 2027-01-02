@@ -10,14 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// OnOneConnection is the wait for a second connection of a search at a past time that takes none. A
+// test server has it, so that no test depends on which connections are free.
+const OnOneConnection = -time.Nanosecond
+
 type SearchTestOptions struct {
 	SearchItemsWorkerRuns     bool
 	Embedder                  embed.Embedder
 	HedgeEmbedder             embed.Embedder
-	SearchHedgeAfter          time.Duration
+	Reranking                 core.SearchReranking
 	SearchAddedIssues         bool
 	SearchOneKeywordList      bool
 	SearchOneListRestricted   bool
+	SearchLiveMean            bool
 	KeywordListWideRows       int
 	SlotWait                  time.Duration
 	MeaningSlots              int
@@ -28,7 +33,7 @@ type SearchTestOptions struct {
 	MeaningVectorArms         bool
 	ForceMeaningVectorWalk    bool
 	MeaningVectorExactWindows int64
-	MeaningWalkSettings       []core.MeaningSettingForTest
+	MeaningWalkSettings       []core.MeaningSetting
 	MeaningGraphTuning        func(store.MeaningGraphKind) store.MeaningGraphKind
 	MeaningColdBudget         time.Duration
 	MeaningQueueHelpers       int

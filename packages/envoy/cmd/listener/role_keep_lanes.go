@@ -19,6 +19,10 @@ type keptLane struct {
 	keepFor time.Duration
 }
 
+func (l keptLane) unreadCursor() error {
+	return &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: l.cursorSubject()}
+}
+
 func keptLaneOf(subject string) (keptLane, bool) {
 	role, keepFor, ok := bus.ParseKeptRoleSubject(subject)
 	return keptLane{role: role, keepFor: keepFor}, ok
@@ -206,9 +210,11 @@ type keptLaneOutcome struct {
 }
 
 type keptRoleHandover struct {
-	resolved  roles.State
-	waiting   uint64
-	unsettled bool
+	resolved       roles.State
+	waiting        uint64
+	cursor         bus.KeptRoleCursor
+	unsettled      bool
+	unconfirmedGap bool
 }
 
 type keptRoleDrainError struct {
@@ -354,6 +360,15 @@ func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
 	return s.guard.held
 }
 
+func (s *keptLaneHandover) awaitsWalk(awaited *keptWalkAwaited) (done bool) {
+	if s.cfg.sweeping {
+		return true
+	}
+	s.cfg.roleKeepDrains.walks.ask(awaited)
+	s.awaited, s.pause = awaited, 0
+	return false
+}
+
 func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	role, cfg := s.lane.role, s.cfg
 	const (
@@ -364,7 +379,13 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	readHead := func() (keptLaneHead, error) {
 		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		defer cancelHead()
-		return readKeptLaneHead(headCtx, cfg.client, s.lane)
+		headCtx = bus.WithUnreadableUnreported(headCtx)
+		head, err := readKeptLaneHead(headCtx, cfg.client, s.lane)
+		cfg.roleKeepDrains.settleNote(headCtx, *cfg, s.lane)
+		if head.cursorUnread {
+			return goPastUnreadCursor(headCtx, *cfg, s.lane, head, err)
+		}
+		return head, err
 	}
 	head, headErr := readHead()
 	for lostConnection(headErr) != nil {
@@ -378,13 +399,16 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 		head, headErr = readHead()
 	}
-	if headErr != nil {
-		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	if awaited, waits := errors.AsType[*keptWalkAwaited](headErr); waits {
+		return s.awaitsWalk(awaited)
+	}
+	if headErr != nil && !head.newestUnread {
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), cfg.roleKeepDrains.walks.recordUnread(s.lane, headErr))
 	}
 	if !s.unconfirmed {
 		s.err = nil
 	}
-	if !head.left {
+	if !head.left && !head.newestUnread && len(head.cursor.Gaps) == 0 {
 		empty := head.last == 0
 		cursorCtx, cancelCursor := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		err := readCursorOfEmptyLane(cursorCtx, cfg.client, s.lane, &head)
@@ -401,7 +425,11 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		defer cancelHolder()
 		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	}
-	resolved, holderErr := resolve()
+	var resolved roles.Resolution
+	var holderErr error
+	if cfg.sides.of(role).listener() {
+		resolved, holderErr = resolve()
+	}
 	for lostConnection(holderErr) != nil {
 		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
 		if !s.guard.held {
@@ -427,8 +455,19 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now, s.guard.owe)
 	s.searched = result.searched
 	failure := walkFailure(err)
+	// Main's lane read reads the lane's newest message, so its drain answers that newest as unread
+	// (newestKeptUnread) whenever the server cannot read it. The index's read can drain the lane past
+	// a copy its walk passed over and never read that newest, so a drain of such a lane that ends
+	// drained, with no gap in its cursor, answers the head's read as unread too, and retries until
+	// the copy can be read (retryUnreadLanes), as main's does (keptLaneReader.nextAtEnd).
+	if head.newestUnread && (newestKeptUnread(failure, s.lane) || failure == nil && result.end == roleKeepLaneDrained && len(head.cursor.Gaps) == 0) {
+		if result.forwarded > 0 || result.ended > 0 {
+			s.err, s.unconfirmed = nil, false
+		}
+		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), headErr)
+	}
 	s.err, s.unconfirmed = failure, result.unconfirmed
-	s.outcome.waiting = result.waiting
+	s.outcome.waiting, s.outcome.cursor, s.outcome.unconfirmedGap = result.waiting, result.cursor, result.unconfirmedGap
 	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
 		if shutdownOwnFailure(failure) {
 			s.err = nil
@@ -465,12 +504,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	case roleKeepLaneDrained, roleKeepCopyWaits, roleKeepGiveUpLeft:
 		return true
 	case roleKeepAwaitsWalk:
-		if cfg.sweeping {
-			return true
-		}
-		cfg.roleKeepDrains.walks.ask(result.awaited)
-		s.awaited, s.pause = result.awaited, 0
-		return false
+		return s.awaitsWalk(result.awaited)
 	case roleKeepDrainFailed:
 		if errors.Is(failure, bus.ErrUnreadableSubject) {
 			return true
@@ -478,7 +512,14 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
-		s.waitOut()
+		if result.deferredFor > 0 {
+			s.pause = min(result.deferredFor, bus.KeptRoleClaimWindow)
+		} else {
+			s.waitOut()
+		}
+		if faults := cfg.takeoverFaults.faults(); faults.laneBusyPause > 0 {
+			s.pause = faults.laneBusyPause
+		}
 		if head.cursor.ClaimOutstanding(head.written, s.now) {
 			return false
 		}

@@ -6,16 +6,17 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
 import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
+import { PageTitle } from "../../components/PageHeader";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
   signInScopesText,
-} from "../settings/dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialDecisionButtons } from "./CredentialDecisionButtons";
 import { CredentialRecordFacts } from "./CredentialRecordFacts";
@@ -96,6 +97,7 @@ interface ApprovalPress extends DecisionPress {
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
   const lookupErrorId = useId();
+  const codeHeadingId = useId();
   const queryClient = useQueryClient();
   const [ticked, setTicked] = useState<readonly string[]>([]);
   const submitGuard = useSubmitGuard();
@@ -177,7 +179,7 @@ export function MachineLoginPage(): ReactNode {
     mutate: () => deny.mutate({ code: lookedUpCode, recordId: record?.record_id ?? "" }),
   };
 
-  useDocumentTitle("Machine login · Dispatch");
+  useDocumentTitle("Machine logins · Dispatch");
 
   const emptyCode = code.trim() === "";
   const refusal =
@@ -211,78 +213,91 @@ export function MachineLoginPage(): ReactNode {
 
   return (
     <section className="space-y-6">
-      <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>Enter machine login code</h1>
-      <form className={`flex flex-wrap items-end gap-3 ${pressClearance}`} onSubmit={submit}>
-        <Field
-          label="Code shown on the machine"
-          {...(lookup.isError ? { describedBy: lookupErrorId } : {})}
-        >
-          <Input
-            mono
-            onChange={(event) => {
-              const cleaned = event.target.value
-                .toUpperCase()
-                .replaceAll(/[^A-Z0-9]/g, "")
-                .slice(0, 8);
-              setCode(cleaned.length > 4 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned);
-            }}
-            placeholder="XXXX-XXXX"
-            value={code}
-          />
-        </Field>
-        <Button
-          onClick={armHeldClick}
-          pending={lookup.isPending}
-          {...refusedFor(refusal)}
-          type="submit"
-          variant="primary"
-        >
-          {lookup.isPending ? "Looking up…" : "Look up"}
-        </Button>
-      </form>
-      {lookup.isError ? (
-        <p className={dangerText} id={lookupErrorId}>
-          {lookup.error instanceof SendStoppedError
-            ? stoppedWriteNote("the lookup of that code", "made", {
-                anew: "Look up sends the code in the field as a new lookup.",
-              })
-            : apiErrorMessage(lookup.error, "Could not look up that code.")}
-        </p>
-      ) : null}
-      {view === undefined ? null : (
-        <div className="space-y-4">
-          <CredentialRecordFacts onTickedChange={setTicked} record={view.record} ticked={ticked} />
-          {boxApprove && view.record.state !== "pending" ? (
-            <BoxApproveDecision state={view.record.state} />
-          ) : view.record.state === "expired" ? (
-            <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
-              This login expired before anyone decided it.
-            </p>
-          ) : view.decided !== null ? (
-            <MachineLoginDecision
-              credentialId={view.decided.credential_id}
-              event={view.decided.event}
-              host={view.record.identifiers?.[0] ?? ""}
-              reason={view.record.reason}
-              service={view.record.service}
-              signIn={
-                askedScopes === null
-                  ? null
-                  : {
-                      asked: askedScopes,
-                      approved: approved === undefined ? null : (approve.variables?.scopes ?? null),
-                    }
-              }
+      <PageTitle>Machine logins</PageTitle>
+      <section aria-labelledby={codeHeadingId} className="space-y-6">
+        <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id={codeHeadingId}>
+          Log in a machine
+        </h2>
+        <form className={`flex flex-wrap items-end gap-3 ${pressClearance}`} onSubmit={submit}>
+          <Field
+            label="Code shown on the machine"
+            {...(lookup.isError ? { describedBy: lookupErrorId } : {})}
+          >
+            <Input
+              mono
+              onChange={(event) => {
+                const cleaned = event.target.value
+                  .toUpperCase()
+                  .replaceAll(/[^A-Z0-9]/g, "")
+                  .slice(0, 8);
+                setCode(
+                  cleaned.length > 4 ? `${cleaned.slice(0, 4)}-${cleaned.slice(4)}` : cleaned
+                );
+              }}
+              placeholder="XXXX-XXXX"
+              value={code}
             />
-          ) : view.record.state === "pending" ? (
-            <CredentialDecisionButtons
-              approve={view.record.service === null ? approval : undefined}
-              deny={denial}
-              submitGuard={submitGuard}
+          </Field>
+          <Button
+            onClick={armHeldClick}
+            pending={lookup.isPending}
+            {...refusedFor(refusal)}
+            type="submit"
+            variant="primary"
+          >
+            {lookup.isPending ? "Looking up…" : "Look up"}
+          </Button>
+        </form>
+        {lookup.isError ? (
+          <p className={dangerText} id={lookupErrorId}>
+            {doubtedNote(
+              lookup.error,
+              "the lookup of that code",
+              "made",
+              "Look up sends the code in the field as a new lookup."
+            ) ?? apiErrorMessage(lookup.error, "Could not look up that code.")}
+          </p>
+        ) : null}
+        {view === undefined ? null : (
+          <div className="space-y-4">
+            <CredentialRecordFacts
+              onTickedChange={setTicked}
+              record={view.record}
+              ticked={ticked}
             />
-          ) : null}
-        </div>
-      )}
+            {boxApprove && view.record.state !== "pending" ? (
+              <BoxApproveDecision state={view.record.state} />
+            ) : view.record.state === "expired" ? (
+              <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
+                This login expired before anyone decided it.
+              </p>
+            ) : view.decided !== null ? (
+              <MachineLoginDecision
+                credentialId={view.decided.credential_id}
+                event={view.decided.event}
+                host={view.record.identifiers?.[0] ?? ""}
+                reason={view.record.reason}
+                service={view.record.service}
+                signIn={
+                  askedScopes === null
+                    ? null
+                    : {
+                        asked: askedScopes,
+                        approved:
+                          approved === undefined ? null : (approve.variables?.scopes ?? null),
+                      }
+                }
+              />
+            ) : view.record.state === "pending" ? (
+              <CredentialDecisionButtons
+                approve={view.record.service === null ? approval : undefined}
+                deny={denial}
+                submitGuard={submitGuard}
+              />
+            ) : null}
+          </div>
+        )}
+      </section>
       <MachineLoginsSection />
     </section>
   );

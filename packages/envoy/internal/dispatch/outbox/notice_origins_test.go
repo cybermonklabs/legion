@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,11 +71,12 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name, visibility string
-		fail             bool
+		fail, byLookup   bool
 		hidden           []string
 		questions        int
 	}{
 		{name: "while a project is private", visibility: "private", hidden: []string{"several", "none", "visitor"}, questions: 1},
+		{name: "while a project is private, with no recorded recipient", visibility: "private", byLookup: true, hidden: []string{"several", "none", "visitor"}, questions: 1},
 		{name: "while the question fails", visibility: "private", fail: true, hidden: []string{"several", "none", "elsewhere", "visitor", "member"}, questions: 1},
 		{name: "while no project is private", visibility: "public"},
 	} {
@@ -94,7 +96,11 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 					Message: model.Message{ID: id, IssueKey: &issue, Author: author, Body: "from " + author.ID},
 				}}
 			}
-			written := appendEvents(t, database, events.NewBroker(),
+			broker := events.NewBroker()
+			if test.byLookup {
+				broker.LeaveRecipients()
+			}
+			written := appendEvents(t, database, broker,
 				message("8f14e45f-ceea-467a-9c1e-000000000001", "TT-1", several),
 				model.Event{IssueKey: new("TT-1"), Type: "comment.created", Actor: none, Payload: model.CommentEventPayload{
 					Comment: model.Comment{ID: "8f14e45f-ceea-467a-9c1e-000000000002", IssueKey: new("TT-1"), Author: none, Body: "from none"},
@@ -108,8 +114,22 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				message("8f14e45f-ceea-467a-9c1e-000000000004", "TT-1", visitor),
 				message("8f14e45f-ceea-467a-9c1e-000000000005", "TT-1", member),
 				message("8f14e45f-ceea-467a-9c1e-000000000006", "OTHER-1", none),
+				model.Event{IssueKey: new("TT-1"), Type: "issue.claimed", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueClaimEventPayload{
+					Key: "TT-1", Reason: "takeover",
+					Claim:    &model.IssueClaim{Actor: elsewhere, At: fixtureTime},
+					Previous: &model.IssueClaim{Actor: none, At: fixtureTime},
+				}},
 			)
-			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}}
+			fromNone := written[len(written)-1].ID
+			var recorded bool
+			if err := database.Pool.QueryRow(t.Context(),
+				`select exists (select from event_recipients where event_id = $1 and addressee = 'none' and at_commit)`, fromNone).Scan(&recorded); err != nil {
+				t.Fatalf("read the recipients that the write recorded: %v", err)
+			}
+			if recorded == test.byLookup {
+				t.Fatalf("the write recorded the session whose claim ended as a recipient = %t, want %t", recorded, !test.byLookup)
+			}
+			agents := [][]string{{"several"}, {"none"}, {"none", "elsewhere"}, {"elsewhere"}, {"visitor"}, {"member"}, {"none"}, {"elsewhere", "none"}}
 
 			questions := &originQuestions{fail: test.fail}
 			publisher := &recordingPublisher{}
@@ -125,9 +145,13 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 				t.Errorf("the batch asked %d times which agents work in a private project, want %d", asked, test.questions)
 			}
 
-			frames := map[string][]string{}
+			frames, reachedNone := map[string][]string{}, false
 			for _, item := range publisher.all() {
 				frames[item.SourceEventID] = append(frames[item.SourceEventID], item.Payload)
+				reachedNone = reachedNone || item.SourceEventID == strconv.FormatInt(fromNone, 10) && item.Topic == contracts.LegacyAgentSubject("none")
+			}
+			if !reachedNone {
+				t.Errorf("the session whose claim event %d ends got no copy of it", fromNone)
 			}
 			ids := make([]int64, len(written))
 			for index, event := range written {
@@ -165,7 +189,7 @@ func TestANoticeLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
 	}
 }
 
-func TestACopyKeptAgainLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T) {
+func TestACopyKeptAgainIsCutAndNamesTheHiddenProjectsOfItsOwnMoment(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "notice-origins"
@@ -179,15 +203,24 @@ func TestACopyKeptAgainLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testi
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
 	first := newestCopyOf(t, rig, role, event.ID)
-	checkOrigin(t, envelopeOf(t, first).Payload, "kept", false)
+	whole := envelopeOf(t, first).Payload
+	checkOrigin(t, whole, "kept", false)
+	if strings.Contains(whole, "protected_projects") {
+		t.Errorf("the first copy names hidden projects while every project is public: %s", whole)
+	}
 
 	seedOtherProject(t, rig.database, "private",
 		`insert into session_projects (session_id, project_key) values ('kept', 'OTHER')`)
+	setStoredEvent(t, rig.database, event.ID, `target_project_keys = '{OTHER}', copied_project_keys = '{}'`)
 	expire(t, rig.client, role, first)
 	outbox.passKeptExpiries(t.Context(), unfenced{})
 	again := newestCopyOf(t, rig, role, event.ID)
 	if again.Sequence == first.Sequence {
 		t.Fatalf("role %s's kept lane holds no copy after the one at %d", role, first.Sequence)
 	}
-	checkOrigin(t, envelopeOf(t, again).Payload, "kept", true)
+	cut := envelopeOf(t, again).Payload
+	checkOrigin(t, cut, "kept", true)
+	if !strings.HasSuffix(cut, `,"protected_projects":["OTHER"]}`) {
+		t.Errorf("the copy kept again is %s, want it to name the project OTHER as its last member", cut)
+	}
 }

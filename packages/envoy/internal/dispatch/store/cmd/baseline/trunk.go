@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -79,6 +78,7 @@ func (m *trunk) readMerge(ctx context.Context, repo string) error {
 	for _, name := range files[1:] {
 		if _, err := os.Stat(name); err == nil {
 			m.unfinished = rebase
+			return nil
 		}
 	}
 	text, err := os.ReadFile(files[0])
@@ -105,7 +105,7 @@ func (m *trunk) read(ctx context.Context, repo string) error {
 	if m.files, err = fs.Sub(set, "migrations"); err != nil {
 		return err
 	}
-	if m.set, err = store.LoadMigrations(m.files); err != nil {
+	if m.set, err = loadMigrations(m.files); err != nil {
 		return err
 	}
 	m.newest, _ = pgmigrate.NewestBaseline(m.set)
@@ -152,7 +152,9 @@ func (m *trunk) workIn(ctx context.Context, repo, migrations string) (work check
 			return work, err
 		}
 		for _, entry := range entries {
-			names[entry.Name()] = true
+			if strings.HasSuffix(entry.Name(), ".sql") {
+				names[entry.Name()] = true
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {

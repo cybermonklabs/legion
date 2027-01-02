@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 
 import { api, revokeMachineLoginRequest } from "../../api/client";
 import type { LauncherCredentialResp } from "../../api/types";
-import { signInScopesText } from "../settings/dispatch-scope-choices";
+import { signInScopesText } from "../../lib/dispatch-scope-choices";
 import { credentialGrantsQuery } from "./logic/grants";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";
 import { type RevocableColumn, RevocableList } from "./RevocableList";
@@ -73,8 +73,8 @@ export function MachineLoginsSection(): ReactNode {
         `Revoke the ${loginKind(login)} for ${machineName(login)}? ${revokeOutcome(login)}`
       }
       empty="No live machine logins."
-      heading="Machine logins"
-      headingId="machine-logins-heading"
+      heading="Live logins"
+      headingId="live-logins-heading"
       noun="machine logins"
       onRevoked={() => {
         void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey });

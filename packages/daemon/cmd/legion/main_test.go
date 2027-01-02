@@ -50,19 +50,9 @@ const (
 
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
-const (
-	noPrepushList  = "/nonexistent/legion-test-names-no-prepush-repositories.txt"
-	noPrepushCheck = "/nonexistent/legion-test-names-no-prepush-check"
-)
-
-const (
-	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
-	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
-)
-
-var builtPrepushRepositoriesFile, builtPrepushCheckPath = prepushRepositoriesFile, prepushCheckPath
-
 const testRoleStateEnv = "LEGION_TEST_ROLE_STATE"
+
+const testPrivateCopyEnv = "LEGION_TEST_PRIVATE_COPY"
 
 const cmdTestParallelism = 8
 
@@ -72,14 +62,21 @@ const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 const testSteppedClockEnv = "LEGION_CMD_TEST_STEPPED_CLOCK"
 
+const testSteppedClockFileEnv = "LEGION_CMD_TEST_STEPPED_CLOCK_FILE"
+
+const testGhEventsEnv = "LEGION_CMD_TEST_GH_EVENTS"
+
 type steppedClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu      sync.Mutex
+	now     time.Time
+	file    string
+	applied time.Duration
 }
 
 func (c *steppedClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.absorb()
 	return c.now
 }
 
@@ -89,8 +86,39 @@ func (c *steppedClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.absorb()
 	c.now = c.now.Add(d)
+	c.record()
 	return nil
+}
+
+func (c *steppedClock) absorb() {
+	if c.file == "" {
+		return
+	}
+	data, err := os.ReadFile(c.file + ".cost")
+	if err != nil {
+		return
+	}
+	total, err := time.ParseDuration(strings.TrimSpace(string(data)))
+	if err != nil || total <= c.applied {
+		return
+	}
+	c.now, c.applied = c.now.Add(total-c.applied), total
+	c.record()
+}
+
+func (c *steppedClock) record() {
+	if c.file == "" {
+		return
+	}
+	temporary := c.file + ".next"
+	if err := os.WriteFile(temporary, []byte(c.now.Format(time.RFC3339Nano)), 0o600); err != nil {
+		panic(err)
+	}
+	if err := os.Rename(temporary, c.file); err != nil {
+		panic(err)
+	}
 }
 
 func TestMain(m *testing.M) {
@@ -137,13 +165,7 @@ func TestMain(m *testing.M) {
 		} else {
 			ghRoleStateBase = noRoleState
 		}
-		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
-		if list := os.Getenv(testPrepushListEnv); list != "" {
-			prepushRepositoriesFile = list
-		}
-		if step := os.Getenv(testPrepushCheckEnv); step != "" {
-			prepushCheckPath = step
-		}
+		leakguardPrivateCopyBase = os.Getenv(testPrivateCopyEnv)
 		for name, bound := range map[string]*int{testJJWordBoundEnv: &jjWordBound, testJJArgMaxEnv: &jjArgMax} {
 			if value := os.Getenv(name); value != "" {
 				n, err := strconv.Atoi(value)
@@ -168,8 +190,15 @@ func TestMain(m *testing.M) {
 			ghCallReportEvery = d
 		}
 		if os.Getenv(testSteppedClockEnv) == "1" {
-			stepped := &steppedClock{now: time.Now()}
+			stepped := &steppedClock{now: time.Now(), file: os.Getenv(testSteppedClockFileEnv)}
+			stepped.record()
 			leakguardClock, ghKeyedNow, ghKeyedSleep = stepped, stepped.Now, stepped.Sleep
+		}
+		if script := os.Getenv(testGhEventsEnv); script != "" {
+			ghKeyedEventWait = ghRelayScriptedEvents(script)
+		}
+		if gate := os.Getenv(testLauncherGateEnv); gate != "" {
+			beforeLauncherRun = func() { holdLauncherRun(gate) }
 		}
 		ghIsShim = func(env map[string]string, pid int) bool { return env[testGhShimPIDEnv] == strconv.Itoa(pid) }
 		main()
@@ -244,7 +273,6 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	}
 	defer os.RemoveAll(roleStateDir)
 	ghRoleStateBase = roleStateDir
-	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return testwait.Run(m)
 }
 
@@ -636,7 +664,7 @@ const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
 func productionCheckTesterLine(key string) string {
-	return "projects." + key + ".production_check: tester — Legion opens no production check, and names the tester as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report\n"
+	return "projects." + key + ".production_check: tester — accepted for compatibility, ignored\n"
 }
 
 func defaultStepsTodayLine(key string) string {
@@ -730,6 +758,34 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 }
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
+func TestStartWarnsOnceAboutAnUncheckedDefault(t *testing.T) {
+	legions := legiontest.LegionState(t)
+	claim(t, legions, registry.Entry{
+		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
+		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
+	})
+	config := projectsConfig(t, "projects:\n  DEMO:\n    default_steps: [implementer, acceptance:owner]\n")
+	var errb bytes.Buffer
+	code := runDaemon(t, context.Background(), []string{"legion", "start", "--config", config}, io.Discard, &errb)
+	const want = "projects.DEMO.default_steps: no task checks implementer. Add a task whose attests names implementer."
+	warnings := 0
+	for line := range strings.Lines(errb.String()) {
+		var record struct{ Level, Msg string }
+		if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && record.Msg == want {
+			warnings++
+		}
+	}
+	if code != 1 || warnings != 1 || !strings.Contains(errb.String(), "DEMO is already running") {
+		t.Fatalf("exit = %d, warnings = %d, stderr = %q; want one warning and the running daemon refusal", code, warnings, errb.String())
+	}
+	errb.Reset()
+	code = runDaemon(t, context.Background(), []string{"legion", "probe-boot", "--config", config}, io.Discard, &errb)
+	if code != 1 || !strings.Contains(errb.String(), `runtime "tmux" has none`) {
+		t.Fatalf("boot probe exit = %d, stderr = %q; want the tmux runtime refusal after loading the configuration", code, errb.String())
+	}
+}
+
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
@@ -738,7 +794,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		"projects.OTHER.production_check: off — Legion opens no production check, and names no production check role in the plans it sends Dispatch, so Dispatch generates no production task\n" + defaultStepsTodayLine("OTHER") +
+		"projects.OTHER.production_check: off — accepted for compatibility, ignored\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -748,7 +804,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	legiontest.LegionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
+	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, acceptance:owner]\n")
 
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
@@ -756,10 +812,20 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
-		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
+		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, acceptance:owner]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+
+	config = projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, acceptance:owner]\n")
+	out.Reset()
+	errb.Reset()
+	code = runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	want = "legion config check: projects.OTHER.default_steps: no task checks implementer. Add a task whose attests names implementer.\n"
+	if code != 1 || out.Len() != 0 || errb.String() != want {
+		t.Fatalf("unchecked default: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
+			code, out.String(), errb.String(), want)
 	}
 
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {

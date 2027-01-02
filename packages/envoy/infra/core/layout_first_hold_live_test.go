@@ -187,8 +187,8 @@ func TestWebhookListenerSharesHandledIDsAcrossHubLayouts(t *testing.T) {
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
-	buckets := []string{topology.PresenceBucket, topology.WaitingItemsBucket, bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
-	streams := []string{bus.Stream}
+	buckets := []string{topology.PresenceBucket, bus.PrivateProjectsBucket}
+	streams := []string{bus.Stream, "KV_" + native.FanoutBucket}
 	for _, bucket := range buckets {
 		streams = append(streams, "KV_"+bucket)
 	}
@@ -196,7 +196,8 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCapturableSubjects()...)
-	stores := map[string]jetstream.Stream{}
+	signs := "$KV." + native.FanoutBucket + ".sign.*"
+	stores := map[string]jetstream.Stream{signs: createIn(t, side.Conn, "KV_"+native.FanoutBucket, signs)}
 	for _, bucket := range buckets {
 		stores["$KV."+bucket+".>"] = createIn(t, side.Conn, "KV_"+bucket, "$KV."+bucket+".>")
 	}
@@ -321,6 +322,16 @@ func grantSubjects(f reviewed.Family, grant natsgrant.Permissions) []string {
 	return subjects
 }
 
+func fanoutCrossings() natsgrant.Permissions {
+	grant := natsgrant.Fanout()
+	for _, f := range reviewed.Families() {
+		if slices.Equal(f.Writers, []string{reviewed.IdentityFanout}) {
+			grant.Publish = append(grant.Publish, f.Pattern)
+		}
+	}
+	return grant
+}
+
 func writerSubjects(t *testing.T, step string, f reviewed.Family, account string) []string {
 	t.Helper()
 	if f.Class == reviewed.ClassNoCrossing || f.CaptureAccount[step] == "" || !slices.Contains(f.WriterAccounts[step], account) {
@@ -329,6 +340,7 @@ func writerSubjects(t *testing.T, step string, f reviewed.Family, account string
 	subjects := crossingSubjects(step, f, placedKinds(step, account))
 	grants := reviewed.WriterGrants()
 	grants[reviewed.IdentityRoleStorage] = natsgrant.RoleStorage()
+	grants[reviewed.IdentityFanout] = fanoutCrossings()
 	for _, writer := range f.Writers {
 		if grant, ok := grants[writer]; ok && reviewedWriterAccount(t, step, writer) == account {
 			subjects = append(subjects, grantSubjects(f, grant)...)
@@ -350,8 +362,7 @@ type familyWriter struct {
 // there, and is stored (its PubAck names the capturing stream, whose count rises), where the
 // reviewed rows have the family cross from that account (writerSubjects); from every other such
 // account its publish of the family comes back as the server's no-responders status and the
-// capturing stream's count stays. A family no writer publishes from any account at the step, as
-// the control store's catch-up rows are while catch-up's grant names none of their subjects, is
+// capturing stream's count stays. A family no writer publishes from any account at the step is
 // refused from every account on the instance of its pattern. Each writer the table names, a
 // fixture writer under its reviewed grant in its account, a CLIENTS writer under its production
 // grant on its reviewed operations, the intake receiver under its production grant and the held
@@ -408,9 +419,10 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			added = append(added, fixtures[identity])
 		}
 	}
-	fixtures[reviewed.IdentityRoleStorage] = roleStorageFixture()
+	fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout] = roleStorageFixture(), fanoutFixture()
 	intake := &rigStatic{name: "fixture-intake-receiver", account: natslayout.IntakeAccount, grant: natsgrant.IntakeReceiver()}
-	added = append(added, intake, fixtures[reviewed.IdentityRoleStorage])
+	operator := &rigStatic{name: "fixture-operator", account: natslayout.ClientsAccount, grant: natsgrant.Operator(natsgrant.OperatorPhaseReleased)}
+	added = append(added, intake, operator, fixtures[reviewed.IdentityRoleStorage], fixtures[reviewed.IdentityFanout])
 	r := startStepRig(t, step, &in, "held", added...)
 
 	conns := map[string]*rigClient{}
@@ -462,6 +474,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityDispatchListener] = clientsWriter(dispatch, natsgrant.KindDispatch)
 	writers[reviewed.IdentityDispatchOutbox] = clientsWriter(dispatch, natsgrant.KindDispatch)
 	writers[reviewed.IdentityEdgeListener] = clientsWriter(edge, natsgrant.KindEdgeListener)
+	writers[reviewed.IdentityOperator] = clientsWriter(connectStatic(t, r.s.url, operator), natsgrant.KindOperator)
 	writers[reviewed.IdentityDaemon] = clientsWriter(static(t, r.s.url, rigDaemon, r.hub.seeds[rigDaemon]), natsgrant.KindDaemon)
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
@@ -562,17 +575,14 @@ var aimedTargets = []aimedTarget{
 	{"kept-daemon", "notifications.envoy.kept.daemon.p.r"},
 	{"agent-input", "notifications.legion.p.input.v1.x"},
 	{"catchup-witness", "notifications.envoy.catchup.witness"},
-	{"control-catchup-visibility", "notifications.envoy.control.catchup.visibility"},
-	{"control-catchup-witness", "notifications.envoy.control.catchup.witness"},
 }
 
 // No answer of a request from CLIENTS lands on a protected family or a barrier: on the first hold's
 // render, with the notification stream, the mailbox stream, a fixture stream of the visibility
-// subject, the witness and the notification barrier, the control store and the roles bucket in
-// JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
+// subject, the witness and the notification barrier, and the roles bucket in JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
 // allows a direct get of the roles bucket but holds no stream or consumer create, sends a direct
 // get of a roles key, a stored-message get, a stream info, a no_wait pull, an acknowledgement and
-// a stored publish each aimed at each target. Only the published message is added to the five
+// a stored publish each aimed at each target. Only the published message is added to the four
 // streams, and nothing is stored on the target. Its snapshot, its stream creates whose republish
 // or whose sources' transform names a target and its push consumer whose delivery subject is one
 // are each refused by the server's permissions violation, and no such stream or consumer is made.
@@ -594,7 +604,6 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
 	mailboxes := createIn(t, side.Conn, native.MailboxStream, mailboxTestFamily)
 	protected := createIn(t, side.Conn, "LAYOUT_PROTECTED", "notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", bus.NotificationsHoldBarrier)
-	control := createIn(t, side.Conn, topology.ControlStream, topology.ControlSubjects...)
 	source := createIn(t, side.Conn, "LAYOUT_SOURCE", "layout.source")
 	storeOn(t, side.Conn, "layout.source", "source")
 	roles := createIn(t, side.Conn, kvStream(bus.RoleClaimBucket), "$KV."+bus.RoleClaimBucket+".>")
@@ -608,7 +617,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 		require.NoError(t, err)
 	}
 	stored := func() uint64 {
-		return streamMsgs(t, notifications) + streamMsgs(t, mailboxes) + streamMsgs(t, protected) + streamMsgs(t, control) + streamMsgs(t, roles)
+		return streamMsgs(t, notifications) + streamMsgs(t, mailboxes) + streamMsgs(t, protected) + streamMsgs(t, roles)
 	}
 	c := static(t, r.s.url, nonWriter.name, nonWriter.seed)
 	everything := static(t, r.s.url, creator.name, creator.seed)
@@ -650,7 +659,7 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 			}
 			testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 			require.Equal(t, before+1, stored(), "more than the request aimed at %s was stored", target.subject)
-			for _, stream := range []jetstream.Stream{notifications, mailboxes, protected, control, roles} {
+			for _, stream := range []jetstream.Stream{notifications, mailboxes, protected, roles} {
 				_, err := stream.GetLastMsgForSubject(rigContext(t), target.subject)
 				require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "an answer was stored on %s in %s", target.subject, stream.CachedInfo().Config.Name)
 			}
@@ -803,12 +812,6 @@ func TestTheHeldOperatorRestoresIntoJETSTREAM(t *testing.T) {
 	require.Contains(t, string(answer.Data), "deliver_subject")
 }
 
-// An operation of one account through another is refused at the first hold: under a grant that
-// allows the whole API, a stream info, a stored-message get and a consumer create of the
-// notification stream from each of the role, fan-out, Serving and ClickHouse accounts, none of
-// which imports them but the role account the stream info, come back as the server's no-responders
-// status, and no consumer is made; the store side's same three requests are answered and its
-// consumer is made.
 func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 	t.Parallel()
 	l := natsLayout(t, natslayout.StepFirstHold)
@@ -829,12 +832,13 @@ func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 		{"stream-info", "$JS.API.STREAM.INFO." + bus.Stream, ""},
 		{"msg-get", "$JS.API.STREAM.MSG.GET." + bus.Stream, `{"last_by_subj":"notifications.agent.p1.s1"}`},
 	}
+	imported := map[string][]string{natslayout.RoleAccount: {"stream-info"}, natslayout.FanoutAccount: {"stream-info", "msg-get"}}
 	for account, probe := range probes {
 		c := connectStatic(t, r.s.url, probe)
 		for _, request := range requests {
 			t.Run(strings.ToLower(account)+"/"+request.name, func(t *testing.T) {
-				if account == natslayout.RoleAccount && request.name == "stream-info" {
-					requireAPIAnswer(t, c.Conn, request.subject, nil)
+				if slices.Contains(imported[account], request.name) {
+					requireAPIAnswer(t, c.Conn, request.subject, []byte(request.body))
 					return
 				}
 				requireNoRespondersTo(t, c.Conn, request.subject, []byte(request.body))
@@ -1047,7 +1051,8 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 	}
 	switch account {
 	case natslayout.ClientsAccount:
-		reached := stream != kvStream(native.FanoutBucket) && stream != topology.ControlStream && stream != kvStream(native.TransfersBucket)
+		reached := stream != kvStream(native.FanoutBucket) && stream != kvStream(native.TransfersBucket) &&
+			!slices.Contains(natsgrant.RoleServiceStores(), stream)
 		switch operation {
 		case "CONSUMER.DELETE":
 			return reached
@@ -1262,6 +1267,9 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					all = append(all, a.JetStream.Streams...)
 				}
 			}
+			for n := range topology.RoleMailStreams {
+				all = append(all, n.Name())
+			}
 			sides, added := storeSides(t, l, all...)
 			requester := &rigStatic{name: "fixture-clients-requester", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}}
 			victim := &rigStatic{name: "fixture-store-victim", account: holderOf(t, l, bus.Stream), grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{"_INBOX.>"}}}
@@ -1280,7 +1288,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			for _, a := range l.Accounts {
 				var subjects []string
 				for _, i := range a.ServiceImports {
-					subjects = append(subjects, i.LocalSubject())
+					subjects = append(subjects, i.Subject)
 				}
 				for _, i := range a.StreamImports {
 					subjects = append(subjects, i.LocalSubject())
@@ -1389,6 +1397,9 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							get = rest
 							if strings.ContainsAny(rest, "*>") {
 								get = samples[stream]
+								if !natsserver.SubjectMatchesFilter(get, rest) {
+									get = instance(rest)
+								}
 							}
 						}
 						for _, token := range []string{consumer, get} {
@@ -1657,7 +1668,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 func importSend(t *testing.T, step, account string, kind jwt.ExportType, local string) string {
 	t.Helper()
 	if kind == jwt.Stream {
-		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || strings.HasPrefix(local, native.SessionLivePrefix) || slices.Contains(natsgrant.CICopyAdvisories(), local) {
+		advisory := slices.Contains(natsgrant.CICopyAdvisories(), local) || slices.Contains(natsgrant.WakeReaderAdvisories(), local)
+		if strings.HasPrefix(local, natsgo.InboxPrefix) || strings.HasPrefix(local, natsgrant.ReplyRoot+".") || strings.HasPrefix(local, native.SessionLivePrefix) || advisory {
 			return instance(local)
 		}
 		return ""
@@ -1677,6 +1689,11 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 	}
 	if account == natslayout.CatchupStoreAccount {
 		sends = append(sends, slices.Sorted(maps.Keys(catchupPublishes))...)
+	}
+	if account == natslayout.FanoutAccount {
+		for _, subject := range natsgrant.Fanout().Publish {
+			sends = append(sends, instance(subject))
+		}
 	}
 	if account == natslayout.ClientsAccount {
 		for _, carried := range bus.StreamCarriedSubjects() {
@@ -1712,12 +1729,11 @@ func operatorUserIn(t *testing.T, url, account string) (*rigClient, error) {
 }
 
 // nats-server fills in a placeholder that a name holds, so each layout here carries catch-up's
-// session subjects while no name in it is one: a request on a renamed import whose subject holds $1
-// is served as ses_a's, and a message published on an ordinary subject arrives on ses_a's through a
-// prefix that holds $1 and through a mapping that holds $01. The verifier refuses each layout, and
-// the render's check each text; UnverifiedRender asks neither. The receiver of the streams
-// subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a subscription that
-// meets such an import without covering it.
+// session subjects while no name in it is one: a message published on an ordinary subject arrives
+// on ses_a's through a prefix that holds $1 and through a mapping that holds $01. The verifier
+// refuses each layout, and the render's check each text; UnverifiedRender asks neither. The
+// receiver subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a
+// subscription that meets such an import without covering it.
 func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
 	t.Parallel()
 	const all, own = "envoy.catchup.v1.>", "envoy.catchup.v1.ses_a.session."
@@ -1734,11 +1750,6 @@ func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
 		account, subject   string
 		published, arrives string
 	}{
-		{name: "imported-subject", change: func(t *testing.T, l *natslayout.Layout) {
-			layoutServiceImport(t, l, fanout, serving, "envoy.catchup.v1.*.$1.>", "")
-			importer := layoutAccount(t, l, fanout)
-			importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: "envoy.catchup.v1.*.$1.>", From: serving, Alias: "ordinary.*.*.>"})
-		}, rule: verify.RuleNamePlaceholder, account: fanout, subject: "envoy.catchup.v1.*.$1.>", published: "ordinary.ses_a.session.read", arrives: own + "read"},
 		{name: "prefix", change: stream(natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1")),
 			rule: verify.RuleNamePlaceholder, account: serving, subject: "envoy.catchup.v1.ses_a.$1", published: "ordinary.session", arrives: own + "ordinary.session"},
 		{name: "mapping", change: stream(natslayout.MapTo("envoy.catchup.v1.ses_a.$01.read")),

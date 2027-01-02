@@ -1,14 +1,11 @@
 package outbox
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/topology"
@@ -45,7 +44,7 @@ func withMessageIDKey(t *testing.T) envoybustest.ConnectOption {
 
 func keyedClient(t *testing.T, url string) *envoybustest.Client {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t))
+	client, err := envoybustest.Connect([]string{url}, withMessageIDKey(t), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect a client that holds the message id key: %v", err)
 	}
@@ -57,13 +56,7 @@ func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item 
 	t.Helper()
 	msgID := envoybustest.KeptMsgID(envoybustest.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
 	if keyed {
-		named, err := json.Marshal([2]string{"envelope", msgID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x19}, sha256.Size))
-		mac.Write(named)
-		msgID = "envoy.storage.v1." + hex.EncodeToString(mac.Sum(nil))
+		msgID = envoybustest.StorageMsgID(msgID)
 	}
 	data, err := json.Marshal(item)
 	if err != nil {
@@ -465,7 +458,10 @@ func expiredOnce(t *testing.T, rig *roleRig, outbox *Outbox, role string) model.
 	return event
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestARefusedKeepEndsItsEventRecordedUndelivered(t *testing.T) {
+	logs := &storetest.LockedLog{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "expiry-keep-refused"
@@ -482,8 +478,13 @@ func TestARefusedKeepEndsItsEventRecordedUndelivered(t *testing.T) {
 	if len(comments) != 1 {
 		t.Fatalf("T-1 holds the undelivered comments %+v, want one", comments)
 	}
-	if want := " UTC: Envoy refused it, and would refuse it again (`test window: refused`). "; !strings.Contains(comments[0].body, want) {
-		t.Fatalf("the comment does not give the refusal %q:\n%s", want, comments[0].body)
+	if want := " UTC. " + inTheServersLog + ". "; !strings.Contains(comments[0].body, want) || strings.Contains(comments[0].body, "test window: refused") {
+		t.Fatalf("the comment does not say %q, or gives the text of the refusal:\n%s", want, comments[0].body)
+	}
+	lines := logs.Lines("a comment on its issue or document tells of it")
+	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, fmt.Sprintf("event_id=%d", event.ID)) ||
+		!strings.Contains(lines, "test window: refused") {
+		t.Fatalf("the server's log says %q of the end, want one line with the text of the refusal", lines)
 	}
 }
 
@@ -575,7 +576,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set published_destinations = array_append(published_destinations, $2) where id = $1
+		update event_delivery_state set published_destinations = array_append(published_destinations, $2) where id = $1
 	`, event.ID, contracts.RoleTopicPrefix+invalid); err != nil {
 		t.Fatalf("name the invalid role's topic among event %d's destinations: %v", event.ID, err)
 	}

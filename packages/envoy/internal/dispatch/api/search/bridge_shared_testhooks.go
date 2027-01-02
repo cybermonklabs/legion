@@ -2,10 +2,14 @@
 
 package search
 
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+)
+
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var FirstTermForTest = firstTerm
+func FirstTermForTest(query string) string { return searchkit.ReadSearchQuery(query).FirstTerm() }
 
 var FixedRelatedViewerForTest = fixedRelatedViewer
 
@@ -15,8 +19,6 @@ type SearchResultsV2ForTest = searchResultsV2
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var RefreshSearchTermStatsForTest = RefreshSearchTermStats
 
 type SearchTermRefreshForTest = searchTermRefresh
 

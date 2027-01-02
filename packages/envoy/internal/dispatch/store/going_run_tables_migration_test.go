@@ -2,16 +2,15 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-)
 
-const goingRunTablesVersion = 20261222141900
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+)
 
 const goingRunSeed = `
 	insert into going_runs (id, author_login, words, conversation_id, level, mode, state, shape, first_step_at, first_text_at)
@@ -27,7 +26,7 @@ const goingRunSeed = `
 func TestTheRunTablesHoldTheirRules(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db := openMigratedTestStore(t, goingRunTablesVersion-1)
+	db := openTestStore(t)
 	exec := func(t *testing.T, what, statement string, arguments ...any) {
 		t.Helper()
 		if _, err := db.Pool.Exec(ctx, statement, arguments...); err != nil {
@@ -36,16 +35,11 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 	}
 	// The preceding build uses owner-lock protocol 1 but does not register a run shape.
 	const register = `insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1::uuid, '{fingerprint}', 1)`
-	const before = "00000000-0000-4000-8000-0000000000b1"
-	const after = "00000000-0000-4000-8000-0000000000b2"
-	exec(t, "register a process before the migration", register, before)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("migrate over the schema before the run tables: %v", err)
-	}
+	const instance = "00000000-0000-4000-8000-0000000000b2"
 
 	seed := func(t *testing.T, run, followUp string) {
 		t.Helper()
-		exec(t, "seed a run, its follow-up and their rows", strings.NewReplacer(":follow_up", followUp, ":run", run).Replace(goingRunSeed))
+		facts.Exec(t, db.Pool, strings.NewReplacer(":follow_up", followUp, ":run", run).Replace(goingRunSeed))
 	}
 	refused := func(t *testing.T, what, code, constraint, statement string) {
 		t.Helper()
@@ -55,13 +49,11 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 		}
 	}
 
-	t.Run("old registration leaves shape unknown before and after migrate", func(t *testing.T) {
-		exec(t, "register an older process after the migration", register, after)
-		for _, instance := range []string{before, after} {
-			var shapeless bool
-			if err := db.Pool.QueryRow(ctx, `select going_run_shape is null from server_processes where instance = $1::uuid`, instance).Scan(&shapeless); err != nil || !shapeless {
-				t.Errorf("process %s shape is null = %t (%v), want true", instance, shapeless, err)
-			}
+	t.Run("old registration leaves shape unknown", func(t *testing.T) {
+		exec(t, "register an older process", register, instance)
+		var shapeless bool
+		if err := db.Pool.QueryRow(ctx, `select going_run_shape is null from server_processes where instance = $1::uuid`, instance).Scan(&shapeless); err != nil || !shapeless {
+			t.Errorf("process %s shape is null = %t (%v), want true", instance, shapeless, err)
 		}
 	})
 
@@ -117,72 +109,4 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 			t.Errorf("going_run_grants columns = %v, want exactly %v", columns, want)
 		}
 	})
-}
-
-// The only existing-table locks above AccessShare are for the grant foreign key and the
-// registration column. The latter must not rewrite the registry while it is locked.
-func TestGoingRunMigrationLocks(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	db := openMigratedTestStore(t, goingRunTablesVersion-1)
-	var existing []uint32
-	var before uint32
-	if err := db.Pool.QueryRow(ctx, `
-		select array(select oid from pg_class where relnamespace = current_schema()::regnamespace
-			and relkind in ('r', 'p', 'v')), pg_relation_filenode('server_processes')`).Scan(&existing, &before); err != nil {
-		t.Fatalf("read existing relations: %v", err)
-	}
-	if len(existing) == 0 || before == 0 {
-		t.Fatalf("no existing tables or registry filenode: %d relations, filenode %d", len(existing), before)
-	}
-	body, err := migrationFiles.ReadFile(fmt.Sprintf("migrations/%d_going_run_tables.up.sql", goingRunTablesVersion))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	readLocks := func() []string {
-		t.Helper()
-		rows, err := tx.Query(ctx, `
-			select c.relname || ':' || l.mode from pg_locks l join pg_class c on c.oid = l.relation
-			where l.pid = pg_backend_pid() and l.database = (select oid from pg_database where datname = current_database())
-			  and l.locktype = 'relation' and l.granted and l.mode <> 'AccessShareLock'
-			  and l.relation = any($1::oid[])
-			order by c.relname, l.mode`, existing)
-		if err != nil {
-			t.Fatalf("read run migration locks: %v", err)
-		}
-		locks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read run migration locks: %v", err)
-		}
-		return locks
-	}
-	control, err := tx.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the control lock's savepoint: %v", err)
-	}
-	if _, err := control.Exec(ctx, `lock table only issues in access exclusive mode`); err != nil {
-		t.Fatalf("plant a lock on an unrelated table: %v", err)
-	}
-	if got, want := readLocks(), []string{"issues:AccessExclusiveLock"}; !slices.Equal(got, want) {
-		t.Fatalf("lock control = %v, want %v", got, want)
-	}
-	if err := control.Rollback(ctx); err != nil {
-		t.Fatalf("remove the control lock: %v", err)
-	}
-	if _, err := tx.Exec(ctx, string(body)); err != nil {
-		t.Fatalf("apply run migration: %v", err)
-	}
-	want := []string{"agent_tokens:ShareRowExclusiveLock", "server_processes:AccessExclusiveLock"}
-	if locks := readLocks(); !slices.Equal(locks, want) {
-		t.Errorf("run migration existing-table locks = %v, want %v", locks, want)
-	}
-	var after uint32
-	if err := tx.QueryRow(ctx, `select pg_relation_filenode('server_processes')`).Scan(&after); err != nil || after != before {
-		t.Errorf("run migration changed registry filenode %d to %d (%v)", before, after, err)
-	}
 }

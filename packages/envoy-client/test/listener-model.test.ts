@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { settled } from "@legion/test-fixtures/wait";
-import { createEnvoyClient, type SubscribeInput, stopHandBack } from "../src/transport";
+import {
+  createEnvoyClient,
+  type SubscribeInput,
+  stopHandBack,
+  taskSubagentAddress,
+} from "../src/transport";
 import { createScheduler } from "./harness-scheduler";
 import {
   type Arrival,
   createListenerModel,
+  createRelayedMail,
   HAND_BACK_APPLIED_WITHIN_MS,
+  type ListenerAge,
   type ListenerModel,
   UNFOLLOW_APPLIED_WITHIN_MS,
 } from "./listener-model";
@@ -114,9 +121,13 @@ const SUBSCRIPTION: SubscribeInput = {
   transcriptSources: { kind: "none" },
 };
 
+const OWN_CHILD = `notifications.agent.${taskSubagentAddress(SESSION, "one")}`;
+const OTHER_CHILD = `notifications.agent.${taskSubagentAddress(OTHER_SESSION, "one")}`;
+
 type Row = {
   readonly name: string;
   readonly go: string;
+  readonly age?: ListenerAge;
   readonly run: (model: ListenerModel) => Promise<unknown>;
   readonly want: unknown;
 };
@@ -178,6 +189,84 @@ const ROWS: readonly Row[] = [
         },
         subagent_direct: true,
       },
+    },
+  },
+  {
+    name: "a subscribe stores a topic in its old form, and warns of each that the session named but its own agent subject",
+    go: "internal/store/legacy_topics.go LegacyTopicWarnings, oldFormOf",
+    run: async (model) => {
+      model.seedRow(SESSION, ["notifications.dispatch.issue.INFRA-1"]);
+      const { status, body } = await answerOf(
+        subscribe(model, "p1", [
+          "notifications.role.legion-infra-x-implementer",
+          "notifications.dispatch.issue.INFRA-12.>",
+          "notifications.dispatch.issue.INFRA.INFRA-13",
+          AGENT,
+          TEAM,
+        ])
+      );
+      return { status, warnings: (body as { readonly warnings?: unknown }).warnings };
+    },
+    want: {
+      status: 200,
+      warnings: [
+        "notifications.role.legion-infra-x-implementer is the old form of notifications.role.INFRA.legion-infra-x-implementer; a role's lane delivers nothing to an interest: claim INFRA.legion-infra-x-implementer through POST /v1/roles/set",
+        "notifications.dispatch.issue.INFRA-12.> is the old form of notifications.dispatch.issue.INFRA.INFRA-12.>; register notifications.dispatch.issue.INFRA.INFRA-12.>",
+      ],
+    },
+  },
+  {
+    name: "a subscribe leaves a topic without its full name out of the row, and answers 200 with a warning",
+    go: "cmd/listener/api.go registrationAnswer, cmd/listener/session_delivery.go sessionFilterLeftOut",
+    run: async (model) => {
+      const answer = await answerOf(subscribe(model, "p1", [SHORT_KEY]));
+      return { answer, row: model.row(SESSION) };
+    },
+    want: {
+      answer: {
+        status: 200,
+        body: expect.objectContaining({
+          topics: [AGENT],
+          warnings: [
+            expect.stringContaining(
+              `${SHORT_KEY} was not registered: the consumer filter of ${SESSION} carries only topics`
+            ),
+          ],
+        }),
+      },
+      row: { topics: [AGENT] },
+    },
+  },
+  {
+    name: "a subscribe leaves another session's inbox out of the row, and answers 200 with a warning",
+    go: "cmd/listener/api.go registrationAnswer, internal/bus/stream.go ReachesPrivateStreamSubject",
+    run: async (model) => {
+      const answer = await answerOf(
+        subscribe(model, "p1", [
+          OTHER_AGENT,
+          `notifications.agent.*.${OTHER_SESSION}`,
+          OTHER_CHILD,
+          OWN_CHILD,
+          TEAM,
+        ])
+      );
+      return { answer, row: model.row(SESSION) };
+    },
+    want: {
+      answer: {
+        status: 200,
+        body: expect.objectContaining({
+          topics: [AGENT, OWN_CHILD, TEAM],
+          warnings: [
+            ...[OTHER_AGENT, `notifications.agent.*.${OTHER_SESSION}`, OTHER_CHILD].map(
+              (topic) =>
+                `${topic} was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, ${AGENT}, and the notice lane of a project whose controller role it holds`
+            ),
+            expect.stringContaining(`${OWN_CHILD} is the old form of `),
+          ],
+        }),
+      },
+      row: { topics: [AGENT, OWN_CHILD, TEAM] },
     },
   },
   {
@@ -438,8 +527,9 @@ const ROWS: readonly Row[] = [
     },
   },
   {
-    name: "an unsubscribe its caller gives up before the apply is still applied when it is released",
+    name: "an unsubscribe its caller gives up before the apply is still applied when it is released, by a listener without the short rule",
     go: "cmd/listener/apiauth.go isStopRequest, stopOutlivesItsCaller",
+    age: "older",
     run: async (model) => {
       model.seedRow(SESSION, [AGENT, TEAM]);
       const hold = model.holdNext((arrival) => arrival.op === "unsubscribe", "before-apply");
@@ -465,8 +555,37 @@ const ROWS: readonly Row[] = [
     },
   },
   {
-    name: "how long after its arrival a held call can be applied: an unsubscribe that names an ordinary topic, one that names only roles or no topic, and any other call for as long as its caller waits",
+    name: "an unsubscribe its caller gives up before the apply is never applied",
+    go: "cmd/listener/apiauth.go unsubscribeContext",
+    age: "newer",
+    run: async (model) => {
+      model.seedRow(SESSION, [AGENT, TEAM]);
+      const hold = model.holdNext((arrival) => arrival.op === "unsubscribe", "before-apply");
+      const stop = new AbortController();
+      const call = unsubscribe(model, "p1", [TEAM], { signal: stop.signal }).catch(
+        (error: Error) => error.name
+      );
+      await settled("the removal reaches the model and is held", hold.reached);
+      stop.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      const caller = await settled("the abandoned removal ends", call);
+      const abandoned = { row: model.row(SESSION), marks: marks(model.log()) };
+      hold.release();
+      return { caller, abandoned, row: model.row(SESSION), marks: marks(model.log()) };
+    },
+    want: {
+      caller: "TimeoutError",
+      abandoned: {
+        row: { topics: [AGENT, TEAM] },
+        marks: [["unsubscribe", undefined, undefined, "before-apply", "aborted", "aborted"]],
+      },
+      row: { topics: [AGENT, TEAM] },
+      marks: [["unsubscribe", undefined, undefined, "before-apply", "aborted", "aborted"]],
+    },
+  },
+  {
+    name: "how long after its arrival a held call can be applied by the older listener: an unsubscribe that names an ordinary topic, one that names only roles or no topic, and any other call for as long as its caller waits",
     go: "cmd/listener/apiauth.go stopRequestBound",
+    age: "older",
     run: async (model) => {
       const bounds: number[] = [];
       model.holdEvery(
@@ -484,16 +603,45 @@ const ROWS: readonly Row[] = [
       return bounds;
     },
     want: [
-      UNFOLLOW_APPLIED_WITHIN_MS,
-      UNFOLLOW_APPLIED_WITHIN_MS,
+      UNFOLLOW_APPLIED_WITHIN_MS.older,
+      UNFOLLOW_APPLIED_WITHIN_MS.older,
       HAND_BACK_APPLIED_WITHIN_MS,
       HAND_BACK_APPLIED_WITHIN_MS,
       Number.POSITIVE_INFINITY,
     ],
   },
   {
-    name: "no call of a killed process ever ends for it, while the listener still applies the call it holds",
+    name: "how long after its arrival a held call can be applied by the newer listener: an unsubscribe that names an ordinary topic, one that names only roles or no topic, and any other call for as long as its caller waits",
+    go: "cmd/listener/apiauth.go unsubscribeContext",
+    age: "newer",
+    run: async (model) => {
+      const bounds: number[] = [];
+      model.holdEvery(
+        () => true,
+        "before-apply",
+        (hold) => {
+          bounds.push(hold.appliedWithinMs);
+          hold.release();
+        }
+      );
+      for (const topics of [[TEAM], [ROLE_TOPIC, TEAM], [ROLE_TOPIC], []]) {
+        await unsubscribe(model, "p1", topics);
+      }
+      await subscribe(model, "p1", [TEAM]);
+      return bounds;
+    },
+    want: [
+      UNFOLLOW_APPLIED_WITHIN_MS.newer,
+      UNFOLLOW_APPLIED_WITHIN_MS.newer,
+      HAND_BACK_APPLIED_WITHIN_MS,
+      HAND_BACK_APPLIED_WITHIN_MS,
+      Number.POSITIVE_INFINITY,
+    ],
+  },
+  {
+    name: "no call of a killed process ever ends for it, while the older listener still applies the unsubscribe it holds",
     go: "none: how the model holds a call",
+    age: "older",
     run: async (model) => {
       model.seedRow(SESSION, [AGENT, TEAM]);
       const ends: string[] = [];
@@ -533,6 +681,52 @@ const ROWS: readonly Row[] = [
         ["p1", "unsubscribe", 1, "killed"],
         ["p1", "subscribe", undefined, "killed"],
         ["p2", "subscribe", 2, "answered"],
+      ],
+    },
+  },
+  {
+    name: "no call of a killed process ever ends for it, and the newer listener applies no unsubscribe that it holds for it",
+    go: "none: how the model holds a call",
+    age: "newer",
+    run: async (model) => {
+      model.seedRow(SESSION, [AGENT, TEAM]);
+      const ends: string[] = [];
+      const ended = (what: string) => () => ends.push(what);
+      const hold = model.holdNext((arrival) => arrival.process === "p1", "before-apply");
+      const stop = new AbortController();
+      void unsubscribe(model, "p1", [TEAM], { signal: stop.signal }).then(
+        ended("the held removal was answered"),
+        ended("the held removal threw")
+      );
+      await settled("the removal reaches the model and is held", hold.reached);
+      model.kill("p1");
+      hold.release();
+      stop.abort();
+      void subscribe(model, "p1", [OTHER]).then(
+        ended("the later subscribe was answered"),
+        ended("the later subscribe threw")
+      );
+      const live = await settled(
+        "a live process's subscribe is answered",
+        answerOf(subscribe(model, "p2", [TEAM]))
+      );
+      return {
+        ends,
+        live: live.status,
+        row: model.row(SESSION),
+        arrivals: model
+          .log()
+          .map(({ process, op, appliedAt, end }) => [process, op, appliedAt, end]),
+      };
+    },
+    want: {
+      ends: [],
+      live: 200,
+      row: { topics: [AGENT, TEAM] },
+      arrivals: [
+        ["p1", "unsubscribe", undefined, "killed"],
+        ["p1", "subscribe", undefined, "killed"],
+        ["p2", "subscribe", 1, "answered"],
       ],
     },
   },
@@ -667,6 +861,7 @@ const ROLE_ROWS: readonly Row[] = [
           dir: "",
           topics: [AGENT, ROLE_TOPIC],
           updated_at: expect.any(Number),
+          holder_epoch: 1,
           warnings: ["reviewer is the old form of _.reviewer; claim _.reviewer"],
         },
       },
@@ -827,6 +1022,7 @@ const ROLE_ROWS: readonly Row[] = [
         body: {
           capabilities: [],
           claim_revision: 1,
+          holder_epoch: 1,
           client_instance_id: "a",
           dir: "",
           holder: SESSION,
@@ -886,11 +1082,40 @@ describe.each([
   ["interest rows", ROWS],
   ["role claims", ROLE_ROWS],
 ] as const)("the listener model's %s", (_kind, rows) => {
-  for (const { name, go, run, want } of rows) {
+  for (const { name, go, age, run, want } of rows) {
     test(`${name} [${go}]`, async () => {
-      expect(await run(createListenerModel())).toEqual(want);
+      expect(await run(createListenerModel(age && { age }))).toEqual(want);
     });
   }
+});
+
+describe("what the listener relays to a session", () => {
+  test("a message comes again to each new subscription of its subject until one answers `done`", () => {
+    const mail = createRelayedMail<{ readonly reply: string }>();
+    const pushed: string[] = [];
+    const to =
+      (subscription: string) =>
+      ({ reply }: { readonly reply: string }, delivered: number) => {
+        pushed.push(`${reply} ${delivered} to ${subscription}`);
+      };
+    mail.send("own", { reply: "one" }, to("first"));
+    mail.send("own", { reply: "two" }, to("first"));
+    mail.answered("one", "done");
+    mail.answered("two", "received");
+    mail.subscribed("other", to("elsewhere"));
+    mail.subscribed("own", to("second"));
+    mail.answered("two", "nak");
+    mail.subscribed("own", to("third"));
+    mail.answered("two", "done");
+    mail.subscribed("own", to("fourth"));
+
+    expect(pushed).toEqual([
+      "one 1 to first",
+      "two 1 to first",
+      "two 2 to second",
+      "two 3 to third",
+    ]);
+  });
 });
 
 describe("the real transport against the listener model", () => {
@@ -900,7 +1125,7 @@ describe("the real transport against the listener model", () => {
       (error: unknown) => String(error)
     );
 
-  test.failing("a subscribe that the listener applies after the session's newer unsubscribe does not put the removed topic back", async () => {
+  test("a subscribe that the listener applies after the session's newer unsubscribe does not put the removed topic back", async () => {
     const model = createListenerModel();
     const client = createEnvoyClient({
       baseUrl: BASE,
@@ -922,7 +1147,7 @@ describe("the real transport against the listener model", () => {
     });
   });
 
-  test.failing("a call that waits behind the session's earlier call past its own deadline is not sent", async () => {
+  test("a call that waits behind two silent calls of its session past its own deadline is not sent, and says so", async () => {
     const model = createListenerModel();
     const scheduler = createScheduler({ seed: 3, listener: model });
     try {
@@ -935,13 +1160,17 @@ describe("the real transport against the listener model", () => {
       scheduler.hold(({ op }) => op === "subscribe", "before-apply");
       const ends: string[] = [];
       process.run(() => {
-        void sentAs(client.subscribe(SUBSCRIPTION)).then((end) => ends.push(`follow ${end}`));
+        for (const nth of ["first", "second"]) {
+          void sentAs(client.subscribe(SUBSCRIPTION)).then((end) =>
+            ends.push(`${nth} follow ${end}`)
+          );
+        }
         void sentAs(client.unsubscribe({ sessionID: SESSION, topics: [TEAM] })).then((end) =>
           ends.push(`removal ${end}`)
         );
       });
       await scheduler.settle();
-      for (let step = 0; step < 50 && ends.length < 2; step += 1) {
+      for (let step = 0; step < 50 && ends.length < 3; step += 1) {
         const next =
           scheduler.choices().find(({ kind }) => kind === "timer") ??
           scheduler.choices().find(({ kind }) => kind === "advance");

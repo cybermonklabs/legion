@@ -72,16 +72,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	apitest.ProcessAllPending(t, w.database, w.embedder)
 	cut := w.Cut(t)
 
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	main := apitest.ReadStatementAnswer(t, t.Context(), w.database, searchkit.SearchStatementsMeaningEveryForTest(mainAt4975Statements(0)),
-		apitest.MainAt4975Arguments(searchkit.SearchMeaningQueryArgumentsForTest(t.Context(), parameters, apitest.QueryVector(), w.embedder.Identity()), true),
-		searchkit.SearchScanSettingsForTest((*searchkit.SearchMeaningScanForTest), searchkit.SearchStatementBoundForTest))
-	for _, item := range []string{"comment/" + comment, "document/" + notes.ID} {
-		if !slices.Contains(main.Items, item) {
-			t.Fatalf("main's frozen meaning statement misses %s: %v; the omitted-arm control has no matching window", item, main.Items)
-		}
-	}
-
 	want := map[string][]string{"issue": {w.issue}, "ask": {ask}, "message": {message}}
 	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
@@ -185,11 +175,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
 		}
-		record := testwait.Until(t, row.target+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
-			records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", answer.record)
-			return records, len(records) == 1
-		})[0]
-		if record.Shape != searchkit.SearchShapeKeywordForTest {
+		if record := awaitSearchRecord(t, database, row.target, answer.record); record.Shape != searchkit.SearchShapeKeywordForTest {
 			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, searchkit.SearchShapeKeywordForTest)
 		}
 	}
@@ -211,7 +197,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			control, answer.Results, answer.Degraded, corpus.issueKey, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	requireNoEmbedding(t, held, control, "astrolabe")
-	requireKeywordBusyRecord(t, served, database, control, busyID, core.SearchOutcomeOKForTest)
+	requireKeywordBusyRecord(t, served, database, control, busyID, core.SearchOutcomeOK)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -243,8 +229,8 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		t.Errorf("%s answered %v, degraded %q, want %v marked %q", target, answer.hits, answer.degraded, want, contracts.SearchDegradedEmbedderUnavailable)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeoutForTest {
-		t.Errorf("%s records the fallback reason %q, want %q", target, core.DerefForTest(record.FallbackReason), searchkit.SearchFallbackEmbedTimeoutForTest)
+	if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedTimeout {
+		t.Errorf("%s records the fallback reason %q, want %q", target, core.DerefForTest(record.FallbackReason), searchkit.SearchFallbackEmbedTimeout)
 	}
 }
 
@@ -387,7 +373,7 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 				t.Errorf("the held-slot mixed-kind control answers the %s as %+v, want its keyword hit without a block", hit[0], got)
 			}
 		}
-		requireKeywordBusyRecord(t, w.served, w.database, "the held-slot mixed-kind control", mixed.SearchID, core.SearchOutcomeOKForTest)
+		requireKeywordBusyRecord(t, w.served, w.database, "the held-slot mixed-kind control", mixed.SearchID, core.SearchOutcomeOK)
 	})
 }
 

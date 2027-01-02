@@ -80,7 +80,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	serving := make(chan struct{})
 	close(serving)
 	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "undelivered.example"},
-		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker),
+		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker), natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
 	closeNATS := state.connectMessageBus()
 	t.Cleanup(closeNATS)

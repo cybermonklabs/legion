@@ -16,13 +16,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -298,7 +298,7 @@ func (r *noticeRun) apply(op noticeOp) {
 	case "claim":
 		role := fmt.Sprintf("given-up-%d", op.arg%3)
 		holder := "ses_" + strings.ReplaceAll(role, "-", "_")
-		r.rig.claim(r.t, role, holder, session.SessionEntry{SelfSubscribed: true})
+		r.rig.claim(r.t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		r.claimed[role] = holder
 	case "due":
 		if _, err := r.rig.database.Pool.Exec(context.Background(), `update outbox_role_given_up_notes set next_attempt_at = null where posted_at is null`); err != nil {
@@ -904,12 +904,12 @@ func requireExpiryCopyReadError(t *testing.T, records []slog.Record, subject str
 func TestAnUnreadableNewestNoticeHoldsBackNoOlderOne(t *testing.T) {
 	ctx := context.Background()
 	server, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := newRoleRigOn(t, url, client, testnats.Connect(t, url))
 	lengthenKeptNoticesAckWait(t, rig)
 	deps := rig.deps()

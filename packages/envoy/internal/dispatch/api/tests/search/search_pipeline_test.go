@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
 	"testing"
 	"time"
 
@@ -15,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
 
 var searchPipelineBase = search.SearchPipelineInputsForTest{
@@ -42,6 +43,9 @@ var searchPipelineChanges = map[string]func(*search.SearchPipelineInputsForTest)
 	"KeepWarmIdentity": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
 	},
+	"RerankerIdentity":  func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankerIdentity = "reverse" },
+	"RerankerTimeout":   func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankerTimeout = time.Second },
+	"RerankEverySearch": func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankEverySearch = true },
 	"OneKeywordList":    func(inputs *search.SearchPipelineInputsForTest) { inputs.OneKeywordList = true },
 	"OneListRestricted": func(inputs *search.SearchPipelineInputsForTest) { inputs.OneListRestricted = true },
 }
@@ -51,8 +55,8 @@ func TestEachPipelineInputChangesTheVersion(t *testing.T) {
 	for name, change := range searchPipelineChanges {
 		changed := searchPipelineBase
 		change(&changed)
-		if search.SearchPipelineVersionForTest(changed) == search.SearchPipelineVersionForTest(searchPipelineBase) {
-			t.Errorf("a change of %s alone leaves the pipeline version %s", name, search.SearchPipelineVersionForTest(searchPipelineBase))
+		if search.SearchPipelineVersion(changed) == search.SearchPipelineVersion(searchPipelineBase) {
+			t.Errorf("a change of %s alone leaves the pipeline version %s", name, search.SearchPipelineVersion(searchPipelineBase))
 		}
 	}
 }
@@ -68,7 +72,7 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		t.Fatalf("NewAzure: %v", err)
 	}
 	hedge := primary.ForDeployment("eval-embed-v-4-0")
-	inputs := search.SearchPipelineInputsOfForTest(core.Deps{
+	inputs := search.SearchPipelineInputsOf(core.Deps{
 		Embedder: primary,
 		SearchDeps: core.SearchDeps{
 			HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity(),
@@ -81,32 +85,42 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		"no deployment": {Embedder: primary, SearchDeps: core.SearchDeps{EmbedKeepWarmInterval: 45 * time.Second}},
 		"no interval":   {Embedder: primary, SearchDeps: core.SearchDeps{EmbedKeepWarmIdentity: primary.Identity()}},
 	} {
-		if inputs := search.SearchPipelineInputsOfForTest(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
+		if inputs := search.SearchPipelineInputsOf(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
 			t.Errorf("%s: the inputs name the keep-warm %s %q, want none", name, inputs.KeepWarmInterval, inputs.KeepWarmIdentity)
 		}
 	}
-	plain := search.SearchPipelineInputsOfForTest(core.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
+	plain := search.SearchPipelineInputsOf(core.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
 	older, _ := json.Marshal(struct {
 		BuildCommit         string
 		EmbedderIdentity    string
 		EmbeddedTextVersion int
 	}{plain.BuildCommit, plain.EmbedderIdentity, plain.EmbeddedTextVersion})
 	sum := sha256.Sum256(older)
-	if want := hex.EncodeToString(sum[:])[:search.SearchPipelineVersionHexForTest]; search.SearchPipelineVersionForTest(plain) != want {
-		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", search.SearchPipelineVersionForTest(plain), want)
+	if want := hex.EncodeToString(sum[:])[:16]; search.SearchPipelineVersion(plain) != want {
+		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", search.SearchPipelineVersion(plain), want)
 	}
 }
-func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
+
+// Two reranker endpoints of one host that differ only in path can serve two models, so each gives
+// a pipeline version of its own; one endpoint, with or without its last slash, gives one version.
+func TestTheRerankerEndpointsPathChangesThePipelineVersion(t *testing.T) {
 	t.Parallel()
-	again := search.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion, EmbedderIdentity: embed.BedrockModel}
-	again.BuildCommit = searchPipelineBase.BuildCommit
-	if first, second := search.SearchPipelineVersionForTest(searchPipelineBase), search.SearchPipelineVersionForTest(again); first != second {
-		t.Fatalf("two equal inputs give the versions %s and %s, want one", first, second)
-	}
-	for _, inputs := range []search.SearchPipelineInputsForTest{searchPipelineBase, {}} {
-		if version := search.SearchPipelineVersionForTest(inputs); !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(version) {
-			t.Errorf("the version of %+v is %q, want 16 lower-case hex characters", inputs, version)
+	version := func(endpoint string) string {
+		t.Helper()
+		client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: endpoint, Deployment: "example-rerank", Tokens: azurefoundry.TokensForTest{Value: "t"}})
+		if err != nil {
+			t.Fatalf("NewAzure(%s): %v", endpoint, err)
 		}
+		return search.SearchPipelineVersion(search.SearchPipelineInputsOf(core.Deps{SearchDeps: core.SearchDeps{
+			SearchReranking: core.SearchReranking{Client: client, Timeout: time.Second},
+		}}))
+	}
+	first, again, other := version("https://gateway.example/rerank-a"), version("https://gateway.example/rerank-a/"), version("https://gateway.example/rerank-b")
+	if first != again {
+		t.Errorf("one endpoint gives the versions %s and %s, want one", first, again)
+	}
+	if first == other {
+		t.Errorf("the endpoints /rerank-a and /rerank-b of one host give the one version %s, want two", first)
 	}
 }
 
@@ -122,11 +136,11 @@ func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	id := apitest.SearchIDOf(t, "a search on a stamped server", apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse", "alice", "")))
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	want := search.SearchPipelineVersionForTest(search.SearchPipelineInputsForTest{BuildCommit: commit, EmbedderIdentity: embed.BedrockModel, EmbeddedTextVersion: refs.EmbeddedTextVersion})
+	want := search.SearchPipelineVersion(search.SearchPipelineInputsForTest{BuildCommit: commit, EmbedderIdentity: embed.BedrockModel, EmbeddedTextVersion: refs.EmbeddedTextVersion})
 	if record.PipelineVersion != want {
 		t.Fatalf("the record names the pipeline version %q, want %q, the version of the server's commit, embedder and text", record.PipelineVersion, want)
 	}
-	if other := search.SearchPipelineVersionForTest(search.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion}); record.PipelineVersion == other {
+	if other := search.SearchPipelineVersion(search.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion}); record.PipelineVersion == other {
 		t.Fatalf("the record names %q, the version of an unstamped server with no embedder", other)
 	}
 }

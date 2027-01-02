@@ -22,7 +22,7 @@ import {
   useMarginCommentEdit,
 } from "../margin/useMarginItems";
 import { useMarginReply } from "../margin/useMarginReply";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { quoteInto } from "../threads/quote-reply";
 import type { AddressedTextThread } from "./text-comment-landing";
 

@@ -2,6 +2,7 @@ import type {
   BlockInvalidEventPayload,
   CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
+  DispatchEvent,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
@@ -9,7 +10,6 @@ import type {
   NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
-import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -19,6 +19,7 @@ import {
 import { capabilityLabel } from "../conversation/delivery";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
@@ -110,15 +111,14 @@ type ChangedNodeLine = {
 
 const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
   ask: "question",
+  check: "check",
   comment: "post",
+  requirement: "requirement",
 };
 
 function nodeKind(node: ChangedNodeLine): string {
-  const kind =
-    node.kind ??
-    /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1] ??
-    /^dispatch:\/\/[^/]+\/(ask|comment)\/[^/]+$/u.exec(node.address)?.[1];
-  return kind === undefined ? "node" : (NODE_KIND_WORDS[kind] ?? kind);
+  if (node.kind !== undefined) return NODE_KIND_WORDS[node.kind] ?? node.kind;
+  return NODE_KIND_WORDS[parseDispatchReference(node.address)?.kind ?? ""] ?? "node";
 }
 
 function nodeVerb(act: string): string {
@@ -398,6 +398,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.holders.length === 0
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
+    case "issue.role_failed": {
+      const { cause, kind, launch, role, task } = event.payload;
+      const of = task === undefined ? role : `${role} of task ${task}`;
+      return kind === "start_failed"
+        ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
+        : `Agent process lost: ${of}, launch ${launch} (${cause})`;
+    }
     case "issue.eligibility_changed":
       return event.payload.eligible
         ? "Ready to start: every blocker is met"
@@ -507,8 +514,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":
       return "Workflow wait declared.";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `Event recorded: ${event.type}`;
   }
   return event satisfies never;

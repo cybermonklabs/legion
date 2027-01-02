@@ -218,7 +218,7 @@ test("a click beside Approve and one on its other side as soon as the next reque
   const [first, next] = await inListOrder(inboxList(page), asked);
   await selectRow(page, first);
   await expect(paneApprove(page, first)).not.toHaveAttribute("aria-disabled", "true");
-  await page.route("**/api/v1/artifacts/**", async (route) => {
+  await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     setTimeout(release, DOCUMENT_HELD_MS);
     await held;
@@ -337,7 +337,7 @@ test("a tap on Approve like the tap on Reply that asked back never approves the 
   await page.setViewportSize({ width: 1280, height: 900 });
   await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
   const asked = await approval("Ledger");
-  await page.route("**/api/v1/artifacts/**", async (route) => {
+  await page.route(/\/api\/v[12]\/artifacts\//u, async (route) => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     setTimeout(release, DOCUMENT_HELD_MS);
     await held;
@@ -411,8 +411,9 @@ test("the second click on Answer never posts the reply typed on the next item", 
     ((await getAsk(next)).replies ?? []).filter(({ body }) => body === words).length;
 
   const pane = await openThread(page, next);
-  await pane.getByRole("textbox", { name: "Reply" }).fill(words);
-  const reply = pane.getByRole("button", { exact: true, name: "Reply" });
+  const nextCard = pane.locator(`[data-ask-card="${next}"]`);
+  await nextCard.getByRole("textbox", { name: "Reply" }).fill(words);
+  const reply = nextCard.getByRole("button", { exact: true, name: "Reply" });
   const replyBox = await boxOf(reply);
   await selectRow(page, first);
   const card = pane.locator(`[data-ask-card="${first}"]`);
@@ -434,7 +435,7 @@ test("the second click on Answer never posts the reply typed on the next item", 
   await expect.poll(() => stateOf(first)).toBe("answered");
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
   expect(await posted()).toBe(0);
-  await expect(pane.getByRole("textbox", { name: "Reply" })).toHaveValue(words);
+  await expect(nextCard.getByRole("textbox", { name: "Reply" })).toHaveValue(words);
 
   await pressAgain();
   await expect.poll(posted).toBe(1);
@@ -496,7 +497,7 @@ test("the second click beside the Decline dialog never presses the Answer under 
 const CHANGES_REASON = "Name the step.";
 
 const readsTheRequest = (url: URL): boolean =>
-  inboxRead(url) || /^\/api\/v1\/(asks|artifacts)\//.test(url.pathname);
+  inboxRead(url) || /^\/api\/(v1\/asks|v[12]\/artifacts)\//.test(url.pathname);
 
 async function changesRefusedForANewVersion(
   page: Page,
@@ -732,10 +733,8 @@ const boxesOf = (buttons: Locator): Promise<Placed[]> =>
 
 const TOUCH_CLEAR_PX = 24;
 
-async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
-  const foot = within.locator("[data-held-foot]");
-  const frame = (await foot.count()) === 0 ? within : foot;
-  const spot = await frame.evaluate((box, least) => {
+async function freeSpotIn(frame: Locator, clear: number): Promise<Spot | null> {
+  return frame.evaluate((box, least) => {
     const taken = [
       ...document.querySelectorAll(
         'a, button, input, textarea, select, label, summary, [contenteditable], [data-held-press], [data-inbox-row], [role="button"], [role="link"], [role="radio"], [role="checkbox"], [role="menuitem"], [role="option"], [role="tab"], [role="textbox"], [role="combobox"]'
@@ -763,10 +762,18 @@ async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
         }
       }
     }
-    return best;
+    return best === null ? null : { x: best.x, y: best.y };
   }, clear);
-  if (spot === null) throw new Error(`no spot ${clear} px or more from every control`);
-  return { x: spot.x, y: spot.y };
+}
+
+async function emptySpotIn(within: Locator, clear: number): Promise<Spot> {
+  const foot = within.locator("[data-held-foot]");
+  const frames = (await foot.count()) === 0 ? [within] : [foot, within];
+  for (const frame of frames) {
+    const spot = await freeSpotIn(frame, clear);
+    if (spot !== null) return spot;
+  }
+  throw new Error(`no spot ${clear} px or more from every control`);
 }
 
 interface HeldBoxes {

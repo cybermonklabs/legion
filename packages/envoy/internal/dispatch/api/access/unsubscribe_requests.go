@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
 var (
@@ -46,7 +46,7 @@ var unseenUnsubscribeRequestsStatement = `
 	select coalesce(array_agg(request.id), '{}') from events request
 	left join artifacts document on document.id = request.artifact_id
 	where request.id = any($1::bigint[])
-	  and ` + access.HiddenPrivateProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
+	  and ` + access.HiddenProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
 
 func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, viewer model.Viewer, hidden, ok bool) {
 	viewer = *model.ServerViewer
@@ -56,7 +56,7 @@ func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Reque
 	}
 	var err error
 	if named != nil && named.Kind == "session" && named.ID == r.PathValue("session_id") {
-		viewer, hidden, err = s.unsubscribeRequestsViewer(r.Context(), caller, named.ID)
+		viewer, hidden, err = s.NamedSessionViewer(r.Context(), caller, named.ID)
 	}
 	if err == nil && hidden {
 		return *named, viewer, true, true
@@ -69,28 +69,6 @@ func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Reque
 		return model.Actor{}, viewer, false, false
 	}
 	return session, viewer, false, true
-}
-
-func (s *Server) unsubscribeRequestsViewer(ctx context.Context, caller model.Actor, session string) (viewer model.Viewer, hidden bool, err error) {
-	if core.CredentialProvesSession(caller) {
-		return *model.ServerViewer, false, nil
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return model.Viewer{}, false, err
-	}
-	viewer, err = s.ViewerAt(ctx, caller)
-	if err != nil || access.SeesEveryRow(viewer) {
-		return viewer, false, err
-	}
-	if caller.Owner != nil {
-		own, err := access.SessionOfPerson(ctx, pool, session, model.CanonicalLogin(*caller.Owner))
-		if err != nil || own {
-			return *model.ServerViewer, false, err
-		}
-	}
-	hidden, err = sessionanswers.OutOfSight(ctx, pool, viewer, session)
-	return viewer, hidden, err
 }
 
 func unseenUnsubscribeRequests(ctx context.Context, q core.Queryer, viewer model.Viewer, recorded []int64) ([]int64, error) {
@@ -142,7 +120,7 @@ func (s *Server) listUnsubscribeRequestsV2(w http.ResponseWriter, r *http.Reques
 			})
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(open, core.V2Query[unsubscribeRequestsV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(open, core.V2Query[unsubscribeRequestsV2Query](r).PageQuery))
 }
 
 func (s *Server) putUnsubscribeRequestReportV2(w http.ResponseWriter, r *http.Request) {

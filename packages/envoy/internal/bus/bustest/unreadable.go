@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -44,7 +46,10 @@ type StoredRead struct {
 // read past every sequence, after every time, or of a subject the stream holds nothing on, so the
 // answer is the server's own. Every other request passes unchanged.
 type UnreadableReads struct {
+	t         testing.TB
 	relay     *testnats.UnansweredRelay
+	target    string
+	stream    string
 	neverHeld string
 	mu        sync.Mutex
 	faults    map[unreadableRead]int
@@ -52,6 +57,8 @@ type UnreadableReads struct {
 	where     func(StoredRead) bool
 	damaged   []uint64
 	damagedOn string
+	blocks    []bus.KeptGap
+	server    *nats.Conn
 	reads     []StoredRead
 	before    func(StoredRead)
 }
@@ -109,7 +116,7 @@ func StartUnreadableCopies(t testing.TB, target, bucket string) *UnreadableReads
 
 func startUnreadable(t testing.TB, target, stream, neverHeld string) *UnreadableReads {
 	t.Helper()
-	u := &UnreadableReads{neverHeld: neverHeld, faults: map[unreadableRead]int{}, nextFrom: map[string]nextFromFault{}}
+	u := &UnreadableReads{t: t, target: target, stream: stream, neverHeld: neverHeld, faults: map[unreadableRead]int{}, nextFrom: map[string]nextFromFault{}}
 	u.relay = testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.STREAM.MSG.GET."+stream, u.rewrite)
 	return u
 }
@@ -153,14 +160,96 @@ func (u *UnreadableReads) FailWhere(where func(StoredRead) bool) {
 }
 
 // Damage damages the messages of subject at sequences until Heal. A read by one of those sequences
-// answers "no message found". A read of the next message from one of them on, on subject or on a pattern
-// that takes it, passes over them to a later message, as the server passes over one that it cannot load.
+// answers "no message found". A read of the next message that comes to one of them, on subject or on a
+// pattern that takes it, passes over it to a later message, as the server passes over one that it cannot load.
 // Where the newest message of subject is one of them, the server finds no newest either: Fail(LastRead,
 // subject, -1) says so.
 func (u *UnreadableReads) Damage(subject string, sequences ...uint64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.connectLocked()
 	u.damaged, u.damagedOn = sequences, subject
+}
+
+func (u *UnreadableReads) connectLocked() {
+	if u.server == nil {
+		u.server = testnats.Connect(u.t, u.target)
+		u.t.Cleanup(u.server.Close)
+	}
+}
+
+func (u *UnreadableReads) pastDamaged(read StoredRead) uint64 {
+	u.mu.Lock()
+	damaged, on := u.damaged, u.damagedOn
+	u.mu.Unlock()
+	next := read.Seq
+	switch {
+	case len(damaged) == 0:
+	case read.Kind == SequenceRead && slices.Contains(damaged, next):
+		next++
+	case read.Kind == NextRead && bus.SubjectContains(read.Subject, on):
+		for found := u.found(read); slices.Contains(damaged, found); found = u.found(read) {
+			next = found + 1
+			read.Seq = next
+		}
+	}
+	return next
+}
+
+func (u *UnreadableReads) found(read StoredRead) uint64 {
+	if read.Kind == SequenceRead {
+		return read.Seq
+	}
+	request, err := json.Marshal(map[string]any{"last_by_subj": read.Subject})
+	if read.Kind == NextRead {
+		request, err = json.Marshal(map[string]any{"seq": read.Seq, "next_by_subj": read.Subject})
+	}
+	if err != nil {
+		return 0
+	}
+	u.mu.Lock()
+	server := u.server
+	u.mu.Unlock()
+	answer, err := server.Request("$JS.API.STREAM.MSG.GET."+u.stream, request, time.Minute)
+	if err != nil {
+		return 0
+	}
+	var stored struct {
+		Message struct {
+			Sequence uint64 `json:"seq"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(answer.Data, &stored) != nil {
+		return 0
+	}
+	return stored.Message.Sequence
+}
+
+// Block makes the sequences from the first to the last of block a storage block that the server cannot
+// open, until Heal. No message is found then by a read of a sequence in it, by a search that comes to it
+// before it comes to its message, or by a read of the newest message of a subject whose newest lies in it.
+// What the server counts still holds the messages in it. A later call adds another block.
+func (u *UnreadableReads) Block(block bus.KeptGap) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.connectLocked()
+	u.blocks = append(u.blocks, block)
+}
+
+func (u *UnreadableReads) blocked(read StoredRead) bool {
+	u.mu.Lock()
+	blocks := slices.Clone(u.blocks)
+	u.mu.Unlock()
+	if len(blocks) == 0 {
+		return false
+	}
+	found := u.found(read)
+	return slices.ContainsFunc(blocks, func(block bus.KeptGap) bool {
+		if read.Kind == NextRead {
+			return found >= block.From && read.Seq <= block.Through
+		}
+		return block.Holds(found)
+	})
 }
 
 func (u *UnreadableReads) Heal() {
@@ -168,7 +257,7 @@ func (u *UnreadableReads) Heal() {
 	defer u.mu.Unlock()
 	clear(u.faults)
 	clear(u.nextFrom)
-	u.where, u.damaged = nil, nil
+	u.where, u.damaged, u.blocks = nil, nil, nil
 }
 
 func (u *UnreadableReads) Before(hook func(StoredRead)) {
@@ -222,6 +311,8 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	case request.StartTime != nil:
 		read.Kind = StartRead
 	}
+	next := u.pastDamaged(read)
+	read.Unread = u.blocked(read)
 	u.mu.Lock()
 	for _, key := range []unreadableRead{{kind: read.Kind, subject: read.Subject}, {kind: read.Kind, subject: read.Subject, seq: read.Seq}} {
 		if left := u.faults[key]; left != 0 && !read.Unread {
@@ -241,10 +332,7 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	if u.where != nil && u.where(read) {
 		read.Unread = true
 	}
-	next := request.Seq
-	for slices.Contains(u.damaged, next) && (read.Kind == SequenceRead || read.Kind == NextRead && bus.SubjectContains(read.Subject, u.damagedOn)) {
-		read.Unread, next = true, next+1
-	}
+	read.Unread = read.Unread || next != request.Seq
 	passes := read.Kind == NextRead && next != request.Seq
 	u.reads = append(u.reads, read)
 	before := u.before

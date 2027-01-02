@@ -99,20 +99,20 @@ async function coverage(): Promise<string> {
   await expect
     .poll(
       async () => {
-        const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
+        const response = await fetch(new URL("/api/v2/search-coverage", baseUrl), {
           headers: await userHeaders("alice"),
         });
         status = response.status;
         body = await response.text();
-        return body;
+        return (
+          status === 503 &&
+          (JSON.parse(body) as { code?: string }).code === "SEARCH_COVERAGE_NOT_FILLED"
+        );
       },
-      {
-        message: "the server did not activate search upkeep again after the reset or the restore",
-        timeout: 15_000,
-      }
+      { message: "the server did not activate search upkeep again after the reset or the restore" }
     )
-    .not.toContain("SEARCH_COVERAGE_NOT_FILLED");
-  expect(status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
+    .toBe(false);
+  expect(status, `GET /api/v2/search-coverage answered ${body}`).toBe(200);
   const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
   return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
     key.endsWith("_seconds") ? undefined : value
@@ -152,6 +152,8 @@ async function rebuiltRows(): Promise<{ folds: string; neverAppended: string }> 
   };
 }
 
+// SLOW(>=2s): the block is seeded, the catalog's classes are read, and the coverage waits until the
+// server activates search upkeep again after the reset.
 test("the first row seeds the block, and the kept tables' classes are the catalog's", async ({
   blockState,
 }) => {
@@ -218,6 +220,7 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
   ).not.toBe("0");
 });
 
+// SLOW(>=2s): the coverage waits until the server activates search upkeep again after the restore.
 test("the next row reads the seed as the snapshot holds it, with the server's kept answers forgotten", async ({
   blockState,
 }) => {

@@ -4,25 +4,25 @@ import (
 	"cmp"
 	"context"
 	apicontext "context"
-
 	"errors"
 	"fmt"
-
 	"log/slog"
 	"net/http"
 	"net/url"
-
 	"slices"
-
 	"strings"
-
 	"time"
 
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	apichecks "github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	apidelivery2 "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
@@ -47,36 +46,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	apiusecases "github.com/sjawhar/envoy/internal/dispatch/api/usecases"
-
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
-
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -84,7 +73,9 @@ import (
 // DepsInput contains raw boot values used to construct API dependencies. A module's new field goes
 // in its part, in deps_<module>.go.
 type DepsInput struct {
-	Store    *store.Store
+	Store *store.Store
+	// Requests is Deps.Requests. It is Store where the caller names none.
+	Requests *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
@@ -105,6 +96,7 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -140,6 +132,7 @@ type DepsInput struct {
 	Docs docs.API
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -250,6 +243,11 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		directory = envoy.New(envoyURL, options...)
 	}
+	agents := core.AgentsDeps(input.AgentsDepsInput)
+	if directory != nil && input.AgentRelay != nil {
+		clk := cmp.Or(input.Clock, clock.Real())
+		agents.AgentStream = acpview.New(acpview.OverRelay(input.AgentRelay, directory, clk), agents.AgentStream, clk)
+	}
 	gitHub, err := apigithub.NewGitHubDeps(input.GitHubDepsInput, input.Store)
 	if err != nil {
 		return core.Deps{}, err
@@ -262,6 +260,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	deps := core.Deps{
 		Store:                    input.Store,
+		Requests:                 input.Requests,
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
@@ -280,6 +279,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		SearchDeps:               search.NewSearchDeps(input.SearchDepsInput),
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
+		AskCompare:               input.AskCompare,
 		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
@@ -287,7 +287,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		ArchitectureDeps:         apichecks.NewArchitectureDeps(input.Store, gitHub.GitHub, input.Events, input.BuildCommit),
 		DeliveryDeps:             apidelivery2.NewDeliveryDeps(input.DeliveryDepsInput),
 		IdentityDeps:             identityPart,
-		AgentsDeps:               core.AgentsDeps(input.AgentsDepsInput),
+		AgentsDeps:               agents,
 		PostsDeps:                core.PostsDeps(input.PostsDepsInput),
 		DeploysDeps:              core.DeploysDeps(input.DeploysDepsInput),
 		Files:                    input.Files,
@@ -309,6 +309,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		GraphDeps:                core.GraphDeps(input.GraphDepsInput),
 		DashboardAssets:          input.DashboardAssets,
 		Clock:                    input.Clock,
+		CheckInClockHook:         core.CheckInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
 	}
@@ -335,11 +336,11 @@ type RouteMux interface {
 // production.
 //
 // Every route refuses a path or query parameter holding U+0000 or a byte that is not UTF-8 before
-// its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
+// its handler runs (refuseUnstorableParameters), as core.DecodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
 // DELETE route the rules of /api/v2 bind (apiRoute.V2Bound: neither a test hook nor a row marked
-// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
+// Undecoded), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
@@ -367,9 +368,9 @@ type RouteMux interface {
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. Both run under DecideBrokerToken. The document socket separately restricts the
 // credentials it admits (DocumentSocketHandler). The server also holds the event stream relay,
-// which every events subscription reads and which starts its own listening connection on the
-// first of them, also on lifetime. lifetime is the process's own context, cancelled when the
-// server is shutting down (server.lifetime says what else it ends).
+// which every events subscription reads and which starts on the first of them, also on lifetime.
+// Deps.Notices wakes it. lifetime is the process's own context, cancelled when the server is
+// shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooks on and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
@@ -395,16 +396,17 @@ func (s *server) background() Background {
 		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
 		PageLogin:                 (&apiaccess.Server{Server: s.Server}).PageLogin,
 		EventHorizon:              s.Horizon,
-		DeliveryChanges:           s.DeliveryChanges,
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
+		SourceMap:                 s.routeHandler(platform.SourceMapRoute(s.Server)),
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.openAPI.load,
+		PrepareOpenAPI:            s.prepareOpenAPI,
+		WrapWriteMount:            s.wrapWriteMount,
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
@@ -430,7 +432,7 @@ type Background struct {
 	ArmExit     func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
-	// delivery (dispatch://INFRA-7343). RunDeliveryResume runs it under a lease of its own.
+	// delivery. RunDeliveryResume runs it under a lease of its own.
 	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
@@ -447,12 +449,13 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
-	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
-	// log. The delivery hub, the Legion facts consumer and the process's start share it, so that one
-	// move at most waits for the log's lock in the process. Wait waits for it.
-	DeliveryChanges *delivery.ChangeMover
-	RunRankOrders   func(context.Context, <-chan struct{})
-	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
+	// WrapWriteMount serves handler as every write of the route table is served: it runs again after a
+	// conflict in Postgres that stored nothing (writeAttempts). A write mounted beside the table takes
+	// it, and says with AnswersConflict which error it answers. The WRITE_CONFLICT that ends its attempts
+	// tells the person to do what remedy says: SendAgain where the same request can still work.
+	WrapWriteMount func(method, pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc
+	RunRankOrders  func(context.Context, <-chan struct{})
+	// RunCheckStates is the check states settler's loop (RunCheckStates, api/delivery/check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
 	// check.state_changed event for each change of the state of a `before_merge` check at an open
@@ -490,14 +493,16 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (TimeAuth). A
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
-	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
+	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	// SourceMap answers the requests that platform.NamesSourceMap accepts, behind the gates of an API read.
+	SourceMap   http.HandlerFunc
 	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
 	// (runGitHubSnippetEvictions). cmd/dispatch gives it the shared listener's wake on
-	// store.GitHubAuthorityChannel.
+	// github.AuthorityChannel.
 	RunGitHubSnippetEvictions func(ctx context.Context, wake <-chan struct{})
-	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
+	// PrepareOpenAPI renders and caches the documents of /api/v2 and /api/internal before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
 	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
@@ -512,9 +517,11 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and has each socket read its reader again
-	// if something is or was at the check before. It ends with the server's lifetime. Each process
-	// that serves live sockets calls it once, on a server registered with a Store.
+	// live socket is open, whether anything is restricted. Where something was at the check before, it
+	// has each socket read its reader again before it asks, so a check that gets no answer holds
+	// nothing up, and where the answer changed, it does so after it. It ends with the server's
+	// lifetime. Each process that serves live sockets calls it once, on a server registered with a
+	// Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -568,7 +575,6 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "interrupts", work: &s.AgentInterrupts, passable: true},
 		{kind: "hub", work: &s.DeliveryHub.Running},
 		{kind: "relay", work: &s.RelayJoin},
-		{kind: "delivery_changes", work: s.DeliveryChanges.Work()},
 		{kind: "fetches", work: &s.GithubSnippets.Running},
 		{kind: "workers", work: &s.ReadWork},
 		{kind: "horizon", work: &s.HorizonObserver},
@@ -606,6 +612,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if splitting := requestkit.IndexesSplittingReaders(store.MeaningGraphKinds, searchkit.SearchRowNodeKinds, graphstore.Visibilities(), requestkit.RowVisibilityAdmitted); len(splitting) > 0 {
 		panic("api.Register: the search indexes would hold rows that only some readers of their project may read: " + strings.Join(splitting, "; "))
 	}
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	set := deps.ProcessRoles
 	if set == 0 {
 		set = roles.All
@@ -622,6 +629,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}}
 	apigoing2.RegisterGoingRunEvents(s.Server, deps)
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
+	s.NearestAsks = searchkit.NewNearestAsks(s.Server)
 	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
 	apiissues2.RegisterIssueMapsState(s.Server)
 	apigraph.RegisterQuestionsState(s.Server, deps)
@@ -663,24 +671,19 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.LegionFenceChecks, s.LegionFenceRaises = requestkit.RegisterLegionFenceMetrics(deps.Metrics)
 	s.wireDeliveryCommitHook()
 	apidocuments.RegisterDocumentsState(s.Server, deps)
-	apichecks.RegisterResultsMetrics(s.Server, deps)
 	s.AuthSeconds = requestkit.RegisterAuthSeconds(deps.Metrics)
 	search.RegisterSearchMetrics(s.Server, deps)
 	apidelivery2.RegisterDeliveryAcceptState(s.Server, deps)
 	apiaccess.RegisterAgentsState(s.Server, deps)
+	registerWriteAttempts(s, deps)
 	s.registerInstruments(deps.Metrics)
-	var pool *store.Pool
-	if deps.Store != nil {
-		pool = deps.Store.Pool
-	}
-	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.DeliveryHub = requestkit.NewDeliveryHub(s.Server, lifetime, requestkit.HubClockOf{Clock: s.Clock()})
 	if deps.Notices != nil && set.Has(roles.API) {
 		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
 		s.DeliveryHub.Listen(deps.Notices)
 	}
 	s.startTestHooks(lifetime)
-	s.OpenAPIV2Handler = s.getOpenAPIV2
+	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
@@ -688,11 +691,12 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.ApproveRefusal = requestkit.ApproveOnlyRefusalFor(routes)
 	s.ReadOnlyRefusal = readOnlyRefusalFor(routes)
 	s.PublisherRefusal = legionPublisherRefusalFor(routes)
-	if refused := apiusecases.CallerRuleRefusals(routes, core.SocketMounts); len(refused) > 0 {
+	checked := slices.Concat(routes, []core.ApiRoute{platform.SourceMapRoute(s.Server)})
+	if refused := apiusecases.CallerRuleRefusals(core.RoutesAndEntries(checked), core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
 	if set.Has(roles.API) {
-		s.mountRouteTable(mux, routes)
+		s.mountRouteTable(mux, routes, checked)
 	}
 	if set.Has(roles.Rooms) {
 		s.mountDocumentSocket(mux)
@@ -703,24 +707,30 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	return s
 }
 
-func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
-	if refused := s.startRefusals(routes); len(refused) > 0 {
+func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) {
+	if refused := s.startRefusals(checked); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
 	}
-	if refused := apiusecases.SightClassRefusals(routes); len(refused) > 0 {
+	if refused := apiusecases.SightClassRefusals(core.RoutesAndEntries(checked)); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
 		// that does not see its rows, so the table is refused rather than mounted with such a
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
 	composed := composedRoutes(s.Deps.Routes, routes)
-	apigoing2.RegisterGoingState(s.Server, composed)
-	s.RouteIndex = routeIndexEntries(requestkit.ServedAt(core.ApiV1, composed))
-	v2Routes := requestkit.ServedAt(core.ApiV2, routes)
-	composedV2 := requestkit.ServedAt(core.ApiV2, composed)
+	composedV1, composedV2 := requestkit.ServedAt(core.ApiV1, composed), requestkit.ServedAt(core.ApiV2, composed)
+	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
+	s.RouteIndex = routeIndexEntries(composedV1)
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(composedV2)
-	s.openAPI.routes, s.CapabilityRoutes = s.servedOpenAPIRoutes(v2Routes), composedV2
-	s.openAPI.invocationsDeclared = s.Deps.InvocationsDeclared
+	s.V2Routes = composedV2
+	s.openAPI = ServedOpenAPI{
+		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument,
+		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, routes)), invocationsDeclared: s.Deps.InvocationsDeclared,
+	}
+	s.openAPIInternal = ServedOpenAPI{
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		routes: requestkit.ServedInternally(routes), invocationsDeclared: s.Deps.InvocationsDeclared,
+	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
@@ -735,7 +745,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
-	if websocket, ok := s.Deps.Docs.(apiMoveDocuments.DocumentSocket); ok {
+	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
 		documentSocketPath.Handle(mux, apiusecases.Of(s.Server).DocumentSocketHandler(websocket))
 	}
 }
@@ -751,6 +761,9 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: a module's default policy sets what only a route's own declaration states: ",
 		slices.Concat(requestkit.DefaultRefusals(registries.Api.Module, registries.Api.Defaults),
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
+	refuse("api.Register: the route table holds a route whose cases the server cannot tell apart or serve: ", s.caseFaults(routes))
+	refuse("api.Register: the route table holds an internal address that breaks its row: ", requestkit.InternalAddressFaults(routes))
+	routes = core.RoutesAndEntries(routes)
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", requestkit.ControllerRuleFaults(routes))
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
@@ -764,8 +777,10 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 }
 
 func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
-	handler := s.routeLayers(route)
-	handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
+	handler := s.answers(route)
+	if !route.HasCases() {
+		handler = apiusecases.Of(s.Server).AddInvocationStepsToRefusals(route, handler)
+	}
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
 	handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
@@ -822,9 +837,19 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 	return s.throughLayers(routeLayerTable(), route)
 }
 
+func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() {
+		return s.switchHandler(route)
+	}
+	return s.routeLayers(route)
+}
+
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := requestkit.Of(s.Server).RouteOwnHandler(route.Handler)
-	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+	if route.Deadline != 0 {
+		handler = withReadBound(route.Deadline, handler)
+	}
+	if heldToRefusals(route) {
 		handler = withinHandlerScope(handler)
 	}
 	for _, layer := range layers {
@@ -832,17 +857,35 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 			handler = layer.wrap(s, route, handler)
 		}
 	}
-	return handler
+	layered := handler
+	return func(w http.ResponseWriter, r *http.Request) {
+		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
+	}
 }
+
+type credentialLayer int
+
+const (
+	credentialNone credentialLayer = iota
+	credentialGate
+	credentialRule
+	credentialNarrow
+)
 
 type routeLayer struct {
 	applies func(core.ApiRoute) bool
 	wrap    func(*server, core.ApiRoute, http.HandlerFunc) http.HandlerFunc
 	judge   layerJudge
+	reads   credentialLayer
 }
 
 func routeLayerTable() []routeLayer {
 	return []routeLayer{
+		{applies: func(route core.ApiRoute) bool { return route.OnRequestPool }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.OnRequestPool(next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
+		}},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithinSeenDocument(route, handler)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
@@ -870,6 +913,15 @@ func routeLayerTable() []routeLayer {
 			return usecases.Of(s.Server).ReadV2Upload(usecases.MustV2Decoder(route), next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeV2Upload(arg0, arg1, arg2, step, body)
+		}},
+		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			var decoder *usecases.V2Decoder
+			if route.Decoded() {
+				decoder = usecases.MustV2Decoder(route)
+			}
+			return s.writeAttempts(route.Method, route.Pattern, SendAgain, decoder, next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
 		{applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).WithWriteCredentialCheck(next)
@@ -995,6 +1047,11 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return usecases.Of(s.Server).JudgeIDPrefixes(ctx, q, caller, step, arg4)
 		}},
+		{applies: apiaccess2.FullMembersOnly, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+			return apiaccess2.Of(s.Server).HoldToFullMembers(route, handler)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeFullMembersOnly(ctx, q, caller, step, arg4)
+		}},
 		{applies: everyRoute, wrap: (*server).hideAgentOrigins, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
@@ -1011,30 +1068,32 @@ func routeLayerTable() []routeLayer {
 		{applies: everyRoute, wrap: (*server).asOfGate, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialRule, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).GateCallerRule(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerRule(arg0, arg1, caller, step, arg4)
 		}},
-		{applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, applies: requestkit.RouteWrites, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).WriteNeedsASignedInPerson(route, handler)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeSignIn(arg0, arg1, caller, step, arg4)
 		}},
-		{applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, applies: requestkit.RouteWrites, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.refuseChangedLogin(next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+		{reads: credentialGate, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return requestkit.Of(s.Server).GateCallerScopes(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
 		}},
-		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			if route.Judge != nil && route.Decoded() {
-				next = apiissues.Of(s.Server).HoldJudgeToQueries(route.Judge, usecases.MustV2Decoder(route).ReadQuery, next)
-			}
+		{applies: func(route core.ApiRoute) bool { return route.Judge != nil && route.Decoded() }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return apiissues.Of(s.Server).HoldJudgeToQueries(route.Judge, usecases.MustV2Decoder(route).ReadQuery, next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
+		}},
+		{reads: credentialNarrow, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.RefuseLimitedToken(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
@@ -1077,21 +1136,21 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 		open(w, core.ObserveAndClearAuthTime(r))
 	}
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), requestkit.TrackTransactions(apiusecases.Of(s.Server).SocketGate(core.LiveSocketPattern,
-		(&apiaccess.Server{Server: s.Server}).HoldUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
+		apiaccess.CarryViewer(s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
 			apiaccess.Of(s.Server).RefuseUnstorableParameters(core.LiveSocketPattern, serve)))))
 	return apiusecases.NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, requestkit.Of(s.Server).TrackBrokerSocketKept(awaitLiveUpgrade(apiusecases.Of(s.Server).WhileCallerResolves(
 		s.CallerStillResolves, nil, requestkit.Of(s.Server).TimeAuth(requestkit.Of(s.Server).DecideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
-// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
+// liveSocketViewer reads what the live socket's caller may see (CarryViewer). The
 // caller gate in front of it has resolved the caller (socketGate), so it signals the resolution
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
 // (liveSocketViewerOf). An upgrade the caller gate refuses signals nothing and ends its checks'
 // wait with its request. A check that closes the socket while that read waits cancels it with the
-// socket's context (WhileCallerResolves), and the gate answers what the check found, not the read
+// socket's context (WhileCallerResolves), and the upgrade answers what the check found, not the read
 // it cut (WriteSocketRefusal). With no check's end held, as when the client went away, the read's
 // own error stands.
-func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+func (s *server) liveSocketViewer(r *http.Request) (*http.Request, error) {
 	liveUpgradeResolved(r)
 	return (&apiaccess.Server{Server: s.Server}).LiveSocketViewerOf(r)
 }
@@ -1118,7 +1177,7 @@ func liveUpgradeResolved(r *http.Request) {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(r.Context())), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(delivery.WithStoreReadBudget(r.Context()))), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -1207,7 +1266,7 @@ func resultsOnlyRefusal(routes []core.ApiRoute) string {
 func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	var refused []string
 	for _, route := range routes {
-		if route.Method == http.MethodGet && route.Read.Writes == core.ReadWritesNothingForAPI && route.Read.RefuseReadOnly {
+		if route.Method == http.MethodGet && route.Read.Writes == routing.ReadWritesNothing && route.Read.RefuseReadOnly {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
@@ -1231,25 +1290,37 @@ func withoutAsOf(r *http.Request) *http.Request {
 	return r
 }
 
+const undecodableAsOf = "as_of: the query names as_of and does not decode (%v): send a query in which each pair decodes"
+
+func readsAtItsCut(credential *model.Credential) bool {
+	return credential != nil && credential.ReadOnly && !credential.Cut.IsZero()
+}
+
+type credentialReader func(http.ResponseWriter, *http.Request) (*model.Credential, bool)
+
+func resolvedCredential(_ http.ResponseWriter, r *http.Request) (*model.Credential, bool) {
+	return core.ResolvedCredential(r.Context()), true
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+	if core.CallerKindFactsOf(route.Caller.Kind).NoCredential {
+		return s.asOfGateOf(route, resolvedCredential, next)
+	}
+	return s.asOfGateOf(route, s.AdmittedCredential, next)
+}
+
+func (s *server) asOfGateOf(route core.ApiRoute, credentialOf credentialReader, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
-	answers := route.Read.AsOf == core.AsOfAnswersForAPI
+	answers := route.Read.AsOf == routing.AsOfAnswers
 	queryDecoded := route.Decoded()
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
-	gated := !core.CallerKindFactsOf(route.Caller.Kind).NoCredential
 	return func(w http.ResponseWriter, r *http.Request) {
-		var credential *model.Credential
-		if gated {
-			admitted, ok := s.AdmittedCredential(w, r)
-			if !ok {
-				return
-			}
-			credential = admitted
-		} else {
-			credential = core.ResolvedCredential(r.Context())
+		credential, ok := credentialOf(w, r)
+		if !ok {
+			return
 		}
-		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
+		if readsAtItsCut(credential) {
 			if answers {
 				if queryDecoded {
 					r = withoutAsOf(r)
@@ -1286,8 +1357,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		if undecodable != nil {
-			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(
-				"as_of: the query names as_of and does not decode (%v): send a query in which each pair decodes", undecodable))
+			core.WriteError(w, r, apicode.InvalidAsOf, fmt.Sprintf(undecodableAsOf, undecodable))
 			return
 		}
 		if len(values) > 1 {
@@ -1313,10 +1383,8 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 				cut, core.CutText(now)))
 			return
 		}
-		if !gated {
-			if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
-				r = s.WithResolvedCaller(r)
-			}
+		if _, decided := r.Context().Value(core.ResolvedCallerKey{}).(core.ResolvedCaller); !decided {
+			r = s.WithResolvedCaller(r)
 		}
 		requestkit.ServeAtCut(w, r, name, absent, cut, accesslog.CutFromAsOf, next)
 	}

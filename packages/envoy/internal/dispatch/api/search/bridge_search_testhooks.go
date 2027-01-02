@@ -4,6 +4,8 @@ package search
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -13,6 +15,12 @@ import (
 // names has a package of its own.
 
 const SearchIndexCompactionIntervalForTest = searchIndexCompactionInterval
+
+const SearchIndexGiveBackCallsForTest = searchIndexGiveBackCalls
+
+const SearchIndexGiveBackLongLineForTest = searchIndexGiveBackLongLine
+
+const SearchIndexGiveBackSyncLineForTest = searchIndexGiveBackSyncLine
 
 const SearchIndexCompactionPauseForTest = searchIndexCompactionPause
 
@@ -24,25 +32,61 @@ const SearchIndexStepBusyLineForTest = searchIndexStepBusyLine
 
 const SearchIndexStepCutLineForTest = searchIndexStepCutLine
 
+const SearchIndexStepEndedLineForTest = searchIndexStepEndedLine
+
 const SearchIndexStepFailedLineForTest = searchIndexStepFailedLine
 
+const SearchIndexStepGaveWayLineForTest = searchIndexStepGaveWayLine
+
 const SearchIndexStepLineForTest = searchIndexStepLine
+
+const SearchIndexStepLookLineForTest = searchIndexStepLookLine
 
 const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
 func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, true)
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true})
 }
 
-func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
-	return newSearchIndexCompaction(c, compactor, false)
+func NewSearchIndexCompactionInStepsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, SearchIndexUpkeep{OneList: true, JoinsInSteps: true})
 }
+
+var NewSearchIndexWriteOutForTest = newSearchIndexWriteOut
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
+var RunSearchIndexWriteOutOnForTest = runSearchIndexWriteOutOn
+
+type SearchIndexRoundForTest = searchIndexRound
+
+var RunSearchIndexReportOnForTest = runSearchIndexReportOn
+
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
+
+var SearchIndexWriteOutRunForTest = (*searchIndexWriteOut).run
+
+const (
+	SearchPagesWarmLineForTest        = searchPagesWarmLine
+	SearchPagesWarmFailedLineForTest  = searchPagesWarmFailedLine
+	SearchPagesWarmGivenUpLineForTest = searchPagesWarmGivenUpLine
+)
+
+var (
+	LoadSearchPagesForTest      = loadSearchPages
+	SearchPagesWarmLimitForTest = searchPagesWarmLimit
+)
+
+func WarmSearchPagesForTest(ctx context.Context, c clock.Clock, database *store.Store, started time.Time) (done bool, blocks int64, err error) {
+	return (&searchPagesWarmer{logger: slog.Default()}).pass(ctx, c, database, started)
+}
+
+// SearchPagesWarmerForTest is one process's turn at the pass over the search pages, as its loop takes one each minute.
+func SearchPagesWarmerForTest(logger *slog.Logger) func(context.Context, clock.Clock, *store.Store) int64 {
+	return (&searchPagesWarmer{logger: logger}).turn
+}
 
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
@@ -51,8 +95,6 @@ func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) se
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
 
 const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
-
-var FillPacingPauseForTest = FillPacing.Pause
 
 var ParseSearchKindsForTest = parseSearchKinds
 
@@ -76,8 +118,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
-type SearchFiltersV2ForTest = searchFiltersV2
-
 const SearchItemsDrainedForTest = searchItemsDrained
 
 var SearchItemsWorkerForTest = searchItemsWorker
@@ -88,34 +128,16 @@ type SearchOpenedHitForTest = searchOpenedHit
 
 type SearchPipelineInputsForTest = searchPipelineInputs
 
-var SearchPipelineVersionForTest = SearchPipelineVersion
-
 const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
-var SweepSearchRecordsForTest = SweepSearchRecords
+const SearchDegradedMetricForTest = searchDegradedMetric
 
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
+var VersionWordsLoopForTest = versionWordsLoop
 
 type SearchRecordReadForTest = searchRecordRead
 
-type SearchTermStatsSkipForTest = searchTermStatsSkip
-
-var (
-	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
-	RegisterSearchDegradedForTest      = RegisterSearchDegraded
-
-	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
-)
-
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var SearchTermItemsSQLForTest = searchTermItemsSQL
-
-const SearchTermModeFullForTest = SearchTermModeFull
 
 const SearchTermModeStepForTest = searchTermModeStep
 
@@ -128,3 +150,7 @@ const SearchTermModeStepForTest = searchTermModeStep
 var RunSearchCountsOnForTest = runSearchCountsOn
 
 var RunKeyFillOnForTest = runKeyFillOn
+
+var SearchRecordSeenSQLForTest = searchRecordSeenSQL
+
+var SearchRecordOfItsMakerSeenSQLForTest = searchRecordOfItsMakerSeenSQL

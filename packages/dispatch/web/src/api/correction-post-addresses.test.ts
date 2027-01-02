@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent, ReferenceTarget } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { markCorrectedPost } from "./corrected-post";
 import { eventRefreshTargets } from "./event-refresh";
 import { referenceTargetsQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent, ReferenceTarget } from "./types";
 
 const POST = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const OTHER = "a1b2c3d4-9999-4999-8999-999999999999";

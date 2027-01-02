@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,51 +34,49 @@ func TestARestartedListenersSweepStartsFromTheStateTheLastPassRecorded(t *testin
 
 	first := newKeptRoleSweep()
 	sweepAgain(t, harness.config, first)
-	if got := walked(); got != 1 {
-		t.Fatalf("%s is %d after the first listener's pass, want 1: with no recorded state the pass reads each lane from its cursor, and only role %s's lane holds a copy past it", sweepWalkedSeries, got, heldRole)
+	if got := walked(); got != 3 {
+		t.Fatalf("%s is %d after the first listener's pass, want 3: with no recorded state the pass walks every kept copy from the stream's start, and role %s's lane holds one of the three", sweepWalkedSeries, got, heldRole)
 	}
 	if first.from != held {
 		t.Fatalf("the first listener's sweep holds from %d, want %d, role %s's copy", first.from, held, heldRole)
 	}
 	restarted := newKeptRoleSweep()
 	sweepAgain(t, harness.config, restarted)
-	if got := walked(); got != 1 {
-		t.Fatalf("%s is %d after a restarted listener's first pass, want still 1: that pass takes role %s's copy from the recorded state and reads only what the stream stored since the first pass read through", sweepWalkedSeries, got, heldRole)
+	if got := walked(); got != 5 {
+		t.Fatalf("%s is %d after a restarted listener's first pass, want 5: that pass takes role %s's copy from the recorded state and walks again from it, so it reads that copy and the ended copy after it", sweepWalkedSeries, got, heldRole)
 	}
-	if restarted.from != held || restarted.through < first.through {
-		t.Fatalf("the restarted listener's sweep holds from %d and read through %d, want %d, role %s's copy, and at least %d, where the first listener's pass read through", restarted.from, restarted.through, held, heldRole, first.through)
+	if restarted.from != held || restarted.mark.Sequence < first.mark.Sequence {
+		t.Fatalf("the restarted listener's sweep holds from %d and read through %d, want %d, role %s's copy, and at least %d, where the first listener's pass read through", restarted.from, restarted.mark.Sequence, held, heldRole, first.mark.Sequence)
 	}
 }
 
-// TestAnUnusableRecordFallsBackToSeeding writes a record that names a lane's copy by sequence,
-// then runs a first pass with a read budget too small to read any lane's head: a pass that adopts
-// the record holds the copy by sequence, and a pass that seeds holds the lane unseen with no copy
-// named. The control row's record is usable and must be adopted; a record of another stream, one
-// whose ThroughAt is not the store time at its Through, one whose Through is past the stream's
-// end, and one of another form must each be refused, so the pass seeds. A record written under
-// another leader of the stream is refused too, so the pass seeds, but the copy it names is carried
-// and the pass still names it, since this leader's reads can pass over a copy damaged on its own
-// disk.
-func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
+// TestAnUnusableRecordIsRefused writes a record that names a lane's copy by sequence, then runs a
+// first pass. A pass that adopts the record starts through the record's Through; a pass that refuses
+// it starts with no state and walks every kept copy from the stream's start. The control row's record
+// is usable and must be adopted; a record of another stream, one whose ThroughAt is not the store
+// time at its Through, one whose Through is past the stream's end, one of another form, and one
+// written under another leader of the stream must each be refused. In every row the pass holds the
+// copy by sequence: its walk reads it, and a refused record of another leader's reads carries it too,
+// since this leader's reads can pass over a copy damaged on its own disk.
+func TestAnUnusableRecordIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name             string
-		adopted, carried bool
-		spoil            func(*bus.KeptSweepStart)
-		version          int
+		name    string
+		adopted bool
+		spoil   func(*bus.KeptSweepStart)
+		version int
 	}{
 		{name: "control: a usable record", adopted: true},
 		{name: "a record of another stream", spoil: func(s *bus.KeptSweepStart) { s.Stream += "-other" }},
 		{name: "a ThroughAt that is not the store time at Through", spoil: func(s *bus.KeptSweepStart) { s.ThroughAt = s.ThroughAt.Add(time.Second) }},
 		{name: "a Through past the stream's end", spoil: func(s *bus.KeptSweepStart) { s.Through += 1000 }},
-		{name: "a record of another leader's reads", carried: true, spoil: func(s *bus.KeptSweepStart) { s.Leader += "-former" }},
+		{name: "a record of another leader's reads", spoil: func(s *bus.KeptSweepStart) { s.Leader += "-former" }},
 		{name: "a record of another form", version: bus.KeptSweepVersion - 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
 			cfg := harness.config
-			cfg.keptPassReadsMax = 1
 			ctx := testwait.Context(t)
 			const role = "sweep-unusable-record"
 			held := keepUnended(t, harness.client, role)
@@ -118,13 +115,14 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
 			named := slices.ContainsFunc(sweep.held.lanes[role][0], func(c keptIndexCopy) bool { return c.seq == held })
-			open := sweep.held.open[keptLane{role: role}]
-			t.Logf("after the pass the sweep names %v of role %s's lane and holds the stretch %+v", sweep.held.lanes[role][0], role, open)
+			started := linesIn(harness.logs.String(), "listener kept role sweep pass started", nil)
+			adopted := len(started) == 1 && started[0]["through"] == float64(held)
+			t.Logf("after the pass the sweep names %v of role %s's lane; the pass started as %v", sweep.held.lanes[role][0], role, started)
 			switch {
-			case (row.adopted || row.carried) && !named:
-				t.Fatalf("the pass did not hold role %s's copy at %d by sequence, want the record adopted or its copy carried", role, held)
-			case !row.adopted && !row.carried && (named || !open.unseen):
-				t.Fatalf("the pass holds role %s's copy at %d by sequence (%v) and its stretch %+v, want the record refused and the lane held unseen", role, held, named, open)
+			case row.adopted != adopted:
+				t.Fatalf("the pass started as %v, want the record adopted (%v): a pass that adopts it starts through %d, one that refuses it through nothing", started, row.adopted, held)
+			case !named:
+				t.Fatalf("the pass did not hold role %s's copy at %d by sequence, want it held in every row", role, held)
 			}
 		})
 	}
@@ -402,7 +400,7 @@ func publishIndexNaming(t *testing.T, cfg listenerDeliveryHandlerConfig, lane ke
 		if err != nil {
 			t.Fatalf("read the copy at %d: %v", seq, err)
 		}
-		walk.add(lane, keptIndexCopy{seq: seq, stored: stored.Time, window: keptCopyWindow(stored)})
+		walk.add(lane, keptIndexCopy{seq: seq, stored: stored.Time, window: bus.KeptCopyWindow(stored, listenerRoleKeepWindow)})
 	}
 	cfg.keptIndex.publish(walk, 1, last, end.Time, stream, leader)
 }
@@ -562,7 +560,7 @@ func TestACopyAFormerLeaderPassedOverIsDeliveredBeforeTheCopyItsIndexNames(t *te
 			}
 			lane := keptLane{role: rig.role}
 			var walk keptIndexWalk
-			walk.add(lane, keptIndexCopy{seq: second, stored: namedAt.Time, window: keptCopyWindow(namedAt)})
+			walk.add(lane, keptIndexCopy{seq: second, stored: namedAt.Time, window: bus.KeptCopyWindow(namedAt, listenerRoleKeepWindow)})
 			rig.cfg.keptIndex.publish(walk, 1, last, end.Time, stream, leader)
 			if row.changed {
 				restOnFormerLeader(rig.cfg.keptIndex)
@@ -598,11 +596,10 @@ func TestACopyAFormerLeaderPassedOverIsDeliveredBeforeTheCopyItsIndexNames(t *te
 // copy is forwarded, the copy the index names right after it is read at its sequence. In both rows
 // the drain forwards the three copies in order with no notice. In the control row the second copy
 // is deleted from the stream before the drain, and the stream's first sequence stays below it, so
-// only the copy's own read can show that it left. A leader that answers that it holds nothing at a
-// copy shows only that it cannot read it, as for a copy damaged on its own disk: the drain forwards
-// the first copy, stores no notice, leaves the cursor at the first copy and waits at the second.
-// Once the second copy's keep time is over, a drain gives that copy alone up in one notice, with
-// reason missing, and forwards the third.
+// only the copy's own read can show that it left. That read asks the leader's state, with its list
+// of removed messages, whether the stream holds the copy (KeptMessageAt), as main's drain does: the
+// drain forwards the first copy, gives the second alone up in one notice, with reason missing, and
+// forwards the third, while the second copy's keep time still runs.
 func TestANamedCopyIsReadAtItsSequenceAloneAndGivenUpOnlyOnceItLeft(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -626,8 +623,7 @@ func TestANamedCopyIsReadAtItsSequenceAloneAndGivenUpOnlyOnceItLeft(t *testing.T
 			if row.former {
 				restOnFormerLeader(rig.cfg.keptIndex)
 			}
-			namedAt, err := client.StoredMessageAtInTurn(ctx, namedSeq)
-			if err != nil {
+			if _, err := client.StoredMessageAtInTurn(ctx, namedSeq); err != nil {
 				t.Fatalf("read the named copy at %d: %v", namedSeq, err)
 			}
 			if row.removed {
@@ -659,19 +655,9 @@ func TestANamedCopyIsReadAtItsSequenceAloneAndGivenUpOnlyOnceItLeft(t *testing.T
 				}
 				return
 			}
-			cursor, err := client.ReadKeptRoleCursor(ctx, rig.role)
-			if forwarded := rig.forwardsSoFar(); !slices.Equal(forwarded, []string{before.EventID}) || len(notices) != 0 || err != nil || cursor.Cursor.Kept != beforeSeq || result.end != roleKeepCopyWaits || result.waiting != namedSeq {
-				t.Fatalf("with the named copy at %d deleted and its keep time not over, the drain forwarded %v, stored the given-up notices %v, left the cursor at %+v (%v), ended %v and waits at %d; want %s alone, no notice, the cursor at %d and the drain waiting at the copy (log:\n%s)", namedSeq, forwarded, notices, cursor.Cursor, err, result.end, result.waiting, before.EventID, beforeSeq, rig.harness.logs.String())
-			}
-			over := namedAt.Time.Add(maxRoleKeepWindow + time.Minute)
-			rig.cfg.now = func() time.Time { return over }
-			result = rig.walk(t)
 			want := fmt.Sprintf("%d-%d %s", namedSeq, namedSeq, bus.KeptGivenUpMissing)
-			if notices := givenUpRanges(givenUpNoticesOf(t, client, rig.role)); !slices.Equal(notices, []string{want}) {
-				t.Fatalf("once the named copy's keep time is over the drain stored the given-up notices %v, want %s", notices, want)
-			}
-			if forwarded := rig.forwardsSoFar(); !slices.Equal(forwarded, []string{after.EventID}) || result.forwarded != 1 {
-				t.Fatalf("once the named copy's keep time is over the drain forwarded %v (%d forwards), want %s once", forwarded, result.forwarded, after.EventID)
+			if forwarded := rig.forwardsSoFar(); !slices.Equal(forwarded, []string{before.EventID, after.EventID}) || result.forwarded != 2 || !slices.Equal(notices, []string{want}) {
+				t.Fatalf("with the named copy at %d deleted and its keep time not over, the drain forwarded %v (%d forwards) and stored the given-up notices %v; want %s, then %s, and the notice %s: the stream's list of removed messages shows that the copy left (log:\n%s)", namedSeq, forwarded, result.forwarded, notices, before.EventID, after.EventID, want, rig.harness.logs.String())
 			}
 		})
 	}
@@ -810,8 +796,8 @@ func TestACopyOfTheLaneAtANamedSequenceIsTheLanesNextCopy(t *testing.T) {
 			}
 			lane := keptLane{role: rig.role}
 			var walk keptIndexWalk
-			walk.add(lane, keptIndexCopy{seq: firstSeq, stored: firstAt.Time, window: keptCopyWindow(firstAt)})
-			walk.add(lane, keptIndexCopy{seq: secondSeq, stored: named, window: keptCopyWindow(secondAt)})
+			walk.add(lane, keptIndexCopy{seq: firstSeq, stored: firstAt.Time, window: bus.KeptCopyWindow(firstAt, listenerRoleKeepWindow)})
+			walk.add(lane, keptIndexCopy{seq: secondSeq, stored: named, window: bus.KeptCopyWindow(secondAt, listenerRoleKeepWindow)})
 			rig.cfg.keptIndex.publish(walk, 1, endSeq, end.Time, stream, leader)
 			if err := client.JS().DeleteMsg(bus.Stream, endSeq); err != nil {
 				t.Fatalf("delete the copy the index rests on at %d: %v", endSeq, err)
@@ -924,8 +910,10 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 // copy is then deleted from inside the stream, so the next pass reads nothing at its sequence, as a
 // leader on whose disk it is damaged reads nothing there. Whether the index rests on a former
 // leader's reads or on those of the leader that leads, which can fail to read back a copy its own
-// reads named, the pass must publish an index that still names the first copy, and a drain must
-// wait at it with no forward and no notice. In the control row another store time stands at the
+// reads named, the pass must publish an index that still names the first copy. A drain reads the
+// copy at its sequence, and the leader's list of removed messages shows that it left (KeptMessageAt),
+// as main's drain reads it: the drain gives the first copy up in one notice, with reason missing,
+// that ends at it, and forwards the second. In the control row another store time stands at the
 // index's end, which shows that the stream went back past it: the pass carries none of its names,
 // and its index names the second copy alone.
 func TestAnIndexAPassPublishedKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) {
@@ -945,7 +933,7 @@ func TestAnIndexAPassPublishedKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) 
 			client := rig.harness.client
 			rig.keep(t, rig.role+"-earlier", "a copy before the role's")
 			_, firstSeq := rig.keep(t, rig.role, "the copy the next pass cannot read")
-			_, secondSeq := rig.keep(t, rig.role, "the copy after it")
+			second, secondSeq := rig.keep(t, rig.role, "the copy after it")
 			rig.keep(t, rig.role+"-later", "a copy past the role's")
 			lane := keptLane{role: rig.role}
 			publishIndexNaming(t, rig.cfg, lane, firstSeq, secondSeq)
@@ -981,9 +969,10 @@ func TestAnIndexAPassPublishedKeepsItsNamesWhereNoRecordHoldsThem(t *testing.T) 
 			if row.gone {
 				return
 			}
-			result := rig.claimAndWalk(t)
-			if forwarded, notices := rig.forwardsSoFar(), givenUpRanges(givenUpNoticesOf(t, client, rig.role)); len(forwarded) != 0 || len(notices) != 0 || result.end != roleKeepCopyWaits || result.waiting != firstSeq {
-				t.Fatalf("the drain forwarded %v, stored the given-up notices %v, ended %v and waits at %d; want no forward, no notice and the drain waiting at the copy at %d", forwarded, notices, result.end, result.waiting, firstSeq)
+			rig.claimAndWalk(t)
+			missing := fmt.Sprintf("-%d %s", firstSeq, bus.KeptGivenUpMissing)
+			if forwarded, notices := rig.forwardsSoFar(), givenUpRanges(givenUpNoticesOf(t, client, rig.role)); !slices.Equal(forwarded, []string{second.EventID}) || len(notices) != 1 || !strings.HasSuffix(notices[0], missing) {
+				t.Fatalf("the drain forwarded %v and stored the given-up notices %v; want %s alone and one notice that ends at the deleted copy at %d with reason %s", forwarded, notices, second.EventID, firstSeq, bus.KeptGivenUpMissing)
 			}
 		})
 	}
@@ -1206,18 +1195,18 @@ func TestASearchNoteAcrossARepublishOfTheSameLeadersIndexIsTaken(t *testing.T) {
 }
 
 // TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice ends a role's copy, lets a pass with
-// no record list the lanes and read the role's head, then removes every message below the message
-// the passes read through, as age removes them, so a drain from the lane's cursor starts below the
-// stream's first sequence and gives the stretch below it up. The sweep's coverage began below the
-// cursor and reaches the stream's first sequence, and the stretch holds filler and another role's
-// copies, which the pass's listing, or a second pass's walk, covered, and no copy of the role: the
-// drain moves the cursor to below the stream's first sequence with no notice and no count. One
-// control row keeps a copy of the role after the passes, inside the stretch, where no pass read;
-// the other removes the messages below the cursor before the first pass, so the sweep's coverage
-// begins past the cursor. In both the drain stores one notice whose stretch runs from the lane's
-// start to below the stream's first sequence, and moves the cursor past it naming that notice: the
-// cursor's write lies below the stream's first sequence too, so the drain reads the lane as having no
-// cursor, and every stretch below starts at 1.
+// no record walk the kept copies from the stream's start, then removes every message below the
+// message the passes read through, as age removes them, so a drain from the lane's cursor starts
+// below the stream's first sequence and gives the stretch below it up. The sweep's coverage began
+// below the cursor and reaches the stream's first sequence, and the stretch holds filler and
+// another role's copies, which the first pass's walk, or a second pass's, covered, and no copy of
+// the role: the drain moves the cursor to below the stream's first sequence with no notice and no
+// count. One control row keeps a copy of the role after the passes, inside the stretch, where no
+// pass read; the other removes the messages below the cursor before the first pass, so the sweep's
+// coverage begins past the cursor. In both the drain stores one notice whose stretch runs from the
+// lane's start to below the stream's first sequence, and moves the cursor past it naming that
+// notice: the cursor's write lies below the stream's first sequence too, so the drain reads the lane
+// as having no cursor, and every stretch below starts at 1.
 // Each drain then reads the role's newest copy, which waits, and leaves the cursor there: a
 // waiting copy moves no cursor, since another leader may hold a copy before it.
 func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
@@ -1228,7 +1217,7 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 		copied      bool
 		purgedFirst bool
 	}{
-		{name: "the pass's listing names no copy of the role in the stretch"},
+		{name: "the first pass's walk names no copy of the role in the stretch"},
 		{name: "the second pass's walk names no copy of the role in the stretch", walked: true},
 		{name: "control: a copy no pass read lies in the stretch", copied: true},
 		{name: "control: the stream removed the stretch's start before the sweep's coverage began", purgedFirst: true},
@@ -1263,13 +1252,13 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			keepEnded(t, client, role+"-other", 0)
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
-			listed := sweep.through
+			listed := sweep.mark.Sequence
 			if row.walked {
 				fill(20)
 				keepEnded(t, client, role+"-other-later", 0)
 				sweepAgain(t, cfg, sweep)
 			}
-			first := sweep.through
+			first := sweep.mark.Sequence
 			var copied uint64
 			if row.copied {
 				copied = keepUnended(t, client, role)
@@ -1278,15 +1267,15 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			}
 			purge(first)
 			newest := keepUnended(t, client, role)
-			t.Logf("role %s's ended copy at %d, its cursor at %d; the listing read through %d, the passes through %d; the copy no pass read is at %d; the stream now starts at %d; the newest copy is at %d",
-				role, ended, cursorAt, listed, sweep.through, copied, first, newest)
+			t.Logf("role %s's ended copy at %d, its cursor at %d; the first pass read through %d, the passes through %d; the copy no pass read is at %d; the stream now starts at %d; the newest copy is at %d",
+				role, ended, cursorAt, listed, sweep.mark.Sequence, copied, first, newest)
 			switch _, at, _, err := client.StreamPosition(ctx); {
 			case err != nil || at != first || first <= cursorAt+1:
 				t.Fatalf("UNKNOWN: the stream starts at %d (%v), want %d, past the cursor's write at %d", at, err, first, cursorAt)
 			case row.walked && first-1 <= listed:
-				t.Fatalf("UNKNOWN: the stretch ends at %d, within what the first pass's listing read (through %d), so the walk proves nothing of it", first-1, listed)
-			case row.copied && (copied >= first || copied <= sweep.through):
-				t.Fatalf("UNKNOWN: the copy at %d lies outside the stretch past what the passes read, %d through %d", copied, sweep.through+1, first-1)
+				t.Fatalf("UNKNOWN: the stretch ends at %d, within what the first pass read (through %d), so the second pass's walk proves nothing of it", first-1, listed)
+			case row.copied && (copied >= first || copied <= sweep.mark.Sequence):
+				t.Fatalf("UNKNOWN: the copy at %d lies outside the stretch past what the passes read, %d through %d", copied, sweep.mark.Sequence+1, first-1)
 			}
 
 			// The removal took the cursor's write at cursorAt with it, so the drain reads the lane
@@ -1660,149 +1649,129 @@ func TestAFirstPassWithNoRecordGivesUpNoStuckCopyBehindBlocksItCannotRead(t *tes
 // between. While the blocks are closed, no given-up notice may be stored and the stuck copy may not
 // be ended. The drain reads again after each pause, and the pass waits for it, so the test checks
 // once three of those reads have failed; once the blocks open again, the pass ends, and the copy
-// ends with no notice. In the second row no read decodes the
-// lane's cursor at the first pass, so that pass names the lane's copies from the stretch's start,
-// its read past the acknowledged copy fails, and its drain, which cannot read the cursor, leaves
-// the lane to the role's next claim; the cursor reads at the second pass, which the test checks as
-// it checks the first row's.
+// ends with no notice.
 func TestAFirstPassWithNoRecordGivesUpNoStretchBetweenALanesAcknowledgedCopyAndItsStuckCopy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
 	}
-	for _, row := range []struct {
-		name        string
-		undecodable bool
-	}{
-		{name: "the lane's cursor reads"},
-		{name: "no read decodes the lane's cursor at the first pass", undecodable: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			server, url := testnats.Start(t)
-			rig := newHourRigOn(t, url)
-			client := rig.client()
-			ctx := testwait.Context(t)
-			const (
-				role   = "sweep-floor-stuck"
-				sender = "ses_sweep_floor_sender"
-			)
-			lane := keptLane{role: role}
-			acked := keepUnended(t, client, role)
-			var cursorAt uint64
-			if row.undecodable {
-				seq, err := client.PublishCursorAt(ctx, lane.cursorSubject(), []byte("{"), 0)
-				if err != nil {
-					t.Fatalf("write role %s's cursor no read can decode: %v", role, err)
-				}
-				cursorAt = seq
-			} else {
-				cursorAt = writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, 0)
-			}
-			filler := make([]byte, 900_000)
-			for range 30 {
-				if _, err := client.JS().Publish(sweepBlockFiller, filler, natsgo.Context(ctx)); err != nil {
-					t.Fatalf("store a filler message: %v", err)
-				}
-			}
-			blocks := streamBlocks(t, server)
-			if len(blocks) < 3 {
-				t.Fatalf("the stream holds %d blocks, want at least 3: the acknowledged copy's block, a filler block and the last block", len(blocks))
-			}
-			closed := blocks[1 : len(blocks)-1]
-			server.Stop(t)
-			closeBlocks(t, closed)
-			server.Start(t)
-			testwait.Until(t, "the listener's client to reconnect", func() (string, bool) {
-				return client.Connection().Status().String(), client.Connected()
-			})
-			stuck := rig.keep(role, listenerCopy(role, sender, "a copy no drain ended, kept long after the lane's acknowledged copy"))
+	server, url := testnats.Start(t)
+	rig := newHourRigOn(t, url)
+	client := rig.client()
+	ctx := testwait.Context(t)
+	const (
+		role   = "sweep-floor-stuck"
+		sender = "ses_sweep_floor_sender"
+	)
+	lane := keptLane{role: role}
+	acked := keepUnended(t, client, role)
+	cursorAt := writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, 0)
+	filler := make([]byte, 900_000)
+	for range 30 {
+		if _, err := client.JS().Publish(sweepBlockFiller, filler, natsgo.Context(ctx)); err != nil {
+			t.Fatalf("store a filler message: %v", err)
+		}
+	}
+	blocks := streamBlocks(t, server)
+	if len(blocks) < 3 {
+		t.Fatalf("the stream holds %d blocks, want at least 3: the acknowledged copy's block, a filler block and the last block", len(blocks))
+	}
+	closed := blocks[1 : len(blocks)-1]
+	server.Stop(t)
+	closeBlocks(t, closed)
+	server.Start(t)
+	testwait.Until(t, "the listener's client to reconnect", func() (string, bool) {
+		return client.Connection().Status().String(), client.Connected()
+	})
+	stuck := rig.keep(role, listenerCopy(role, sender, "a copy no drain ended, kept long after the lane's acknowledged copy"))
 
-			if stored, err := client.NextStoredMessage(ctx, lane.subject(), acked+1); err == nil {
-				t.Fatalf("control: the read of role %s's lane from %d answered %d, want it to fail on a closed block", role, acked+1, stored.Sequence)
-			}
+	if stored, err := client.NextStoredMessage(ctx, lane.subject(), acked+1); err == nil {
+		t.Fatalf("control: the read of role %s's lane from %d answered %d, want it to fail on a closed block", role, acked+1, stored.Sequence)
+	}
 
-			cfg := rig.listeners[0].cfg
-			tap := tapStoredReads(t, url)
-			rig.moveClock(roleKeepWindow + time.Minute)
-			sweep := newKeptRoleSweep()
-			gaveUp := func() bool {
-				return len(givenUpNoticesOf(t, client, role)) != 0 || len(rig.deadLetters(sender, stuck.item.EventID)) != 0
-			}
-			since := 0
-			if row.undecodable {
-				sweepAgain(t, cfg, sweep)
-				// The tap sees the first pass's reads after the pass has ended, so the test waits for
-				// its one failed read before it counts on from there.
-				awaitFailedReads(t, tap, cursorAt, stuck.sequence, 0, 1, gaveUp)
-				since = tap.prefixReadsBetween(cursorAt, stuck.sequence)
-				writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, cursorAt)
-			}
-			ended := startSweepPass(ctx, cfg, sweep)
-			awaitFailedReads(t, tap, cursorAt, stuck.sequence, since, 3, gaveUp)
-			if notices := givenUpNoticesOf(t, client, role); len(notices) != 0 {
-				t.Fatalf("while the blocks before the stuck copy cannot be read, the passes and their drains stored the given-up notices %+v, want none: the stretch they cannot read may hold a copy", notices)
-			}
-			if letters := rig.deadLetters(sender, stuck.item.EventID); len(letters) != 0 {
-				t.Fatalf("while the blocks before the stuck copy cannot be read, the passes and their drains ended it (%d dead letters), want it left for a read that answers", len(letters))
-			}
+	cfg := rig.listeners[0].cfg
+	tap := tapStoredReads(t, url)
+	rig.moveClock(roleKeepWindow + time.Minute)
+	sweep := newKeptRoleSweep()
+	gaveUp := func() bool {
+		return len(givenUpNoticesOf(t, client, role)) != 0 || len(rig.deadLetters(sender, stuck.item.EventID)) != 0
+	}
+	ended := startSweepPass(ctx, cfg, sweep)
+	awaitFailedReads(t, tap, cursorAt, stuck.sequence, 0, 3, gaveUp)
+	if notices := givenUpNoticesOf(t, client, role); len(notices) != 0 {
+		t.Fatalf("while the blocks before the stuck copy cannot be read, the passes and their drains stored the given-up notices %+v, want none: the stretch they cannot read may hold a copy", notices)
+	}
+	if letters := rig.deadLetters(sender, stuck.item.EventID); len(letters) != 0 {
+		t.Fatalf("while the blocks before the stuck copy cannot be read, the passes and their drains ended it (%d dead letters), want it left for a read that answers", len(letters))
+	}
 
-			openBlocks(t, server, client, closed)
-			testwait.Receive(t, "the pass, once its drain's read answers past the opened blocks", ended)
-			sweepAgain(t, cfg, sweep)
-			rig.waitDeadLetter(stuck)
-			if notices := givenUpNoticesOf(t, client, role); len(notices) != 0 {
-				t.Fatalf("the passes stored the given-up notices %+v, want none", notices)
-			}
-		})
+	openBlocks(t, server, client, closed)
+	testwait.Receive(t, "the pass, once its drain's read answers past the opened blocks", ended)
+	sweepAgain(t, cfg, sweep)
+	rig.waitDeadLetter(stuck)
+	if notices := givenUpNoticesOf(t, client, role); len(notices) != 0 {
+		t.Fatalf("the passes stored the given-up notices %+v, want none", notices)
 	}
 }
 
-// TestALaneOverTheScanBoundEndsEachCopyInOrder seeds a lane holding two stuck copies with a scan
-// bound of one, so the sweep names the first copy and keeps the rest of the lane open. A drain
-// that read the open stretch first would start past the named copy and pass it unended.
-func TestALaneOverTheScanBoundEndsEachCopyInOrder(t *testing.T) {
+// TestAListenerThatStartsAfterAPassReadThroughABlockReadsTheCopyInIt runs a pass while the stream's
+// leader cannot read a block that holds a copy of a role, so the pass reads through the block, as
+// main's walk does, and records its state. A listener that starts then reads that record, whose
+// end lies past the block, and the block can be read again. Its first drain of the role, with no
+// pass of its own, must hand over the copy in the block in its place, as main's drain, which reads
+// the lane from its cursor, does: the record names the block as a stretch the pass read through
+// unread (KeptSweepStart.Passed). The control row writes the record again without that stretch, as a
+// record that claimed the block held no copy, and the same drain passes over the copy in the block.
+// The last row runs the started listener's first pass in place of the drain: that pass reads the
+// block again and hands the copy in it over in its place too, as main's first pass from the stream's
+// start does, so a role no claim drains gets the copy within one pass of the start.
+func TestAListenerThatStartsAfterAPassReadThroughABlockReadsTheCopyInIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		cold bool
+		name    string
+		control bool
+		pass    bool
 	}{
-		{name: "the drain reads the pass's index"},
-		{name: "the drain of another listener reads the record", cold: true},
+		{name: "the record names the block"},
+		{name: "control: a record that leaves the block out", control: true},
+		{name: "the first pass of the listener that started", pass: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newHourRig(t)
-			role := "sweep-over-bound"
-			if row.cold {
-				role += "-cold"
+			b := newBlockedLanes(t, takesAll)
+			b.keepAroundABlock(t)
+			b.reads.Block(b.block)
+			sweepAgain(t, b.cfg, newKeptRoleSweep())
+			ctx := testwait.Context(t)
+			start, found, err := b.direct.ReadKeptSweepStart(ctx)
+			if err != nil || !found {
+				t.Fatalf("read the record the pass wrote: found %t, %v", found, err)
 			}
-			lane := keptLane{role: role}
-			first := rig.keep(role, outboxCopy(role, "", "the copy the seed names"))
-			second := rig.keep(role, outboxCopy(role, "", "the copy past the scan bound"))
-			seeding := rig.listeners[0].cfg
-			seeding.keptScanMax = 1
-			if row.cold {
-				sweepAgain(t, seeding, newKeptRoleSweep())
-				rig.moveClock(roleKeepWindow + time.Minute)
-				drain := rig.listeners[1].cfg
-				head, err := readKeptLaneHead(rig.ctx, rig.client(), lane)
-				if err != nil {
-					t.Fatalf("read role %s's lane head: %v", role, err)
+			if start.Through < b.block.Through || !slices.Equal(start.Passed, []bus.KeptGap{b.block}) {
+				t.Fatalf("the pass recorded its state through %d with the stretches %+v read through unread, want through %d or later and the block %+v", start.Through, start.Passed, b.block.Through, b.block)
+			}
+			if row.control {
+				start.Passed = nil
+				if err := b.direct.PublishKeptSweepStart(ctx, start); err != nil {
+					t.Fatalf("write the record again without the block: %v", err)
 				}
-				if _, err := walkKeptRole(rig.ctx, drain, lane, "", session.SessionEntry{}, head, drain.now, func(func()) {}); err != nil {
-					t.Fatalf("drain role %s's lane: %v", role, err)
-				}
-			} else {
-				rig.moveClock(roleKeepWindow + time.Minute)
-				sweepAgain(t, seeding, newKeptRoleSweep())
 			}
-			rig.waitPassed(role, second.sequence)
-			notices := rig.expiryNotices(role)
-			at := func(seq uint64) int {
-				return slices.IndexFunc(notices, func(n storedNotice) bool { return n.notice.Sequence == seq })
+			started := b.cfg
+			started.roleKeepDrains, started.keptIndex = newRoleKeepGuards(), newKeptLaneIndex()
+			b.reads.Heal()
+			b.hold(t, blockedFirst)
+
+			when := "on the first drain of the listener that started"
+			if row.pass {
+				when = "after the first pass of the listener that started"
+				sweepAgain(t, started, newKeptRoleSweep())
+			} else if err := drainKeptRole(ctx, started, blockedFirst, time.Now); err != nil {
+				t.Fatalf("the started listener's drain of role %s: %v", blockedFirst, err)
 			}
-			if a, b := at(first.sequence), at(second.sequence); a < 0 || b < 0 || a > b {
-				t.Fatalf("role %s's expiry notices are %+v, want one for the copy at %d and then one for the copy at %d", role, notices, first.sequence, second.sequence)
+			want := append([]string{b.before[blockedFirst], b.inside[blockedFirst]}, b.behind[blockedFirst]...)
+			if row.control {
+				want = append([]string{b.before[blockedFirst]}, b.behind[blockedFirst]...)
 			}
+			b.requireHanded(t, when, blockedFirst, want...)
 		})
 	}
 }

@@ -147,6 +147,39 @@ func TestAnOutboxCopyWhoseHourEndsIsToldToDispatch(t *testing.T) {
 			t.Fatalf("the stale outbox copy's drop is counted %d times, want once as stale", drops)
 		}
 	})
+
+	const comment = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c:role:q:steer"
+	for _, row := range []struct{ name, role, key, author string }{
+		{"its own key", "hour-outbox-moved-own", contracts.RoleForwardDedupePrefix + "dispatch-42", ""},
+		{"the key of a mention the listener forwarded", "hour-outbox-moved-listener", contracts.AgentSendDedupeKey("ses_outbox_moved_sender", comment), ""},
+		{"the key of a mention the role service forwarded", "hour-outbox-moved-service", contracts.RoleForwardDedupePrefix + bus.PublishDedupePrefix + comment, ""},
+		{"the key of a mention the role service forwarded, of an event that an agent wrote", "hour-outbox-moved-author", contracts.RoleForwardDedupePrefix + bus.PublishDedupePrefix + comment, "ses_outbox_moved_author"},
+	} {
+		t.Run("an event's copy that a takeover moved is told to Dispatch alone: under "+row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHourRig(t)
+			item := outboxCopy(row.role, row.author, "a Dispatch event a takeover moved")
+			item.SourceEventID, item.DedupeKey = "42", row.key
+			if _, err := keepTakenRoleFrame(rig.ctx, rig.listeners[0].cfg, "test", row.role, item, 7, bus.Keep{}); err != nil {
+				t.Fatal(err)
+			}
+			held := rig.copyOf(row.role, item.EventID)
+			rig.driveClocks()
+			rig.sweepTogether()
+			rig.moveClock(time.Hour + time.Minute)
+			rig.sweepTogether()
+			rig.waitPassed(row.role, held.sequence)
+			rig.sweepTogether()
+			if notices := rig.expiryNotices(row.role); len(notices) != 1 || notices[0].notice.DedupeKey != held.item.DedupeKey {
+				t.Errorf("the copy under %q ended with the expiry notices %+v, want one that names it", held.item.DedupeKey, notices)
+			}
+			if row.author != "" {
+				if letters := rig.deadLetters(row.author, item.EventID); len(letters) != 0 {
+					t.Errorf("the event's author was sent dead letters %+v, want none: Dispatch keeps the event again", letters)
+				}
+			}
+		})
+	}
 }
 
 type noticeStop int

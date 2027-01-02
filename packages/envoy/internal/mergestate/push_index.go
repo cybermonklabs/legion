@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-const pushCatchUpWait = time.Second
+const (
+	pushCatchUpWait  = time.Second
+	pushCatchUpTries = 16
+)
 
 type pushBase struct {
 	repository string
@@ -125,7 +128,7 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 	}
 	waiting, cancel := context.WithTimeout(ctx, pushCatchUpWait)
 	defer cancel()
-	for range 2 {
+	for range pushCatchUpTries {
 		i.mu.RLock()
 		read, before, held := i.read, i.applied, uint64(len(i.held))
 		pulls := i.candidates(repository, branch)

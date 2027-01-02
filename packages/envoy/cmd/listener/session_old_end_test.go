@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func relayRigOverThreeCopies(t *testing.T) (*relayRig, *testnats.ThreeCopies, *q
 func handOverDirectly(t *testing.T, rig *relayRig, sessionID string, n int) (items []contracts.Envelope, seqs []uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s: %v", sessionID, err)
 	}
@@ -106,7 +107,7 @@ func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(
 	}
 
 	copies.NameEnd(seqs[0], 0)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	clk.awaitQuestionArmed(t)
 	meanwhile, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.receive(t, 1), meanwhile)
@@ -159,7 +160,7 @@ func TestARelayAsksAgainByItselfUntilItIsKnownWhetherTheStreamLostMessages(t *te
 			handled, seqs := handOverDirectly(t, rig, sessionID, 3)
 			awaitAcked(t, rig.consumers, sessionID, seqs[2])
 			copies.NameEnd(seqs[0], 0)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			clk.awaitQuestionArmed(t)
 			looks := []time.Duration{time.Minute}
 			if row.newMessages {
@@ -208,7 +209,7 @@ func TestARunningRelayLooksByItselfOnceARegistrationFoundAnOldEnd(t *testing.T) 
 			rig, copies, clk := relayRigOverThreeCopies(t)
 			const sessionID = "ses_old_end_heard"
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			rig.subscribe(t, consumerRegistrationIn(t, sessionID, "epoch-1", "/work/before"))
 			var sent []contracts.Envelope
 			var seqs []uint64
@@ -260,7 +261,7 @@ func TestARelayGoesOnWithItsConsumerOnceTheTrueEndIsNamed(t *testing.T) {
 	awaitAcked(t, rig.consumers, sessionID, seqs[2])
 
 	copies.NameEnd(seqs[0], 0)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	clk.awaitQuestionArmed(t)
 	copies.NameTrueEnd()
 	clk.askAgain(t)
@@ -384,7 +385,7 @@ func TestARelaysOwnStartAfterALossTellsTheGapOnce(t *testing.T) {
 			if row.oneCopy {
 				copies.CountOneCopy()
 			}
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			if !row.oneCopy {
 				clk.awaitQuestionArmed(t)
 				copies.StoreLaterFrom(seqs[0])
@@ -417,10 +418,10 @@ func TestARelaysOwnStartAfterALossTellsTheGapOnce(t *testing.T) {
 			if got := record.Expiry.ConfirmedPosition(streamID); got != front.Sequence {
 				t.Fatalf("the confirmed front is %d after the session confirmed the gap; want %d", got, front.Sequence)
 			}
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			whole, _ := relayHandOverLines(relayCancelTermEnded)
 			awaitLines(t, rig, whole, sessionID, 1)
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			later, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 			frames := standIn.receive(t, 1)
 			requireFrames(t, frames, later)
@@ -467,7 +468,8 @@ func TestARegistrationWhoseCreateIsInFlightTellsAtOnceOnlyALossThatNoNoticeTells
 				t.Fatalf("read the registration: %v", err)
 			}
 			answer := listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{StreamID: streamID, Gap: new(true)}}
-			rig.deps.tellExpiry(testwait.Context(t), rig.deps.clk().Now().Add(time.Minute), body, sessionDeliveryOutcome{streamFirst: front + 1}, &answer, rig.harness.config.logger)
+			request := httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", nil).WithContext(testwait.Context(t))
+			rig.deps.tellExpiry(request, rig.deps.clk().Now().Add(time.Minute), body, sessionDeliveryOutcome{answer: answer.Delivery, creating: true, streamFirst: front + 1}, &answer, rig.harness.config.logger)
 			if answer.Delivery.GapKey != nil || *answer.Delivery.Gap != row.want {
 				t.Fatalf("the answer says gap %t under the key %+v; want gap %t and no key", *answer.Delivery.Gap, answer.Delivery.GapKey, row.want)
 			}
@@ -489,7 +491,7 @@ func TestTheGapOfARelaysOwnStartIsKeptUntilAMessageComes(t *testing.T) {
 	}
 
 	copies.NameEnd(first, 0)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	clk.awaitQuestionArmed(t)
 	copies.StoreLaterFrom(first)
 	copies.NameEnd(first, testnats.PastServerClocks)
@@ -499,10 +501,10 @@ func TestTheGapOfARelaysOwnStartIsKeptUntilAMessageComes(t *testing.T) {
 		return record.Expiry, record.Expiry != nil && len(record.Expiry.Reports) == 1
 	})
 	copies.NameTrueEnd()
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	whole, _ := relayHandOverLines(relayCancelTermEnded)
 	awaitLines(t, rig, whole, sessionID, 1)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 
 	for range 100 {
 		rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -580,7 +582,7 @@ func TestASignOffWhileNATSNamesAnOldEndLeavesTheConsumerToTheNextSweep(t *testin
 				copies.StoreLaterFrom(seqs[1])
 			}
 			copies.NameTrueEnd()
-			rig.deps.consumers.retryFailedDeletes(testwait.Context(t), rig.deps)
+			rig.deps.consumers.retryFailedDeletes(testwait.Context(t), rig.deps, nil)
 			rig.requireNoConsumer(t, sessionID)
 
 			if answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-2")); answer.Delivery.ConsumerStart != want {

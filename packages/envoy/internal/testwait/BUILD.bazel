@@ -14,6 +14,7 @@ go_library(
         "stacks.go",
         "stall.go",
         "testwait.go",
+        "waited.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testwait",
     visibility = ["//packages/envoy:__subpackages__"],

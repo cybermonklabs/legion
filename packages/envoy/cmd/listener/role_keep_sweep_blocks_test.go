@@ -64,10 +64,10 @@ func closeBlocks(t *testing.T, blocks []string) {
 // TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast keeps an ended copy on a lane, 27 MB of
 // filler after it and another lane's ended copy after the filler, so the newest kept message, which
 // each pass reads through, lies in the last block. It closes the filler's blocks and restarts the
-// server, then runs two passes, which list the lanes and record their state under the stream's
-// leader after the restart, and keeps a copy on the first lane. The next pass reads that copy alone,
-// from where the last pass read through, and a drain finds it waiting without a read across the
-// closed blocks, which lie before the record's Through.
+// server, then runs two passes, which walk the kept copies and record their state under the
+// stream's leader after the restart, and keeps a copy on the first lane. The next pass reads that
+// copy alone, from where the last pass read through, and a drain finds it waiting without a read
+// across the closed blocks, which lie before the record's Through.
 func TestTheSweepAndADrainReadNoBlockThePreviousPassWalkedPast(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")

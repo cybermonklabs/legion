@@ -1,0 +1,3 @@
+ACTOR_KIND bearer naming no session
+INVALID_PROJECT path project malformed
+NOT_FOUND legion daemon unset

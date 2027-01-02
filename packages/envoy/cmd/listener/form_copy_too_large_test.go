@@ -289,7 +289,7 @@ func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	met := countOutcomes(rig)
 	rig.relays.cfg.outcomes = rig.deps.consumers.outcomes
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
 		return &bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: formSubject(t, "INFRA", reader)}
 	}})

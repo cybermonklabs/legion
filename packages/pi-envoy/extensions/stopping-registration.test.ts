@@ -8,6 +8,8 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   onPassClock,
+  plainIntervals,
+  rowLogSink,
   rowProbe,
   sessionContext,
   settle,
@@ -116,7 +118,7 @@ test(
     const run = await projectRefusedSession("refused-while-stopping", "ses_refused_while_stopping");
     try {
       run.hold();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration on the wire",
         rowProbe(() => run.held.length === 1)
@@ -145,7 +147,7 @@ test(
     const run = await projectRefusedSession("refused-no-stop", "ses_refused_no_stop");
     try {
       run.hold();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration on the wire",
         rowProbe(() => run.held.length === 1)
@@ -282,7 +284,7 @@ test(
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.holdRegistration();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration on the wire",
         rowProbe(() => run.held.registrations.length === 1)
@@ -315,7 +317,7 @@ test(
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.holdRegistration();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration on the wire",
         rowProbe(() => run.held.registrations.length === 1)
@@ -351,7 +353,7 @@ test(
       run.refuseClaims("ses_other_holder");
       const notified = run.notifications.length;
 
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the pane's note of the role move",
         rowProbe(() => run.notifications.length > notified)
@@ -378,7 +380,7 @@ test(
       run.failClaims();
       run.holdClaim();
       const claimed = run.claims.length;
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's role claim on the wire",
         rowProbe(() => run.held.claims.length === 1)
@@ -401,16 +403,20 @@ test(
 );
 
 test(
-  "control: a heartbeat's role claim that fails with no stop begun is retried and tells the pane",
+  "control: a heartbeat's role claim that fails with no stop begun is retried and logged",
   inRow(async () => {
     const run = await roleSession("claim-failed-no-stop", "ses_claim_failed_no_stop");
+    const warnings: string[] = [];
+    const stopSink = rowLogSink((entry) => {
+      if (entry.level === "warn") warnings.push(entry.message);
+    });
     try {
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
       run.failClaims();
       run.holdClaim();
       const claimed = run.claims.length;
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's role claim on the wire",
         rowProbe(() => run.held.claims.length === 1)
@@ -424,8 +430,10 @@ test(
       await settle();
 
       expect(run.claims.length - claimed).toBeGreaterThan(1);
-      expect(run.notifications.slice(notified)).not.toEqual([]);
+      expect(run.notifications.slice(notified)).toEqual([]);
+      expect(warnings.filter((m) => m.includes("registry heartbeat failed"))).not.toEqual([]);
     } finally {
+      stopSink();
       await run.end();
     }
   })
@@ -470,7 +478,7 @@ test(
         run.hold();
         const notified = run.notifications.length;
         await onPassClock(async (clock) => {
-          run.intervals[0]?.();
+          plainIntervals()[0]?.();
           await clock.hold("the heartbeat's registration on the wire", () => run.held.length === 1);
           expect(run.notifications.slice(notified)).toEqual([]);
 
@@ -493,25 +501,33 @@ test(
 );
 
 test(
-  "control: a heartbeat's pass abandoned at its deadline with no stop begun tells the pane",
+  "control: a heartbeat's pass abandoned at its deadline with no stop begun logs the stall",
   inRow(async () => {
     const passDeadlineMs = 1_000;
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, async () => {
       const run = await heldRegistrationSession("abandoned-no-stop", "ses_abandoned_no_stop");
+      const warnings: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.level === "warn") warnings.push(entry.message);
+      });
       try {
         run.hold();
         const notified = run.notifications.length;
         await onPassClock(async (clock) => {
-          run.intervals[0]?.();
+          plainIntervals()[0]?.();
           await clock.hold("the heartbeat's registration on the wire", () => run.held.length === 1);
           await clock.steps(passDeadlineMs);
         });
         await settle();
 
-        expect(run.notifications.slice(notified)).toHaveLength(1);
+        expect(run.notifications.slice(notified)).toHaveLength(0);
+        expect(
+          warnings.filter((message) => message === "envoy: reconcile pass stalled")
+        ).toHaveLength(1);
       } finally {
         for (const answer of run.held.splice(0)) answer();
         await run.fixture.handlers.get("session_shutdown")?.({}, run.context);
+        stopSink();
       }
     });
   })
@@ -526,7 +542,7 @@ test(
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
       run.holdClaim();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's role claim on the wire",
         rowProbe(() => run.held.claims.length === 1)
@@ -561,7 +577,7 @@ test(
       expect((await run.claimRole()).isError).toBeFalsy();
       run.loseClaim();
       run.holdClaim();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's role claim on the wire",
         rowProbe(() => run.held.claims.length === 1)
@@ -595,7 +611,7 @@ test(
         rowProbe(() => run.held.claims.length === 1)
       );
       const registered = run.registrations();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration",
         rowProbe(() => run.registrations() > registered)
@@ -649,7 +665,7 @@ test(
         rowProbe(() => run.held.claims.length === 1)
       );
       const registered = run.registrations();
-      run.intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration",
         rowProbe(() => run.registrations() > registered)

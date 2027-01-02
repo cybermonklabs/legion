@@ -17,7 +17,7 @@ import (
 )
 
 func searchTestInput(options apitest.SearchTestOptions) search.SearchDepsInput {
-	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchHedgeAfter: options.SearchHedgeAfter, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted}
+	return search.SearchDepsInput{Embedder: options.Embedder, HedgeEmbedder: options.HedgeEmbedder, MeaningVectorArms: options.MeaningVectorArms, MeaningSlots: options.MeaningSlots, SearchReranking: options.Reranking, SearchAddedIssues: options.SearchAddedIssues, SearchOneKeywordList: options.SearchOneKeywordList, SearchOneListRestricted: options.SearchOneListRestricted, SearchLiveMean: options.SearchLiveMean}
 }
 
 func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
@@ -26,16 +26,17 @@ func searchTestDeps(options apitest.SearchTestOptions, deps *core.Deps) {
 
 func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTest) {
 	(*api.ServerCutStatementBoundForTest(served)) = options.CutStatementBound
+	(*api.ServerSearchBesideWaitForTest(served)) = apitest.OnOneConnection
 	(*api.ServerSlotWaitForTest(served)) = options.SlotWait
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
 	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)
 	served.KeywordListWideRows = options.KeywordListWideRows
-	served.MeaningVectorExactWindows = options.MeaningVectorExactWindows
-	served.MeaningWalkSettings = options.MeaningWalkSettings
-	served.MeaningGraphTuning = options.MeaningGraphTuning
+	served.Hooks.MeaningVectorExactWindows = options.MeaningVectorExactWindows
+	served.Hooks.MeaningWalkSettings = options.MeaningWalkSettings
+	served.Hooks.MeaningGraphTuning = options.MeaningGraphTuning
 	served.MeaningColdBudget = options.MeaningColdBudget
-	served.MeaningQueueHelpers = options.MeaningQueueHelpers
-	served.ForceMeaningVectorWalk = options.ForceMeaningVectorWalk
+	served.Hooks.MeaningQueueHelpers = options.MeaningQueueHelpers
+	served.Hooks.ForceMeaningVectorWalk = options.ForceMeaningVectorWalk
 }
 
 func searchTestRelatedBound(options apitest.SearchTestOptions, served *api.ServerForTest) {
@@ -70,9 +71,9 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 			}
 			for _, registered := range servers {
 				AwaitBackgroundWrites(t, registered.Served)
-				want := core.FillNotDoneForTest
+				want := core.FillNotDone
 				if arms {
-					want = core.FillDoneForTest
+					want = core.FillDone
 				}
 				if got := searchkit.ServerMeaningVectorArmsFillForTest(registered.Served.Server, t.Context(), options.Store.Pool, false); got != want {
 					t.Errorf("the server selects meaning vector fill state %d, want %d with arms on: %t", got, want, arms)
@@ -86,8 +87,9 @@ func WithMeaningVectorArms(t *testing.T, run func(*testing.T, TestServerOptions)
 				if record.KeywordsOnly {
 					continue
 				}
-				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != arms {
-					t.Errorf("search %s for %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Shape, arms)
+				want := arms && record.Filters.AsOf == ""
+				if vectors := strings.HasSuffix(record.Shape, searchkit.SearchShapeVectorsForTest); vectors != want {
+					t.Errorf("search %s for %q as of %q recorded shape %q, want vector arms running: %t", record.ID, record.Words, record.Filters.AsOf, record.Shape, want)
 				}
 			}
 		})

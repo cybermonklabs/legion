@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -106,9 +107,9 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	}
 }
 
-func issueChildrenRows(t *testing.T, database *store.Store, statement, key string, columns int) []string {
+func issueChildrenRows(t *testing.T, database *store.Store, statement string, columns int, arguments ...any) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, key)
+	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
 	if err != nil {
 		t.Fatalf("run the children statement: %v", err)
 	}
@@ -134,11 +135,11 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
 	const mainColumns = 7
-	want := issueChildrenRows(t, fixture.database, mainIssueChildrenQuery, fixture.root, mainColumns)
+	want := issueChildrenRows(t, fixture.database, mainIssueChildrenQuery, mainColumns, fixture.root)
 	if len(want) != 2 {
 		t.Fatalf("main's children statement answered %v; want the branch and the leaf", want)
 	}
-	if got := issueChildrenRows(t, fixture.database, issues.IssueChildrenStatementForTest, fixture.root, mainColumns); !slices.Equal(got, want) {
+	if got := issueChildrenRows(t, fixture.database, issues.IssueChildrenStatementForTest, mainColumns, fixture.root); !slices.Equal(got, want) {
 		t.Fatalf("the children statement answered\n%v\nwant main's rows\n%v", got, want)
 	}
 }
@@ -146,24 +147,38 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
-	plan := apitest.PlanWithoutSeqScans(t, fixture.database, issues.IssueChildrenStatementForTest, fixture.root)
-	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-		t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
-	}
-	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
-		explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
-	requireChildrenIssueScans(t, plan)
+	reader := access.VisibilityArgument(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"CORE"}})
+	for _, form := range []struct {
+		name, statement string
+		arguments       []any
+	}{
+		{"for a reader who sees every project", issues.IssueChildrenStatementForTest, []any{fixture.root}},
+		{"for a reader of some projects", issues.SeenIssueChildrenStatementForTest, []any{fixture.root, reader}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			if rows := issueChildrenRows(t, fixture.database, form.statement, 1, form.arguments...); len(rows) != 2 {
+				t.Fatalf("the children statement answered %v, want the branch and the leaf", rows)
+			}
+			plan := apitest.PlanWithoutSeqScans(t, fixture.database, form.statement, form.arguments...)
+			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+				t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
+			}
+			explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
+				explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
+			requireChildrenIssueScans(t, plan)
 
-	const answer = `issues i join rollup r on r.root = i.key`
-	control := strings.Replace(issues.IssueChildrenStatementForTest, answer, answer+`
-		join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
-	if control == issues.IssueChildrenStatementForTest {
-		t.Fatal("the control did not add a second read of a walked child")
+			const answer = `issues i join rollup r on r.root = i.key`
+			control := strings.Replace(form.statement, answer, answer+`
+				join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
+			if control == form.statement {
+				t.Fatal("the control did not add a second read of a walked child")
+			}
+			controlPlan := apitest.PlanWithoutSeqScans(t, fixture.database, control, form.arguments...)
+			explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
+				"the blocker lookup from a second read of a walked child", controlPlan,
+				func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
+		})
 	}
-	controlPlan := apitest.PlanWithoutSeqScans(t, fixture.database, control, fixture.root)
-	explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
-		"the blocker lookup from a second read of a walked child", controlPlan,
-		func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
 }
 
 func requireChildrenIssueScans(t testing.TB, plan json.RawMessage) {

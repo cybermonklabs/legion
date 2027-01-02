@@ -38,9 +38,9 @@ import {
   HAND_OFF_CONTAINER_ATTRIBUTE,
   ListFrame,
   useFrameWindow,
-  WINDOW_OVERSCAN,
   WindowRows,
 } from "./list/ListFrame";
+import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
@@ -90,6 +90,7 @@ export interface DataTableOptions<Row> {
   };
   readonly search?: { readonly column: string; readonly filterFn: FilterFn<Row> };
   readonly groupOrder?: GroupOrder<Row>;
+  readonly serverPage?: { readonly rowCount: number };
 }
 
 export interface DisplayRow<Row> {
@@ -144,6 +145,7 @@ export function useDataTable<Row>({
   rows,
   search,
   selection,
+  serverPage,
   state,
   viewKey,
 }: DataTableOptions<Row>): DataTableModel<Row> {
@@ -180,6 +182,9 @@ export function useDataTable<Row>({
     getColumnCanGlobalFilter: (column) => column.id === search?.column,
     enableRowSelection: selection === undefined ? false : (row) => !row.getIsGrouped(),
     autoResetPageIndex: false,
+    manualFiltering: serverPage !== undefined,
+    manualPagination: serverPage !== undefined,
+    rowCount: serverPage?.rowCount,
     paginateExpandedRows: true,
     autoResetExpanded: false,
     groupedColumnMode: false,
@@ -319,7 +324,7 @@ export interface DataTableProps<Row> {
   readonly size?: ControlSize;
   readonly renderFilter?: ColumnFilterRenderer<Row>;
   readonly fillColumn?: string;
-  readonly stackColumn?: string;
+  readonly stackColumns?: readonly string[];
   readonly sortOnlyOnPhone?: string;
   readonly fitRows?: boolean;
   readonly trailingWidth?: number;
@@ -471,7 +476,7 @@ export function DataTable<Row>({
   scrollTestId,
   size = "comfortable",
   sortOnlyOnPhone,
-  stackColumn,
+  stackColumns,
   trailingWidth = 0,
   unread,
   waits,
@@ -579,7 +584,10 @@ export function DataTable<Row>({
                       setOpenFilter={onOpenFilterChange}
                       setOrder={layout.setOrder}
                       sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
-                      stacked={layout.responsive.compact && header.column.id === stackColumn}
+                      stacked={
+                        layout.responsive.compact &&
+                        stackColumns?.includes(header.column.id) === true
+                      }
                       waits={waits}
                     />
                   ))}
@@ -617,7 +625,6 @@ export function DataTable<Row>({
           loading={waits !== undefined}
           noun={noun}
           pagerRef={layout.pagerRef}
-          size={size}
           table={table}
           unread={unread}
         />

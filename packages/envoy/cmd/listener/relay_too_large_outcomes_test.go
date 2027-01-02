@@ -51,7 +51,7 @@ func newTooLargeOutcomeRigAs(t *testing.T, edge *edgeGrant, sessionID string, co
 	for _, change := range configure {
 		change(counted)
 	}
-	counted.relays.setOwned(true)
+	counted.relays.setOwned(endlessTerm())
 	tooLarge := tooLargeRigOver(t, counted.relayRig, window, sessionID, func(relayedFrame) []string { return nil })
 	received, handover := seriesValue(t, counted.met, receivedOutcome), seriesValue(t, counted.met, handoverReceiptsMetric)
 	if received+handover != 1 {
@@ -203,7 +203,7 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 	registerPastItsStart(t, rig.relayRig, sessionID)
 	window.require(t, rig.consumers, sessionID)
 	_, bandSeq := storeSized(t, rig.relayRig, agent, int(rig.harness.client.Conn.MaxPayload()))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.awaitStarted(t, sessionID)
 	first, _ := rig.storeEvent(t, agent)
 	second, lastSeq := rig.storeEvent(t, agent)
@@ -221,6 +221,156 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 	}
 	awaitCounts(t, rig.met, want.of(sentOutcome))
 	requireCounts(t, rig.met, want)
+}
+
+// A message whose frame has room for no gap mark goes out whole, and the gap it would have carried
+// goes with the next frame, where it counts one gap notice. A gap that a host confirms is told again
+// at its next registration, so there the next frame carries the edge's repository mark alone. A
+// restart between the two frames loses nothing: the message goes out whole again, and the next frame
+// still carries the gap. Control: a relay that keeps the gap on the message's frame sends the
+// message's too_large notice and counts its refusal.
+func TestAGapTheFrameHasNoRoomForGoesWithTheNextFrame(t *testing.T) {
+	t.Parallel()
+	oweMark := func(t *testing.T, rig *outcomeRig, sessionID string) string {
+		awaitRelayPassEnd(t, rig.relays)
+		oweRepositoryGap(rig.relays, sessionID)
+		return rig.relays.owedRepositoryGap(sessionID)
+	}
+	retention := func(t *testing.T, rig *outcomeRig, sessionID string) string {
+		registerPastItsStart(t, rig.relayRig, sessionID)
+		return ""
+	}
+	repository := func(t *testing.T, rig *outcomeRig, sessionID string) string {
+		rig.register(t, sessionID)
+		return oweMark(t, rig, sessionID)
+	}
+	for _, row := range []struct {
+		name, sessionID string
+		reason          bus.RelayGapReason
+		owe             func(t *testing.T, rig *outcomeRig, sessionID string) (mark string)
+		restarts        bool
+	}{
+		{"the stream's gap, for a host that confirms none", "ses_gap_room_stream", bus.RelayGapRetention, retention, false},
+		{"that gap, and a restart before the next frame", "ses_gap_room_stream_restart", bus.RelayGapRetention, retention, true},
+		{"the edge's repository mark", "ses_gap_room_mark", bus.RelayGapRepositoryWithheld, repository, false},
+		{"that mark, and a restart before the next frame", "ses_gap_room_mark_restart", bus.RelayGapRepositoryWithheld, repository, true},
+		{"that mark beside the stream's gap, for a host that confirms it", "ses_gap_room_confirms", bus.RelayGapRepositoryWithheld, func(t *testing.T, rig *outcomeRig, sessionID string) string {
+			registerPastItsStartAs(t, rig.relayRig, confirmingRegistration(t, sessionID, nil))
+			return oweMark(t, rig, sessionID)
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNoticeOutcomeRig(t, newNoticeAckWindow(t), nil)
+			sessionID := row.sessionID
+			agent := contracts.LegacyAgentSubject(sessionID)
+			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+			mark := row.owe(t, rig, sessionID)
+			message, _ := storeWithRoom(t, rig.relayRig, agent, 0)
+			rig.relays.setOwned(endlessTerm())
+			whole := standIn.next(t, message)
+			requireNoRoomForAGap(t, rig.relayRig, whole)
+			if row.restarts {
+				rig.awaitStarted(t, sessionID)
+				rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+				whole = standIn.next(t, message)
+				requireNoRoomForAGap(t, rig.relayRig, whole)
+			}
+			standIn.reply(whole, bus.RelayReplyReceived)
+			standIn.reply(whole, bus.RelayReplyDone)
+			requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
+			if owed := rig.relays.owedRepositoryGap(sessionID); owed != mark {
+				t.Fatalf("after the frame that could not carry it the relay owes the repository mark %q, want %q", owed, mark)
+			}
+
+			next, _ := rig.storeEvent(t, agent)
+			carries := standIn.next(t, next)
+			if gap, reason := bus.RelayGapOf(carries.msg.Header); !gap || reason != row.reason || carries.msg.Header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+				t.Fatalf("the next frame's header is %v, want a gap of reason %q and no key", carries.msg.Header, row.reason.Name())
+			}
+			standIn.reply(carries, bus.RelayReplyReceived)
+			standIn.reply(carries, bus.RelayReplyDone)
+			last, lastSeq := rig.storeEvent(t, agent)
+			later := standIn.next(t, last)
+			requireFrameGap(t, later, false)
+			standIn.reply(later, bus.RelayReplyReceived)
+			standIn.reply(later, bus.RelayReplyDone)
+			awaitAcked(t, rig.consumers, sessionID, lastSeq)
+			awaitCounts(t, rig.met, outcomeCounts{doneOutcome: 3})
+			requireCounts(t, rig.met, outcomeCounts{gapSeries: 1, refusedOutcome: 0, tooLargeRefusal: 0})
+			if owed := rig.relays.owedRepositoryGap(sessionID); owed != "" {
+				t.Fatalf("after the frame that carried it the relay still owes the repository mark %q", owed)
+			}
+		})
+	}
+}
+
+// A pause probe leaves a repository mark that its frame has no room for to the next frame: the probe
+// sends its message whole again, under the sending it names and with no gap. Control: as above, the
+// probe's copy is the message's too_large notice.
+func TestAProbeLeavesARepositoryMarkItsFrameHasNoRoomForToTheNextFrame(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeOutcomeRig(t, newNoticeAckWindow(t), nil)
+	const sessionID = "ses_gap_room_probe"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.register(t, sessionID)
+	rig.relays.setOwned(endlessTerm())
+	rig.awaitStarted(t, sessionID)
+	message, _ := storeWithRoom(t, rig.relayRig, agent, sendingHeaderBytes)
+	requireFrameGap(t, standIn.next(t, message), false)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	expireReceiptWait(t, rig.fake)
+	backoff := rig.fake.Now().Add(relayPauseFirst)
+	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	oweRepositoryGap(rig.relays, sessionID)
+	mark := rig.relays.owedRepositoryGap(sessionID)
+	rig.fake.Set(backoff)
+	probe := standIn.next(t, message)
+	requireNoRoomForAGap(t, rig.relayRig, probe)
+	if sending := probe.msg.Header.Get(relayHeaderSending); sending != "2" {
+		t.Fatalf("UNKNOWN: the copy after the pause names sending %q, want the probe's, 2", sending)
+	}
+	standIn.reply(probe, bus.RelayReplyReceived)
+	again := standIn.next(t, message)
+	requireFrameGap(t, again, false)
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 0})
+	if owed := rig.relays.owedRepositoryGap(sessionID); owed != mark {
+		t.Fatalf("after the probe the relay owes the repository mark %q, want %q", owed, mark)
+	}
+	standIn.reply(again, bus.RelayReplyReceived)
+	standIn.reply(again, bus.RelayReplyDone)
+	next, nextSeq := rig.storeEvent(t, agent)
+	carries := standIn.next(t, next)
+	if gap, reason := bus.RelayGapOf(carries.msg.Header); !gap || reason != bus.RelayGapRepositoryWithheld {
+		t.Fatalf("the next frame's header is %v, want the repository mark", carries.msg.Header)
+	}
+	standIn.reply(carries, bus.RelayReplyReceived)
+	standIn.reply(carries, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, nextSeq)
+	awaitCounts(t, rig.met, outcomeCounts{doneOutcome: 2})
+	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1, refusedOutcome: 0, tooLargeRefusal: 0})
+}
+
+var sendingHeaderBytes = bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{relayHeaderSending: {"2"}}}) - bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{}})
+
+func storeWithRoom(t *testing.T, rig *relayRig, subject string, room int) (contracts.Envelope, uint64) {
+	t.Helper()
+	streamID, next := nextStreamSeq(t, rig.harness.client)
+	widest, _ := frameHeaderBounds(subject, next, streamID)
+	return storeSized(t, rig, subject, int(rig.harness.client.Conn.MaxPayload()-widest)-room)
+}
+
+func requireNoRoomForAGap(t *testing.T, rig *relayRig, frame relayedFrame) {
+	t.Helper()
+	requireFrameGap(t, frame, false)
+	plain := bus.MessageBytes(frame.msg)
+	marked := natsgo.Header(maps.Clone(frame.msg.Header))
+	bus.MarkRelayGap(marked, bus.RelayGapRetention)
+	gap := bus.MessageBytes(&natsgo.Msg{Header: marked, Data: frame.msg.Data})
+	if limit := int(rig.harness.client.Conn.MaxPayload()); plain > limit || gap <= limit {
+		t.Fatalf("UNKNOWN: the frame takes %d bytes, and %d with the shortest gap mark, against a max payload of %d: want room for the first alone", plain, gap, limit)
+	}
 }
 
 // A done to a notice a pause forgot settles the message through the notice's token kept beside the

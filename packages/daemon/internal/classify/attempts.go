@@ -3,16 +3,17 @@ package classify
 import (
 	"sort"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-type AttemptSetOrder string
+type AttemptSetOrder = cievidence.AttemptSetOrder
 
 const (
-	AttemptSetNewer AttemptSetOrder = "newer"
-	AttemptSetEqual AttemptSetOrder = "equal"
-	AttemptSetOlder AttemptSetOrder = "older"
-	AttemptSetMixed AttemptSetOrder = "mixed"
+	AttemptSetNewer = cievidence.AttemptSetNewer
+	AttemptSetEqual = cievidence.AttemptSetEqual
+	AttemptSetOlder = cievidence.AttemptSetOlder
+	AttemptSetMixed = cievidence.AttemptSetMixed
 )
 
 func CompareAttemptSets(stored, incoming []record.AttemptRun) AttemptSetOrder {
@@ -21,26 +22,9 @@ func CompareAttemptSets(stored, incoming []record.AttemptRun) AttemptSetOrder {
 		known[run.Name] = run.ID
 	}
 
-	var higher, lower bool
-	for _, run := range incoming {
-		storedID, found := known[run.Name]
-		if !found || run.ID > storedID {
-			higher = true
-		} else if run.ID < storedID {
-			lower = true
-		}
-	}
-
-	switch {
-	case higher && lower:
-		return AttemptSetMixed
-	case higher:
-		return AttemptSetNewer
-	case lower:
-		return AttemptSetOlder
-	default:
-		return AttemptSetEqual
-	}
+	return cievidence.CompareAttemptIDs(known, incoming, func(run record.AttemptRun) (string, int64) {
+		return run.Name, run.ID
+	})
 }
 
 func mergeAttemptSets(stored, incoming []record.AttemptRun) []record.AttemptRun {

@@ -141,8 +141,9 @@ func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.
 	return read.refusal.Error(), nil
 }
 
-// Envelope is the envelope the outbox publishes event under and each subject it publishes it on
-// for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
+// Envelope is the envelope the outbox publishes event under and the subject it publishes it on for
+// whoever follows its owner, where it has one (ownerSubjects), slug naming the document of a
+// document's event.
 // A reader of the bus that must be handed what the outbox sends, the event store's tests
 // (internal/dispatch/telemetry), builds both here rather than copy the outbox's rule. event is as
 // the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its

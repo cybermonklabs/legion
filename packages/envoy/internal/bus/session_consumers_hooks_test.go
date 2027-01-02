@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -139,7 +140,7 @@ func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) 
 		t.Fatalf("the plant did not take: RestartAtFloor = %+v, %v; want one read of the session's record with no answer", start, err)
 	}
 	read.Drop()
-	if err := consumers.UpdateFilter(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if _, err := consumers.UpdateFilter(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Errorf("the correction after the failed restart = %v, want %v", err, ErrSessionConsumerNotFound)
 	}
 	if record := selectionRecord(t, store, session); record.Op != nil || record.Start != first {
@@ -460,7 +461,7 @@ func TestARestartThatReplacesAConsumerMadeAgainStartsAfterTheFloorItReadFirst(t 
 			if end.err != nil || !end.start.Created || end.start.StartSeq != confirmed+1 {
 				t.Fatalf("RestartAtFloor = %+v, %v; want a consumer created at %d", end.start, end.err, confirmed+1)
 			}
-			if err := consumers.UpdateFilter(ctx, session, append(filters, added)); err != nil {
+			if _, err := consumers.UpdateFilter(ctx, session, append(filters, added)); err != nil {
 				t.Fatalf("put the newest filter on the consumer: %v", err)
 			}
 			again := pullSessionNamed(t, consumers, session, end.start.Name)
@@ -586,7 +587,7 @@ func TestARestartThatOutlivesItsRelayKeepsATopicAnotherListenerAdded(t *testing.
 			defer end()
 			var added error
 			consumers.SetRequeueHold(func(relay context.Context) error {
-				added = other.UpdateFilter(ctx, session, wider)
+				_, added = other.UpdateFilter(ctx, session, wider)
 				end()
 				return context.Cause(relay)
 			})
@@ -864,6 +865,139 @@ func TestAConsumerReadEndsWithItsBudgetWhileItsRepeatsAreStuckAtTheirPublish(t *
 	r.requireLine(t, 3, false)
 }
 
+func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		cut           bool
+	}{
+		{name: "its context ended", session: "ses_create_ended_unsent"},
+		{name: "its connection was lost", session: "ses_create_cut_unsent", cut: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sessionConsumersOnStream(t)
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
+			client := relayedClient(t, relay)
+			consumers, conn := sessionConsumersOn(client, 0, nil), client.Connection()
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, false, AtOwnStart)
+			if err != nil || create == nil {
+				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
+			}
+			ctx, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			reached := make(chan struct{})
+			before := func(requestCtx context.Context) {
+				if requestCtx.Value(requestSentKey{}) == nil {
+					return
+				}
+				if row.cut {
+					relay.Cut()
+					testwait.Until(t, "the connection to read RECONNECTING once it was cut", func() (nats.Status, bool) {
+						status := conn.Status()
+						return status, status == nats.RECONNECTING
+					})
+				} else {
+					end()
+				}
+				close(reached)
+			}
+			client.beforeConfirmedPublish.Store(&before)
+			subscriptions := conn.NumSubscriptions()
+			sending := runCall(func() (SessionConsumerStart, error) { return create.Send(ctx) })
+			testwait.Receive(t, "the create to stand before its publish", reached)
+			untilSubscriptions(t, conn, subscriptions, "the create's try to end its reply subscription")
+			end()
+			if start, err := sending.await(t, "the create to end"); err == nil || relay.Sent() != 0 || consumers.CreateUnderWay(row.session) {
+				t.Fatalf("a create that failed before its publish = %+v, %v with %d sent, under way %t; want an error, none sent and none under way",
+					start, err, relay.Sent(), consumers.CreateUnderWay(row.session))
+			}
+			client.beforeConfirmedPublish.Store(nil)
+			relay.Restore()
+			if _, err := create.Send(testwait.Context(t)); err != nil || relay.Sent() != 1 {
+				t.Fatalf("the create sent next = %v with %d sent, want the consumer made by one", err, relay.Sent())
+			}
+		})
+	}
+}
+
+func TestACreateThatWasSentStaysUnderWayWhenItsWindowEndsBeforeItsFlush(t *testing.T) {
+	t.Parallel()
+	const pastEveryBuffer = 900 << 10
+	for _, row := range []struct {
+		name, session string
+		leftBehind    bool
+	}{
+		{name: "after its publish", session: "ses_create_sent_unflushed"},
+		{name: "while its publish waits for the socket", session: "ses_create_left_behind", leftBehind: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sessionConsumersOnStream(t)
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
+			proxy := testnats.StartProxy(t, relay.URL(), testnats.ProxySmallClientWindow())
+			client, err := Connect([]string{proxy.URL()}, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect through the proxy: %v", err)
+			}
+			t.Cleanup(client.Close)
+			t.Cleanup(proxy.Restore)
+			consumers := sessionConsumersOn(client, 0, nil)
+			filters := []string{contracts.LegacyAgentSubject(row.session), "notifications.team." + strings.Repeat("t", pastEveryBuffer)}
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, filters, 0, false, AtOwnStart)
+			if err != nil || create == nil {
+				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
+			}
+			smallSendBuffer(t, client)
+			relay.Arm(1)
+			caller, end := context.WithCancel(testwait.Context(t))
+			defer end()
+			window := &laggingContext{Context: caller, deadline: time.Now().Add(time.Hour)}
+			began := make(chan time.Time, 1)
+			before := func(requestCtx context.Context) {
+				if requestCtx.Value(requestSentKey{}) == nil {
+					return
+				}
+				proxy.Freeze()
+				ends := time.Now().Add(time.Second)
+				if !row.leftBehind {
+					window.deadline = ends
+				}
+				began <- ends
+			}
+			client.beforeConfirmedPublish.Store(&before)
+			sending := runCall(func() (SessionConsumerStart, error) { return create.Send(window) })
+			ended, stop := context.WithDeadline(testwait.Context(t), testwait.Receive(t, "the create to stand before its publish", began))
+			defer stop()
+			<-ended.Done()
+			if row.leftBehind {
+				end()
+			} else {
+				proxy.Restore()
+			}
+			start, err := sending.await(t, "the create to end")
+			var elapsed windowElapsed
+			if errors.Is(err, ErrWindowEndedBeforePublish) || errors.As(err, &elapsed) == row.leftBehind || errors.Is(err, context.Canceled) != row.leftBehind {
+				t.Fatalf("the create whose window ended in its publish = %+v, %v; want the window's end between the publish and its flush, or the caller's with the publish left behind", start, err)
+			}
+			if row.leftBehind && relay.Sent() != 0 {
+				t.Fatalf("%d creates reached the server while the socket took nothing, want the publish left behind", relay.Sent())
+			}
+			proxy.Restore()
+			client.beforeConfirmedPublish.Store(nil)
+			awaitSent(t, relay, 1, "the create, which no server answers")
+			if !consumers.CreateUnderWay(row.session) {
+				t.Fatal("no create is under way though one was sent and brought no answer")
+			}
+			if _, err := create.Send(testwait.Context(t)); !errors.Is(err, ErrSessionConsumerCreating) || relay.Sent() != 1 {
+				t.Fatalf("the next create = %v with %d creates sent; want ErrSessionConsumerCreating and one", err, relay.Sent())
+			}
+			if !create.sent.Open() {
+				t.Error("the create that was sent once and then not again is not open, though the server can still make it")
+			}
+		})
+	}
+}
 func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1010,7 +1144,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	}
 	thaw()
 
-	returned, err := pull.Release(rowWait(t))
+	returned, err := pull.Release(rowWait(t), nil)
 	if err != nil {
 		t.Fatalf("a Release after a Detach cancelled before the server confirmed returned: %v; want the drain confirmed by the Release's own flush, and no error", err)
 	}
@@ -1094,7 +1228,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 	live := rowWait(t)
 	released := make(chan answer, 1)
 	go func() {
-		returned, err := pull.Release(live)
+		returned, err := pull.Release(live, nil)
 		released <- answer{returned, err}
 	}()
 	letReceiveGo()
@@ -1239,7 +1373,10 @@ func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *tes
 			sent := relay.Sent()
 			return sent, sent == 1
 		})
-	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows[1:]) })
+	}, func(call context.Context) error {
+		_, err := consumers.UpdateFilter(call, session, twoFollows[1:])
+		return err
+	})
 
 	land := sync.OnceFunc(func() {
 		unhold()
@@ -1846,7 +1983,7 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 					want = ErrStreamUnconfirmed
 					r.consumers.SetCreateFault(func(name string) error {
 						r.consumers.SetCreateFault(nil)
-						if _, err := r.consumers.upsert(ctx, name, r.consumers.freshConfig(name, session, held, SessionConsumerFilters(SessionOwnSubjects(session), filters)), "create"); err != nil {
+						if _, err := r.consumers.upsert(ctx, name, r.consumers.freshConfig(name, session, held, SessionConsumerFilters(SessionOwnSubjects(session), filters), 0), "create"); err != nil {
 							t.Errorf("create the candidate %s: %v", name, err)
 						}
 						return errors.New("the create's answer was lost")

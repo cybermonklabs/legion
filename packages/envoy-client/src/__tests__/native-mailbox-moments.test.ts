@@ -508,7 +508,7 @@ describe("rule 4: a message that only a dropped copy has shown holds the place u
     expect(run.given).toEqual(["a"]);
   });
 
-  test("a word on a forgotten copy that both places have passed holds the place until one read from the start", () => {
+  test("LO17: a word on a forgotten copy that both places have passed holds the place until one read from the start", () => {
     const run = new MailboxRun();
     run.reads([copy(1, "a")], 1);
     run.handles("a");

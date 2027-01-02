@@ -17,10 +17,8 @@ import (
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
-		defer AuthTimeOf(ctx).Span()()
-		var all bool
-		err := s.Deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
-		return err == nil && all
+		misses, err := MissesProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, viewer)
+		return err == nil && !misses
 	})
 }
 
@@ -42,6 +40,8 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
 		hideWorkflowEventActor(event, reader)
 		switch {
+		case !ReadsReceipt(reader, *event):
+			withhold(event)
 		case isPlan:
 			plan, err := decodeRecordedPlan(event)
 			if err != nil {
@@ -88,8 +88,7 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if err != nil || !cuttable {
 		return actorHidden, err
 	}
-	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
-	if err := cut.apply(sees, seesUnknownReplySource, names); err != nil {
+	if err := cut.apply(viewer, seesUnknownReplySource, names); err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
 	shown, _ := event.Payload.(json.RawMessage)
@@ -283,14 +282,18 @@ func hideWorkflowEventActor(event *model.Event, viewer model.Viewer) bool {
 }
 
 func HidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
-	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
+	return workflowActorOf(&actor).HiddenFrom(source, sees)
+}
+
+func workflowActorOf(actor *model.Actor) contracts.DispatchWorkflowActor {
+	named := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
 	if actor.Project != nil {
-		attribution.Project = *actor.Project
+		named.Project = *actor.Project
 	}
 	if actor.Act != nil {
-		attribution.ActingSession = actor.Act.Session
+		named.ActingSession = actor.Act.Session
 	}
-	return attribution.HiddenFrom(source, sees)
+	return named
 }
 
 // RunSeen answers by the maker of a historical run whether the caller of ctx sees it, by the rule of the issue lists: one
@@ -394,11 +397,32 @@ func withholdHiddenChild(event *model.Event, sees func(project string) bool) (bo
 	if project, named := contracts.IssueProject(child.Key); named && sees(project) {
 		return false, nil
 	}
+	withhold(event)
+	return true, nil
+}
+
+func withhold(event *model.Event) {
 	*event = model.Event{
 		ID: event.ID, IssueKey: event.IssueKey, Project: event.Project, Seq: event.Seq, Type: contracts.DispatchWithheldEvent,
 		Actor: WithheldEventActor, CreatedAt: event.CreatedAt, Payload: json.RawMessage(`{}`),
 	}
-	return true, nil
+}
+
+// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery), and is true of every
+// other event.
+func ReadsReceipt(viewer model.Viewer, event model.Event) bool {
+	if !contracts.IsDispatchReceiptEvent(event.Type) {
+		return true
+	}
+	payload, err := json.Marshal(event.Payload)
+	if err != nil {
+		return false
+	}
+	var delivery struct {
+		Target  string  `json:"target"`
+		Session *string `json:"session_id"`
+	}
+	return json.Unmarshal(payload, &delivery) == nil && access.ReadsDelivery(viewer, delivery.Target, Deref(delivery.Session))
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

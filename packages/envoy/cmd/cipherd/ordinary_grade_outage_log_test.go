@@ -7,6 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -142,5 +146,62 @@ func TestOrdinaryGradeAWSSecretStoreAnswerIsNotLogged(t *testing.T) {
 	}
 	if problems != 2 {
 		t.Fatalf("got %d problem logs, want one each for the admission and the roster", problems)
+	}
+}
+
+// outageGoogleAnswer is Google Secret Manager refusing the broker's store with a status message that
+// carries a body, a signed query and a token (admissionBudgetBroker.google).
+const outageGoogleAnswer outageKind = "Google returns an error with an upstream message"
+
+// On Google, where the broker runs, the admission's 503 line and the roster's line name the store's
+// answer by its gRPC code, so that an operator can tell a missing grant from an outage of Google,
+// and carry none of the status message.
+func TestOrdinaryGradeGoogleSecretStoreAnswerNamesItsCodeOnly(t *testing.T) {
+	for _, code := range []codes.Code{codes.PermissionDenied, codes.Internal} {
+		t.Run(code.String(), func(t *testing.T) {
+			// Not parallel: it captures the process's default logger (logtest.SetDefault).
+			capture := &logtest.Recorder{}
+			logtest.SetDefault(t, capture)
+			b := newAdmissionBudgetBroker(t)
+			if status, got := b.admit(t, 1); status != http.StatusOK {
+				t.Fatalf("setup admission = %d %q, want 200", status, got)
+			}
+			fake := gcptest.NewFakeSecretManager()
+			fake.RefuseMethods = map[string]codes.Code{"GetSecret": code}
+			fake.RefuseText = " " + outageAWSMessage
+			b.google = gcp.New(gcptest.Start(t, fake), "projects/example-project/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets")
+			b.outage.Store(outageGoogleAnswer)
+			if status, got := b.admit(t, 2); status != http.StatusServiceUnavailable || got != "install_unverified" {
+				t.Fatalf("failed admission = %d %q, want 503 install_unverified", status, got)
+			}
+			if roster, err := b.grades.Reads.Installs(t.Context()); err != nil || !roster.PendingEvidenceUnavailable || len(roster.Rows) != 0 {
+				t.Fatalf("unexpected failed-read roster: %+v, %v", roster, err)
+			}
+			var problems int
+			for _, record := range capture.Records() {
+				if record.Level < slog.LevelWarn {
+					continue
+				}
+				problems++
+				record.Attrs(func(a slog.Attr) bool {
+					if a.Key != "error" {
+						return true
+					}
+					cause := fmt.Sprint(a.Value)
+					if want := "describe the App secret: the store answered gRPC code " + code.String(); !strings.Contains(cause, want) {
+						t.Errorf("%s did not name Google's answer by its code (%q): %s", record.Message, want, cause)
+					}
+					for _, marker := range []string{"synthetic-response-body", "sig=synthetic-signature", "synthetic-token", "the fake refuses"} {
+						if strings.Contains(cause, marker) {
+							t.Errorf("%s copied upstream marker %q into its error cause", record.Message, marker)
+						}
+					}
+					return true
+				})
+			}
+			if problems != 2 {
+				t.Fatalf("got %d problem logs, want one each for the admission and the roster", problems)
+			}
+		})
 	}
 }

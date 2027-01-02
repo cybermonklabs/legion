@@ -17,10 +17,10 @@ const (
 )
 
 // TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart holds at a proxy for 1.2 s,
-// in turn, a sweep pass's read of a lane's open stretch, a drain's read of a lane's open stretch
-// through the index, both of which read from one kept message to the next (NextKeptMessage), and a
-// pass's read of the kept prefix. Each must log one line that names the lane's subject and the
-// read's start. Each control row makes the same read unheld and must log no line.
+// in turn, a drain's read of a lane's open stretch through the index, which reads from one kept
+// message to the next (NextKeptMessage), and a pass's read of the kept prefix. Each must log one
+// line that names the lane's subject and the read's start. Each control row makes the same read
+// unheld and must log no line.
 func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.T) {
 	t.Parallel()
 	type site struct {
@@ -35,17 +35,6 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 		}
 	}
 	sites := []site{
-		{
-			name: "a pass's read of a lane's open stretch",
-			setup: func(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (func(), string) {
-				keepUnended(t, cfg.client, role)
-				keepUnended(t, cfg.client, role)
-				sweep := newKeptRoleSweep()
-				return func() { sweepPassEnded(ctx, cfg, sweep) }, bus.KeptTopicPrefix + ">"
-			},
-			line:  keptSlowReadLine,
-			where: laneWhere("stretch"),
-		},
 		{
 			name: "a drain's read of a lane's open stretch",
 			setup: func(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (func(), string) {

@@ -8,7 +8,6 @@ import (
 	apihttp "net/http"
 
 	"net/http"
-	apiMoveHttp "net/http"
 	"time"
 
 	"github.com/swaggest/openapi-go/openapi31"
@@ -26,16 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 var ComposedRoutesForTest = composedRoutes
-
-const DocumentOwnerNoneForTest = core.DocumentOwnerNone
-
-const IncludedPageMaxForTest = core.IncludedPageMax
 
 type LayerJudgeForTest = layerJudge
 
@@ -65,15 +61,11 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = core.ReadWrites
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
-
-type RouteIndexPositionForTest = core.RouteIndexPosition
 
 type RouteLayerFieldsForTest struct {
 	Applies func(core.ApiRoute) bool
@@ -91,12 +83,17 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 	return &v.Hooks.AfterControllerAdmitted
 }
 
+var ServerCaseFaultsForTest = (*server).caseFaults
+var WholeNumberForTest = wholeNumber
+var DigitsAsTextForTest = digitsAsText
+var CaseExtensionsForTest = caseExtensions
+
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
 	return usecases.Of(s.Server).ClaimRequestKey(w, r, login, key, digest, mounted, route)
 }
 
-var ServerDeleteLegionSettingForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
-	(&apilegion.Server{Server: apiMoveServer.Server}).DeleteLegionSetting(arg0, arg1)
+var ServerDeleteLegionSettingForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request) {
+	(&apilegion.Server{Server: s.Server}).DeleteLegionSetting(arg0, arg1)
 }
 
 var ServerGateCallerRuleForTest = func(s *server, route apicore.ApiRoute, next apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -111,6 +108,10 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 	return (&apiaccess.Server{Server: v.Server}).GetMeV2
 }
 
+var ServerGoDetachedForTest = (*server).GoDetached
+
+var ServerGoReadWorkerForTest = (*server).GoReadWorker
+
 var ServerGoingPlanBackendForTest = func(s *server, ctx context.Context, q core.Queryer, person model.Actor) (*going.PlanBackend, error) {
 	return going.Of(s.Server).GoingPlanBackend(ctx, q, person)
 }
@@ -123,11 +124,11 @@ var ServerJudgeCallerRuleLateForTest = func(s *server, ctx apicontext.Context, q
 	return requestkit.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)
 }
 
+var ServerLayersAdmitForTest = (*server).layersAdmit
+
 var ServerJudgeCallerScopesForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 	return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
 }
-
-var ServerJudgeRulesForTest = (*server).judgeRules
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
@@ -139,12 +140,16 @@ func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return 
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
-var ServerReadPressTimeForTest = func(apiMoveServer *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
-	return (&conversations.Server{Server: apiMoveServer.Server}).ReadPressTime(arg0, arg1)
+var ServerReadPressTimeForTest = func(s *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
+	return (&conversations.Server{Server: s.Server}).ReadPressTime(arg0, arg1)
 }
 
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return usecases.Of(s.Server).ReadV2Body(decoder, handler)
+}
+
+var ServerReadV2QueryForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).ReadV2Query(decoder, handler)
 }
 
 var ServerRenewRequestKeyForTest = func(s *server, claim apicore.RequestKeyClaim) bool {
@@ -163,12 +168,12 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
 	return &v.Hooks.RouteStatusBeforeSummaries
 }
 
-var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
+var ServerRunSubscriptionForTest = func(s *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
+	return (&apiaccess.Server{Server: s.Server}).RunSubscription(arg0, arg1, arg2)
 }
 
-var ServerServeLiveSocketForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
-	(&apiaccess.Server{Server: apiMoveServer.Server}).ServeLiveSocket(arg0, arg1)
+var ServerServeLiveSocketForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request) {
+	(&apiaccess.Server{Server: s.Server}).ServeLiveSocket(arg0, arg1)
 }
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
@@ -179,8 +184,8 @@ var ServerStartBoundedCheckForTest = func(s *server, r *apihttp.Request, check f
 
 var ServerThroughLayersForTest = (*server).throughLayers
 
-var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
-	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+var ServerTimeGitHubSnippetWaitForTest = func(s *server, arg0 string) func() {
+	return (&github.Server{Server: s.Server}).TimeGitHubSnippetWait(arg0)
 }
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
@@ -192,6 +197,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return (&apiaccess.Server{Server: v.Server}).Whoami
 }
+
+func ServerWriteConflictsForTest(v *server) **metrics.Counter { return &v.WriteConflicts }
 
 var ServerWithinGoingRunForTest = func(s *server, handler apihttp.HandlerFunc, keyed bool) apihttp.HandlerFunc {
 	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed)

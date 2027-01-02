@@ -7,9 +7,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -52,7 +53,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := core.RunSweep(ctx, "DPoP proofs", func() error { return sweepDPoPProofs(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
-	if err := core.RunSweep(ctx, "issue continuations", func() error { return apiissues.SweepIssueContinuations(ctx, pool) }); err != nil {
+	if err := core.RunSweep(ctx, "issue continuations", func() error { return lists.SweepIssueContinuations(ctx, pool) }); err != nil {
 		slog.Warn("dispatch: issue continuation sweep failed", "error", err)
 	}
 	if err := core.RunSweep(ctx, "going requests", func() error { return apigoing.SweepGoingRequests(ctx, pool, nil) }); err != nil {
@@ -95,6 +96,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	}); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
+	deleteUnlistedRecipients(ctx, pool)
 	var marked int
 	if err := core.RunSweep(ctx, "meaning vector repeats", func() (err error) {
 		marked, err = store.MarkMeaningVectorRepeats(ctx, pool)
@@ -116,4 +118,24 @@ func sweepDPoPProofs(ctx context.Context, pool *store.Pool) error {
 		return core.ErrSweepCutoff
 	}
 	return err
+}
+
+func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
+	var deleted int64
+	if err := core.RunSweep(ctx, "unlisted recipients", func() (err error) {
+		cut := false
+		deleted, err = store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool {
+			cut = core.SweepStopped(ctx)
+			return cut
+		})
+		if err == nil && cut {
+			return core.ErrSweepCutoff
+		}
+		return err
+	}); err != nil {
+		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)
+	}
+	if deleted > 0 {
+		slog.Info("dispatch: deleted the recipients' rows no answers read lists", "rows", deleted)
+	}
 }

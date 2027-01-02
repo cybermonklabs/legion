@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -157,7 +157,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				(*api.ServerReadWorkersForTest(served)).Wait()
 			}()
 			apitest.CreateTestProject(t, handler, beforeArmsLarge, beforeArmsSmall, beforeArmsHidden)
-			setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
+			setTableTriggers(t, ctx, database, "embeddings", "disable", "meaning_vectors_insert", "meaning_vectors_update")
 			withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 				for _, rows := range []beforeArmsRows{
 					{beforeArmsLarge, 1, 120, 10, beforeArmsArc, 0.60, 0.30},
@@ -170,7 +170,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 					rows.write(t, database)
 				}
 			})
-			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
+			setTableTriggers(t, ctx, database, "embeddings", "enable", "meaning_vectors_insert", "meaning_vectors_update")
 			apitest.SeedExec(t, database, "each ask a question", `update asks set kind = 'question'`)
 			apitest.SeedExec(t, database, "each question answered", `select by_hand.settle(id, 'answered', '{"text":"Settled."}') from asks`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
@@ -260,9 +260,9 @@ func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, rea
 	response := apitest.WantStatus(t, method+" "+target+" as "+reader, apitest.DispatchRequest(t, m.handler, method, target, body, reader), http.StatusOK)
 	api.ServerDetachedForTest(m.served).Wait()
 	sent := m.tracer.take()
-	pids := map[uint32]bool{}
+	pids, past := map[uint32]bool{}, strings.Contains(target, "as_of=")
 	for _, statement := range sent {
-		if statement.sql == searchkit.MeaningArmsExportSQLForTest {
+		if !past && statement.sql == searchkit.MeaningArmsExportSQLForTest {
 			t.Errorf("%s %s exported its snapshot", method, target)
 		}
 		if beforeArmsRanks(statement.sql) {
@@ -310,7 +310,7 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		var page apiMoveSearch.SearchResultsV2ForTest
+		var page apisearch.SearchResultsV2ForTest
 		if err := json.Unmarshal([]byte(body), &page); err != nil {
 			t.Fatalf("decode the answer of %s: %v", target, err)
 		}
@@ -367,6 +367,23 @@ func beforeArmsQuery[T any](t *testing.T, database *store.Store, what, statement
 	return answer
 }
 
+func beforeArmsCounted(t *testing.T, database *store.Store, what string, sent []forcedWalkSent, arguments []any) []any {
+	t.Helper()
+	for _, count := range sent {
+		if !strings.HasPrefix(count.sql, bm25CountSQLStart) {
+			continue
+		}
+		last := len(arguments) - 1
+		if _, number := arguments[last].(int64); !number {
+			t.Fatalf("%s bound %T as its page's last argument, want the number of matches", what, arguments[last])
+		}
+		arguments[last] = beforeArmsQuery(t, database, what+"'s count", count.sql, forcedWalkArgs(count.args), nil, func(rows pgx.Rows) (int64, error) {
+			return pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		})
+	}
+	return arguments
+}
+
 func beforeArmsRequireSame(t *testing.T, what string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -415,9 +432,9 @@ func (f beforeArmsForm) words(t *testing.T) string {
 }
 
 func beforeArmsForms() []beforeArmsForm {
-	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apiMoveSearch.SearchMaxLimitForTest)
+	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apisearch.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
-	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apiMoveSearch.SearchMaxLimitForTest)
+	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apisearch.SearchMaxLimitForTest)
 	large, small := "&project="+beforeArmsLarge, "&project="+beforeArmsSmall
 	from := "&from=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	window := from + "&to=" + url.QueryEscape(beforeArmsBase.Add(110*time.Minute+30*time.Second).Format(time.RFC3339))
@@ -442,7 +459,7 @@ func beforeArmsForms() []beforeArmsForm {
 		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", searchkit.SearchShapeMeaningAsOfForTest, true, true},
 		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
 	}
-	for index, kind := range searchkit.SearchIndexedKindsForTest {
+	for index, kind := range searchkit.SearchIndexedKinds {
 		arm, only := searchkit.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
 		forms = append(forms,
 			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, searchkit.SearchShapeMeaningEveryForTest, false, arm},
@@ -494,10 +511,10 @@ func requireMainsSearches(t *testing.T, past bool) {
 				}
 				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
 				got, _ := beforeArmsAnswer(t, target, body)
-				arguments := beforeArmsBound(statement, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
+				arguments := beforeArmsBound(statement, beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args)))
 				read := func(settings []string) []string {
 					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
-						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apiMoveSearch.SearchMaxLimitForTest, 0, false)
+						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apisearch.SearchMaxLimitForTest, 0, false)
 					})
 					return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 				}
@@ -542,6 +559,8 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 // TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds a search at a past time to
 // main's statement with its arms read exactly: such a search compares every text, so it finds the
 // nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
+// A search at a past time reads on a second connection whichever way the vector arms are set, so it
+// alone may export its snapshot.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)
@@ -657,7 +676,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 		}
 		cut := beforeArmsCut(t, database, mode.served)
 		for _, kind := range []string{"issue", "ask", "message"} {
-			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apiMoveSearch.SearchMaxLimitForTest)
+			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apisearch.SearchMaxLimitForTest)
 			for _, search := range []struct {
 				name, target string
 				whole        bool
@@ -783,9 +802,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != arms {
-				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
-			}
+			requireVectorArms(t, path, oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape, arms)
 			return response, found
 		}
 		const results = "/api/v1/search/results?q="
@@ -812,7 +829,10 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			requireSnippet("the search by meaning alone", hit.Snippet, string(hit.SnippetTree))
 		}
 
-		response = get(t, token, "/api/v1/projects/"+apitest.BrokerTestProject+"/related?title="+query)
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches", token, map[string]any{"title": query})
+		request.Header.Set("Dispatch-Trees", "1")
+		response = rig.Serve(request)
+		apitest.RequireTaken(t, "the related check", response, http.StatusOK)
 		related := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID

@@ -247,7 +247,7 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 		})
 		pid := testwait.Until(t, "the sleep "+marker+" to run", func() (uint32, bool) {
 			var pid uint32
-			err := watcher.Pool.QueryRow(ctx, `select coalesce(max(pid), 0) from pg_stat_activity where datname = current_database() and state = 'active' and query like '%pg_sleep(30) /* ' || $1 || ' */'`, marker).Scan(&pid)
+			err := watcher.Pool.QueryRow(ctx, `select coalesce(max(pid), 0) from pg_stat_activity where datname = current_database() and wait_event = 'PgSleep' and query like '%pg_sleep(30) /* ' || $1 || ' */'`, marker).Scan(&pid)
 			return pid, err == nil && pid != 0
 		})
 		return request, pid
@@ -344,7 +344,7 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	pid := store.BackendPID(tx)
+	pid := store.ConnForTest(tx).PgConn().PID()
 	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 100`); err != nil {
 		t.Fatal(err)
 	}

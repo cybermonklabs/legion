@@ -9,7 +9,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The exchange: presents a subject token, proves a key of its own, and renews the token in hand.
 
-- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
+- Identity sources: a pod's projected token, an OIDC token a file holds (a JWT that one of the broker's configured OIDC issuers signs), a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
 
 - The token file: the session runtime alone exchanges and renews the token.
   The client opens the file at each use and proves the session key, so it observes a replacement made with rename and never trades for a missing or expired token.
@@ -56,6 +56,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
   So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
 
+- This client keeps the error of its last failed trade until a trade brings a token (`whyNone`), since a host without a path names it to its agent.
+
 - An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
   The hub admits that same token once the other list is free, so this client renews it at half its life, as any other.
   A connection's keeper trades once more at the hub's second refusal of it, as for any other token too.
@@ -65,7 +67,7 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 - A client whose host names mail paths also asks for the word `member` in its token's rights (`envoy_member`): `full` for a person who sees every public project, `limited` for one who sees only the projects that name them.
   It has no option of its own, since only the services of the new mail path read the word.
   A host that names no path does not ask for it, because a role service that does not know the word refuses rights that have it.
-  The client hands the word on and never acts on it: only a sign-in at the hub compares it with what the person may see now.
+  The client hands the word on and never acts on it.
 
 - Each trade names the sessions that its session replaces until the hub has admitted a connection of the session.
   This client opens no connection, so its host calls `admitted()`.

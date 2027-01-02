@@ -20,6 +20,7 @@ const (
 	pollInterval      = time.Second
 	maxReleaseTimeout = 2 * time.Second
 	rollbackTimeout   = 2 * time.Second
+	gateTimeout       = 5 * time.Second
 )
 
 func rollback(ctx context.Context, tx pgx.Tx) {
@@ -44,6 +45,7 @@ type Config struct {
 	Wake           <-chan struct{}
 	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
+	configHooks
 }
 
 func (c Config) releaseBound() time.Duration {
@@ -56,14 +58,12 @@ func (c Config) releaseBound() time.Duration {
 type runner struct {
 	Config
 	runnerHooks
-	holder             uuid.UUID
-	warnedOlder        bool
-	on                 bool
-	askedAt            time.Time
-	reconcileBatchSize int
-	markBatchSize      int
-	markAfter          int64
-	activity           string
+	holder        uuid.UUID
+	warnedOlder   bool
+	warnedOwed    bool
+	markBatchSize int
+	markAfter     int64
+	activity      string
 }
 
 func Run(ctx context.Context, cfg Config) {
@@ -77,7 +77,6 @@ func Run(ctx context.Context, cfg Config) {
 		g, err := ReadGate(ctx, cfg.Leases)
 		if err == nil {
 			r.noteGate(g)
-			r.on = false
 			var hold *duty.Hold
 			hold, err = duty.TryHold(ctx, cfg.Leases, HoldName, r.holder, duty.HoldOptions{
 				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: cfg.Logger,
@@ -111,11 +110,6 @@ func (r *runner) noteGate(g Gate) {
 	r.warnedOlder = unexpected
 }
 
-func (r *runner) keepGate(g Gate) {
-	r.noteGate(g)
-	r.on, r.askedAt = g.On, time.Now()
-}
-
 func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan time.Time) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
@@ -129,40 +123,47 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 
 	periodic := true
 	wake := r.Wake
+	var gate Gate
+	var asked time.Time
 	for ctx.Err() == nil {
-		g, err := Gate{On: true}, error(nil)
-		if !r.on {
-			if g, err = ReadGate(ctx, r.Leases); err == nil {
-				r.keepGate(g)
+		var err error
+		if !gate.On || time.Since(asked) >= pollInterval {
+			asked = time.Now()
+			if gate, err = ReadGate(ctx, r.Leases); err == nil {
+				r.noteGate(gate)
 			}
 		}
 		if err == nil {
 			switch {
-			case g.On:
+			case gate.On:
 				var more bool
 				more, err = r.batch(ctx)
 				if err == nil && more {
 					periodic = false
 					continue
 				}
-			case periodic && g.canStart:
+			case periodic && gate.canStart:
 				err = r.activate(ctx)
 				if err == nil {
 					periodic = false
 					continue
 				}
-			case periodic && (g.KeptTriggers && g.older || !g.marking):
+			case periodic && (gate.KeptTriggers && gate.older || !gate.marking):
 				err = r.gateOff(ctx)
 			}
 		}
 		if err != nil {
-			r.on = false
+			gate = Gate{}
 		}
 		if errors.Is(err, duty.ErrHoldLost) {
 			return err
 		}
-		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) {
+		owed := errors.Is(err, store.ErrOlderUpkeepOwed)
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) && !(owed && r.warnedOwed) {
 			r.Logger.Warn("dispatch upkeep: work did not commit", "error", err)
+		}
+		if periodic {
+			r.warnedOwed = owed
 		}
 		periodic = false
 		select {

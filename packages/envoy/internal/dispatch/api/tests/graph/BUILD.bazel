@@ -20,6 +20,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
+    shards = 2,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -28,7 +29,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
-        "//packages/envoy/clock",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -49,6 +50,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",

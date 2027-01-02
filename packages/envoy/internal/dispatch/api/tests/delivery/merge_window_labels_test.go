@@ -73,7 +73,7 @@ func TestMergeWindowLabelsRouteRefusesAsTheMergeBotDayReads(t *testing.T) {
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	apitest.SeedPeople(t, db, "alice")
 	for _, query := range []string{"repo=acme/widgets&day=2026-12-07", "repo=acme/widgets&day=bad"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/labels?"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/labels?"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	}
 	for _, tc := range []struct{ query, code string }{
 		{"day=2026-12-07", "INVALID_REPOSITORY"},
@@ -82,6 +82,6 @@ func TestMergeWindowLabelsRouteRefusesAsTheMergeBotDayReads(t *testing.T) {
 		{"repo=acme/widgets&day=2026-12-32", "INVALID_QUERY"},
 		{"repo=acme/widgets&day=2026-12-07&number=7", "QUERY_KEY_UNKNOWN"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/labels?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/labels?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
 	}
 }

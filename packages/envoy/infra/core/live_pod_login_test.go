@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -52,6 +53,9 @@ func podLiteral(pattern string) string {
 	}
 	return strings.Join(tokens, ".")
 }
+
+var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
+	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
 
 func podPatterns(t *testing.T) []string {
 	t.Helper()
@@ -104,10 +108,24 @@ func startPodHub(t *testing.T) *podHub {
 
 	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, topology.Declared())
 	require.NoError(t, err)
+	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOnWithDeclaredKeptNotices(t, h.admins[0].Conn, 3))
-	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
+	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bustest.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h
+}
+
+// keepMarks takes the age off fan-out's liveness store. Its 7 seconds would end the administrator's marks while the
+// login sends its requests, and stored would read that as the login's change.
+func (h *podHub) keepMarks(t *testing.T) {
+	t.Helper()
+	stream, err := h.js.Stream(rigContext(t), kvStream(topology.FanoutLivenessBucket))
+	require.NoError(t, err)
+	settings := stream.CachedInfo().Config
+	require.NotZero(t, settings.MaxAge)
+	settings.MaxAge = 0
+	_, err = h.js.UpdateStream(rigContext(t), settings)
+	require.NoError(t, err)
 }
 
 func (h *podHub) startListener(t *testing.T) *listenertest.Listener {
@@ -225,7 +243,12 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 			lease := testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLeaseKey(rigListener))
 			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
 			delete(info.State.Subjects, lease)
-			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
+			for subject := range info.State.Subjects {
+				if podLedger.MatchString(subject) {
+					delete(info.State.Subjects, subject)
+				}
+			}
+			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease and its own ledger for the session, ", info.State.Subjects)
 			continue
 		}
 		if store.Name() == "KV_"+native.PresenceBucket {

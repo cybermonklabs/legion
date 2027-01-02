@@ -19,6 +19,7 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type grantFile string
@@ -114,7 +115,8 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	c := grantCase{last: "ENVOY_KEPT_NOTICES", full: natsgrant.Topology()}
+	declared := rowsOn(t, topology.LogServers)
+	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
 	c.short = lacking(c.full, c.last)
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
 	return c
@@ -122,6 +124,11 @@ func newGrantCase(t *testing.T) grantCase {
 
 func (c grantCase) namesRow(subject string) bool {
 	return slices.Contains(strings.Split(subject, "."), c.last)
+}
+
+func (c grantCase) madeBefore() []string {
+	made := madeLines()
+	return made[:slices.Index(made, "made stream "+c.last)]
 }
 
 func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
@@ -181,7 +188,7 @@ func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	require.Equal(t, madeLines(), lines(previous.stdout))
 	require.Empty(t, previous.refused)
 	require.Empty(t, previous.waits)
-	h.settle(t, false)
+	h.settle(t)
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -215,7 +222,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 	require.Equal(t, []time.Duration{grantRetry, grantRetry, 5 * time.Second}, r.waits)
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+r.refused[2].subject)
-	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	made := c.madeBefore()
 	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
 }
 
@@ -304,6 +311,6 @@ func TestTopologyApplyKeepsItsLastGrantRefusalWhenAdmissionEnds(t *testing.T) {
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "connect: admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+subject)
-	made := slices.DeleteFunc(madeLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
+	made := c.madeBefore()
 	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
 }

@@ -17,6 +17,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-listener: build
 paths:
+  - packages/envoy/internal/dispatch/github
   - packages/envoy/internal/dispatch/githubapi
   - packages/envoy/internal/dispatch/githubreads
   - packages/envoy/internal/dispatch/githubapp
@@ -34,4 +35,9 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_github_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_github.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_github.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/module_github.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/github.txt
+  - packages/envoy/internal/dispatch/api/tests/sight/module_github_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_github_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_github.go
 ---

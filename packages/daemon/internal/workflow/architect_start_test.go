@@ -112,25 +112,25 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name:  "a tree nobody has architected, under a deployment that gates the spec",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
-			want:  freshLead + " request approval of its primary document and register that step of its design gate." + freshClosing,
+			want:  freshLead + " request approval of its primary document in Dispatch. Dispatch reads that approval itself, so there is nothing to register." + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected, under a deployment that gates two steps",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}},
-			want: freshLead + " request approval of each document this deployment gates and register each of their steps of its design gate: " +
-				"its Verification document and its primary document." + freshClosing,
+			want: freshLead + " request approval of each document this deployment gates in Dispatch: " +
+				"its Verification document and its primary document. Dispatch reads those approvals itself, so there is nothing to register." + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected, under a deployment that gates no step",
 			start: ArchitectStart{Root: admittedRoot()},
-			want:  freshLead + " register that spec at its current version, which opens the design gate with no approval." + freshClosing,
+			want:  freshLead + " carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register." + freshClosing,
 		},
 		{
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
 			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
 				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and the work divided into tasks or necessary independent children, then" +
-				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
+				" request approval of its primary document in Dispatch. Dispatch reads that approval itself, so there is nothing to register." + gateStandingClosing,
 		},
 		{
 			name: "a root a hand-over carried in",
@@ -229,23 +229,23 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates the spec",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " request approval of its primary document in Dispatch again. Dispatch reads that approval itself, so there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates two steps",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}, Served: 1},
-			want: readmittedLead + " request approval of each document this deployment gates and register each of their steps of its design gate again: " +
-				"its Verification document and its primary document. Decompose nothing anew." + readmittedClosing,
+			want: readmittedLead + " request approval of each document this deployment gates in Dispatch again: " +
+				"its Verification document and its primary document. Dispatch reads those approvals itself, so there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates no step",
 			start: ArchitectStart{Root: admittedRoot(), Served: 1},
-			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 		{
 			name:  "a tree re-admitted while a member of it runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " request approval of its primary document in Dispatch again. Dispatch reads that approval itself, so there is nothing to register. Decompose nothing anew." + readmittedClosing,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -575,6 +575,59 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			if strings.Contains(task, "the phase a hand-over carried it in at") {
 				t.Fatalf("the architect's start task = %q; it names the phase it stands in as the phase the hand-over carried it "+
 					"in at, which the record does not say", task)
+			}
+		})
+	}
+}
+
+func TestTheArchitectBriefOfAContinuedIssueLinksItsEarlierMerge(t *testing.T) {
+	t.Parallel()
+	const want = "https://github.com/acme/widgets/pull/42"
+	for _, tc := range []struct {
+		name        string
+		followsRepo string
+		follows     int
+	}{
+		{name: "earlier merge", followsRepo: "acme/widgets", follows: 42},
+		{name: "no earlier merge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := migratedPool(t)
+			records := record.NewStore()
+			root := architectEntryRoot()
+			at := time.Unix(100, 0).UTC()
+			root.Generation, root.NextChange, root.NextChanges = 2, 2, 1
+			root.ReadmittedGeneration, root.ReadmittedSeq, root.ClosedOnChecksAt = 2, 2, &at
+			root.NextChangeFollows, root.NextChangeFollowsRepo = tc.follows, tc.followsRepo
+			seedIssue(t, pool, root)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				if _, err := records.PutMergeSnapshot(ctx, tx, root.Key, record.Merge{
+					Number: 57, Repo: root.Repo, Base: root.DefaultBranch, Head: "head-57", SHA: "merge-57", MergedAt: at,
+				}); err != nil {
+					return err
+				}
+				_, err := records.PutDefect(ctx, tx, record.Defect{Issue: root.Key, Generation: 1, CarriedBy: 2,
+					Kind: record.DefectKindRequest, Role: record.RequesterPerson, Text: "Handle the empty widget.", ReportedAt: at})
+				return err
+			})
+			stored := storedIssue(t, pool, root.Key)
+			var brief string
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				start, err := ArchitectStartOf(ctx, tx, records, ghrepo.Renames{}, specGated, stored)
+				brief = ArchitectStartTask(start)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(brief, "Handle the empty widget.") {
+				t.Fatalf("continued issue brief omits its carried request: %q", brief)
+			}
+			if tc.follows > 0 && !strings.Contains(brief, want) {
+				t.Fatalf("continued issue brief = %q, want the earlier merged pull request %s", brief, want)
+			}
+			if tc.follows == 0 && strings.Contains(brief, "/pull/") || strings.Contains(brief, "/pull/57") {
+				t.Fatalf("continued issue brief links a pull request it does not follow: %q", brief)
 			}
 		})
 	}

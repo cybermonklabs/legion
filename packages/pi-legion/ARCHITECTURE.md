@@ -26,6 +26,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
   A custom role of the issue's plan takes the row of Legion's role of its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`.
+  The daemon marks a retrospective it generated so that the plugin adds `legion-retro` to its skill collection without adding it to other review workers.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
@@ -33,11 +34,17 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.
   Its arm is the issue key's, so every role of an issue and every subagent share one arm.
-  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get until their process restarts.
+  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt that the runs of one process get.
+  After a restart the newest decision in a session's record, that the issue takes part or that it has another assignee, stands for that read, for the session and for each subagent of its process (`tookPartInVendorBase`).
+  The record does not name the person, so a trial for another person needs an `experiment` name of its own.
+  In the vendor arm, a role that runs in a process of its own and has no record cannot tell until Dispatch answers.
+  The read ends after 5 s, well before Oh My Pi ends the handler at 30 s, and a failed one is not repeated for 10 minutes where an assignee is known.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
   Once a turn of a session ran on it or on an instruction trial, each later run without a trial returns the host's own prompt with `replaceSystemPromptPrefix`, since Oh My Pi otherwise keeps the prompt that a GPT-6.2 session first sent, also over a restart (`hasPreparedTrialPolicy`, `ranOnVendorBase`).
-  A run that cannot tell whether the vendor base trial still applies, since it knows no issue or cannot read the assignee, the trial file or the module, returns nothing.
-  Oh My Pi then uses its own prompt: a Claude session gets it in place of the vendor base, and a GPT-6.2 session keeps the vendor base in front and gets a notice to use Oh My Pi's own sections instead.
+  The trial is over at its end time, or once its file is gone.
+  A run that cannot tell whether the vendor base trial still applies, since it cannot read the issue key, the trial file, the module or, in the vendor arm with no decision on record, the assignee, asks for no change of the prompt.
+  A session on a model whose requests Oh My Pi only appends to, such as GPT-6.2, then keeps the prompt that stands at its front, with a notice of the sections of the host's own prompt beside it.
+  A Claude session runs on the host's own prompt until a run can tell again.
 
 - A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
   Only its root's authenticated roster can supply an arm.
@@ -61,6 +68,13 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The phase reminder runs for every claim the entry boots, an architect's as well as a phase worker's, and the entry wires its task read to the daemon (`POST /legion/v1/claims/task`).
   Sending its task again to an agent idle between turns is the plugin's job and not the daemon's, which keeps the record each answer comes from, so an architect that owes an open acceptance's owner step is asked from its own timer, as a phase worker is.
+
+- The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
+  If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
+  A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
+  An ordinary wake does not get the context.
+  The context links the selected plans and lists each open plan task with its state, worker activity and last movement.
+  The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
 
 ## Build and deploy
 

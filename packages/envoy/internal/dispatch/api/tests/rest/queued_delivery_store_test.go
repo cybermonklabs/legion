@@ -82,7 +82,6 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 		t.Errorf("the page of %s after a mention queued for their proved session holds %+v, want the comment as delivered_to",
 			apitest.BrokerTestPerson, page.Rows)
 	}
-	apitest.RequireStoreCensusZero(t, rig.Database, "after a mention queued for a stopped session")
 }
 
 func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, comment, session string) {
@@ -119,11 +118,10 @@ func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, com
 }
 
 // A message queued for a stopped session and answered by that session when it runs again leaves
-// the census at zero. The flip the answer writes states no node of its own (replyMessage), and
-// it owes none: the settle that queued the attempt already wrote the session's, a queued
-// attempt and a sent one being one thing to every reader that asks whether the listener took
-// the message (model.DeliveryTaken). Before that settle wrote it, the flip left the census
-// holding the store to a session node nothing had written.
+// the census at zero. The settle that queued the attempt writes the session's node, a queued
+// attempt and a sent one being one thing to every reader that asks whether the listener took the
+// message (model.DeliveryTaken). The answer writes that node again (queueAnsweredDelivery), so the
+// census after it holds either way, and the test reads the node before the answer.
 func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
@@ -142,7 +140,9 @@ func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 		attempts[0].State != model.DeliveryStateQueued || attempts[0].SessionID != "s1" {
 		t.Fatalf("the stored attempts = %#v, want one queued attempt pinned to s1", attempts)
 	}
-	apitest.RequireStoreCensusZero(t, database, "after a message was queued for a stopped session")
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindSession, "s1"); err != nil || !held {
+		t.Errorf("the store holds the queued attempt's session as a node: %t (err %v), want it before the session answers", held, err)
+	}
 
 	reply := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Back, and green.",

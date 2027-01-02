@@ -48,6 +48,7 @@ const PAGE_PALETTE: Palette = {
   "border-choice": "page-quiet",
   "border-strong": "page-hair",
   danger: "page-failed",
+  disclosure: "page-quiet",
   "empty-state": "page-quiet",
   "ink-muted-strong": "page-muted",
   link: "page-ink",
@@ -70,8 +71,10 @@ const RAIL_PALETTE: Palette = {
   "border-choice": "rail-ink-muted",
   "border-strong": "rail-raised",
   danger: "rail-danger",
+  disclosure: "rail-ink-secondary",
   "empty-state": "rail-ink-muted",
   link: "rail-accent",
+  "link-hover": "rail-accent-hover",
   "on-primary": "rail",
   primary: "rail-badge",
   surface: "rail",
@@ -88,6 +91,7 @@ const ICON_RAIL_PALETTE: Palette = {
   "border-choice": "icon-rail-text",
   "border-strong": "icon-rail-active",
   danger: "rail-danger",
+  disclosure: "icon-rail-text",
   "empty-state": "icon-rail-text",
   link: "icon-rail-accent",
   "on-primary": "icon-rail",
@@ -212,8 +216,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 200)
-  throw new Error(`Expected 200 preserved colour roles, got ${names.length}`);
+if (names.length !== 196)
+  throw new Error(`Expected 196 preserved colour roles, got ${names.length}`);
 const differences = [
   ...strayColours(withoutComments(css)),
   ...paletteDifferences(withoutComments(css)),

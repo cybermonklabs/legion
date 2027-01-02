@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Login level 9 lets only the session listeners and Dispatch publish the kept notices on `envoy.kept.notices.>`, which the stream ENVOY_KEPT_NOTICES captures for Dispatch. Deploy the infrastructure release that holds level 9 and auth services that offer it before raising the hub. A hub below level 9 can still admit an auth service whose grants lack this deny. A hub that has ENVOY_KEPT_NOTICES cannot go back from level 9 to a lower level.
+time: 2027-01-01T13:25:04Z
+custom:
+  Issue: INFRA-3663

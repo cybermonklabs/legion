@@ -134,7 +134,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 }
 
 func dispatchWrote(frame contracts.Envelope, stored bus.StoredMessage) bool {
-	return stored.Keep.Since.IsZero() && frame.Source == "dispatch" && namesDispatchEvent(frame)
+	return stored.Keep.Since.IsZero() && frame.Source == "dispatch" && bus.NamesDispatchEvent(frame.SourceEventID)
 }
 
 const withdrawnFrameMark = ":past-withdrawn:"

@@ -69,6 +69,7 @@ test("rights R3: an unpaid foreign-rights list stops no read receipt or live cop
 
 test("rights R4: start survives changed and refresh until its stored", () => {
   const rig = new Rig().event({ kind: "up", under: own }).run().answer("list", changed(2n));
+  saveAll(rig);
   expect(signIns(rig)).toBe(1);
   signedIn(rig);
   expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
@@ -101,7 +102,7 @@ test("rights R6: changed own rights need one list and no second sign-in", () => 
 test("rights R7: a late second answer with the same list asks for no second sign-in", () => {
   const rig = hear(running(), 2n);
   const first = rig.last("list");
-  rig.advance(5_000);
+  rig.advance(10_000);
   const second = rig.last("list");
   expect(second.call).toBeGreaterThan(first.call);
   const say = ({ call }: typeof first) =>
@@ -120,7 +121,7 @@ test("rights R7: a late second answer with the same list asks for no second sign
 test("rights R8: a list whose answer is lost goes out again at its own pace, not at the brake's", () => {
   const rig = signedIn(competing());
   const stated = rig.calls("list").length;
-  rig.advance(5_000);
+  rig.advance(10_000);
   expect(rig.calls("list")).toHaveLength(stated + 1);
 });
 

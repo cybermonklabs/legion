@@ -30,14 +30,21 @@ func missingCheckGaps(coverage displaymodel.IssueCoverage) []string {
 	return gaps
 }
 
-func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, artifact model.Artifact) (gaps []string, unread bool) {
+// approvalCoverage is what an approval request says of the requirements of the spec it asks for.
+type approvalCoverage struct {
+	gaps      []string
+	unread    bool
+	indexOwed *displaymodel.IndexOwed
+}
+
+func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model.Actor, artifact model.Artifact) approvalCoverage {
 	if !core.IsSpecDocument(artifact) {
-		return []string{}, false
+		return approvalCoverage{gaps: []string{}}
 	}
-	coverage, err := documentkit.Of(s.Server).IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	coverage, err := documentkit.Of(s.Server).CheckCoverage(ctx, q, who, *artifact.IssueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
-		return []string{}, true
+		return approvalCoverage{gaps: []string{}, unread: true}
 	}
-	return missingCheckGaps(coverage), false
+	return approvalCoverage{gaps: missingCheckGaps(coverage), indexOwed: coverage.IndexOwed}
 }

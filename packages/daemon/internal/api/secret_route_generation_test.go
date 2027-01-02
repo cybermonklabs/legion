@@ -7,37 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
-
-type askRoundHook struct {
-	round  string
-	asked  func()
-	called bool
-}
-
-func (a *askRoundHook) Start(context.Context, time.Duration, bool) (ProjectReleaseResponse, bool, error) {
-	return ProjectReleaseResponse{}, false, nil
-}
-
-func (a *askRoundHook) Read(context.Context) (ProjectReleaseResponse, bool, error) {
-	return ProjectReleaseResponse{}, false, nil
-}
-
-func (a *askRoundHook) AskRound() string {
-	if !a.called {
-		a.called = true
-		a.asked()
-	}
-	return a.round
-}
-
-func (a *askRoundHook) Answer(context.Context, claim.Token, string, uint64, string) error {
-	return nil
-}
 
 func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *testing.T) {
 	t.Parallel()
@@ -76,23 +49,6 @@ func TestASecretRouteDoesNotActForAGenerationThatBeganAfterItsAuthentication(t *
 				return h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
 					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1, Reason: "phase complete",
 				}, nil)
-			}
-		}},
-		{"ready for update", func(t *testing.T, h *harness, machine *supervise.Machine, token claim.Token, generation uint64) {
-			if err := machine.Handle(h.ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: session}); err != nil {
-				t.Fatalf("ready at generation %d: %v", generation, err)
-			}
-			if err := machine.Handle(h.ctx, supervise.PodUpdateOpen{Claim: token, Round: testUpdateRound, Reasons: "image"}); err != nil {
-				t.Fatalf("open the update round: %v", err)
-			}
-		}, func(t *testing.T, h *harness, token claim.Token, old claim.RegisterResponse, advance func()) func() *httptest.ResponseRecorder {
-			h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Log: quiet,
-				ProjectRelease: &askRoundHook{round: "project:release", asked: advance}})
-			return func() *httptest.ResponseRecorder {
-				return h.readyForUpdate(claim.ReadyForUpdateRequest{
-					ClaimToken: token, SessionID: session, Secret: old.Secret, Generation: old.Generation + 1,
-					Round: testUpdateRound, Head: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
-				})
 			}
 		}},
 	} {

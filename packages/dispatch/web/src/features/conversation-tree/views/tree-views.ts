@@ -1,9 +1,9 @@
-import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
-import type { NodeState } from "../conversation-wire";
+import { parseDispatchReference } from "../../refs/routes";
+import { type AssembledTree, answerRowId, type TreeRow } from "../assemble";
+import { type NodeState, nodeAddress } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
-
-const NODE_ADDRESS = /^dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([^/?#\s]+)$/;
 
 export function stands(tree: AssembledTree, row: TreeRow): boolean {
   if (row.kind !== "answer") return STANDING.has(row.state);
@@ -23,12 +23,17 @@ function rowsOf(tree: AssembledTree, kind: TreeRow["kind"]): readonly TreeRow[] 
 function sourceRowOf(tree: AssembledTree, address: string): string | undefined {
   const exact = tree.byAddress.get(address);
   if (exact !== undefined) return exact;
-  const match = NODE_ADDRESS.exec(address);
-  if (match === null) return undefined;
-  const row = rowIdOf(match[1] ?? "", match[2] ?? "");
-  const answer = answerRowId(row);
-  if (tree.rows.has(answer)) return answer;
-  return tree.rows.has(row) ? row : undefined;
+  const route = parseDispatchReference(address);
+  if (route !== undefined && "id" in route) {
+    const row = rowIdOf(route.kind, route.id);
+    const answer = answerRowId(row);
+    if (tree.rows.has(answer)) return answer;
+    if (tree.rows.has(row)) return row;
+  }
+  return tree.order.find((id) => {
+    const node = tree.rows.get(id)?.node;
+    return node !== undefined && nodeAddress(node) === address;
+  });
 }
 
 export function furtherSources(tree: AssembledTree, row: TreeRow): readonly string[] {

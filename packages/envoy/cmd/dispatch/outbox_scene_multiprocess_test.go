@@ -172,7 +172,7 @@ func newOutboxScene(t *testing.T, pair *dispatchPair, issues, roleIssues, replyI
 	for index := range issues {
 		key, _ := pair.a.createIssueIn(t, project, fmt.Sprintf("Outbox %d", index+1), "Outbox.")
 		scene.issues = append(scene.issues, key)
-		families = append(families, "notifications.dispatch.issue."+key+".>")
+		families = append(families, contracts.DispatchIssueSubject(project, key, ">"))
 	}
 	scene.watcher = newTestSession(t, rig, "ses_"+name+"_watcher", families...)
 	holder, author := "ses_"+name+"_holder", "ses_"+name+"_author"

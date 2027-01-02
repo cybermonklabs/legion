@@ -29,6 +29,7 @@ const (
 	authOperator
 	authSessionMove
 	authHoldRead
+	authAccountOrOperator
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
@@ -108,6 +109,12 @@ const (
 	// is its row of appOperations, beside this; no operation mints a token, changes the App or its
 	// webhook, or hands over the App's JSON Web Token.
 	githubAppOperations
+	// setsGroups is telling the broker who is a member of each group (PUT /v1/groups): the whole
+	// set the broker keeps in its store (groups.Directory). A caller that wrote itself into a group
+	// would be a member of it, so once the broker decides by that set this is an approval authority
+	// over every group-owned secret, and the sync that reads the identity provider alone holds it,
+	// under a name of its own, group-sync, which holds nothing else.
+	setsGroups
 	// servesSessions is telling the broker that the caller is about to serve a session on its old mail
 	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
 	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
@@ -151,15 +158,17 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // no decision; token-reader is any other service that reads a token back, and does nothing else;
 // access-review is the identity a quarterly access review calls as, which reads the grant log and
 // nothing else; legion-daemond is the Legion daemons' service, which makes the App operations that
-// read the App and its installations and nothing else. The review is a name of its own rather than
-// another of Dispatch's powers because Dispatch's server already holds approval authority over
-// every person's secrets: giving the whole audit trail to that same name would widen what one
-// stolen token reads, while the review identity decides nothing and so is safe to hand to whoever
-// runs the review. A new caller is a deliberate row here, since a name is an authority and not a
-// label: a name this table does not know refuses the broker's boot.
+// read the App and its installations and nothing else; group-sync is the sync that tells the broker
+// each group's members (PUT /v1/groups) and does nothing else. The review is a name of its own
+// rather than another of Dispatch's powers because Dispatch's server already holds approval
+// authority over every person's secrets: giving the whole audit trail to that same name would widen
+// what one stolen token reads, while the review identity decides nothing and so is safe to hand to
+// whoever runs the review. A new caller is a deliberate row here, since a name is an authority and
+// not a label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
 	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"group-sync":     setsGroups,
 	"legion-daemond": githubAppOperations,
 	"listener":       readsTokensBack | servesSessions,
 	"token-reader":   readsTokensBack,
@@ -304,6 +313,20 @@ func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) rout
 func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.account.Name)
+	}}
+}
+
+// accountOrOperatorAuth is accountAuth for a route that the operator entry of BROKER_NATS_SERVICES
+// may call too, with the platform token that operatorAuth's routes take. A token that is not the
+// operator's is judged as accountAuth's is, also where the broker names no operator, so the power is
+// asked of a listed caller alone. A token for a NATS audience whose issuer could not be read is
+// 503 ISSUER_UNAVAILABLE with Retry-After. Where the broker cuts connections, the operator's token of
+// a pod or an account that the operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE
+// while that cannot be read (admitOperator). The handler is given the name that the answer's record
+// has for the caller, which it logs when it acts, and the operator's account, "" for a listed caller.
+func accountOrOperatorAuth(needs power, h func(s *server, w http.ResponseWriter, r *http.Request, callerName, operator string)) routeHandler {
+	return routeHandler{auth: authAccountOrOperator, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.principal(authAccountOrOperator).recorded, who.operator)
 	}}
 }
 
@@ -566,12 +589,6 @@ func routes() []apiRoute {
 		// registration of a later generation stays live. The caller authenticates as at the
 		// registration. Mounted only when the broker runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
-		// Keep the first proof key on the actor's binding so a later exchange cannot replace it.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings", bounded(wire.OAuthDeadline, serviceAuth((*server).registerActorBinding))},
-		// End only the generation the registrar names, so retries leave a newer generation live.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/end", bounded(wire.OAuthDeadline, serviceAuth((*server).endActorBinding))},
-		// Require a proof for the binding's URL so the actor needs no new Google assertion.
-		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/{id}/renew", bounded(wire.OAuthDeadline, public((*server).renewActorBinding))},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.
@@ -666,7 +683,20 @@ func routes() []apiRoute {
 		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
 		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
 		// does not answer is 500 INTERNAL before Dispatch gives up.
+		// With ?limit=, one or more and held at 200, and at least one ?state=, it answers a page of
+		// those records and next_after, which is the ?after= of the next page; the last page has
+		// none. The pages hold pending and expired records in one order, by requested_at and then
+		// record_id: newest first, or oldest first with ?sort=requested_at, which every page of one
+		// list sends alike. A page can hold fewer records than its limit and still name a next one,
+		// and is empty only where no record follows. A record that expires between two pages of both
+		// states keeps its place. One decided before its own page is read, and with the newest first
+		// one made after the first page, is on none of them. A page asked for in any other way, and
+		// ?sort= without a page, is 400 PAGE_INVALID.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
+		// Count the records GET /v1/pending lists for the named person in each ?state= asked for,
+		// under the same rules, time limit and failures. With no ?state=, it counts the records they
+		// can still decide, those of ?state=pending.
+		{http.MethodGet, "/v1/pending/count", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).countPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount
 		// token whose name carries relaysDecisions. It reads the record only once the caller is
@@ -722,8 +752,10 @@ func routes() []apiRoute {
 		// calls a restricted member is listed their own machines' and pods' logins alone, and so is
 		// anyone while Dispatch cannot say what kind of member the person is, but for a person it
 		// last answered a full member, read as one from the kind the broker keeps while Dispatch
-		// does not answer. The person is the one the caller names.
-		{http.MethodGet, "/v1/launcher-credentials", accountAuth(relaysDecisions, (*server).listLauncherCredentials)},
+		// does not answer. The person is the one the caller names. The operator entry of
+		// BROKER_NATS_SERVICES may call it too, for when Dispatch is away, and gets the person's own
+		// machines' and pods' logins alone.
+		{http.MethodGet, "/v1/launcher-credentials", accountOrOperatorAuth(relaysDecisions, (*server).listLauncherCredentials)},
 		// End a machine login, expired or not: a service's (its token login, or one a person approved
 		// before token logins) as anyone signed in, a person's machine's as the person who approved
 		// it, and a person's pod login as the person BROKER_POD_OPERATORS maps the pod's account to
@@ -740,8 +772,12 @@ func routes() []apiRoute {
 		// member the person is, who still ends their own, but for a person it last answered a full
 		// member, read as one from the kind the broker keeps while Dispatch does not answer. The
 		// revoking person is the login the request names, which the broker still takes on the
-		// caller's word: a revoke only takes power away.
-		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountAuth(relaysDecisions, (*server).revokeLauncherCredential)},
+		// caller's word: a revoke only takes power away. The operator entry of BROKER_NATS_SERVICES may
+		// call it too, for when Dispatch is away, and names the person in the same field: it ends that
+		// person's own machines' and pods' logins alone, a service's and another person's being 404
+		// NOT_FOUND to it, and the audit record then names that operator, not the person, as the one
+		// who revoked.
+		{http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", accountOrOperatorAuth(relaysDecisions, (*server).revokeLauncherCredential)},
 		// List the live grants the named person's Live grants page shows: each grant whose
 		// recorded approver is the person, the model judge's approvals in the person's stead
 		// included; each grant whose approver is a group whose last good read lists the person,
@@ -802,15 +838,17 @@ func routes() []apiRoute {
 		// by machine: one row per box key they signed in with and have not revoked, each naming
 		// the machine's Google account, the box key's thumbprint, and when the sign-in was made
 		// and last used. The person is the one the caller names, as it is for every list
-		// Dispatch's server relays.
-		{http.MethodGet, "/v1/person-signins", accountAuth(relaysDecisions, (*server).listPersonSignIns)},
+		// Dispatch's server relays. The operator may call it too, for when Dispatch is away.
+		{http.MethodGet, "/v1/person-signins", accountOrOperatorAuth(relaysDecisions, (*server).listPersonSignIns)},
 		// End one of the named person's sign-ins: that box key trades no token at the exchange
 		// again, and every access token already minted on that box under that sign-in ends in
 		// the revoke's own transaction, so none of them outlives it. The person's sign-ins on
 		// their other boxes keep working, and the box signs in again with a key of its own. The
 		// revoking person is the one the request names, which the broker takes on the caller's
-		// word: a revoke only takes power away.
-		{http.MethodPost, "/v1/person-signins/{id}/revoke", accountAuth(relaysDecisions, (*server).revokePersonSignIn)},
+		// word: a revoke only takes power away. The operator may call it too, for when Dispatch is
+		// away, and names the person in the same field; the audit record then names the operator,
+		// not the person, as the one who revoked.
+		{http.MethodPost, "/v1/person-signins/{id}/revoke", accountOrOperatorAuth(relaysDecisions, (*server).revokePersonSignIn)},
 		// End everything one Google account holds under an address another account now holds,
 		// whenever it was issued, and refuse it anything new there: a Dispatch that records
 		// accounts is to call it when another account takes an address it holds for a person
@@ -847,6 +885,19 @@ func routes() []apiRoute {
 		// period has committed before the review reads it. It is the one route readsGrantLog
 		// reaches: the review reads the broker's record and changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
+		// Tell the broker every group's members, the whole set at once, as a sync outside the
+		// broker read them from its identity provider: {"as_of": the RFC 3339 time the sync read
+		// them, "groups": {"<group address>": ["<member address>", …], …}}. It replaces the set
+		// the broker keeps in its store (groups.Directory) in one transaction, so a group the body
+		// leaves out is one the set does not hold from then on. A set whose as_of is not after the
+		// held one is 409 GROUPS_OUTDATED, whose held_as_of is the held set's as_of, and writes
+		// nothing; one more than a minute past the broker's clock is 400 GROUPS_AS_OF_AHEAD; a group
+		// the body names twice, in one spelling or two, is 400 GROUP_NAMED_TWICE; a body that gives
+		// as_of or groups twice, or any other key, is 400 GROUPS_BODY; a body past 8 MiB is 413
+		// REQUEST_TOO_LARGE. No admission check reads the set yet: every group a secret, a
+		// requesters entry or a roster names is still read from Google Workspace (groups.Reader).
+		// Answers {"revision", "changed"}. It is the one route setsGroups reaches.
+		{http.MethodPut, "/v1/groups", accountAuth(setsGroups, (*server).replaceGroups)},
 		// Make one GitHub App operation as the App BROKER_GITHUB_APP_OPERATIONS binds the caller
 		// to, and answer GitHub's answer as it came: its status, its body, and its Content-Type,
 		// Link, Retry-After, X-RateLimit-* and X-GitHub-Request-Id, marked Cipher-Upstream:

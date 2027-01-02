@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow the comment thread a comment is in, so a person's later replies there reach the session: rejoin a thread it left, or hear one it never wrote in. {id} is any comment of the thread, its first or a reply. A session's own credential follows for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a session that wrote in the thread and has not left it since follows it already, and its how stays writer. Following a thread the session already follows answers the same and writes nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: follow the ask; 409 THREAD_ROOTLESS for a thread that reaches no first comment.",
+    "description": "Follow the comment thread a comment is in, so a person's later replies there reach the session: rejoin a thread it left, or hear one it never wrote in. {id} is any comment of the thread, its first or a reply. A session's own credential follows for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a session that wrote in the thread and has not left it since follows it already, and its how stays writer. Following a thread the session already follows answers the same and writes nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: follow the ask; 409 THREAD_ROOTLESS for a thread that reaches no first comment.",
     "operationId": "putApiV2CommentsByIdFollowersBySessionId",
     "parameters": [
       {
@@ -206,6 +206,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -217,12 +218,13 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Leave the comment thread a comment is in, so a person's later replies there no longer reach the session, as a writer in the thread, of its document or of the issue's spec; a reply that mentions it still does, the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins it. {id} is any comment of the thread, its first or a reply. A session's own credential leaves for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204, also for a session that never followed the thread, whose leave is recorded, and for one that has left it, which writes nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: unfollow the ask; 409 THREAD_ROOTLESS for a thread that reaches no first comment.",
+    "description": "Leave the comment thread a comment is in, so a person's later replies there no longer reach the session, as a writer in the thread, of its document or of the issue's spec; a reply that mentions it still does, the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins it. {id} is any comment of the thread, its first or a reply. A session's own credential leaves for itself, and a credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204, also for a session that never followed the thread, whose leave is recorded, and for one that has left it, which writes nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: unfollow the ask; 409 THREAD_ROOTLESS for a thread that reaches no first comment.",
     "operationId": "deleteApiV2CommentsByIdFollowersBySessionId",
     "parameters": [
       {
@@ -440,6 +442,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -451,7 +454,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

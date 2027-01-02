@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -172,10 +173,17 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	if err != nil {
 		return err
 	}
+	var failed []error
+	var retros []claim.Token
+	if slices.ContainsFunc(claims, func(c supervise.Claim) bool { return supervise.ClaimOver(&c) }) {
+		if retros, err = r.store.OpenRetroClaims(reading, l.spec.Issue); err != nil {
+			failed = append(failed, err)
+		}
+	}
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) && !slices.Contains(retros, c.Token) {
 			continue
 		}
 		if byRole[c.Role] == nil {
@@ -183,7 +191,6 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 		}
 		byRole[c.Role][slot] = c.Role
 	}
-	var failed []error
 	for _, role := range slices.Sorted(maps.Keys(byRole)) {
 		if err := r.takeAgentSlots(reading, l, byRole[role]); err != nil {
 			failed = append(failed, err)
@@ -473,7 +480,13 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 	microVMFlags, tokenMounts := microVMLauncher(r, l)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
-	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	container := r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	container.Env = append(slices.Clip(container.Env), corev1.EnvVar{Name: launcher.ProbeAddressVariable, Value: fmt.Sprintf(":%d", launcher.ProbePort)})
+	container.ReadinessProbe = &corev1.Probe{
+		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: launcher.ProbePath, Port: intstr.FromInt32(launcher.ProbePort)}},
+		PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30,
+	}
+	return container
 }
 
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
@@ -632,7 +645,7 @@ func roleHomesVolumes() []corev1.Volume {
 
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var review []corev1.EnvVar
-	if l.spec.ReviewHead != "" {
+	if l.spec.ReviewHead != "" && (l.spec.TaskWorktree == nil || l.spec.ReviewsRecordedCommits()) {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},

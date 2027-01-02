@@ -3,7 +3,7 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { DispatchClient, type DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -17,8 +17,10 @@ import {
   createFailureLogGate,
   createLegionDaemonClient,
   type LegionDaemonClient,
+  withBound,
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
+import { readGoalContext, readGoalState } from "@legion/pi-shared/goal-context";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { withoutHostIntent } from "@legion/pi-shared/host-intent";
@@ -65,7 +67,7 @@ import {
 } from "@legion/pi-shared/session-activity";
 import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -78,6 +80,7 @@ import {
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
+  tookPartInVendorBase,
   trialLineageFor,
 } from "../src/arm-prompt-exposure";
 import {
@@ -96,6 +99,7 @@ import { classifySession, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
 import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
+import { createGoalContextHook, GOAL_CONTEXT_DEADLINE_MS } from "../src/goal-context-hook";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
@@ -114,8 +118,10 @@ import {
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
+  ASSIGNEE_READ_MS,
   createVendorBaseTrial,
   type TrialExposure,
+  type TrialSeat,
   vendorBaseTrialVariable,
 } from "../src/vendor-base-trial";
 import {
@@ -355,12 +361,16 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   let daemonClient: LegionDaemonClient | undefined;
-  const roleDaemon = (): LegionDaemonClient => {
-    daemonClient ??= createLegionDaemonClient(
-      requiredEnvironment(process.env, "LEGION_DAEMON_URL"),
-      { pluginContract: PLUGIN_CONTRACT }
-    );
-    return daemonClient;
+  const roleDaemon = (signal?: AbortSignal): LegionDaemonClient => {
+    if (signal === undefined && daemonClient !== undefined) return daemonClient;
+    const client = createLegionDaemonClient(requiredEnvironment(process.env, "LEGION_DAEMON_URL"), {
+      pluginContract: PLUGIN_CONTRACT,
+      ...(signal === undefined
+        ? {}
+        : { fetch: ((input, init) => fetch(input, { ...init, signal })) as typeof fetch }),
+    });
+    if (signal === undefined) daemonClient = client;
+    return client;
   };
 
   const turnOutcomes = createTurnOutcomeReporter({
@@ -412,7 +422,8 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   const sessionDispatchClient = async (
-    session: string | (() => string) = currentSessionID
+    session: string | (() => string) = currentSessionID,
+    options: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal"> = {}
   ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
@@ -425,6 +436,7 @@ export default function legionExtension(pi: PiApi): void {
     return config === null
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
+          ...options,
           userAgent: PI_LEGION_USER_AGENT,
         });
   };
@@ -736,9 +748,11 @@ export default function legionExtension(pi: PiApi): void {
     now: Date.now,
     assigneeOf: async (issueKey) => {
       try {
-        const client = await sessionDispatchClient();
+        const client = await sessionDispatchClient(currentSessionID, {
+          deadlineMs: ASSIGNEE_READ_MS,
+        });
         if (!client) throw new Error("the session has no Dispatch settings");
-        const details = await client.getIssue(issueKey);
+        const details = await client.getIssue(issueKey, []);
         const read = details ? Reflect.get(details, "assignee") : undefined;
         return typeof read === "string" ? read : undefined;
       } catch (error) {
@@ -771,6 +785,8 @@ export default function legionExtension(pi: PiApi): void {
     return {
       subagent,
       issueKey,
+      tookPart: (seat: TrialSeat) =>
+        tookPartInVendorBase(context.sessionManager.getBranch?.() ?? [], seat),
       model: current && {
         provider: current.provider,
         id: current.id,
@@ -780,7 +796,11 @@ export default function legionExtension(pi: PiApi): void {
       ...(tools ? { tools } : {}),
     };
   };
+  let journaledVendorBase:
+    | { readonly sessionID: string; readonly exposure: TrialExposure }
+    | undefined;
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
+    journaledVendorBase = { sessionID: context.sessionManager.getSessionId(), exposure };
     const record = {
       v: 1,
       live: { ...exposure, surface: "system_prompt", transform: "vendor-base" },
@@ -850,17 +870,74 @@ export default function legionExtension(pi: PiApi): void {
     controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
   });
-  pi.on("context", async (event) => {
+  const goalContext = createGoalContextHook();
+
+  pi.on("context", async (event, context) => {
+    const noticeId = resentNoticeId;
+    const deduplicated =
+      noticeId === undefined
+        ? undefined
+        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, noticeId);
+    const history = deduplicated ?? event.messages;
     const reflection = reflectionContext(event.messages, memoryArm);
-    if (resentNoticeId === undefined) return reflection;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(
-      reflection?.messages ?? event.messages,
-      resentNoticeId
-    );
-    return messages === undefined ? reflection : { messages };
+    const goal = await rereadArchitectGoal(history, context);
+    if (reflection === undefined) {
+      const messages = goal ?? deduplicated;
+      return messages === undefined ? undefined : { messages };
+    }
+
+    const messages =
+      noticeId === undefined
+        ? reflection.messages
+        : (withoutRepeatedWorkspaceRecreatedNotice(reflection.messages, noticeId) ??
+          reflection.messages);
+    return {
+      messages: goal === undefined ? messages : [...messages, ...goal.slice(history.length)],
+    };
   });
 
+  const hostCompacting = async (sessionID: string): Promise<boolean> => {
+    try {
+      return liveSessionCompacting(sessionID);
+    } catch {
+      return false;
+    }
+  };
+
+  const rereadArchitectGoal = async (
+    messages: readonly unknown[],
+    context: SessionContext
+  ): Promise<unknown[] | undefined> => {
+    if (subagentEvent(context)) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim?.role !== "architect" || claim.issue !== claim.tree) return undefined;
+    const branch = context.sessionManager.getBranch?.() ?? [];
+    const result = await goalContext.read({
+      sessionID,
+      messages,
+      branch,
+      compacting: await hostCompacting(sessionID),
+      read: () =>
+        withBound(async (signal) => {
+          const { claimToken, secret, tree: root } = claim;
+          const goal = await readGoalState(roleDaemon(signal), { claimToken, secret }, root);
+          if (goal.state.issues[root]?.goal === undefined) return { kind: "closed" };
+          const dispatch = await sessionDispatchClient(currentSessionID, {
+            deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+            retryNoRoute: false,
+            signal,
+          });
+          if (dispatch === undefined) throw new Error("this session has no Dispatch configuration");
+          return await readGoalContext({ root, ...goal, dispatch, now: Date.now });
+        }, GOAL_CONTEXT_DEADLINE_MS),
+    });
+    return context.sessionManager.getSessionId() === sessionID ? result : undefined;
+  };
   pi.on("assistant_message", async (event, context) => {
+    if (!subagentEvent(context)) {
+      goalContext.replyCompleted(context.sessionManager.getSessionId(), event.message.stopReason);
+    }
     if (!(await modelFallbackSession(context))) return;
     modelFallback.replyFinalized(event.message, context);
   });
@@ -971,12 +1048,13 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_provider_request", async (event, context) => {
     if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
     const sessionID = context.sessionManager.getSessionId();
-    const { payload, failure } = await vendorBaseTrial.payload({
+    const { payload, exposure } = await vendorBaseTrial.payload({
       ...(await vendorBaseInput(context)),
       payload: event.payload,
     });
     if (context.sessionManager.getSessionId() !== sessionID) return undefined;
-    if (failure) journalVendorBase(context, failure);
+    if (exposure && !Bun.deepEquals(journaledVendorBase, { sessionID, exposure }))
+      journalVendorBase(context, exposure);
     return payload;
   });
   pi.on("agent_end", async (event, context) => {

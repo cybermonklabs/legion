@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -152,6 +153,78 @@ func TestTheHeldBlockRefReadProbesEachRowsBlockNode(t *testing.T) {
 		} else {
 			t.Logf("the held read with its guard as it stood under %s reads %.0f rows of graph_nodes, as the control must", mode, stood.rows)
 		}
+	}
+}
+
+func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool := database.Pool
+	const documents, step = 3000, 1000
+	seedWalkedIssues(t, database, 1, nil)
+	seedWalkedDocuments(t, database, documents, nil, nil)
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze artifacts, graph_nodes`); err != nil {
+		t.Fatalf("analyze the walked tables: %v", err)
+	}
+	read := objectKinds[slices.IndexFunc(objectKinds, func(kind objectKind) bool { return kind.kind == graphstore.KindArtifact })].read
+	unbounded := strings.Replace(read, documentStepNodes, "", 1)
+	if unbounded == read {
+		t.Fatal("the control is the statement itself: the bounds of the nodes were not found in it")
+	}
+	keys := explaintest.NewIndexKeys(pool)
+	byIndex, joinedWhole := "set local enable_seqscan = off", "set local enable_nestloop = off"
+	nodesRead := func(sql string, settings ...string) (planReads, string) {
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, pool, sql, settings,
+			fmt.Sprintf("WALK-10001/%d", 10000+documents-step), backfillBatch, fmt.Sprintf("WALK-10001/%d", 10000+documents))
+		return relationReads(t, keys, plan, "graph_nodes", "graph_nodes_pkey"), explaintest.Outline(t, plan)
+	}
+	for _, settings := range [][]string{{byIndex}, {byIndex, joinedWhole}} {
+		if reads, plan := nodesRead(read, settings...); reads.rows > step || len(reads.unprobed) > 0 {
+			t.Errorf("under %q a step of %d documents reads %.0f nodes, and %q by no key, want those of its own documents by their key:\n%s", settings, step, reads.rows, reads.unprobed, plan)
+		}
+	}
+	if reads, plan := nodesRead(unbounded, byIndex, joinedWhole); reads.rows < documents {
+		t.Errorf("without its bounds, the control, a step of %d documents reads %.0f nodes, want all %d, so this test cannot tell the two apart:\n%s", step, reads.rows, documents, plan)
+	}
+}
+
+const orphanedDocumentNodeAsJoins = `n.state <> 'gone'
+		and not exists (select 1 from artifacts a where a.ref_key = n.id)
+		and exists (select 1 from issues i where i.key = split_part(n.id, '/', 1))`
+
+func TestAStepOfTheOrphanWalkProbesTheRowOfEachOfItsNodes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool := database.Pool
+	const issues, documents, step, orphans = 1000, 3000, 1000, 2
+	seedWalkedIssues(t, database, issues, []int{})
+	seedWalkedDocuments(t, database, documents, nil, []int{documents - step + 1, documents})
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze artifacts, graph_nodes, issues`); err != nil {
+		t.Fatalf("analyze the walked tables: %v", err)
+	}
+	asJoins := strings.Replace(orphanedDocumentStep, orphanedDocumentNode("n"), orphanedDocumentNodeAsJoins, 1)
+	if asJoins == orphanedDocumentStep {
+		t.Fatal("the control is the statement itself: its condition was not found in it")
+	}
+	keys := explaintest.NewIndexKeys(pool)
+	byIndex, joinedWhole := "set local enable_seqscan = off", "set local enable_nestloop = off"
+	stepRead := func(sql string, settings ...string) (rows, parents planReads, unprobed []string, plan string) {
+		read := explaintest.AnalyzedPlanUnder(t, ctx, pool, sql, settings,
+			fmt.Sprintf("WALK-10001/%d", 10000+documents-step), fmt.Sprintf("WALK-10001/%d", 10000+documents))
+		nodes := relationReads(t, keys, read, "graph_nodes", "graph_nodes_pkey")
+		rows, parents = relationReads(t, keys, read, "artifacts", "artifacts_ref_key_key"), relationReads(t, keys, read, "issues", "issues_pkey")
+		return rows, parents, slices.Concat(nodes.unprobed, rows.unprobed, parents.unprobed), explaintest.Outline(t, read)
+	}
+	for _, settings := range [][]string{{byIndex}, {byIndex, joinedWhole}} {
+		if rows, parents, unprobed, plan := stepRead(orphanedDocumentStep, settings...); rows.probeLoops != step || parents.probeLoops != orphans || len(unprobed) > 0 {
+			t.Errorf("under %q a step of %d nodes, %d of them orphaned, probes artifacts %.0f times and issues %.0f times, and reads %q by no key, want the row of each node and the issue of each orphaned one:\n%s",
+				settings, step, orphans, rows.probeLoops, parents.probeLoops, unprobed, plan)
+		}
+	}
+	if rows, _, _, plan := stepRead(asJoins, byIndex, joinedWhole); rows.rows < documents-orphans {
+		t.Errorf("as joins, the control, a step of %d nodes reads %.0f rows of artifacts, want all %d, so this test cannot tell the two apart:\n%s", step, rows.rows, documents-orphans, plan)
 	}
 }
 

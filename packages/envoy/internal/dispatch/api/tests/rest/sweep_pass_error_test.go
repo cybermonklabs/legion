@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) {
@@ -37,12 +38,10 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 			id      *string
 			overdue float64
 		}{{&failing, 2}, {&next, 1}} {
-			if err := database.Pool.QueryRow(ctx, `
+			facts.Row(t, database.Pool, run.id, `
 				insert into going_requests (author, project, words, ends_at)
 				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - make_interval(secs => $1))
-				returning id::text`, run.overdue).Scan(run.id); err != nil {
-				t.Fatalf("record an overdue run: %v", err)
-			}
+				returning id::text`, run.overdue)
 		}
 		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 			create function going_sweep_test_time_out() returns trigger language plpgsql as $$
@@ -255,6 +254,20 @@ type boundRecordingTx struct {
 func (r *boundRecordingTx) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
 	r.args = append(r.args, args)
 	return pgconn.CommandTag{}, nil
+}
+
+func TestASettlementThatItsOwnLimitStopsIsNotTheEndOfThePass(t *testing.T) {
+	t.Parallel()
+	ticks := clocktest.New(time.Now())
+	pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, usecases.MaintenanceSweepInterval)
+	defer stop()
+	settlement := conversations.NewSettlementTxForTest(core.SettlementTxFieldsForTest{Tx: &boundRecordingTx{}, Cutoff: *core.NewSweepCutoffForTest(core.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(usecases.MaintenanceSweepInterval)})})
+	work, end := context.WithCancel(pass)
+	end()
+	err := conversations.SettlementTxBeforeForTest(settlement, work)
+	if !errors.Is(err, context.Canceled) || conversations.SettlementBoundHitForTest(pass, err) {
+		t.Errorf("before in a settlement that its limit stopped = %v, taken for the end of the pass: %t; want context.Canceled, and a pass that goes on", err, conversations.SettlementBoundHitForTest(pass, err))
+	}
 }
 
 func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {

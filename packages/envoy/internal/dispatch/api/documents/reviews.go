@@ -2,7 +2,7 @@ package documents
 
 import (
 	"context"
-
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -50,7 +51,7 @@ func (s *Server) loadReviews(ctx context.Context, q core.Queryer, artifactID str
 }
 
 func (s *Server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
-	artifact, err := s.LoadArtifact(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := core.LoadArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -63,7 +64,7 @@ func (s *Server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(reviews, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, reads)
+	routing.WriteJSON(w, http.StatusOK, reads)
 }
 
 type createArtifactReviewInput struct {
@@ -107,10 +108,9 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 }
 
 func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.recordReview(w, r, actor, input, readVersion)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.recordReview(w, r, actor, input, readVersion)
+	}) {
 		return
 	}
 	state := strings.TrimSpace(input.State)
@@ -137,7 +137,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	var artifact model.Artifact
 	var lock store.OwnerLock
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r); err != nil {
+		if artifact, err = documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r); err != nil {
 			return err
 		}
 		if artifact.Kind != "doc" {
@@ -187,12 +187,13 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	appended := []*model.Event{}
 	var askID *string
+	var dismissed asking.Dismissal
 	if open != nil {
 		selected := docs.ApprovalOptionApprove
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
+		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor, &dismissed)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -210,11 +211,12 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), core.AppendedEvents(appended...)...)
+	dismissed.Note(r.Context())
+	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 	if reason != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	core.WriteJSON(w, http.StatusCreated, *review)
+	routing.WriteJSON(w, http.StatusCreated, *review)
 }
 
 type ApprovalRequestInput struct {
@@ -230,6 +232,7 @@ type approvalRequestResponse struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
 	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
 }
 
@@ -239,7 +242,7 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if status, answer, ok := s.RequestApproval(w, r, input, nil, nil); ok {
-		core.WriteJSON(w, status, answer)
+		routing.WriteJSON(w, status, answer)
 	}
 }
 
@@ -275,14 +278,14 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		return
 	}
 	if document == nil {
-		loaded, err := s.LoadArtifact(r.Context(), pool, r.PathValue("id"))
+		loaded, err := core.LoadArtifactRowByID(r.Context(), pool, r.PathValue("id"))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		document = &loaded
 	}
-	coverage, coverageUnread := s.approvalCoverage(r.Context(), pool, actor, *document)
+	coverage := s.approvalCoverage(r.Context(), pool, actor, *document)
 
 	var held requestedDocuments
 	var waitingOnPerson string
@@ -297,7 +300,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
 				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, conversationkit.TermsUnheld(), documents, specform.ActRequest)
-				if err != nil || readBack != nil {
+				if err != nil {
 					return nil, err
 				}
 				return form.SummaryFor(ctx, tx, held.artifact.ID)
@@ -307,10 +310,15 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			}
 			if open == nil {
 				on := core.OwnerForArtifact(held.artifact)
-				waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID})
-				return "", err
+				if waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID}); err != nil {
+					return "", err
+				}
+				return "", refuseUnreadApprover(ctx, tx, held, nil, waitingOnPerson)
 			}
 			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
+				return "", err
+			}
+			if err := refuseUnreadApprover(ctx, tx, held, open, waitingOnPerson); err != nil {
 				return "", err
 			}
 			facts, err := asks.FactsUnchecked(ctx, tx, open.ID)
@@ -328,14 +336,15 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 		return
 	}
 	trees, artifact := texttrees.Wanted(r), held.artifact
-	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version, Coverage: coverage, CoverageUnread: coverageUnread, SpecForm: formSummary}
+	answer = approvalRequestResponse{ArtifactID: artifact.ID, Version: held.Documents[0].Version,
+		Coverage: coverage.gaps, CoverageUnread: coverage.unread, IndexOwed: coverage.indexOwed, SpecForm: formSummary}
 	if requesting.Ask == nil {
 		answer.Approval = newArtifactApprovalRead(*artifact.Approval, trees)
 		return http.StatusOK, answer, true
 	}
 	ask := *requesting.Ask
 	ask.WaitingOnPerson = waitingOnPerson
-	s.Publish(r.Context(), requesting.Events...)
+	s.PublishAt(r.Context(), requesting.CommittedAt, requesting.Events...)
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), ask.ID, ask.Question)
 	status = http.StatusOK
 	if slices.ContainsFunc(requesting.Events, func(event model.Event) bool { return event.Type != "ask.follower_added" }) {
@@ -346,9 +355,32 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	return status, answer, true
 }
 
+func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocuments, open *asks.Ask, person string) error {
+	if held.everyoneReads || person == "" {
+		return nil
+	}
+	err := asks.RefuseUnread(ctx, tx, asks.Ask{IssueKey: held.Owner.IssueKey, ArtifactID: held.Owner.ArtifactID, AskedOf: &person})
+	if !errors.As(err, new(asks.Unread)) {
+		return err
+	}
+	who := strconv.Quote(person) + ", whom the approval request would wait on,"
+	if _, restricted := core.RestrictedPersonViewer(ctx); restricted {
+		who = "the person whom the approval request would wait on"
+	}
+	instead := "assign the issue to somebody who can"
+	switch {
+	case open != nil && open.AskedOf != nil:
+		instead = "hand the open request on to somebody who can"
+	case held.Owner.IssueKey == nil:
+		instead = "make somebody who can the project's default assignee"
+	}
+	return core.Errorf(apicode.AssigneeNotAllowed, "%s can't read this project: %s, then ask again", who, instead)
+}
+
 type requestedDocuments struct {
 	asking.Requested
-	artifact model.Artifact
+	everyoneReads bool
+	artifact      model.Artifact
 	// taskSlots says whether the document's issue holds a task slot. A request moves only the
 	// readiness of task slots (taskApprovalRequestChanged, through workflowstore.TaskReadinessChanged),
 	// so for an issue that never selected a task-form workflow the request reads nothing more.
@@ -359,7 +391,7 @@ func (s *Server) holdRequestedDocuments(
 	ctx context.Context, tx pgx.Tx, r *http.Request, withVerification bool, summary string,
 ) (requestedDocuments, error) {
 	refused := func(err error) (requestedDocuments, error) { return requestedDocuments{}, err }
-	artifact, err := documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r)
 	if err != nil {
 		return refused(err)
 	}
@@ -371,7 +403,7 @@ func (s *Server) holdRequestedDocuments(
 	if err != nil {
 		return refused(err)
 	}
-	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification, core.RequestAPIVersion(r))
+	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification)
 	if err != nil {
 		return refused(err)
 	}
@@ -384,9 +416,13 @@ func (s *Server) holdRequestedDocuments(
 	}}
 	var spec *string
 	batch := &pgx.Batch{}
-	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact}, core.NewestListedVersion)
-	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`, exists (select 1 from workflow_task_slots where issue_key = $1::text)`,
-		owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&requested.At, &spec, &requested.taskSlots) })
+	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact},
+		func(*model.Artifact) int { return documents[0].Version })
+	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`,
+		exists (select 1 from workflow_task_slots where issue_key = $1::text), `+asks.EveryoneReadsSQL,
+		owner.IssueKey).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&requested.At, &spec, &requested.taskSlots, &requested.everyoneReads)
+	})
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return refused(err)
 	}
@@ -417,11 +453,10 @@ func ApprovedDocumentRefusal(artifact model.Artifact) error {
 	return nil
 }
 
-func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool, version core.ApiVersion) ([]model.AskApprovalDocument, error) {
+func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool) ([]model.AskApprovalDocument, error) {
 	if core.DocumentPlays(artifact, model.ArtifactRolePlan) {
 		return nil, core.Errorf(apicode.PlanApprovedByReview,
-			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
-			core.VersionPrefix(version))
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v2/artifacts/{id}/plan-reviews)")
 	}
 	if includeVerification && !core.IsSpecDocument(artifact) {
 		return nil, core.Errorf(apicode.NotSpecDocument,
@@ -529,7 +564,7 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 	}
 	var artifact model.Artifact
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if artifact, err = documentkit.Of(s.Server).LoadArtifactForRequest(ctx, tx, r); err != nil {
+		if artifact, err = documentkit.Of(s.Server).LoadArtifactRowForRequest(ctx, tx, r); err != nil {
 			return err
 		}
 		if err := PlanReviewDocumentRefusal(artifact); err != nil {
@@ -563,8 +598,8 @@ func (s *Server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), *reviewEvent)
-	core.WriteJSON(w, http.StatusCreated, review)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *reviewEvent)
+	routing.WriteJSON(w, http.StatusCreated, review)
 }
 
 func PlanReviewDocumentRefusal(artifact model.Artifact) error {

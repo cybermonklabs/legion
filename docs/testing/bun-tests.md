@@ -48,7 +48,8 @@ The one Bun package that does not is the fixture package itself, which holds no 
 
 - `bazel/bun/runner.sh` gives each command a private `TMPDIR`, made under the caller's `TMPDIR` when that is set and not empty, and under `/tmp` otherwise.
   A non-empty `TMPDIR` that does not name an absolute directory the runner can make a directory in stops the runner with exit 2, before it copies the runfiles or runs the command.
-  The runner removes only its private directory on exit, and leaves the caller's directory as it found it.
+  The runner removes only its private directory on exit, and tries the removal for two to three seconds, because a process that outlives the command can still write there.
+  Where it gives up, the directory stays in the caller's: the runner says in one line what is left, a target with `tmpdir_left_empty` fails, and every other target keeps the command's own status.
 
 - When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
   It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
@@ -94,7 +95,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
 
 - A suite that runs jj or git takes its isolation from `versionControlEnvironment` (`@legion/test-fixtures/version-control-environment`): a home of the suite's own with a jj configuration file in it, no git configuration at all (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), no credential prompt, and the identity jj commits as.
   So neither the developer's `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result.
-  In an issue pod the `git` first on `PATH` is Legion's wrapper, whose pre-push hook clears a push that can only write to a local path, such as a row's push to a bare repository under its own directory, so the fixture carries no shared leak check and a suite whose rows push only to such a path names none.
+  In an issue pod the `git` first on `PATH` is Legion's wrapper, which runs no leak check on a push, so the fixture carries no shared leak check.
   A suite whose code under test starts jj with the process's own environment puts those names on `process.env` itself, and hands `versionControlNames` to `restoreEnvironment` so the next file finds its own again.
 
 - A suite that means git or jj itself runs the binary that `git` or `jj` on `PATH` runs, `gitBinary(dir)` or `jjBinary(dir)` (`@legion/test-fixtures/version-control-tools`), by its path, and hands that path to the code under test as well (an argument, or a directory of its own first on the child's `PATH`), never the bare name.
@@ -169,7 +170,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
 
 - A server a suite or a rig script starts never binds a port the caller found free and let go of:
   any other program on the machine can take that port first, and the server then fails to start or another program answers in its place.
-  The server binds port 0 and the caller reads the port from what the server reports (natsd's `-p -1 -m -1`, the listener's `PORT=0`, a broker's `*_LISTEN_ADDR` of `127.0.0.1:0`, `moto_server -p 0`, `python3 -u -m http.server 0`, `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no TCP port, as the Dispatch e2e harness's Postgres does in both providers (`packages/dispatch/e2e/harness-postgres.ts`).
+  The server binds port 0 and the caller reads the port from what the server reports (natsd's `-p -1 -m -1`, the listener's `PORT=0`, a broker's `*_LISTEN_ADDR` of `127.0.0.1:0`, `python3 -u -m http.server 0`, `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no TCP port, as the Dispatch e2e harness's Postgres does in both providers (`packages/dispatch/e2e/harness-postgres.ts`).
   A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it).
   A port a process names as closed for its whole life is held bound and never listening (`holdRefusedPort` in `@legion/test-fixtures/refused-port`), and a broker that must refuse and later answer at one address is a listener the row holds from its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in `packages/claude-envoy/tests/channel-nats.test.ts`).
   A row that needs a port every connection to is refused holds one the same way, bound and never listening, for as long as the row dials it (`refusingOrigin` in `@legion/test-fixtures/refused-port`, called inside the row, so a hold that fails fails that row alone):

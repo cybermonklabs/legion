@@ -74,8 +74,8 @@ function argumentDescription(name: string, field: string): string {
   return argument?.description ?? argument?.unwrap?.().description ?? "";
 }
 
-function goListValues(goPackage: string, name: string): string[] {
-  const directory = join(import.meta.dir, "../../envoy/internal/dispatch", goPackage);
+function goListValues(packageDirectory: string, name: string): string[] {
+  const directory = join(import.meta.dir, "../../envoy/internal", packageDirectory);
   for (const file of readdirSync(directory)) {
     if (!file.endsWith(".go") || file.endsWith("_test.go")) continue;
     const source = readFileSync(join(directory, file), "utf8");
@@ -101,6 +101,7 @@ const validCalls = {
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
   dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
   dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
+  dispatch_milestone: specFor("dispatch_milestone").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },
@@ -192,17 +193,6 @@ const validCalls = {
   dispatch_steps: { issue: "DSP-1" },
   dispatch_plans: { project: "INFRA" },
   dispatch_inbox: {},
-  dispatch_lens: specFor("dispatch_lens").example,
-  dispatch_finding: specFor("dispatch_finding").example,
-  dispatch_risk: specFor("dispatch_risk").example,
-  dispatch_constraint: specFor("dispatch_constraint").example,
-  dispatch_constraints: { issue: "DSP-1" },
-  dispatch_pointer: specFor("dispatch_pointer").example,
-  dispatch_lenses: { on: "dispatch://DSP-1/spec" },
-  dispatch_state: specFor("dispatch_state").example,
-  dispatch_settle: specFor("dispatch_settle").example,
-  dispatch_proposed: { issue: "DSP-1" },
-  dispatch_premortem_convert: specFor("dispatch_premortem_convert").example,
 } as const;
 
 function schemaFor(name: keyof typeof validCalls) {
@@ -315,9 +305,11 @@ describe("dispatchToolSpecs", () => {
   test("each list that the generated Go tools take from Go holds this package's values, in its order", () => {
     expect(goValueLists.size).toBeGreaterThan(0);
     for (const [values, list] of goValueLists) {
-      expect(goListValues(list.package, list.name), `${list.package}.${list.name}`).toEqual([
-        ...values,
-      ]);
+      const { directory, name } = list.declaration ?? {
+        directory: `dispatch/${list.package}`,
+        name: list.name,
+      };
+      expect(goListValues(directory, name), `${list.package}.${list.name}`).toEqual([...values]);
     }
   });
 
@@ -634,23 +626,6 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_pointer takes from with a retarget alone, and refuses a call that breaks either half", () => {
-    const schema = schemaFor("dispatch_pointer");
-    const retarget: Record<string, unknown> = validCalls.dispatch_pointer;
-    const { from: _from, ...withoutFrom } = retarget;
-    const refusal = (args: Record<string, unknown>) =>
-      schema.safeParse(args).error?.issues.map((issue) => issue.message);
-
-    expect(schema.safeParse(retarget).success).toBe(true);
-    expect(schema.safeParse({ ...withoutFrom, action: "append" }).success).toBe(true);
-    const rules = refusal(withoutFrom) ?? [];
-    expect(rules).toHaveLength(1);
-    expect(rules[0]).toMatch(/\bfrom\b/);
-    expect(rules[0]).toMatch(/\bretarget\b/);
-    expect(refusal({ ...retarget, action: "append" })).toEqual(rules);
-    expect(refusal({ ...retarget, action: "retract" })).toEqual(rules);
-  });
-
   test("dispatch_result with project is a CI job's result of a check of the spec files, and takes check, verdict, commit and observed alone", () => {
     const schema = schemaFor("dispatch_result");
     const refusal = (args: Record<string, unknown>) =>
@@ -705,7 +680,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
+  test("dispatch_results requires one owner and a commit for project results", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -718,49 +693,34 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(project).success).toBe(true);
     expect(schema.safeParse({ project: "ACME", commit: project.commit }).success).toBe(true);
-    expect(schema.safeParse({ project: "ACME", commit: project.commit, reads: true }).success).toBe(
-      true
-    );
-    expect(
-      schema.safeParse({ project: "ACME", commit: project.commit, reads: true, json: true }).success
-    ).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
-      expect(refusal(args)).toHaveLength(1);
-    }
-    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+    for (const args of [{}, { ...project, issue: "DSP-1" }, { project: "ACME" }]) {
       expect(refusal(args)).toHaveLength(1);
     }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
-      "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
     expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
       "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
-    const readsWithCheck = refusal({ ...project, reads: true });
-    expect(readsWithCheck).toHaveLength(1);
-    expect(readsWithCheck?.[0]).toContain("--reads");
-    expect(readsWithCheck?.[0]).toContain("--check");
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", reads: true, json: true }).success).toBe(false);
     const issueWithProjectFields = {
       issue: "DSP-1",
       commit: project.commit,
       check: "p-1",
-      reads: true,
     };
     const problems = refusal({ ...issueWithProjectFields, json: true });
     expect(problems).toEqual(refusal(issueWithProjectFields));
-    for (const field of ["at", "brief", "as_of", "json", "commit", "check", "reads"]) {
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
       expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
     }
   });
@@ -1816,6 +1776,23 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", version: 0 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", terms: "yes" }).success).toBe(false);
+  });
+
+  test("dispatch_ask takes a refusal's id only with force, and names each broken rule", () => {
+    const schema = schemaFor("dispatch_ask");
+    const question = "The branch is rebased. May I push it?";
+    const refusals = (args: Record<string, unknown>) =>
+      schema.safeParse({ question, ...args }).error?.issues.map((issue) => issue.message);
+    const rule =
+      "Give refusal (--refusal) only with force (--force): it names the refusal that you read before you ask again.";
+
+    expect(refusals({ issue: "DSP-1", force: true })).toBeUndefined();
+    expect(refusals({ issue: "DSP-1", force: true, refusal: "3f2c9a1e" })).toBeUndefined();
+    expect(refusals({ issue: "DSP-1", refusal: "3f2c9a1e" })).toEqual([rule]);
+    expect(refusals({ issue: "DSP-1", force: false, refusal: "3f2c9a1e" })).toEqual([rule]);
+    expect(refusals({ project: "CORE", refusal: "3f2c9a1e" })).toEqual([
+      `Use issue or a supported ref. For a document not attached to an issue, use project and artifact. ${rule}`,
+    ]);
   });
 
   test("dispatch_answer refuses an answer with no option and no words, and names the rule", () => {

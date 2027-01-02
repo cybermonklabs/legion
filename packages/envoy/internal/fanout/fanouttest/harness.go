@@ -25,9 +25,11 @@ import (
 )
 
 // ReplicaConfig is what RunReplica runs: one replica that owns every slice of the rig at URLs and
-// reads its log from LogFirst through LogLast as fast as it can.
+// reads its log from LogFirst through LogLast as fast as it can. MailboxURLs are the servers of the mailboxes
+// and of fan-out's bucket where the log at URLs has servers of its own.
 type ReplicaConfig struct {
 	URLs              []string
+	MailboxURLs       []string `json:",omitempty"`
 	Process           string
 	LogFirst, LogLast uint64
 	Marks             []uint64
@@ -184,20 +186,24 @@ func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 // move just before a run, so each request of its start is sent again for as long as no server answers.
 func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
-	connect := func(role string) (*nats.Conn, error) {
-		return nats.Connect(strings.Join(cfg.URLs, ","), nats.Name("fanout-pace "+cfg.Process+" "+role), nats.MaxReconnects(-1))
+	mailboxes := cfg.MailboxURLs
+	if len(mailboxes) == 0 {
+		mailboxes = cfg.URLs
 	}
-	logConn, err := connect("log")
+	connect := func(urls []string, role string) (*nats.Conn, error) {
+		return nats.Connect(strings.Join(urls, ","), nats.Name("fanout-pace "+cfg.Process+" "+role), nats.MaxReconnects(-1))
+	}
+	logConn, err := connect(cfg.URLs, "log")
 	if err != nil {
 		return run, err
 	}
 	defer logConn.Close()
-	mailConn, err := connect("mailbox")
+	mailConn, err := connect(mailboxes, "mailbox")
 	if err != nil {
 		return run, err
 	}
 	defer mailConn.Close()
-	stateConn, err := connect("state")
+	stateConn, err := connect(mailboxes, "state")
 	if err != nil {
 		return run, err
 	}
@@ -500,7 +506,7 @@ func (s *sliceRun) place() (stored uint64, err error) {
 		if passed == stored {
 			return nil
 		}
-		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
+		place := native.FanoutPlace{LogID: s.logID, LogSeq: passed, LogAt: logAt, Began: &native.FanoutBegan{LogID: s.logID, LogSeq: passed}, MailboxID: s.mailboxID, MailboxSeq: mailbox, NamedSeq: named, NamedAt: namedAt}
 		if named != 0 {
 			place.NamedLogID = s.logID
 		}
@@ -732,7 +738,6 @@ func (w *rowWriter) time(session string, seq uint64, began time.Time, stored boo
 type rowSession struct {
 	row      native.FanoutRow
 	revision uint64
-	history  []uint64
 	queue    []rowChange
 	busy     bool
 }
@@ -748,7 +753,7 @@ func (w *rowWriter) enqueue(session string, change rowChange) {
 	rs := w.sessions[session]
 	if rs == nil {
 		stands := w.slice.cfg.Rows[session]
-		rs = &rowSession{row: stands.Row, revision: stands.Revision, history: slices.Clone(stands.Row.Steps)}
+		rs = &rowSession{row: stands.Row, revision: stands.Revision}
 		rs.row.Steps = slices.Clone(stands.Row.Steps)
 		if stands.Newest != 0 {
 			rs.row.Copy = stands.Newest
@@ -790,40 +795,13 @@ func (w *rowWriter) drain(session string, rs *rowSession) {
 	}
 }
 
-const stepsMax = native.FanoutStepsMax
-
 func (rs *rowSession) apply(change rowChange) {
 	if change.list != nil {
-		rs.row.PreviousList, rs.row.List = rs.row.List, change.list
-		rs.row.LogID = change.list.LogID
+		state.ApplyList(&rs.row, *change.list)
 		return
 	}
 	r := change.copy
-	if r.Answer.Seq <= rs.row.Copy {
-		return
-	}
-	logSeq := r.Header.LogSeq
-	gap := r.Header.Kind == native.SessionLiveGap
-	if gap {
-		logSeq = 0
-		if rs.row.Copy == 0 || (rs.row.LogID == r.Header.LogID && rs.row.Change == r.Header.Change) {
-			logSeq = r.Gap.LastLostLogSeq
-		}
-	}
-	if rs.row.Copy != 0 {
-		rs.history = append([]uint64{rs.row.Copy}, rs.history[:min(len(rs.history), stepsMax-1)]...)
-	}
-	rs.row.Steps = append(rs.row.Steps[:0], rs.history...)
-	if len(rs.history) < stepsMax {
-		rs.row.Steps = append(rs.row.Steps, r.Before)
-	}
-	rs.row.Copy, rs.row.StoredAt = r.Answer.Seq, r.At
-	rs.row.Gap, rs.row.LogTime, rs.row.GapAt = gap, r.Header.LogTime, 0
-	if gap && logSeq != 0 {
-		rs.row.GapAt = r.At
-	}
-	rs.row.MailboxID, rs.row.LogID, rs.row.LogSeq = r.Header.MailboxID, r.Header.LogID, logSeq
-	rs.row.MessageID, rs.row.Change = r.Header.MessageID, r.Header.Change
+	state.ApplyEntry(&rs.row, state.MailboxEntry{Seq: r.Answer.Seq, Before: r.Before, At: r.At, Header: r.Header, Gap: r.Gap})
 }
 
 func (w *rowWriter) write(session string, seq uint64, rs *rowSession) error {

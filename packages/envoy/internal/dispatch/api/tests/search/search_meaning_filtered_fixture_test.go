@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -480,7 +480,7 @@ type filteredWorld struct {
 	depth    int
 	exact    int64
 	passRows int64
-	events   []core.MeaningFilteredEventForTest
+	events   []core.MeaningFilteredEvent
 	searches int
 }
 
@@ -492,21 +492,21 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
-	bound := apitest.SharedWaitBound(t)
+	const bound = apitest.PastTheRun
 	(*api.ServerSearchBoundForTest(w.served)) = bound
-	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		kind.L, kind.OneProjectDepth, kind.D = w.depth, w.depth, filteredMergeDepth
 		return kind
 	}
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = bound, w.passRows, w.exact
 		return budget
 	}
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEvent) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.events = append(w.events, event)
@@ -687,9 +687,9 @@ type filteredResult struct {
 	filteredRan
 	what   string
 	named  []string
-	record apiMoveSearch.SearchRecordReadForTest
+	record search.SearchRecordReadForTest
 	before map[string]int64
-	passes []core.MeaningFilteredEventForTest
+	passes []core.MeaningFilteredEvent
 }
 
 type filteredRunning struct {
@@ -729,7 +729,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
+	kinds, known := search.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
 	}
@@ -738,7 +738,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 		reader = *of.reader
 	}
 	parameters := searchkit.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
-		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
+		Limit: search.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	return &filteredRunning{
 		what:       fmt.Sprintf("a %s search of %s with %s, T %d and R %d", of.kind, filteredScope(of.project), of.filter.name, of.exact, cmp.Or(of.rows, filteredAmpleRows)),
@@ -805,9 +805,9 @@ func (w *filteredWorld) requireAnswer(t *testing.T, got filteredResult, want []s
 	requireSearchDegradedCountChange(t, w.registry, got.before, reason, cause, rise)
 }
 
-func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome core.MeaningFilteredOutcomeForTest) {
+func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome core.MeaningFilteredOutcome) {
 	t.Helper()
-	var ended []core.MeaningFilteredOutcomeForTest
+	var ended []core.MeaningFilteredOutcome
 	for _, event := range got.passes {
 		if core.MeaningFilteredEventGraphForTest(&event) == kind {
 			ended = append(ended, core.MeaningFilteredEventOutcomeForTest(&event))
@@ -819,7 +819,7 @@ func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome 
 			recorded = append(recorded, step.Outcome)
 		}
 	}
-	if !slices.Equal(ended, []core.MeaningFilteredOutcomeForTest{outcome}) || !slices.Equal(recorded, []string{outcome.String()}) {
+	if !slices.Equal(ended, []core.MeaningFilteredOutcome{outcome}) || !slices.Equal(recorded, []string{outcome.String()}) {
 		t.Errorf("%s's %s pass ended %v and its record holds the steps %v, want one end %s", got.what, kind, ended, recorded, outcome)
 	}
 }

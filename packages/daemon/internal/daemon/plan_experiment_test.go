@@ -33,88 +33,109 @@ import (
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
-	t.Run("owner", func(t *testing.T) {
-		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
-		for _, issue := range issues {
-			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
-				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
+	issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+	for _, issue := range issues {
+		if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
+			t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
+		}
+	}
+	if err := ranAsTheirGroups(issues); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnExperimentOnItsDefaultArmRunsEachIssueUnderTheDefaultPlan(t *testing.T) {
+	t.Parallel()
+	issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
+	for _, issue := range issues {
+		if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
+			t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
+		}
+	}
+	if err := ranAsTheirGroups(issues); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAProjectThatDeclaresNoExperimentDrawsNoArm(t *testing.T) {
+	t.Parallel()
+	issues := tenIssuesUnder(t, nil)
+	err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
+	if err == nil {
+		t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
+	}
+	for _, issue := range issues {
+		if issue.drawn {
+			t.Fatalf("%s holds the row %+v of the experiment planning, which the project does not declare", issue.key, issue)
+		}
+	}
+	if err := ranAsTheirGroups(issues); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("with no experiment declared, the comparison failed: %v", err)
+}
+
+func TestARandomExperimentDrawsEachIssueFromItsSourceAndRunsItAsItsGroup(t *testing.T) {
+	t.Parallel()
+	declared := planningExperiment(config.ExperimentRandom, "")
+	declared.Variants[0].Weight = 2
+	declared.Variants = append(declared.Variants, config.Variant{Name: "c", Weight: 1, Plan: config.PlanGroupOwnerAlone})
+	draws := []uint64{3, 0, 2, 1}
+	want := []struct{ variant, group string }{
+		{"c", "owner-alone"}, {"a", "owner"}, {"b", "default"}, {"a", "owner"},
+	}
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			t.Parallel()
+			var used atomic.Int32
+			source := func(bound uint64) (uint64, error) {
+				i := int(used.Add(1)) - 1
+				if bound != 4 || i >= len(draws) {
+					t.Errorf("draw %d has bound %d, want one draw per issue with bound 4", i+1, bound)
+					return 0, fmt.Errorf("unexpected experiment draw")
+				}
+				return draws[i], nil
 			}
-		}
-		if err := ranAsTheirGroups(issues); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("default", func(t *testing.T) {
-		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
-		for _, issue := range issues {
-			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
-				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
+			var experiments []config.Experiment
+			if enabled {
+				experiments = []config.Experiment{declared}
 			}
-		}
-		if err := ranAsTheirGroups(issues); err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("shares", func(t *testing.T) {
-		t.Parallel()
-		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared})
-		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
-			t.Fatal(err)
-		}
-		arms := map[string]int{}
-		for _, issue := range issues {
-			arms[issue.variant]++
-		}
-		if arms["a"] == 0 || arms["b"] == 0 {
-			t.Fatalf("the seed drew the arms %v for the ten issues; want both arms drawn, so each group's run is read", arms)
-		}
-		if err := ranAsTheirGroups(issues); err != nil {
-			t.Fatal(err)
-		}
-		swapped := slices.Clone(issues)
-		k := swappable(swapped)
-		if k < 0 {
-			t.Fatalf("no issue after the first to swap among %+v", issues)
-		}
-		swapped[k].variant, swapped[k].plan = otherArm(swapped[k])
-		if err := ranAsTheirGroups(swapped); err == nil {
-			t.Fatalf("the check passed with %s's group swapped from %q to %q; want it to fail, since the runs tell each issue's group apart", issues[k].key, issues[k].plan, swapped[k].plan)
-		}
-		t.Logf("the ten issues were drawn %v, the seed's own draws in the order of creation", arms)
-	})
-
-	t.Run("children", func(t *testing.T) {
-		t.Parallel()
-		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := childrenUnder(t, declared)
-		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("the root %s and its ten children were drawn %+v, the seed's own draws in the order of creation", issues[0].key, issues)
-	})
-
-	t.Run("control-no-experiment", func(t *testing.T) {
-		t.Parallel()
-		issues := tenIssuesUnder(t, nil)
-		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
-		if err == nil {
-			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
-		}
-		for _, issue := range issues {
-			if issue.drawn {
-				t.Fatalf("%s holds the row %+v of the experiment planning, which the project does not declare", issue.key, issue)
+			issues := issuesUnder(t, experimentTitles[:len(draws)], experiments, source)
+			if err := ranAsTheirGroups(issues); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if err := ranAsTheirGroups(issues); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("with no experiment declared, the comparison failed: %v", err)
-	})
+			var mismatch error
+			for i, issue := range issues {
+				if !enabled && issue.drawn {
+					t.Fatalf("disabled experiment recorded an assignment for %s: %+v", issue.key, issue)
+				}
+				if (!issue.drawn || issue.variant != want[i].variant || issue.group != want[i].group) && mismatch == nil {
+					mismatch = fmt.Errorf("%s recorded arm %q and selected group %q, want arm %q and group %q",
+						issue.key, issue.variant, issue.group, want[i].variant, want[i].group)
+				}
+			}
+			if enabled {
+				if mismatch != nil {
+					t.Fatal(mismatch)
+				}
+				if got := int(used.Load()); got != len(draws) {
+					t.Fatalf("experiment drew %d times for %d issues", got, len(draws))
+				}
+			} else if mismatch == nil || used.Load() != 0 {
+				t.Fatalf("disabled experiment made %d draws and the expected assignments comparison gave %v", used.Load(), mismatch)
+			}
+		})
+	}
+}
+
+func TestARandomExperimentDrawsEachChildOfATreeFromItsSource(t *testing.T) {
+	t.Parallel()
+	declared := planningExperiment(config.ExperimentRandom, "")
+	issues := childrenUnder(t, declared)
+	if err := drawnAsTheSeed(issues, declared, 11); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the root %s and its ten children were drawn %+v, the seed's own draws in the order of creation", issues[0].key, issues)
 }
 
 func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
@@ -287,7 +308,7 @@ func TestTheArchitectOfADefaultIssueLearnsOnceWhatBecameOfItsOwnerPlan(t *testin
 				writes.Add(1)
 				arm.answer(w, write)
 			})
-			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 			if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); (err != nil) != arm.failFirst {
 				t.Fatalf("the first reconcile of %s, whose owner plan has no task attempt, answered %v; want an error: %v", custodyTestIssue, err, arm.failFirst)
 			}
@@ -348,7 +369,7 @@ func TestAnOwnerPlanEditedWhileLegionPassesItOverIsDecidedAgainFromItsNewVersion
 		_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: ownerPlanID, Generation: 1, Source: record.PlanSourceOwner,
 			Group: string(config.PlanGroupOwner), ArtifactID: &document, Version: &edited, Tasks: []dispatch.WorkflowTask{{ID: "build", Role: "implementer"}}})
 	})
-	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+	defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 	if err := work.applyTaskSnapshot(t.Context(), snapshot, client, defaults); err != nil {
 		t.Fatalf("reconcile %s, whose owner plan Dispatch holds at a newer version than Legion read: %v", custodyTestIssue, err)
 	}
@@ -501,28 +522,43 @@ type planAnswer struct {
 
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
-	r := newPersonHandoverRig(t, len(experimentTitles))
+	return issuesUnder(t, experimentTitles[:], experiments, seeded(11))
+}
+
+func issuesUnder(t *testing.T, titles []string, experiments []config.Experiment, source func(uint64) (uint64, error)) []drawnIssue {
+	t.Helper()
+	r := newPersonHandoverRig(t, len(titles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
-	r.experimentSource = seeded(11)
+	r.experimentSource = source
 	r.boot()
-	issues := make([]drawnIssue, len(experimentTitles))
-	created := make([]scratchIssue, len(experimentTitles))
-	grants := make([]func() string, len(experimentTitles))
-	for i, title := range experimentTitles {
+	drawsInOrder := slices.ContainsFunc(experiments, func(declared config.Experiment) bool { return declared.Mode == config.ExperimentRandom })
+	issues := make([]drawnIssue, len(titles))
+	created := make([]scratchIssue, len(titles))
+	for i, title := range titles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
-		grants[i] = r.admit(created[i].Key)
 		issues[i].key = created[i].Key
+		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
+		if drawsInOrder {
+			r.recorded(created[i].Key)
+		}
+	}
+	grants := make([]func() string, len(created))
+	documents := make([]string, len(created))
+	for i, issue := range created {
+		grants[i] = r.admitted(issue.Key)
+		documents[i] = r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 	}
 	for i, issue := range created {
-		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
-		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
+		issues[i].answers = []planAnswer{r.givePlan(issue.Key, documents[i], grants[i]), r.givePlan(issue.Key, documents[i], grants[i])}
+	}
+	for i, issue := range created {
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
 	}
 	for i := range issues {
-		r.readDrawn(&issues[i])
+		r.readDrawn(&issues[i], documents[i])
 	}
-	t.Logf("the ten issues came to %+v", issues)
+	t.Logf("the %d issues came to %+v", len(issues), issues)
 	return issues
 }
 
@@ -568,7 +604,7 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 	return answer
 }
 
-func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
+func (r *personHandoverRig) readDrawn(issue *drawnIssue, authoredDocument string) {
 	r.t.Helper()
 	r.readGroup(issue)
 	var selected dispatch.WorkflowSnapshot
@@ -583,10 +619,30 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 		}
 		launched := r.launchedRoles(issue.key)
 		return selected.Plan != nil && selected.Approval.Approved && len(started) != 0 &&
-			slices.ContainsFunc(started, func(role string) bool { return slices.Contains(launched, claim.Role(role)) })
+			slices.ContainsFunc(started, func(role string) bool {
+				if selected.Plan.Group == string(config.PlanGroupOwnerAlone) && role == string(claim.RoleImplementer) {
+					return slices.Contains(launched, claim.RoleArchitect)
+				}
+				return slices.Contains(launched, claim.Role(role))
+			})
 	})
 	if len(started) != 1 {
 		r.t.Fatalf("Dispatch started the tasks %v of %s's plan %+v, want its one first task", started, issue.key, selected.Plan)
+	}
+	if selected.Plan.Group == string(config.PlanGroupOwner) {
+		tasks := selected.Plan.Tasks
+		if selected.Plan.ArtifactID == nil || *selected.Plan.ArtifactID != authoredDocument || selected.Plan.Version == nil ||
+			*selected.Plan.Version != 1 || len(tasks) != 2 || tasks[0].ID != "a" || tasks[1].ID != "b" {
+			r.t.Fatalf("owner group selected %+v, want its submitted document %s version 1 with tasks a and b", selected.Plan, authoredDocument)
+		}
+	}
+	if selected.Plan.Group == string(config.PlanGroupOwnerAlone) {
+		tasks := selected.Plan.Tasks
+		if len(tasks) != 2 || tasks[0].ID != "implementer" || tasks[0].Role != "implementer" || tasks[0].Agent != "owner" ||
+			tasks[1].ID != "acceptance" || tasks[1].Role != "acceptance" || tasks[1].Agent != "owner" ||
+			!slices.Equal(tasks[1].Needs, []string{"implementer"}) || len(tasks[0].Attests)+len(tasks[1].Attests) != 0 {
+			r.t.Fatalf("owner-alone selected %+v, want architect-owned implementation and acceptance without independent attestation", tasks)
+		}
 	}
 	issue.firstTask, issue.source, issue.group = started[0], selected.Plan.Source, selected.Plan.Group
 }
@@ -599,6 +655,17 @@ func (r *personHandoverRig) launchedRoles(key string) []claim.Role {
 		}
 	}
 	return roles
+}
+
+func (r *personHandoverRig) recorded(key string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the daemon to record "+key+", and so draw its arms, before the next issue moves to todo", func() bool {
+		var recorded bool
+		if err := r.pool.QueryRow(r.t.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&recorded); err != nil {
+			r.t.Fatalf("read whether the daemon recorded %s: %v", key, err)
+		}
+		return recorded
+	})
 }
 
 func (r *personHandoverRig) readGroup(issue *drawnIssue) {
@@ -645,10 +712,14 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 	for _, issue := range issues {
 		wantTask, wantSource := string(claim.RoleImplementer), record.PlanSourceOwner
 		want := planAnswer{status: http.StatusOK}
-		if issue.plan == string(config.PlanGroupDefault) {
+		switch issue.plan {
+		case string(config.PlanGroupDefault), string(config.PlanGroupOwnerAlone):
 			wantTask, wantSource = string(claim.RolePlanner), record.PlanSourceDefault
 			refusal := intake.PlanRefused([]stepplan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}})
 			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
+			if issue.plan == string(config.PlanGroupOwnerAlone) {
+				wantTask = string(claim.RoleImplementer)
+			}
 		}
 		wantGroup := cmp.Or(issue.plan, string(config.PlanGroupOwner))
 		if issue.firstTask != wantTask || issue.source != wantSource || issue.group != wantGroup {
@@ -663,22 +734,4 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 		}
 	}
 	return nil
-}
-
-func swappable(issues []drawnIssue) int {
-	for _, plan := range []config.PlanGroup{config.PlanGroupOwner, config.PlanGroupDefault} {
-		for k := 1; k < len(issues); k++ {
-			if issues[k].plan == string(plan) {
-				return k
-			}
-		}
-	}
-	return -1
-}
-
-func otherArm(issue drawnIssue) (variant, plan string) {
-	if issue.plan == string(config.PlanGroupOwner) {
-		return "b", string(config.PlanGroupDefault)
-	}
-	return "a", string(config.PlanGroupOwner)
 }

@@ -121,8 +121,8 @@ func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 				t.Fatalf("store a message past the copies: %v", err)
 			}
 			// A kept message past the filler, which the first pass reads through: the passes after the
-			// removal go on from that pass's state, which names both copies, rather than list the
-			// lanes again.
+			// removal go on from that pass's state, which names both copies, rather than walk every
+			// kept copy again.
 			keepEnded(t, client, "given-up-cap-other", 0)
 			var budget *keptGivenUpBudget
 			if row.capped {

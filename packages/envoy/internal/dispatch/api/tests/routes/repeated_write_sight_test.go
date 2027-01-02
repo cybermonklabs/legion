@@ -16,7 +16,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -74,13 +75,21 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 }
 
 var stepsSentByAToken = []string{
+	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
+	"POST /api/v2/artifacts/{id}/asks: dry run",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/issues/{key}/asks: dry run",
+	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/issues/{key}/role-failures",
+	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open: with the hand-back act",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
@@ -120,7 +129,7 @@ var stepsKeepingTheirAnswer = map[string]string{
 	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
 
-var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
@@ -191,6 +200,7 @@ func repeatHiddenPart(t *testing.T) {
 	}
 	slices.Sort(found.sentByAToken)
 	slices.Sort(found.stillTaken)
+	slices.Sort(found.kept)
 	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
 		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
 	}
@@ -546,27 +556,26 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 			t.Errorf("a session repeats what was refused to the person: %d %s, want ANSWER_NOT_KEPT", again.Code, again.Body.String())
 		}
 	})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run("a session that the token names on "+version, func(t *testing.T) {
-			session, target := "ses-"+uuid.NewString(), version+"/priorities"
-			named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
-			requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
-			priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
-			token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
-			first := token.send(t, target, priority, key)
-			requireWritten(t, "the token writes for a session", first, http.StatusCreated)
-			var charged string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
-				t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
-			}
-			if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
-				t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
-			}
-			if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
-				t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
-			}
-		})
-	}
+	t.Run("a session that the token names", func(t *testing.T) {
+		const target = "/api/v2/priorities"
+		session := "ses-" + uuid.NewString()
+		named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
+		requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
+		priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
+		token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
+		first := token.send(t, target, priority, key)
+		requireWritten(t, "the token writes for a session", first, http.StatusCreated)
+		var charged string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
+			t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
+		}
+		if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
+			t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+		}
+		if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
+			t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
+		}
+	})
 	t.Run("an answer that an earlier release kept", func(t *testing.T) {
 		session := "ses-" + uuid.NewString()
 		writer := agentHolding(t, rig, "the session", func(says *ciphertoken.Introspection) { says.Session = session })
@@ -593,7 +602,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	named := func(name, project string) repeatSender {
 		return agentHolding(t, rig, name, func(says *ciphertoken.Introspection) {
-			says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{project}
+			says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{project}
 		})
 	}
 	own, other := named("the named token of the project", repeatsHidden), named("the named token of another project", repeatsOpen)
@@ -632,45 +641,38 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	person := personAtSignIn(rig.Handler)
 	empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
-	emptyKeys := map[string]string{}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		key, path := uuid.NewString(), version+"/broadcasts"
-		refusal := person.send(t, path, empty, key)
-		if refusal.Code != http.StatusBadRequest || !strings.Contains(refusal.Body.String(), "Reviewer") {
-			t.Fatalf("a broadcast that reaches nobody: %d %s, want 400 with the title of the one left out", refusal.Code, refusal.Body.String())
-		}
-		if again := person.send(t, path, empty, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
-			t.Errorf("while every project is public, the repeat answers %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
-		}
-		emptyKeys[version] = key
+	emptyKey, path := uuid.NewString(), "/api/v2/broadcasts"
+	refusal := person.send(t, path, empty, emptyKey)
+	if refusal.Code != http.StatusBadRequest || !strings.Contains(refusal.Body.String(), "Reviewer") {
+		t.Fatalf("a broadcast that reaches nobody: %d %s, want 400 with the title of the one left out", refusal.Code, refusal.Body.String())
+	}
+	if again := person.send(t, path, empty, emptyKey); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
+		t.Errorf("while every project is public, the repeat answers %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
 	}
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		path := version + "/broadcasts"
-		if again := person.send(t, path, empty, emptyKeys[version]); again.Code != http.StatusBadRequest || !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) || strings.Contains(again.Body.String(), "Reviewer") {
-			t.Errorf("once a project is private, the repeat answers %d %s, want ANSWER_NOT_KEPT without the title", again.Code, again.Body.String())
-		}
-		sent, key := map[string]any{"body": "A word.", "delivery": "steer", "session_ids": []string{"planner", "reviewer"}}, uuid.NewString()
-		requireWritten(t, "a broadcast that leaves the reviewer out", person.send(t, path, sent, key), http.StatusCreated)
-		testserver.AwaitBackgroundWrites(t, rig.Served)
-		leftOut := func(answer *httptest.ResponseRecorder) []core.BroadcastExclusion {
-			t.Helper()
-			if !isKeptAnswer(answer, http.StatusCreated) {
-				t.Fatalf("the repeated broadcast answers %d %s, want it as sent", answer.Code, answer.Body.String())
-			}
-			return apitest.DecodeBody[struct {
-				Excluded []core.BroadcastExclusion `json:"excluded"`
-			}](t, answer).Excluded
-		}
-		if excluded := leftOut(person.send(t, path, sent, key)); len(excluded) != 1 || excluded[0].Title != "Reviewer" || excluded[0].Reason == contracts.NoLiveSession {
-			t.Errorf("a member repeats a broadcast that left out %+v, want the reviewer with its title and reason", excluded)
-		}
-		apitest.SeedExec(t, rig.Database, "the person loses the project", `update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
-		if excluded := leftOut(person.send(t, path, sent, key)); !slices.Equal(excluded, []core.BroadcastExclusion{{SessionID: "reviewer", Reason: contracts.NoLiveSession}}) {
-			t.Errorf("who lost the project repeats a broadcast that left out %+v, want the reviewer as a session that isn't there", excluded)
-		}
-		apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
+	if again := person.send(t, path, empty, emptyKey); again.Code != http.StatusBadRequest || !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) || strings.Contains(again.Body.String(), "Reviewer") {
+		t.Errorf("once a project is private, the repeat answers %d %s, want ANSWER_NOT_KEPT without the title", again.Code, again.Body.String())
 	}
+	sent, key := map[string]any{"body": "A word.", "delivery": "steer", "session_ids": []string{"planner", "reviewer"}}, uuid.NewString()
+	requireWritten(t, "a broadcast that leaves the reviewer out", person.send(t, path, sent, key), http.StatusCreated)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	leftOut := func(answer *httptest.ResponseRecorder) []core.BroadcastExclusion {
+		t.Helper()
+		if !isKeptAnswer(answer, http.StatusCreated) {
+			t.Fatalf("the repeated broadcast answers %d %s, want it as sent", answer.Code, answer.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			Excluded []core.BroadcastExclusion `json:"excluded"`
+		}](t, answer).Excluded
+	}
+	if excluded := leftOut(person.send(t, path, sent, key)); len(excluded) != 1 || excluded[0].Title != "Reviewer" || excluded[0].Reason == contracts.NoLiveSession {
+		t.Errorf("a member repeats a broadcast that left out %+v, want the reviewer with its title and reason", excluded)
+	}
+	apitest.SeedExec(t, rig.Database, "the person loses the project", `update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
+	if excluded := leftOut(person.send(t, path, sent, key)); !slices.Equal(excluded, []core.BroadcastExclusion{{SessionID: "reviewer", Reason: contracts.NoLiveSession}}) {
+		t.Errorf("who lost the project repeats a broadcast that left out %+v, want the reviewer as a session that isn't there", excluded)
+	}
+	apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
 }
 
 func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {

@@ -2,8 +2,10 @@ package going
 
 import (
 	"fmt"
+	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -30,6 +32,16 @@ func TestAPlanCallsRefusalRepeatsOnlyThePlansOwnWords(t *testing.T) {
 		refused := agent.planCallRefusal("run", row.err)
 		if !refused.HasCode(row.code) || refused.Message != row.text {
 			t.Errorf("%s: answered %q, want %q", row.name, refused, apirefusal.AgentError(row.code, row.text, ""))
+		}
+	}
+}
+
+func TestARowThatItsRouteRefusedNotesEachProject(t *testing.T) {
+	t.Parallel()
+	row := agentwire.CallRequest{Kind: agentwire.KindRoute, Row: &agentwire.PlanRow{}}
+	for status, every := range map[int]bool{http.StatusConflict: true, http.StatusOK: false} {
+		if noted := goingSources(row, "", agentwire.CallAnswer{Status: status}, nil); noted.Every != every {
+			t.Errorf("a row whose route answered %d notes %+v, want each project that the caller sees: %t", status, noted, every)
 		}
 	}
 }

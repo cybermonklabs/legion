@@ -68,6 +68,7 @@ const (
 type Mount struct {
 	Method   string    `json:"method"`
 	Pattern  string    `json:"pattern"`
+	Case     string    `json:"case,omitempty"`
 	Hook     bool      `json:"hook,omitempty"`
 	Writes   bool      `json:"writes,omitempty"`
 	Socket   bool      `json:"socket,omitempty"`
@@ -85,8 +86,13 @@ type Refusal struct {
 	Members []string `json:"members,omitempty"`
 }
 
-// Name is the mount's "METHOD pattern".
-func (m Mount) Name() string { return m.Method + " " + m.Pattern }
+// Name is the mount's "METHOD pattern", and " (case)" after it at a route with cases.
+func (m Mount) Name() string {
+	if m.Case == "" {
+		return m.Method + " " + m.Pattern
+	}
+	return m.Method + " " + m.Pattern + " (" + m.Case + ")"
+}
 
 var wildcard = regexp.MustCompile(`^\{([a-z_]+)(?:\.\.\.)?\}$`)
 
@@ -337,7 +343,7 @@ type Unbuilt struct {
 // ProcessTables are the tables each server's own process writes on its own clock, each with why:
 // the run neither replays nor compares their rows.
 var ProcessTables = map[string]string{
-	"duty_holds":             "a background duty's lease, which each server's own process takes and renews on its own clock",
+	"duty_holds":             "the lease of a background duty or of one read of GitHub, which each server's own process takes on its own clock",
 	"duty_passes":            "when each background duty last ran, on each server's own clock",
 	"duty_lease_generations": "the count of the leases taken of each background duty, which each server's own process advances as it takes one",
 }

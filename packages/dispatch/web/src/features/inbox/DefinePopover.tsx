@@ -1,18 +1,19 @@
-import { PaletteScope } from "@legion/design/ui";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
+import { Skeleton } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
-import type { Definition } from "../../api/types";
+import { sameRead } from "../../api/read-purpose";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
-import { useTooltips } from "../../components/tooltips";
+import { whenDialogOpens } from "../../components/panel-nesting";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
-import { pageHairBg, pageHairBorder } from "../../theme/classes";
+import { pageHairBorder } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -22,7 +23,6 @@ import {
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
-  skeletonBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -56,7 +56,6 @@ const ON_PAGE = {
   link: `${pageInkText} underline max-w-full [overflow-wrap:anywhere]`,
   prose: `${pageMutedText} max-w-full [overflow-wrap:anywhere]`,
   quiet: pageQuietText,
-  skeleton: pageHairBg,
 } as const;
 
 const AGENT_POLL_MS = 1_000;
@@ -72,12 +71,16 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
+export function selectedWordsIn(
+  root: HTMLElement | null,
+  question: HTMLElement | null = null
+): SelectedWords | null {
   const selection = window.getSelection();
   if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
     return null;
   const range = selection.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return null;
+  const inside = (node: Node) => root.contains(node) || question?.contains(node) === true;
+  if (!inside(range.startContainer) || !inside(range.endContainer)) return null;
   const words = selection.toString().replace(/\s+/g, " ").trim();
   if (words === "") return null;
   const box = root.getBoundingClientRect();
@@ -112,8 +115,9 @@ type Answered =
 
 async function citedText(route: DispatchReferenceRoute) {
   if (route.kind === "spec") {
+    const same = sameRead();
     const issue = await api.getIssue(route.key, { referenced_by_count: "none" });
-    return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
+    return same(() => api.getArtifactTextWithBlocks(issue.primary_artifact_id));
   }
   if (route.kind === "artifact" && "key" in route) {
     return api.getIssueArtifactTextWithBlocks(route.key, route.slug);
@@ -282,11 +286,17 @@ export function DefinePopover({
     };
     document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
+    const stopHearing = whenDialogOpens(() => close.current());
     return () => {
+      stopHearing();
       document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, []);
+  useLayoutEffect(() => {
+    const opened = shownBox(range);
+    if (opened !== null) setScrolled({ box: opened, press: rect });
+  }, [range, rect]);
   useEffect(() => {
     const follow = (event: Event) => {
       if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
@@ -303,7 +313,7 @@ export function DefinePopover({
   }, [range, rect]);
 
   const tooltips = useTooltips();
-  const prose = `text-[13px] leading-5 ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
+  const prose = `text-sm leading-prose ${tooltips ? textSecondaryOnSurface : ON_PAGE.prose}`;
   const failure =
     definition === undefined
       ? answer?.failure
@@ -341,7 +351,7 @@ export function DefinePopover({
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
         ) : shownDraft?.length ? (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2" role="status">
             {shownDraft.map(({ meaning: text }, index) => (
               <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}
@@ -351,12 +361,8 @@ export function DefinePopover({
         ) : (
           <div aria-label={defining} className="space-y-2" role="status">
             <p className={prose}>{defining}</p>
-            <div
-              className={`h-3 w-full animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
-            <div
-              className={`h-3 w-4/5 animate-pulse rounded-md ${tooltips ? skeletonBg : ON_PAGE.skeleton}`}
-            />
+            <Skeleton />
+            <Skeleton className="w-4/5" />
           </div>
         )
       ) : meaning === undefined ? (
@@ -416,5 +422,5 @@ export function DefinePopover({
       )}
     </PanelCard>
   );
-  return <PaletteScope name={tooltips ? null : "page"}>{popup}</PaletteScope>;
+  return <PagePalette>{popup}</PagePalette>;
 }

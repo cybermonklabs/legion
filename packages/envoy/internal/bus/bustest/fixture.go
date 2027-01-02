@@ -101,8 +101,9 @@ func ProvisionCIEvidenceWithLimit(js natsgo.JetStreamContext, replicas int, maxB
 
 // ProvisionKeptNotices makes the kept-notices stream and Dispatch's durable from their declared
 // row (topology.KeptNoticesStream), as the topology Job makes them, with replicas copies and a
-// byte limit a test server holds.
-func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int) error {
+// byte limit a test server holds. Each request takes requests, where provision passes the test's
+// bounded context as it does for its own requests.
+func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int, requests ...natsgo.JSOpt) error {
 	for _, row := range topology.Declared() {
 		if row.Name() != topology.KeptNoticesStream {
 			continue
@@ -110,12 +111,12 @@ func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int) error {
 		config := row.Config()
 		config.Replicas = replicas
 		config.MaxBytes = 4 << 20
-		if _, err := js.AddStream(&config); err != nil {
+		if _, err := js.AddStream(&config, requests...); err != nil {
 			return fmt.Errorf("provision fixture stream %s: %w", row.Name(), err)
 		}
 		for _, consumer := range row.Consumers {
 			cfg := consumer.Config
-			if _, err := js.AddConsumer(row.Name(), &cfg); err != nil {
+			if _, err := js.AddConsumer(row.Name(), &cfg, requests...); err != nil {
 				return fmt.Errorf("provision fixture consumer %s on %s: %w", cfg.Durable, row.Name(), err)
 			}
 		}
@@ -132,11 +133,20 @@ func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 }
 
 func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, provisionNotices bool, jsOpts ...natsgo.JSOpt) error {
+	var requests []natsgo.JSOpt
+	if end, bounded := ctx.Deadline(); bounded {
+		left := time.Until(end)
+		if left <= 0 {
+			return context.DeadlineExceeded
+		}
+		jsOpts = append(jsOpts, natsgo.MaxWait(left))
+		requests = append(requests, natsgo.Context(ctx))
+	}
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
 	}
-	if _, err := js.StreamInfo(MarkerStream); err == nil {
+	if _, err := js.StreamInfo(MarkerStream, requests...); err == nil {
 		return nil
 	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
@@ -156,11 +166,11 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 		}
 	}
 	if provisionNotices {
-		if err := ProvisionKeptNotices(js, replicas); err != nil {
+		if err := ProvisionKeptNotices(js, replicas, requests...); err != nil {
 			return err
 		}
 	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}, requests...); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)
 	}
 	return nil
@@ -170,8 +180,21 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	t.Helper()
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
-	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), client.Connection(), replicas, createCopied, true, testnats.MaxWait(t)); err != nil {
+	conn := client.Connection()
+	ctx := testwait.Context(t)
+	if _, bounded := ctx.Deadline(); bounded {
+		js, err := conn.JetStream()
+		if err != nil {
+			t.Fatalf("open JetStream at %s: %v", uri, err)
+		}
+		testwait.Until(t, fmt.Sprintf("JetStream at %s to answer the fixture", uri), func() (error, bool) {
+			_, err := js.AccountInfo(natsgo.Context(ctx))
+			return err, err == nil
+		})
+	} else {
+		testnats.AwaitJetStream(t, conn)
+	}
+	if err := provision(ctx, conn, replicas, createCopied, true, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
 	}
 }

@@ -205,7 +205,7 @@ func TestAKeptReadIsNotHeldAndHoldsNoOtherRead(t *testing.T) {
 		t.Fatalf("a read by number after the one without an answer ended with %v, want %v", err, ErrStoredReadsHeld)
 	}
 	held := kept(3)
-	answerRead(t, sent("the kept read while the reads by number are held", held, 3))
+	answerKeptRead(t, sent("the kept read while the reads by number are held", held, 3))
 	if err := testwait.Receive(t, "the end of the kept read while the reads by number are held", held); err != nil {
 		t.Errorf("the kept read while the reads by number are held: %v", err)
 	}
@@ -221,6 +221,15 @@ func TestAKeptReadIsNotHeldAndHoldsNoOtherRead(t *testing.T) {
 	answerRead(t, sent("the read by number after the kept read without an answer", after, 7))
 	if err := testwait.Receive(t, "the end of the read by number after the kept read without an answer", after); err != nil {
 		t.Errorf("the read by number after the kept read without an answer: %v", err)
+	}
+}
+
+// answerKeptRead answers a kept read as the stream would, with a kept copy's subject: RefuseOutside
+// ends a read whose answer names a subject outside the subjects it asked.
+func answerKeptRead(t *testing.T, request *nats.Msg) {
+	t.Helper()
+	if err := request.Respond(fmt.Appendf(nil, `{"message":{"subject":%q,"seq":%d}}`, KeptTopicPrefix+"for.gate", askedNumber(t, request))); err != nil {
+		t.Fatalf("answer the kept read %s: %v", request.Data, err)
 	}
 }
 

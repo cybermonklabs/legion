@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,13 +22,12 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -38,6 +36,26 @@ import (
 func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.ResponseWriter, *http.Request) bool) *testserver.AnswersFixture {
 	t.Helper()
 	return testserver.NewAnswersFixtureWith(t, c, nil, intercepts...)
+}
+
+// inBothRecordings runs test on a server whose writes record their recipients at the commit, and on
+// one whose outbox records them once it sent.
+func inBothRecordings(t *testing.T, test func(t *testing.T, f *testserver.AnswersFixture)) {
+	t.Helper()
+	for name, atCommit := range map[string]bool{"recorded at the commit": true, "recorded at the send": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsByLookup: !atCommit})
+			test(t, f)
+			var marked bool
+			if err := f.Database.Pool.QueryRow(context.Background(), `select exists (select from event_recipients_written)`).Scan(&marked); err != nil {
+				t.Fatalf("read whether a write left a mark: %v", err)
+			}
+			if marked != atCommit {
+				t.Fatalf("the writes left a mark=%t, want %t", marked, atCommit)
+			}
+		})
+	}
 }
 
 var answersAlice = model.Actor{Kind: "user", ID: "alice"}
@@ -100,10 +118,9 @@ func TestSessionAnswersListsAReplacedAnswerOnceAtItsLatestWords(t *testing.T) {
 }
 
 // The answer listed is the one the ask's node holds, as every read of an answer reads it (R3). The
-// row and the node differ only while a process of the release before has written the row and the
-// decisions step's catch-up has not yet stated that write on the node; here the row alone is
-// rewritten with other words and another selection, and the list reads alice's answer as the node
-// holds it.
+// row and the node differ only where a process of the release before wrote the row alone; here
+// the row alone is rewritten with other words and another selection, and the list reads alice's
+// answer as the node holds it.
 func TestSessionAnswersListsTheAnswerTheAsksNodeHolds(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -249,142 +266,6 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 	f.IssuePlace(t, item, "comment")
 }
 
-// The outbox can reach the session after the cut without appending any event. The route then
-// cannot distinguish that delivery from one reached before the cut and settled after it.
-// If this test fails because it is brittle, delete it.
-func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewAsOfRig(t)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Publication at a cut", "The issue's spec.")
-	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
-	f.Route(t, "session:"+apitest.AnswersSession)
-	confirmed := f.Comment(t, map[string]any{"body": "Delivered before the cut."}, "alice")
-	f.PublishOutboxItself(t)
-	settledCut := apitest.DatabaseCut(t, f.Database)
-
-	const lateWords = "Written before the cut, delivered after."
-	late := f.Comment(t, map[string]any{"body": lateWords}, "alice")
-	rig.Settle(t)
-	cut := apitest.DatabaseCut(t, f.Database)
-	ctx := t.Context()
-	topic := contracts.LegacyAgentSubject(apitest.AnswersSession)
-	publication := func(id string) (created time.Time, published *time.Time, topics []string) {
-		t.Helper()
-		if err := f.Database.Pool.QueryRow(ctx, `
-			select created_at, published_at, published_destinations from events
-			where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
-		`, f.Issue, id).Scan(&created, &published, &topics); err != nil {
-			t.Fatalf("read the comment %s event: %v", id, err)
-		}
-		return
-	}
-	_, confirmedAt, topics := publication(confirmed)
-	if confirmedAt == nil || confirmedAt.After(settledCut.Time()) || !slices.Contains(topics, topic) {
-		t.Fatalf("control publication = %v on %v, want publication to %s by %s", confirmedAt, topics, topic, settledCut)
-	}
-	created, published, topics := publication(late)
-	if !created.After(settledCut.Time()) || created.After(cut.Time()) || published != nil || slices.Contains(topics, topic) {
-		t.Fatalf("late event created %s, published %v on %v, want an unpublished event written between %s and %s",
-			created, published, topics, settledCut, cut)
-	}
-	eventCount := func() int {
-		t.Helper()
-		var count int
-		if err := f.Database.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1`, f.Issue).Scan(&count); err != nil {
-			t.Fatalf("count issue events: %v", err)
-		}
-		return count
-	}
-	eventsBefore := eventCount()
-	target := "/api/v1/agents/" + apitest.AnswersSession + "/answers"
-	sinceQuery := func(since time.Time) string {
-		return "?" + url.Values{"since": {since.Format(time.RFC3339Nano)}}.Encode()
-	}
-	read := func(target string, at asof.Cut) *httptest.ResponseRecorder {
-		t.Helper()
-		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, testserver.WithAsOf(t, target, at), nil, "alice")
-		if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != at.String() {
-			t.Fatalf("GET %s at %s = %d %v %s", target, at, response.Code, response.Header(), response.Body)
-		}
-		return response
-	}
-	expectItems := func(response *httptest.ResponseRecorder, want ...string) {
-		t.Helper()
-		list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
-		var ids []string
-		for _, item := range list.Items {
-			ids = append(ids, item.ID)
-		}
-		if absent := response.Header().Get(contracts.DispatchAsOfAbsentHeader); absent != "" ||
-			list.Items == nil || list.Total != len(want) || !slices.Equal(ids, want) {
-			t.Fatalf("items = %v (total %d, absent %q), want %v as an array and nothing absent: %s",
-				ids, list.Total, absent, want, response.Body)
-		}
-		if len(want) == 0 && string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["total"]) != "0" {
-			t.Fatalf("empty list must give total: %s", response.Body)
-		}
-	}
-	expectOmitted := func(header http.Header, body []byte, wantSince time.Time) {
-		t.Helper()
-		var got map[string]json.RawMessage
-		if err := json.Unmarshal(body, &got); err != nil {
-			t.Fatalf("decode omitted answer: %v", err)
-		}
-		var since time.Time
-		if err := json.Unmarshal(got["since"], &since); err != nil || !since.Equal(wantSince) {
-			t.Fatalf("the omitted answer should keep since %s: %s", wantSince, body)
-		}
-		if absent := header.Get(contracts.DispatchAsOfAbsentHeader); absent != "/items,/total" ||
-			len(got) != 2 || string(got["session_id"]) != `"`+apitest.AnswersSession+`"` {
-			t.Fatalf("expected only session_id and since, with exactly /items,/total absent: %v %s", header, body)
-		}
-	}
-
-	expectItems(read(target, cut), confirmed)
-	f.PublishOutboxItself(t)
-	_, published, topics = publication(late)
-	if published == nil || !published.After(cut.Time()) || !slices.Contains(topics, topic) {
-		t.Fatalf("late event publication = %v on %v, want publication to %s after %s", published, topics, topic, cut)
-	}
-	if count := eventCount(); count != eventsBefore {
-		t.Fatalf("outbox changed the issue event count from %d to %d", eventsBefore, count)
-	}
-	if got := f.List(t, apitest.AnswersSession, ""); got.Total != 2 || len(got.Items) != 2 || got.Items[0].ID != late || got.Items[0].Text != lateWords {
-		t.Fatalf("present list = %+v, want the late comment followed by the confirmed comment", got)
-	}
-	atPublication := asof.CutAt(*published)
-	expectItems(read(target, atPublication), late, confirmed)
-	expectItems(read(target, settledCut), confirmed)
-	expectItems(read(target+sinceQuery(created.Add(time.Microsecond)), cut))
-	expectItems(read(target+sinceQuery(cut.Time().Add(time.Microsecond)), cut))
-	expectItems(read("/api/v1/agents/"+apitest.AnswersOther+"/answers", cut))
-
-	targetSince := target + sinceQuery(created)
-	response := read(targetSince, cut)
-	expectOmitted(response.Header(), response.Body.Bytes(), created)
-	partial := read(target+"?max_chars=1", cut)
-	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-conversations.SessionAnswersWindowForTest))
-	token := rig.CutCaller(t, cut)
-	answered := rig.Read(t, token, testserver.WithAsOf(t, targetSince, atPublication), false)
-	if answered.Status != http.StatusOK || answered.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
-		t.Fatalf("token should answer at %s, not %s: %d %v %s", cut, atPublication, answered.Status, answered.Header, answered.Body)
-	}
-	expectOmitted(answered.Header, answered.Body, created)
-
-	if tag, err := f.Database.Pool.Exec(ctx, `
-		update events set published_at = null
-		where issue_key = $1 and type = 'comment.created' and payload->>'id' = $2
-	`, f.Issue, late); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("clear the late comment's settlement: %s %v", tag, err)
-	}
-	response = read(targetSince, cut)
-	expectOmitted(response.Header(), response.Body.Bytes(), created)
-	expectItems(read("/api/v1/agents/"+apitest.AnswersOther+"/answers", cut))
-	if got := f.List(t, apitest.AnswersSession, ""); got.Total != 2 || len(got.Items) != 2 || got.Items[0].ID != late {
-		t.Fatalf("present list after recording only the destination = %+v, want both comments", got)
-	}
-}
-
 func TestSessionAnswersListsAMention(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -429,6 +310,35 @@ func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 	f.Empty(t, apitest.AnswersOther)
 }
 
+func TestAFailureReportedInTheWordsOfAReplacedAttemptIsRefused(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	message := f.Direct(t, apitest.AnswersSession, map[string]any{"body": "Status, please.", "delivery": "btw"}, "alice")
+	fail := func(text string) *httptest.ResponseRecorder {
+		return apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/messages/"+message+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": apitest.AnswersSession}, "attempt": 1, "error": text,
+		})
+	}
+
+	for _, words := range []string{
+		"superseded by a retry in another mode; it may already have been delivered",
+		"not sent: replaced by a retry in another mode",
+	} {
+		refused := fail(words)
+		if code := apitest.DecodeBody[struct{ Code string }](t, refused).Code; refused.Code != http.StatusBadRequest || code != "INVALID_MESSAGE" {
+			t.Fatalf("a failure in the server's own words %q: status=%d body=%s, want 400 INVALID_MESSAGE", words, refused.Code, refused.Body.String())
+		}
+	}
+	if item := f.Only(t, apitest.AnswersSession); item.ID != message {
+		t.Fatalf("item = %+v, want the message %s, whose attempt has not failed", item, message)
+	}
+
+	if failed := fail("No active model on session"); failed.Code != http.StatusOK {
+		t.Fatalf("a failure in the session's own words: status=%d body=%s", failed.Code, failed.Body.String())
+	}
+	f.Empty(t, apitest.AnswersSession)
+}
+
 func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAnswersFixture(t)
@@ -471,20 +381,30 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 // session posted where it posted a final one (ran and refused by a reply, not_sent by a failed
 // receipt alone), and not_known for one still running whose only reply is the notice that it runs,
 // one accepted with no reply, and one the listener only stored (queued) and the session never
-// accepted. A message on the routed issue that names no target, one on an issue the session
-// claims, a person's reply to a message the session wrote on an issue with neither, and a person's
-// reply on an ask the session follows each reach the session through that route alone, and none is
-// marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
-// events alone), so the follow is a comment's. Each list lists every item once.
+// accepted. A direct Send that the unavailable listener has not taken is marked while its delivery is
+// still pending; it is sent as the web app sends it, which waits for no delivery, since the
+// server's wait ends on its clock and the clock stands still here. A message on the routed issue
+// that names no target, one on an issue the session claims, a person's reply to a message the
+// session wrote on an issue with neither, and a person's reply on an ask the session follows each
+// reach the session through that route alone, and none is marked. A message has no follow route (a
+// follow routes ask and comment events alone), so the follow is a comment's. Each list lists every
+// item once.
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
-	var storeOnly atomic.Bool
+	var storeOnly, unavailable atomic.Bool
 	const role = "reviewer"
 	f := newAnswersFixtureOn(t, nil, func(w http.ResponseWriter, r *http.Request) bool {
-		if !storeOnly.Load() || r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
 			return false
 		}
-		_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + apitest.AnswersSession + `","state":"stopped","last_seen":1700000000000}`))
+		switch {
+		case unavailable.Load():
+			http.Error(w, `{"error":"the listener is restarting"}`, http.StatusServiceUnavailable)
+		case storeOnly.Load():
+			_, _ = w.Write([]byte(`{"event_id":"envelope-stored","recipient":"` + apitest.AnswersSession + `","state":"stopped","last_seen":1700000000000}`))
+		default:
+			return false
+		}
 		return true
 	}, func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/roles/"+role {
@@ -566,6 +486,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	sentToSession(roleRoot)
 	cases["a Send to the session's role on the issue"] = targetedCase{ID: roleRoot, Targeted: true}
 	roleReply := f.Message(t, map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot}, "alice")
+	testserver.AwaitIntentsSettled(t, f.Database, roleReply)
 	sentToSession(roleReply)
 	cases["a person's reply in the role's thread on the issue"] = targetedCase{ID: roleReply, Targeted: true}
 	issueless := func(statement, from string) string {
@@ -661,11 +582,35 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		t.Fatalf("the message sent to the session reached %v, want no copy on the session's own topic", topics)
 	}
 	if tag, err := f.Database.Pool.Exec(context.Background(), `
-		update events set published_destinations = published_destinations || $2::text
-		where type = 'message.created' and payload->>'id' = $1
+		update event_delivery_state set published_destinations = published_destinations || $2::text
+		where id in (select id from events where type = 'message.created' and payload->>'id' = $1)
 	`, bothSources, topic); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("add the session's topic to message %s's destinations: %v %v", bothSources, tag, err)
 	}
+	f.PublishedRecipient(t, "message.created", bothSources, apitest.AnswersSession)
+	unavailable.Store(true)
+	send := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+		map[string]any{"body": "Are you there?", "delivery": "btw"}, "alice")
+	send.Header.Set(contracts.DispatchWebCapabilitiesHeader, contracts.WebCapabilitySendAtCommit)
+	response := httptest.NewRecorder()
+	f.Handler.ServeHTTP(response, send)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("send a message no listener takes: status=%d body=%s", response.Code, response.Body.String())
+	}
+	undelivered := apitest.DecodeBody[model.Message](t, response).ID
+	cases["a direct Send no listener took yet"] = targetedCase{ID: undelivered, Targeted: true}
+	requirePending := func(when string) {
+		t.Helper()
+		var delivery, intent string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select d.state, i.state from message_deliveries d
+			join delivery_intents i on i.post_id = d.message_id and i.attempt = d.attempt
+			where d.message_id = $1
+		`, undelivered).Scan(&delivery, &intent); err != nil || delivery != model.DeliveryStatePending || intent != model.IntentPending {
+			t.Fatalf("%s, the message no listener took has its delivery %q and its intent %q (%v), want both pending", when, delivery, intent, err)
+		}
+	}
+	requirePending("before the reads")
 
 	for _, version := range []int{1, 2} {
 		path := fmt.Sprintf("/api/v%d/agents/%s/answers?command_outcomes=true", version, apitest.AnswersSession)
@@ -708,6 +653,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 			}
 		}
 	}
+	requirePending("after the reads")
 	other := f.List(t, apitest.AnswersOther, "").Items
 	if !slices.ContainsFunc(other, func(item displaymodel.SessionAnswerWithTrees) bool {
 		return item.ID == copies[apitest.AnswersOther] && item.Targeted
@@ -770,21 +716,22 @@ func TestSessionAnswersLeavesOutAnEventDeliveredToAnotherSession(t *testing.T) {
 
 func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAnswersFixture(t)
-	f.Route(t, "role:reviewer")
-	comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
-	f.PublishOutbox(t)
-	topics := f.Destinations(t, "comment.created", comment)
-	if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
-		t.Fatalf("the comment reached %v, want the role's topic", topics)
-	}
-	for _, topic := range topics {
-		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			t.Fatalf("the comment reached a session's own topic %s", topic)
+	inBothRecordings(t, func(t *testing.T, f *testserver.AnswersFixture) {
+		f.Route(t, "role:reviewer")
+		comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
+		f.PublishOutbox(t)
+		topics := f.Destinations(t, "comment.created", comment)
+		if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
+			t.Fatalf("the comment reached %v, want the role's topic", topics)
 		}
-	}
-	f.Empty(t, apitest.AnswersSession)
-	f.Empty(t, apitest.AnswersOther)
+		for _, topic := range topics {
+			if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+				t.Fatalf("the comment reached a session's own topic %s", topic)
+			}
+		}
+		f.Empty(t, apitest.AnswersSession)
+		f.Empty(t, apitest.AnswersOther)
+	})
 }
 
 func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
@@ -804,16 +751,27 @@ func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
 		`, askID, stamp); err != nil {
 			t.Fatalf("age ask %s: %v", askID, err)
 		}
-		if _, err := f.Database.Pool.Exec(context.Background(), `
-			update events set created_at = $2, payload = jsonb_set(payload, '{answer,at}', to_jsonb($3::text))
-			where type = 'ask.answered' and payload->>'id' = $1
-		`, askID, at, stamp); err != nil {
-			t.Fatalf("age ask %s's answer event: %v", askID, err)
+		held, err := f.Database.Pool.Exec(context.Background(), `
+			update graph_tuples set to_id = $2 where from_kind = $3 and from_id = $1 and kind = $4 and to_kind = $5 and asserted
+		`, askID, stamp, graphstore.KindAsk, graphstore.TupleAnsweredAt, graphstore.KindValue)
+		if err != nil || held.RowsAffected() != 1 {
+			t.Fatalf("age the answer that the node of ask %s holds: %d rows (%v), want one", askID, held.RowsAffected(), err)
+		}
+		aged, err := f.Database.Pool.Exec(context.Background(), `
+			with aged as (
+				update events set created_at = $2, payload = jsonb_set(payload, '{answer,at}', to_jsonb($3::text))
+				where type = 'ask.answered' and payload->>'id' = $1
+				returning id
+			)
+			update event_recipients set event_at = $2 where event_id in (select id from aged)
+		`, askID, at, stamp)
+		if err != nil || aged.RowsAffected() == 0 {
+			t.Fatalf("age ask %s's answer event and its rows: %d rows (%v), want the asker's row at least", askID, aged.RowsAffected(), err)
 		}
 	}
 
 	item := f.Only(t, apitest.AnswersSession)
-	if item.ID != recent || item.Text != "Recent answer." {
+	if item.ID != recent || item.Text != "Recent answer." || !item.At.Equal(now.Add(-71*time.Hour)) {
 		t.Fatalf("item = %+v, want the 71-hour-old answer alone", item)
 	}
 }
@@ -843,61 +801,62 @@ func TestSessionAnswersListsAnEditedCommentAtItsCurrentBody(t *testing.T) {
 // mention.
 func TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAnswersFixture(t)
-	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
-	reply := f.Comment(t, map[string]any{
-		"body": "@answers, Postgres.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
-	}, "alice")
-	f.PublishOutbox(t)
-	if !f.SentCommentDelivery(t, reply, apitest.AnswersSession) {
-		t.Fatal("the mention was not delivered to the session")
-	}
-	if topics := f.Destinations(t, "comment.created", reply); slices.Contains(topics, contracts.LegacyAgentSubject(apitest.AnswersSession)) {
-		t.Fatalf("the reply reached %v, want the follower copy left to the delivered mention", topics)
-	}
+	inBothRecordings(t, func(t *testing.T, f *testserver.AnswersFixture) {
+		askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+		reply := f.Comment(t, map[string]any{
+			"body": "@answers, Postgres.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
+		}, "alice")
+		f.PublishOutbox(t)
+		if !f.SentCommentDelivery(t, reply, apitest.AnswersSession) {
+			t.Fatal("the mention was not delivered to the session")
+		}
+		if topics := f.Destinations(t, "comment.created", reply); slices.Contains(topics, contracts.LegacyAgentSubject(apitest.AnswersSession)) {
+			t.Fatalf("the reply reached %v, want the follower copy left to the delivered mention", topics)
+		}
 
-	item := f.Only(t, apitest.AnswersSession)
-	if item.ID != reply || item.Relation != model.SessionAnswerRelationRepliedOnYourAsk || item.Ask == nil || item.Ask.ID != askID {
-		t.Fatalf("item = %+v, want the reply once, as a reply on the session's own ask", item)
-	}
+		item := f.Only(t, apitest.AnswersSession)
+		if item.ID != reply || item.Relation != model.SessionAnswerRelationRepliedOnYourAsk || item.Ask == nil || item.Ask.ID != askID {
+			t.Fatalf("item = %+v, want the reply once, as a reply on the session's own ask", item)
+		}
+	})
 }
 
-// One comment both sources hold, the session's topic among its event's destinations (the route)
-// and a sent mention delivery to the session (the mention), is listed once. It happens when the
-// mention's send was not known to be delivered at publish time, so the outbox published the route
-// copy, and a retry delivered the mention after.
+// One comment both sources hold, the row recorded for the session (the route) and a sent
+// mention delivery to the session (the mention), is listed once. It happens wherever a comment
+// mentions the session its issue is routed to.
 func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewAnswersFixture(t)
-	f.Route(t, "session:"+apitest.AnswersSession)
-	comment := f.Comment(t, map[string]any{
-		"body": "@answers, the queue is yours.", "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
-	}, "alice")
-	if !f.SentCommentDelivery(t, comment, apitest.AnswersSession) {
-		t.Fatal("the mention was not delivered to the session")
-	}
-	f.PublishOutbox(t)
-	f.SetCommentDelivery(t, comment, apitest.AnswersSession, "failed")
-	putBack, err := f.Database.Pool.Exec(context.Background(), `
-		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
-		where type = 'comment.created' and payload->>'id' = $1
+	inBothRecordings(t, func(t *testing.T, f *testserver.AnswersFixture) {
+		f.Route(t, "session:"+apitest.AnswersSession)
+		comment := f.Comment(t, map[string]any{
+			"body": "@answers, the queue is yours.", "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
+		}, "alice")
+		if !f.SentCommentDelivery(t, comment, apitest.AnswersSession) {
+			t.Fatal("the mention was not delivered to the session")
+		}
+		f.PublishOutbox(t)
+		f.SetCommentDelivery(t, comment, apitest.AnswersSession, "failed")
+		putBack, err := f.Database.Pool.Exec(context.Background(), `
+		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 	`, comment)
-	if err != nil || putBack.RowsAffected() != 1 {
-		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
-	}
-	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
-		t.Fatalf("wake the outbox for the event put back: %v", err)
-	}
-	f.PublishOutbox(t)
-	if !slices.Contains(f.Destinations(t, "comment.created", comment), contracts.LegacyAgentSubject(apitest.AnswersSession)) {
-		t.Fatal("the route copy did not reach the session's topic")
-	}
-	f.SetCommentDelivery(t, comment, apitest.AnswersSession, "sent")
+		if err != nil || putBack.RowsAffected() != 1 {
+			t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
+		}
+		if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
+			t.Fatalf("wake the outbox for the event put back: %v", err)
+		}
+		f.PublishOutbox(t)
+		if !slices.Contains(f.Destinations(t, "comment.created", comment), contracts.LegacyAgentSubject(apitest.AnswersSession)) {
+			t.Fatal("the route copy did not reach the session's topic")
+		}
+		f.SetCommentDelivery(t, comment, apitest.AnswersSession, "sent")
 
-	item := f.Only(t, apitest.AnswersSession)
-	if item.ID != comment || item.Relation != model.SessionAnswerRelationMentionedYou || item.Text != "@answers, the queue is yours." {
-		t.Fatalf("item = %+v, want the comment %s once, as a mention", item, comment)
-	}
+		item := f.Only(t, apitest.AnswersSession)
+		if item.ID != comment || item.Relation != model.SessionAnswerRelationMentionedYou || item.Text != "@answers, the queue is yours." {
+			t.Fatalf("item = %+v, want the comment %s once, as a mention", item, comment)
+		}
+	})
 }
 
 func TestSessionAnswersListsNewestFirst(t *testing.T) {
@@ -1286,7 +1245,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	f.Follow(t, http.MethodPut, askID, askSessionC)
 	owners := []string{askSessionA, askSessionC}
 	topicOf := contracts.LegacyAgentSubject
-	issueTopic := contracts.LegacyDispatchIssueSubject(f.Issue, "comment.created")
+	issueTopic := contracts.DispatchIssueSubject("ANS", f.Issue, "comment.created")
 
 	first := f.Comment(t, map[string]any{"body": "Which pool size do you need?", "ask_id": askID}, "alice")
 	f.PublishOutbox(t)
@@ -1528,4 +1487,65 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 				reader.session, declined.Kind, declined.Relation, declined.Text, declined.DispatchWords, declined.Ask, declinedID, reader.declined, reader.words)
 		}
 	}
+}
+
+// A post's own write lists its mention of the session from the write's commit, before any relay
+// takes the delivery: on a server that runs no relay, so each delivery stays pending, a comment
+// whose create mentions the session and a comment whose edit adds that mention each commit a
+// pending attempt and a delivery intent that names the write's event and shares its created_at
+// (sessionanswers' ownWrite). The full read lists each comment as a mention from that write, the
+// first after read from a cursor taken before the write names it changed, and the after read that
+// follows names nothing.
+func TestAPostsOwnWriteListsItsPendingMentionFromItsCommit(t *testing.T) {
+	t.Parallel()
+	listener, _ := apitest.NewBroadcastListener(t, `[
+		{"session_id":"`+apitest.AnswersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200}
+	]`)
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	issue := apitest.CreateInteractionIssue(t, handler, "ANS", "Session answers", "The issue's spec.")
+	f := &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue.Key, Title: "Session answers"}
+	target := "session:" + apitest.AnswersSession
+	requireListedFromItsWrite := func(t *testing.T, cursor, id, eventType string) {
+		t.Helper()
+		var pending, ownWrite bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select i.state = 'pending' and d.state = 'pending', e.type = $3 and e.created_at = i.created_at
+			from delivery_intents i
+			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			join events e on e.id = i.event_id
+			where i.post_id = $1 and i.target = $2
+		`, id, target, eventType).Scan(&pending, &ownWrite); err != nil {
+			t.Fatalf("read the delivery intent of comment %s: %v", id, err)
+		}
+		if !pending || !ownWrite {
+			t.Fatalf("comment %s's intent and attempt are pending=%t, and its intent names its %s, created with it=%t; want both",
+				id, pending, eventType, ownWrite)
+		}
+		listed := f.List(t, apitest.AnswersSession, "")
+		if !slices.ContainsFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool {
+			return item.ID == id && item.Relation == model.SessionAnswerRelationMentionedYou
+		}) {
+			t.Fatalf("the full read lists %+v, want comment %s as %s", listed.Items, id, model.SessionAnswerRelationMentionedYou)
+		}
+		first := f.ChangesAfter(t, apitest.AnswersSession, cursor)
+		if len(first.Changed) != 1 || first.Changed[0].ID != id || len(first.Removed) != 0 {
+			t.Fatalf("the after read names %+v changed and %v removed, want only comment %s changed", first.Changed, first.Removed, id)
+		}
+		if idle := f.ChangesAfter(t, apitest.AnswersSession, first.Cursor); len(idle.Changed) != 0 || len(idle.Removed) != 0 {
+			t.Fatalf("the idle after read names %+v changed and %v removed, want nothing", idle.Changed, idle.Removed)
+		}
+	}
+
+	cursor := f.List(t, apitest.AnswersSession, "").Cursor
+	created := f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+		"body": "The queue needs an index.", "mentions": []map[string]any{{"target": target}},
+	}, "alice")
+	requireListedFromItsWrite(t, cursor, created, "comment.created")
+
+	edited := f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{"body": "The pool needs a resize."}, "alice")
+	cursor = f.List(t, apitest.AnswersSession, "").Cursor
+	f.Write(t, http.MethodPatch, "/api/v1/comments/"+edited, map[string]any{
+		"body": "The pool needs a resize, [session](dispatch://agent/" + apitest.AnswersSession + ").",
+	}, "alice")
+	requireListedFromItsWrite(t, cursor, edited, "comment.edited")
 }

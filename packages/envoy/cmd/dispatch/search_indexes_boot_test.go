@@ -261,10 +261,12 @@ func TestMigrateLeavesTheSearchIndexesToTheWorkersWhileAnotherSessionHoldsTheirK
 	}
 	process := startReleaseCommand(t, stepEnvironment(t, database), "migrate")
 	const bound = 2 * time.Minute
+	due, cancel := context.WithTimeout(testwait.Context(t), bound)
+	defer cancel()
 	select {
 	case <-process.Exited:
-	case <-time.After(bound):
-		t.Fatalf("migrate had not exited %s after its start while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
+	case <-due.Done():
+		t.Fatalf("migrate had not exited within %s of its start, or by the test binary's deadline, while H held the search index build's key; want it to leave the indexes to the workers and exit 0:\n%s", bound, process.Output.String())
 	}
 	releaseProcessExit(t, process, 0)
 	output := process.Output.String()

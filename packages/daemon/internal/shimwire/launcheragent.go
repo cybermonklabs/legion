@@ -1,7 +1,6 @@
 package shimwire
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,8 +13,6 @@ import (
 )
 
 const (
-	TypeLauncherStartTask       = "launcher_start_task"
-	TypeLauncherStartTaskAnswer = "launcher_start_task_answer"
 	TypeLauncherTurnEnded       = "launcher_turn_ended"
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
 
@@ -26,20 +23,26 @@ const (
 	TypeLauncherCancelTurnAnswer = "launcher_cancel_turn_answer"
 	TypeLauncherCompact          = "launcher_compact"
 	TypeLauncherCompactAnswer    = "launcher_compact_answer"
+
+	TypeLauncherAdmission       = "launcher_admission"
+	TypeLauncherAdmissionAnswer = "launcher_admission_answer"
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
-// adapter. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries one.
+// adapter, and Oh My Pi. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries
+// one.
 const (
 	AgentProgramClaudeCode = "claude-code"
 	AgentProgramCodex      = "codex"
+	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
-// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn and
-// LauncherCompact.
+// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
+// and LauncherAdmission.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
+	LauncherOrderAdmission  = "admission"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
@@ -52,13 +55,16 @@ const LauncherExitConversationUnknown = -4
 // Conversation is what the launcher last told the daemon in LauncherAgent. Only the program knows what
 // it means. Empty orders a new conversation, whatever the launcher has on its disk.
 //
-// Executable is the program behind an adapter. ProviderEnvDir is the directory of the pod's provider
+// Executable is the program behind an adapter. Oh My Pi has no adapter: there it is Oh My Pi's own file, by which the
+// launcher knows its process, and an order for Oh My Pi must name it. ProviderEnvDir is the directory of the pod's provider
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
+//
+// CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -75,6 +81,15 @@ type LauncherAgentOrder struct {
 	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
 	Beside         [][]string           `json:"beside,omitempty"`
+	CallLimits     LauncherCallLimits   `json:"callLimits,omitzero"`
+}
+
+// LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
+// of the model may take. A kind of call without a limit is never cancelled.
+type LauncherCallLimits struct {
+	ToolSeconds  int `json:"toolSeconds,omitempty"`
+	WaitSeconds  int `json:"waitSeconds,omitempty"`
+	ModelSeconds int `json:"modelSeconds,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -84,20 +99,60 @@ type LauncherToolServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs.
+// LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs. Compacting
+// says that this turn is a compaction of the conversation, in which the agent does no work. A launcher from
+// before this field leaves it out.
 //
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
-// daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
-// before this field leaves it out, and that says the same as false: no question is open.
+// Unasked says that the agent program has not asked the model in this turn yet, so the agent has heard nothing of it. The
+// launcher says the state again, without it, at the first request. A command that Claude Code answers itself, such as
+// /context, never gets there. A launcher from before this field leaves it out, and so does one whose program cannot say when
+// it asks: each turn then counts as one that asks from its start.
+//
+// LastUnasked is the last turn that the launcher told a daemon as Unasked or Compacting, in any state before this one. A
+// daemon that restarted learns from it which turn without work the daemon before it had heard of last. A launcher from
+// before this field leaves it out.
+//
+// EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
+// waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
+// launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
+// daemon that restarted knows of no such end until it reads this. A launcher from before this field
+// leaves it out.
 type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
-	WantsTask    bool   `json:"wantsTask,omitempty"`
+	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
+	Compacting   bool   `json:"compacting,omitempty"`
+	Unasked      bool   `json:"unasked,omitempty"`
+	LastUnasked  string `json:"lastUnasked,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
 
+// LauncherModelCall is the name of a LauncherOverdueCall that is a call of the model.
+const LauncherModelCall = "model"
+
+// LauncherOverdueCall has no title of the call, which can be a whole command line.
+type LauncherOverdueCall struct {
+	Name         string    `json:"name"`
+	Since        time.Time `json:"since"`
+	LimitSeconds int       `json:"limitSeconds"`
+}
+
+// LauncherUnsaved is the `unsaved` member of a LauncherAgent.
+//
+// For an agent whose program the launcher runs itself (a role in `acp_roles`), the issue's architect
+// hears when its conversation stays unsaved. When each pass of one minute left new lines of the
+// conversation unsaved, the launcher puts `unsaved` into the agent's state, with the time of the first
+// failure and the error of the last one. The daemon then queues one `message-refused` notice for the
+// architect. The same failure is told once, also after a restart of the daemon, and an agent causes at
+// most one such notice an hour. A conversation whose row another writer moved counts as unsaved until
+// the generation ends, and one that a newer generation keeps does not. Where the database cannot be
+// reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told. Before
+// the first save of a start, a conversation that the start did not restore from its saved row counts
+// as unsaved even when the agent wrote nothing. For one that it restored, a readable transcript with
+// the saved row's length and the time of change that the restore read does not by itself count as
+// unsaved.
 type LauncherUnsaved struct {
 	Since time.Time `json:"since"`
 	Error string    `json:"error"`
@@ -106,28 +161,6 @@ type LauncherUnsaved struct {
 type LauncherTaskLaunch struct {
 	claim.TaskLaunch
 	BindingID string `json:"bindingId"`
-}
-
-// LauncherStartTask asks whether the agent of Session may start its task.
-type LauncherStartTask struct {
-	ID         string `json:"id"`
-	Generation uint64 `json:"generation"`
-	Session    string `json:"session"`
-}
-
-type StartTaskState string
-
-const (
-	StartTaskMayStart StartTaskState = "may-start"
-	StartTaskWait     StartTaskState = "wait"
-	StartTaskNone     StartTaskState = "none"
-)
-
-type LauncherStartTaskAnswer struct {
-	ID     string              `json:"id"`
-	State  StartTaskState      `json:"state"`
-	Launch *LauncherTaskLaunch `json:"launch,omitempty"`
-	Reason string              `json:"reason,omitempty"`
 }
 
 // LauncherTurnEnded tells the end of a turn. Generation and Session are the ones in which the turn ran.
@@ -139,23 +172,34 @@ type LauncherTurnEnded struct {
 	End        LauncherTurnEnd `json:"end"`
 }
 
-// LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launch is the one that
-// the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
+// LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launches are those that
+// the agent worked on, and Saved has the keys of the reports and waits that it saved in the turn. A launch of
+// which the launcher has only a report has no Task. Silent is the launch that the agent left open without a report
+// or a wait, although the launcher had asked it. Its Attempt is empty when the launcher knows only that the
+// agent did not start the task that waits for it. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
-// error: the launcher does not try again by itself.
+// error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
+// conversation, in which the agent did no work. Unasked says that the turn was no work of the agent because the program asked
+// the model nothing in it. The end of a turn that a person stopped never says so. A launcher from before this field leaves it
+// out. Overdue is the call for which the launcher cancelled the turn. It starts a new turn that names the call.
 type LauncherTurnEnd struct {
-	Turn    string                 `json:"turn"`
-	Number  uint64                 `json:"number"`
-	Reason  launcherwire.EndReason `json:"reason"`
-	At      time.Time              `json:"at"`
-	Launch  *LauncherTaskLaunch    `json:"launch,omitempty"`
-	Saved   []string               `json:"saved,omitempty"`
-	Model   string                 `json:"model,omitempty"`
-	CostUSD float64                `json:"costUsd,omitempty"`
-	Error   *LauncherTurnError     `json:"error,omitempty"`
-	NextTry time.Time              `json:"nextTry,omitzero"`
-	LastTry bool                   `json:"lastTry,omitempty"`
+	Turn     string                 `json:"turn"`
+	Number   uint64                 `json:"number"`
+	Reason   launcherwire.EndReason `json:"reason"`
+	At       time.Time              `json:"at"`
+	Launches []LauncherTaskLaunch   `json:"launches,omitempty"`
+	Silent   *claim.TaskLaunch      `json:"silent,omitempty"`
+	Saved    []string               `json:"saved,omitempty"`
+	Model    string                 `json:"model,omitempty"`
+	CostUSD  float64                `json:"costUsd,omitempty"`
+	Error    *LauncherTurnError     `json:"error,omitempty"`
+	NextTry  time.Time              `json:"nextTry,omitzero"`
+	LastTry  bool                   `json:"lastTry,omitempty"`
+
+	Compaction bool                 `json:"compaction,omitempty"`
+	Unasked    bool                 `json:"unasked,omitempty"`
+	Overdue    *LauncherOverdueCall `json:"overdue,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -173,71 +217,22 @@ type LauncherTurnEndedAnswer struct {
 	Error string `json:"error,omitempty"`
 }
 
-// LauncherSavedReport gives the daemon a report that an agent saved and that has no final answer yet.
-// Request is the saved file, a launcherwire.SavedReport, and a Writer writes its characters as they
-// are: an escape could make the largest file longer than MaxFrameBytes. For a file that cannot be read,
-// Request is an UnreadableReport, and for a refusal that the agent's own command got it is a
-// RefusedReport. The launcher sends it again until a LauncherSavedReportAnswer without an Error comes.
+// LauncherSavedReport is how a launcher from v41.31.0 to v49.2.0 gives the daemon a report that its agent saved,
+// and it waits for a LauncherSavedReportAnswer. It sends one only when the daemon's acknowledgement says
+// AgentRuns and an agent ran through ACP under its role. Request is the saved file, or the launcher's note about
+// a file that it cannot read or about a report that Dispatch refused to the agent's own command. A later launcher
+// sends each report to Dispatch itself (LauncherHello.SendsReports), and the daemon takes none.
 type LauncherSavedReport struct {
 	ID         string          `json:"id"`
 	Generation uint64          `json:"generation"`
 	Request    json.RawMessage `json:"request"`
 }
 
-// UnreadableReport stands in the place of a saved report whose file cannot be read. File is its path,
-// and Error says why.
-type UnreadableReport struct {
-	File  string `json:"file"`
+// LauncherSavedReportAnswer with an Error tells the launcher that the report has no final answer. The launcher
+// keeps the report on its disk and sends it again later.
+type LauncherSavedReportAnswer struct {
+	ID    string `json:"id"`
 	Error string `json:"error"`
-}
-
-const unreadableKind = "unreadable"
-
-func (u UnreadableReport) MarshalJSON() ([]byte, error) {
-	type plain UnreadableReport
-	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		plain
-	}{unreadableKind, plain(u)})
-}
-
-// ReadUnreadableReport returns false for a request that is a saved file.
-func ReadUnreadableReport(request json.RawMessage) (UnreadableReport, bool) {
-	var read struct {
-		Kind string
-		UnreadableReport
-	}
-	err := json.Unmarshal(request, &read)
-	return read.UnreadableReport, err == nil && read.Kind == unreadableKind
-}
-
-// RefusedReport stands in the place of a saved report that was refused to the agent's own command. The
-// daemon tells the architect and sends nothing to Dispatch, where the answer can be another one by now.
-// Report has an empty body.
-type RefusedReport struct {
-	Report launcherwire.SavedReport `json:"report"`
-	Status int                      `json:"status"`
-	Answer string                   `json:"answer"`
-}
-
-const refusedKind = "refused"
-
-func (r RefusedReport) MarshalJSON() ([]byte, error) {
-	type plain RefusedReport
-	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		plain
-	}{refusedKind, plain(r)})
-}
-
-// ReadRefusedReport returns false for a request that is a saved file.
-func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
-	var read struct {
-		Kind string
-		RefusedReport
-	}
-	err := json.Unmarshal(request, &read)
-	return read.RefusedReport, err == nil && read.Kind == refusedKind
 }
 
 // LostToACorrection reports whether Dispatch refused a saved report because another report of its
@@ -247,16 +242,6 @@ func LostToACorrection(status int, body string) bool {
 	var said struct{ Code, Error string }
 	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
 		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
-}
-
-// LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that
-// Dispatch gave, or the daemon's own refusal in the same form. Without a final answer it comes with an
-// Error, which says why.
-type LauncherSavedReportAnswer struct {
-	ID     string `json:"id"`
-	Status int    `json:"status,omitempty"`
-	Body   string `json:"body,omitempty"`
-	Error  string `json:"error,omitempty"`
 }
 
 // LauncherCancelTurn orders the end of Turn, the open turn that the controller saw, and of no other.
@@ -293,6 +278,60 @@ type LauncherCompactAnswer struct {
 	Error     *LauncherOrderError `json:"error,omitempty"`
 }
 
+// LauncherAdmission orders the agent's runner of Generation to close or open its turn admission, or
+// asks for it. Legion's daemon closes it before it suspends the actor, and opens it after the resume or
+// when it calls the suspend off. While it is closed the agent starts no turn and takes no new message;
+// a turn that runs runs on, and a stop still ends it. The order names no session: admission is the
+// runner's, whatever conversation it has open. The launcher answers the admission orders of a
+// connection one at a time and in the order that they came, beside its other commands, which do not wait
+// for them. An order without an ID gets no answer.
+type LauncherAdmission struct {
+	ID         string      `json:"id"`
+	Generation uint64      `json:"generation"`
+	Op         AdmissionOp `json:"op"`
+}
+
+type AdmissionOp string
+
+// AdmissionOpClose and AdmissionOpOpen change the gate, and AdmissionOpStatus only reads it. Each is
+// answered with the status after it. A close and an open can be repeated.
+const (
+	AdmissionOpClose  AdmissionOp = "close"
+	AdmissionOpOpen   AdmissionOp = "open"
+	AdmissionOpStatus AdmissionOp = "status"
+)
+
+// LauncherAdmissionAnswer has exactly one of Status, Unsupported and Error. Unsupported says that the
+// launcher runs no agent run for the generation (the old way, or a shim), so it cannot close admission,
+// and the daemon must not take that for an open gate with nothing in it. The code of Error is OrderStale,
+// OrderNotKnown or OrderMalformed, never OrderBusy: a busy agent still takes an admission order.
+type LauncherAdmissionAnswer struct {
+	ID          string                   `json:"id"`
+	Status      *LauncherAdmissionStatus `json:"status,omitempty"`
+	Unsupported bool                     `json:"unsupported,omitempty"`
+	Error       *LauncherOrderError      `json:"error,omitempty"`
+}
+
+// LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
+// that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of Claude Code;
+// for Claude Code a job that ended counts until the model has its result, as agentrun.Admission says. ResultWaiting
+// says that the end of a job, or what the agent has to read about a cancelled call, waits to go into the
+// conversation; the jobs that a person's stop ended do not count, a result that waits after a person's stop counts for
+// now, and a result that only the program has stops counting once the model has read what the runner told of its job,
+// as agentrun.Admission says. WorkOwed says that a new try, or interrupted or cancelled work, waits.
+// InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
+// goes in as its result, the death of the program, a new try, interrupted or cancelled work, a compaction, or
+// a turn of the program's own.
+type LauncherAdmissionStatus struct {
+	Closed          bool `json:"closed"`
+	TurnOpen        bool `json:"turnOpen"`
+	JobsRunning     bool `json:"jobsRunning"`
+	ResultWaiting   bool `json:"resultWaiting"`
+	WorkOwed        bool `json:"workOwed"`
+	InputSinceClose bool `json:"inputSinceClose"`
+}
+
 type LauncherOrderError struct {
 	Code    LauncherOrderErrorCode `json:"code"`
 	Message string                 `json:"message"`
@@ -302,19 +341,26 @@ func (e *LauncherOrderError) Error() string { return e.Message }
 
 type LauncherOrderErrorCode string
 
-// OrderStale says that the generation or the session of the order is not the present one, and that
-// nothing changed. OrderBusy says that a turn runs, and a compaction needs an agent that is idle.
-// OrderNotKnown says that the program did not confirm a cancel in time, so the turn may still run.
+// OrderStale says that the generation or the session of the order is not the present one, or that the
+// agent of the generation has ended, and that nothing changed. OrderBusy says that a turn runs, and a
+// compaction needs an agent that is idle; a compaction is busy too while turn admission is closed.
+// OrderNotKnown says that the program did not confirm a cancel in time, so the turn may still run, or
+// that the agent of the generation has not opened its conversation yet, so that it cannot take an
+// admission order and nothing changed. OrderMalformed answers only LauncherAdmission: the order breaks
+// the protocol, and nothing changed.
 const (
-	OrderStale    LauncherOrderErrorCode = "stale"
-	OrderBusy     LauncherOrderErrorCode = "busy"
-	OrderNotKnown LauncherOrderErrorCode = "not-known"
+	OrderStale     LauncherOrderErrorCode = "stale"
+	OrderBusy      LauncherOrderErrorCode = "busy"
+	OrderNotKnown  LauncherOrderErrorCode = "not-known"
+	OrderMalformed LauncherOrderErrorCode = "malformed"
 )
 
 func (LauncherCancelTurn) FrameType() string       { return TypeLauncherCancelTurn }
 func (LauncherCancelTurnAnswer) FrameType() string { return TypeLauncherCancelTurnAnswer }
 func (LauncherCompact) FrameType() string          { return TypeLauncherCompact }
 func (LauncherCompactAnswer) FrameType() string    { return TypeLauncherCompactAnswer }
+func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
+func (LauncherAdmissionAnswer) FrameType() string  { return TypeLauncherAdmissionAnswer }
 
 func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
 	type plain LauncherCancelTurn
@@ -336,47 +382,30 @@ func (f LauncherCompactAnswer) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherCompactAnswer, plain(f))
 }
 
+func (f LauncherAdmission) MarshalJSON() ([]byte, error) {
+	type plain LauncherAdmission
+	return marshalFrame(TypeLauncherAdmission, plain(f))
+}
+
+func (f LauncherAdmissionAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherAdmissionAnswer
+	return marshalFrame(TypeLauncherAdmissionAnswer, plain(f))
+}
+
+func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
+func (LauncherTurnEndedAnswer) FrameType() string { return TypeLauncherTurnEndedAnswer }
+
 func (LauncherSavedReport) FrameType() string       { return TypeLauncherSavedReport }
 func (LauncherSavedReportAnswer) FrameType() string { return TypeLauncherSavedReportAnswer }
 
 func (f LauncherSavedReport) MarshalJSON() ([]byte, error) {
-	return f.line()
-}
-
-func (f LauncherSavedReport) line() ([]byte, error) {
-	if !json.Valid(f.Request) {
-		return nil, fmt.Errorf("%w: launcher_saved_report carries a request that is no JSON", ErrMalformedFrame)
-	}
-	head, err := marshalFrame(TypeLauncherSavedReport, struct {
-		ID         string `json:"id"`
-		Generation uint64 `json:"generation"`
-	}{f.ID, f.Generation})
-	if err != nil {
-		return nil, err
-	}
-	line := append(bytes.TrimSuffix(head, []byte("}")), `,"request":`...)
-	line = append(line, bytes.ReplaceAll(f.Request, []byte("\n"), []byte(" "))...)
-	return append(line, '}'), nil
+	type plain LauncherSavedReport
+	return marshalFrame(TypeLauncherSavedReport, plain(f))
 }
 
 func (f LauncherSavedReportAnswer) MarshalJSON() ([]byte, error) {
 	type plain LauncherSavedReportAnswer
 	return marshalFrame(TypeLauncherSavedReportAnswer, plain(f))
-}
-
-func (LauncherStartTask) FrameType() string       { return TypeLauncherStartTask }
-func (LauncherStartTaskAnswer) FrameType() string { return TypeLauncherStartTaskAnswer }
-func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
-func (LauncherTurnEndedAnswer) FrameType() string { return TypeLauncherTurnEndedAnswer }
-
-func (f LauncherStartTask) MarshalJSON() ([]byte, error) {
-	type plain LauncherStartTask
-	return marshalFrame(TypeLauncherStartTask, plain(f))
-}
-
-func (f LauncherStartTaskAnswer) MarshalJSON() ([]byte, error) {
-	type plain LauncherStartTaskAnswer
-	return marshalFrame(TypeLauncherStartTaskAnswer, plain(f))
 }
 
 func (f LauncherTurnEnded) MarshalJSON() ([]byte, error) {
@@ -414,14 +443,12 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
+	case min(order.CallLimits.ToolSeconds, order.CallLimits.WaitSeconds, order.CallLimits.ModelSeconds) < 0:
+		return malformed(fmt.Sprintf("callLimits is %+v", order.CallLimits))
 	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
 		return malformed("names a program in beside without a command")
 	}
 	return nil
-}
-
-func (f LauncherStartTask) Validate() error {
-	return validateAgentRequest(TypeLauncherStartTask, f.ID, f.Generation, f.Session)
 }
 
 func (f LauncherTurnEnded) Validate() error {
@@ -445,46 +472,8 @@ func (f LauncherTurnEnded) Validate() error {
 	case end.LastTry && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0 || !end.NextTry.IsZero()):
 		return fmt.Errorf("%w: launcher_turn_ended carries a lastTry for a turn that ended as %s with %d saved and a nextTry set %t",
 			ErrMalformedFrame, end.Reason, len(end.Saved), !end.NextTry.IsZero())
-	case end.Launch != nil && !end.Launch.whole():
-		return fmt.Errorf("%w: launcher_turn_ended carries a launch that lacks a field", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherStartTaskAnswer) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_start_task_answer carries no id", ErrMalformedFrame)
-	case f.State != StartTaskMayStart && f.State != StartTaskWait && f.State != StartTaskNone:
-		return fmt.Errorf("%w: launcher_start_task_answer state is %q", ErrMalformedFrame, f.State)
-	case f.State == StartTaskMayStart && (f.Launch == nil || !f.Launch.whole()):
-		return fmt.Errorf("%w: launcher_start_task_answer may-start carries no whole launch", ErrMalformedFrame)
-	case f.State != StartTaskMayStart && f.Launch != nil:
-		return fmt.Errorf("%w: launcher_start_task_answer %s carries a launch", ErrMalformedFrame, f.State)
-	case f.State == StartTaskWait && f.Reason == "":
-		return fmt.Errorf("%w: launcher_start_task_answer wait carries no reason", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherSavedReport) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_saved_report carries no id", ErrMalformedFrame)
-	case f.Generation == 0:
-		return fmt.Errorf("%w: launcher_saved_report carries no generation", ErrMalformedFrame)
-	case len(f.Request) == 0:
-		return fmt.Errorf("%w: launcher_saved_report carries no request", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherSavedReportAnswer) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: launcher_saved_report_answer carries no id", ErrMalformedFrame)
-	case (f.Status == 0) == (f.Error == ""):
-		return fmt.Errorf("%w: launcher_saved_report_answer status is %d with the error %q, want one of them", ErrMalformedFrame, f.Status, f.Error)
+	case slices.ContainsFunc(end.Launches, func(launch LauncherTaskLaunch) bool { return !launch.whole() }):
+		return fmt.Errorf("%w: launcher_turn_ended has one in launches that lacks a field", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -523,6 +512,36 @@ func (f LauncherCompactAnswer) Validate() error {
 	return nil
 }
 
+func (f LauncherAdmission) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_admission carries no id", ErrMalformedFrame)
+	case f.Generation == 0:
+		return fmt.Errorf("%w: launcher_admission carries no generation", ErrMalformedFrame)
+	case f.Op != AdmissionOpClose && f.Op != AdmissionOpOpen && f.Op != AdmissionOpStatus:
+		return fmt.Errorf("%w: launcher_admission op is %q", ErrMalformedFrame, f.Op)
+	}
+	return nil
+}
+
+func (f LauncherAdmissionAnswer) Validate() error {
+	outcomes := 0
+	for _, given := range []bool{f.Status != nil, f.Unsupported, f.Error != nil} {
+		if given {
+			outcomes++
+		}
+	}
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_admission_answer carries no id", ErrMalformedFrame)
+	case outcomes != 1:
+		return fmt.Errorf("%w: launcher_admission_answer wants exactly one of status, unsupported and an error", ErrMalformedFrame)
+	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderNotKnown && f.Error.Code != OrderMalformed:
+		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
+	}
+	return nil
+}
+
 func validateOrderAnswer(kind, id, field string, outcome *bool, failure *LauncherOrderError) error {
 	switch {
 	case id == "":
@@ -536,7 +555,7 @@ func validateOrderAnswer(kind, id, field string, outcome *bool, failure *Launche
 }
 
 func (l LauncherTaskLaunch) whole() bool {
-	return l.Issue != "" && l.Task != "" && l.Attempt != "" && l.Launch != 0 && l.BindingID != ""
+	return l.Issue != "" && l.Attempt != "" && l.Launch != 0 && l.BindingID != ""
 }
 
 func validateAgentRequest(kind, id string, generation uint64, session string) error {

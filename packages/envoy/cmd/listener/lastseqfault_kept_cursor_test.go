@@ -127,7 +127,7 @@ func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Row:                "A3",
 		Writer:             asks.WriterListener,
 		Record:             fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       "every kept copy forwarded again, as the inventory gives it",
 		NamedOutcomeSource: lsfOutcomeSource,
 		ControlsShow:       "skipped",
@@ -318,7 +318,7 @@ func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
 
 // markDrained is the planted walk that takes a lane it cannot read for one drained to its end: it
 // reads the cursor, takes one it cannot read for none, and marks it at the stream's last sequence,
-// which is past every copy the lane holds, through roleKeepLaneCursor.put at the sequence that
+// which is past every copy the lane holds, through roleKeepLaneCursor.write at the sequence that
 // read gave.
 func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	stored, err := r.second.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
@@ -331,7 +331,7 @@ func (r *cursorRace) markDrained(ctx context.Context, lane keptLane) error {
 	}
 	r.markedDrained = info.State.LastSeq
 	hold := &roleKeepLaneCursor{cfg: r.second, role: lsfKeptRole, holder: lsfKeptHolder, subject: lane.cursorSubject(), seq: stored.Sequence}
-	return hold.put(ctx, bus.KeptRoleCursor{Kept: info.State.LastSeq})
+	return hold.write(ctx, bus.KeptRoleCursor{Kept: info.State.LastSeq})
 }
 
 // storedSecond are the copies of the cursor stored after the first walk's last write, each a

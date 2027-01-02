@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var everyKeepFrom = time.Date(2026, 11, 3, 10, 2, 33, 0, time.UTC)
+var everyKeepFrom = time.Now().Add(-maxRoleKeeps * time.Hour).Truncate(time.Millisecond)
 
 type undeliveredComment struct {
 	id        string
@@ -85,11 +86,14 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 
 type endsRecorder struct {
 	rolesend.UndeliveredWriter
+	mu   sync.Mutex
 	ends []rolesend.End
 }
 
 func (r *endsRecorder) Queue(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error) {
+	r.mu.Lock()
 	r.ends = append(r.ends, end)
+	r.mu.Unlock()
 	return r.UndeliveredWriter.Queue(ctx, tx, end)
 }
 
@@ -107,16 +111,18 @@ var senderIsTold = map[rolesend.Arrival][]string{
 	},
 	rolesend.MayHaveArrived: {
 		"Dispatch does not know whether ",
-		": it was kept for this role until its three tries were used up, and Envoy did not confirm whether the last copy arrived. ",
+		": it was kept for this role until its three tries were used up, and Envoy did not confirm whether a copy arrived. ",
 		"Check whether the work is done before you ask for it again.",
 	},
 }
 
-func requireEnd(t *testing.T, ends []rolesend.End, comment undeliveredComment, eventID int64, role string, arrival rolesend.Arrival) {
+// requireEnd fails unless the outbox ended event eventID once on role, as arrival, and says that its first try began
+// between began and tried.
+func requireEnd(t *testing.T, ends []rolesend.End, comment undeliveredComment, eventID int64, role string, arrival rolesend.Arrival, began, tried time.Time) {
 	t.Helper()
 	if len(ends) != 1 || ends[0].EventID != eventID || ends[0].Role != role ||
-		!ends[0].FirstKept.Equal(everyKeepFrom) || ends[0].Known.Arrival != arrival {
-		t.Fatalf("the outbox ended %+v, want event %d ended once on role %s, first kept at %s and %q", ends, eventID, role, everyKeepFrom, arrival)
+		ends[0].FirstTried.Before(began.Truncate(time.Microsecond)) || ends[0].FirstTried.After(tried) || ends[0].Known.Arrival != arrival {
+		t.Fatalf("the outbox ended %+v, want event %d ended once on role %s, first tried between %s and %s and %q", ends, eventID, role, began, tried, arrival)
 	}
 	for outcome, words := range senderIsTold {
 		for _, part := range words {
@@ -163,10 +169,12 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	deps := rig.withIssueMessages(t, rig.deps())
 	ends := capturedEnds(&deps)
 	outbox := holding(t, deps)
+	began := time.Now()
 	outbox.scan(ctx, unfenced{})
+	tried := time.Now()
 
 	comment, last := endAfterEveryKeep(t, rig, outbox, role, event.ID, false)
-	requireEnd(t, *ends, comment, event.ID, role, rolesend.NotDelivered)
+	requireEnd(t, *ends, comment, event.ID, role, rolesend.NotDelivered, began, tried)
 
 	if comment.issue != "TT-1" {
 		t.Fatalf("the outbox's comment is %+v, want it on TT-1", comment)
@@ -175,7 +183,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 		t.Fatalf("event %d's last expiry is settled %q, want %s", event.ID, outcome, expiryUndelivered)
 	}
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
-	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
+	if linked := text.Refs(text.ExtractAt(comment.body, text.Origins{})); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
 		t.Fatalf("the comment links %+v, want the event's message %s alone", linked, messageID)
 	}
 	if comment.notify {
@@ -224,11 +232,13 @@ func TestTheEndDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
 	deps := rig.withIssueMessages(t, rig.deps())
 	ends := capturedEnds(&deps)
 	outbox := holding(t, deps)
+	began := time.Now()
 	outbox.scan(context.Background(), unfenced{})
+	tried := time.Now()
 
 	comment, _ := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
 
-	requireEnd(t, *ends, comment, event.ID, role, rolesend.MayHaveArrived)
+	requireEnd(t, *ends, comment, event.ID, role, rolesend.MayHaveArrived, began, tried)
 }
 
 func projectDocumentAnswer(t *testing.T, rig *roleRig, role string) (event int64, askID, documentID string) {
@@ -286,7 +296,7 @@ func projectEventCopy(t *testing.T, rig *roleRig, role string) model.Event {
 		ProjectKey: new("TT"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set published_at = now(), published_destinations = array[$2] where id = $1
+		update event_delivery_state set published_at = now(), published_destinations = array[$2] where id = $1
 	`, event.ID, contracts.RoleTopicPrefix+role); err != nil {
 		t.Fatalf("name role %s among event %d's destinations: %v", role, event.ID, err)
 	}
@@ -322,7 +332,8 @@ func TestAnEndThatIsNotStoredSaysNothingInTheLog(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			_, err = commit(ctx, func(context.Context, pgx.Tx) error { return row.last })
+			return err
 		})
 		if !errors.Is(err, row.last) {
 			t.Fatalf("the end of the copy answered %v, want %v", err, row.last)
@@ -549,6 +560,66 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 			t.Fatalf("the outbox logged %q once the comment was written, want one line", lines)
 		}
 	})
+
+	for _, row := range []struct {
+		name string
+		try  func(rig *triedRig, t *testing.T, event model.Event)
+		end  func(*triedRig, *testing.T)
+	}{
+		{"the batch", func(rig *triedRig, t *testing.T, _ model.Event) {
+			rig.fail(t)
+			rig.pass(t)
+		}, func(rig *triedRig, t *testing.T) { rig.pass(t) }},
+		{"the keep-again", func(rig *triedRig, t *testing.T, event model.Event) {
+			rig.keep(t)
+			rig.pass(t)
+			rig.fail(t)
+			rig.expireNewest(t, event, false)
+		}, (*triedRig).keepAgain},
+	} {
+		t.Run("the end by age in "+row.name, func(t *testing.T) {
+			rig := newTriedRig(t, true)
+			event := rig.event(t)
+			first := rig.now()
+			row.try(rig, t, event)
+			rig.age(t, 73*time.Hour)
+			requireNeither := func(what string) {
+				t.Helper()
+				var ends int
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select (select count(*) from event_delivery where refused_destinations is not null)
+					     + (select count(*) from outbox_role_copy_expiries where outcome = $1)
+				`, expiryUndelivered).Scan(&ends); err != nil {
+					t.Fatalf("count the ends: %v", err)
+				}
+				if comments := undeliveredComments(t, rig.database); ends != 0 || len(comments) != 0 {
+					t.Fatalf("%s left %d ends and the comments %+v, want neither", what, ends, comments)
+				}
+			}
+
+			deps := rig.outbox.deps
+			armed := armTakeover(t, rig.database, &deps)
+			rig.outbox = holding(t, deps)
+			armed.Store(true)
+			row.end(rig, t)
+			if armed.Load() {
+				t.Fatal("the pass never reached the end's transaction")
+			}
+			requireNeither("the lost hold")
+
+			rig.outbox = holding(t, deps)
+			rig.exec(t, `
+				create function refuse_comments() returns trigger language plpgsql as
+					$$ begin raise exception 'the test takes no comment'; end $$;
+				create trigger refuse_comments before insert on comments for each row execute function refuse_comments();
+			`)
+			row.end(rig, t)
+			requireNeither("the refused comment")
+			rig.exec(t, `drop trigger refuse_comments on comments`)
+			row.end(rig, t)
+			rig.requireEventTold(t, event, first, notDelivered, rig.failureWords())
+		})
+	}
 
 	t.Run("another transaction holds the issue's row", func(t *testing.T) {
 		ctx := testwait.Context(t)

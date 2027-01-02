@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -236,7 +235,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	if js, err := testnats.Connect(t, url).JetStream(); err != nil {
 		t.Fatalf("open JetStream on the row's connection: %v", err)
-	} else if err := bustest.ProvisionKeptNotices(js, 1); err != nil {
+	} else if err := envoybustest.ProvisionKeptNotices(js, 1); err != nil {
 		t.Fatalf("provision the kept-notices stream: %v", err)
 	}
 	row := &expiryPassRow{proxy: testnats.StartProxy(t, url), database: storetest.Open(t), counter: &sendCounter{}, recorder: recorder, gate: newPassGate(t)}
@@ -261,14 +260,13 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	}, envoybustest.WithWindowClock(row.window), envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, row.database), url, row.counter)
-	reader, err := envoybustest.Connect([]string{url})
+	reader, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
 	t.Cleanup(reader.Close)
 
 	routed := routedEvent(t, row.database, row.held.broker, "T-2", expiryPassRole, model.Actor{Kind: "user", ID: "alice"})
-	row.held.broker.Publish(routed)
 	waitFor(t, "the holder publishing the event routed to the role", func() bool {
 		return publishedAt(t, row.database, routed.ID) != nil
 	})

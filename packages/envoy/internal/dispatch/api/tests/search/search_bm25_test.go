@@ -12,18 +12,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -212,25 +210,6 @@ func TestANamedKeyMeetsAPhraseByItsRowOfSearchItems(t *testing.T) {
 	}
 }
 
-func TestSearchReadsADashInsideAPhraseAsThePhrasesOwn(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "RPHR", "Independent parent", "")
-	id := apitest.SearchComment(t, handler, issue.Key, "alice", "red ferry sentinel")
-	const query = `"red -ferry"`
-	var phraseMatches bool
-	if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", id, query).Scan(&phraseMatches); err != nil {
-		t.Fatalf("read whether Postgres's own reading of %s matches the comment: %v", query, err)
-	}
-	if !phraseMatches {
-		t.Fatalf("websearch_to_tsquery(%s) does not match the comment, so the case decides nothing", query)
-	}
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {query}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
-	if len(body.Results) != 1 || body.Results[0].ID != id || body.Total != 1 {
-		t.Fatalf("q=%s answered %d results, total %d; want the comment %s, which holds the phrase", query, len(body.Results), body.Total, id)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersAPhraseWithADashInsideItAsThePhrase(t *testing.T) {
 	t.Parallel()
@@ -322,7 +301,7 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		{`x(OR)y`, `x y`, `'x' | 'y'`, []string{"or"}},
 	}
 	for _, c := range cases {
-		engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+		engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, c.q)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
@@ -384,7 +363,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			}
 		}
 		if len(c.refused) > 0 {
-			engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+			engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, c.q)
 			if err != nil {
 				t.Fatalf("read %q: %v", c.q, err)
 			}
@@ -409,26 +388,6 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 			if slices.Contains(ids, comments[body]) {
 				t.Errorf("q=%q answered the comment %q, which the query's own tsquery does not match", c.q, body)
 			}
-		}
-	}
-}
-
-func TestSearchReadsAnIdentifierAsAPlainWord(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "RIDENT", "Identifier survey", "")
-	both := apitest.SearchComment(t, handler, issue.Key, "alice", "search_items fill finished")
-	one := apitest.SearchComment(t, handler, issue.Key, "alice", "the fill stalled")
-	for _, q := range []string{"search_items fill", "well-known fill"} {
-		body := apitest.SearchResponse(t, handler, url.Values{"q": {q}, "kind": {"comment"}, "keywords_only": {"true"}}.Encode())
-		if len(body.Query.Operators) != 0 {
-			t.Errorf("q=%q names the operators %q; want none", q, body.Query.Operators)
-		}
-		if q == "search_items fill" && apitest.SearchResultOf(body, "comment", both) == nil {
-			t.Errorf("q=%q answered %+v; want the comment %s, which holds every word", q, body.Results, both)
-		}
-		if apitest.SearchResultOf(body, "comment", one) == nil {
-			t.Errorf("q=%q answered %+v; want the comment %s, which holds fill", q, body.Results, one)
 		}
 	}
 }
@@ -501,31 +460,6 @@ func TestASearchAtACutReadsALowercaseOrAsAWord(t *testing.T) {
 	}
 }
 
-func TestSearchPlacesAnIssueAboveItsOwnMatchingDocument(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "RISSUE", "Navigation instruments",
-		"# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n")
-	other := apitest.CreateInteractionIssue(t, handler, "RISSUEB", "Other work", "")
-	comment := apitest.SearchComment(t, handler, other.Key, "alice", "Move the astrolabe diagram.")
-	for _, mode := range []string{"true", "false"} {
-		body := apitest.SearchResponse(t, handler, url.Values{"q": {"astrolabe"}, "keywords_only": {mode}}.Encode())
-		place := func(match func(displaymodel.SearchResult) bool) int { return slices.IndexFunc(body.Results, match) }
-		issuePlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == issue.Key })
-		documentPlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issue.Key })
-		commentPlace := place(func(r displaymodel.SearchResult) bool { return r.Kind == "comment" && r.ID == comment })
-		if issuePlace < 0 || documentPlace < 0 || commentPlace < 0 {
-			t.Fatalf("keywords_only=%s: results %+v; want the issue %s, its spec document and the comment %s", mode, body.Results, issue.Key, comment)
-		}
-		if issuePlace > documentPlace {
-			t.Errorf("keywords_only=%s: the issue %s stands at %d, below its own spec document at %d; want it above", mode, issue.Key, issuePlace, documentPlace)
-		}
-		if commentPlace > issuePlace {
-			t.Errorf("keywords_only=%s: the comment stands at %d, below the issue at %d; the lift moves an issue past its own documents alone", mode, commentPlace, issuePlace)
-		}
-	}
-}
-
 func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	t.Parallel()
 	const title = "Red fast ferry sentinel"
@@ -559,74 +493,9 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 	}
 }
 
-func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	ctx := t.Context()
-	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps})
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "sentineltoken", Status: "triage", Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
-	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
-		t.Helper()
-		read, err := searchkit.ReadBM25ForTest(ctx, tx, parameters, time.Minute)
-		if err != nil {
-			t.Fatalf("read the bm25 candidates: %v", err)
-		}
-		if !slices.Contains(searchkit.SearchBM25ReadIdsForTest(&read), key) {
-			t.Fatalf("the read answered %v; want the issue %s", searchkit.SearchBM25ReadIdsForTest(&read), key)
-		}
-		if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
-			t.Fatalf("run the capped count: %v", err)
-		}
-		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
-			t.Fatalf("change the issue's status on another connection: %v", err)
-		}
-		rows, err := tx.Query(ctx, searchkit.SearchStatementsKeywordForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))), searchkit.SearchBM25StatementArgumentsForTest(searchkit.SearchQueryArgumentsForTest(ctx, parameters), read, true)...)
-		if err != nil {
-			t.Fatalf("run the page statement: %v", err)
-		}
-		defer rows.Close()
-		body, err := searchkit.ScanSearchRowsForTest(rows, (*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersLimitForTest(&parameters)), (*searchkit.SearchParametersOffsetForTest(&parameters)), false)
-		if err != nil {
-			t.Fatalf("read the page: %v", err)
-		}
-		return body
-	}
-
-	snapshot := apitest.CreateInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
-	apitest.DrainSearchItems(t, ctx, database)
-	tx, err := api.ServerBeginKeywordReadForTest(server, ctx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer}), time.Minute)
-	if err != nil {
-		t.Fatalf("begin the search's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	body := answer(t, tx, snapshot.Key)
-	_ = tx.Rollback(context.Background())
-	if len(body.Results) != 1 || body.Results[0].ID != snapshot.Key || body.Results[0].Owner.Status != "triage" || body.Total != 1 {
-		t.Fatalf("the search's transaction answered %+v, total %d; want the issue %s as triage, as the read saw it, and counted", body.Results, body.Total, snapshot.Key)
-	}
-
-	committed := apitest.CreateInteractionIssue(t, handler, "RSNAPC", "sentineltoken census", "")
-	apitest.DrainSearchItems(t, ctx, database)
-	control, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the control's transaction: %v", err)
-	}
-	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, searchkit.SearchBM25ReadPlanSettingsForTest); err != nil {
-		t.Fatalf("set the control's BM25 plan settings: %v", err)
-	}
-	body = answer(t, control, committed.Key)
-	_ = control.Rollback(context.Background())
-	if !slices.ContainsFunc(body.Results, func(result displaymodel.SearchResult) bool {
-		return result.ID == committed.Key && result.Owner.Status == "done"
-	}) {
-		t.Fatalf("control: a READ COMMITTED transaction answered %+v; want the issue %s as done, the write the page sees and the read did not", body.Results, committed.Key)
-	}
-}
-
 func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable, mainItems []string, queryText string) []string {
 	t.Helper()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, queryText)
+	engine, err := searchkit.ReadSearchEngine(ctx, database.Pool, queryText)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}

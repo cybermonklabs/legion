@@ -710,7 +710,7 @@ func TestSenderLimitRoutes(t *testing.T) {
 
 func TestSenderLimitCost(t *testing.T) {
 	t.Parallel()
-	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	rig := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
 	rig.deps.delivery.clock = heldToTheGiveUp(t)
@@ -1279,37 +1279,30 @@ func TestSenderLimitCost(t *testing.T) {
 		moved.requireCount(t, sender, false)
 	})
 
-	t.Run("role send answered 202 for a repeat of a kept copy after a forward the stream stored costs one", func(t *testing.T) {
-		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	t.Run("role send that finds the role unclaimed after a forward the stream stored answers 503 maybe_stored and costs one", func(t *testing.T) {
+		released := newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		released.deps.clock = heldToTheGiveUp(t)
-		released.deps.delivery.clock = heldToTheGiveUp(t)
 		released.limit(4, 1)
 		const sender, holder, role = "ses_cost_released", "ses_cost_released_holder", "cost-released"
-		idempotencyKey := uuid.NewString()
-		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
-		earlier.SourceSession = sender
-		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier, bus.Keep{}); err != nil {
-			t.Fatalf("keep the earlier attempt; the listener log says why:\n%s", released.harness.logs.String())
-		}
 		claimRoleFor(t, released.deps.registry, released.deps.sessions, holder, role, nil)
 		forwards := released.loseFirstForwardAck(func() {
 			if _, err := released.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 				t.Fatalf("release %s's claim of %s: %v", holder, role, err)
 			}
 		})
-		answer := released.publishFrom(t, sender, contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": idempotencyKey})
+		answer := released.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
 		if *forwards != 1 {
 			t.Fatalf("the role send forwarded %d times, want the holder's one; body %s", *forwards, answer.raw)
 		}
 		if stored := released.storedOn(t, contracts.LegacyAgentSubject(holder)); stored != 1 {
 			t.Fatalf("the stream holds %d forwards for %s, want the one whose acknowledgement was lost", stored, holder)
 		}
-		answer.requireStatus(t, "the role send that found the role unclaimed", http.StatusAccepted)
-		if !answer.Kept || answer.EventID != earlier.EventID {
-			t.Fatalf("the role send answered %s, want kept with the earlier attempt's event %s", answer.raw, earlier.EventID)
+		answer.requireStatus(t, "the role send that found the role unclaimed", http.StatusServiceUnavailable)
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal([]byte(answer.raw), &refusal); err != nil || refusal.Code != listenerwire.CodeMaybeStored {
+			t.Fatalf("the role send that found the role unclaimed answered %s (%v), want code %q: the former holder's subject holds it", answer.raw, err, listenerwire.CodeMaybeStored)
 		}
 		answer.requireNamed(t, "the role message the stream stored for the holder", sender)
-		awaitWake(t, released.wakes, wakeKindRole, role)
 		released.requireCount(t, sender, false)
 	})
 }

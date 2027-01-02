@@ -6,6 +6,7 @@ go_library(
         "direct.go",
         "private.go",
         "projects.go",
+        "subject.go",
         "visible.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/visible",
@@ -25,14 +26,16 @@ go_test(
     srcs = [
         "event_test.go",
         "private_test.go",
+        "subject_test.go",
         "visible_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+    ],
     embed = [":visible"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire/native",

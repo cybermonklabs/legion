@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An issue's count of its done and total children counts only the children that its reader sees, in the issue's own page and in each list, now and at a past time. Somebody who sees every project gets the counts as before. A question about a project that its asker does not see is answered as one about a project that does not exist.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-10018

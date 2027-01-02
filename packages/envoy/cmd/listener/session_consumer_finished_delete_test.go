@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -62,7 +63,7 @@ func openLapsedDelete(t *testing.T, rig *sweepRig, admin *natsgo.Conn, sessionID
 	record, _ := freshSessionRecord(t, admin, sessionID)
 	rig.dropRecord(t, sessionID)
 	leaveDeleteOpen(t, rig, admin, sessionID, record.Current, func() {
-		if got := rig.deps.consumers.tryDelete(testwait.Context(t), rig.deps, sessionID, nil); got != consumerFailed {
+		if got := rig.deps.consumers.tryDelete(testwait.Context(t), rig.deps, sessionID, nil, nil); got != consumerFailed {
 			t.Fatalf("UNKNOWN: the delete of %s whose request never reached the server came to %d, want it failed", sessionID, got)
 		}
 	})
@@ -88,7 +89,7 @@ func retireBeside(t *testing.T, admin *natsgo.Conn, sessionID string) string {
 		t.Fatal(err)
 	}
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	return record.Current
@@ -134,7 +135,7 @@ func TestAPassWhoseCleanupFinishesItsOwnFailedDeleteWritesOneLapsedLine(t *testi
 		t.Fatalf("after the pass the stream holds %v of %s; want none", held, lapsing)
 	}
 	lines.RequireSessionEnds(t, lapsing, "once the pass's cleanup finished the delete its own delete left open", lapsedOnce)
-	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 	rig.sweep.pass(ctx)
 	finished.running.Wait()
 	lines.RequireSessionEnds(t, lapsing, "after the retry by name and another pass", lapsedOnce)
@@ -184,7 +185,7 @@ func TestAnotherListenersCallThatFinishesALapsedSessionsDeleteWritesOneLapsedLin
 			lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("once the other listener's %s, which answered %v, finished the delete", c.name, err), lapsedOnce)
 			_ = c.call(finishing.deps.consumers.consumers, lapsing)
 			if !c.creates {
-				deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
+				deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps, nil)
 			}
 			wait()
 			lines.RequireSessionEnds(t, lapsing, "after the call again and the retry by name", lapsedOnce)
@@ -224,7 +225,7 @@ func TestAFinishedDeleteWritesNoLapsedLineWithoutALapseOrADeleteItTook(t *testin
 			t.Fatalf("UNKNOWN: after the other listener's info read, which answered %v, the stream still holds %s", err, record.Current)
 		}
 		lines.RequireSessionEnds(t, stopped, "once the other listener's info read finished the stop's delete", ended)
-		deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
+		deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps, nil)
 		wait()
 		lines.RequireSessionEnds(t, stopped, "after the retry by name", ended)
 	})
@@ -324,7 +325,7 @@ func TestAFinishedDeleteCountsWhatItsConsumerOwedOnce(t *testing.T) {
 				}
 				counted(when, owed)
 			}
-			deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps)
+			deleting.deps.consumers.retryFailedDeletes(ctx, deleting.deps, nil)
 			counted("after the retry by name", owed)
 		})
 	}
@@ -342,7 +343,7 @@ func TestAFinishedDeleteCountsWhatItsConsumerOwedOnce(t *testing.T) {
 		leaveDeleteOpen(t, retrying, admin, sessionID, current, func() { retrying.deregister(t, sessionID, "") })
 		requireSessionGoneOnce(t, "while the delete is open", met, lines, sessionID, 0)
 		for _, when := range []string{"after the retry by name", "after the next retry"} {
-			retrying.deps.consumers.retryFailedDeletes(ctx, retrying.deps)
+			retrying.deps.consumers.retryFailedDeletes(ctx, retrying.deps, nil)
 			if left := consumersOf(t, admin, sessionID); slices.Contains(left, current) {
 				t.Fatalf("%s the stream still holds %s", when, current)
 			}
@@ -507,7 +508,69 @@ func TestAFloorReadThatFinishesALapsedSessionsDeleteWritesOneLapsedLine(t *testi
 	}
 	lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("once the floor read, which answered %v, finished the delete", err), lapsedOnce)
 	err = read()
-	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+	rig.deps.consumers.retryFailedDeletes(ctx, rig.deps, nil)
 	finished.running.Wait()
 	lines.RequireSessionEnds(t, lapsing, fmt.Sprintf("after the floor read again, which answered %v, and the retry by name", err), lapsedOnce)
+}
+
+func TestADeleteWhoseAnswerIsLostCountsWhatItsConsumerOwedOnce(t *testing.T) {
+	t.Parallel()
+	unanswered := func(string) error { return fmt.Errorf("the answer is lost: %w", context.DeadlineExceeded) }
+	unsent := func(string) error { return errors.New("the delete never reached the server") }
+	for _, tt := range []struct {
+		name    string
+		id      string
+		fail    func(consumers *bus.SessionConsumers)
+		returns bool
+		settles bool
+		want    float64
+	}{
+		{name: "the server made the delete", id: "ses_owed_made", want: 1,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
+		{name: "the delete never reached the server", id: "ses_owed_unsent", want: 1,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteSendFault(unsent) }},
+		{name: "the session registered again before the retry", id: "ses_owed_back", returns: true, want: 0,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
+		{name: "the session registered again, read the message and left before the retry", id: "ses_owed_read", returns: true, settles: true, want: 0,
+			fail: func(consumers *bus.SessionConsumers) { consumers.SetDeleteAnswerFault(unanswered) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSessionConsumerRig(t)
+			met := metrics.New()
+			rig.deps.consumers.outcomes = newDeliveryOutcomes(met)
+			consumers := rig.deps.consumers.consumers
+			rig.subscribe(t, consumerRegistration(tt.id, "epoch-1"))
+			publish(t, rig.harness.client, newEnvelope("agent", contracts.LegacyAgentSubject(tt.id), "owed"))
+			testwait.Until(t, "the consumer of "+tt.id+" to owe the message", func() (uint64, bool) {
+				info, err := rig.consumers.Info(testwait.Context(t), tt.id)
+				if err != nil {
+					return 0, false
+				}
+				return info.NumPending, info.NumPending == 1
+			})
+
+			leave := func() {
+				t.Helper()
+				tt.fail(consumers)
+				rig.deregister(t, tt.id, "")
+				consumers.SetDeleteAnswerFault(nil)
+				consumers.SetDeleteSendFault(nil)
+				requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 0, outcomeSeries(outcomeExpired): 0})
+			}
+			leave()
+
+			if tt.returns {
+				rig.subscribe(t, consumerRegistration(tt.id, "epoch-2"))
+			}
+			if tt.settles {
+				rig.settle(t, tt.id, 1)
+				leave()
+			}
+			for range 2 {
+				rig.deps.consumers.retryFailedDeletes(testwait.Context(t), rig.deps, nil)
+				requireCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): tt.want, outcomeSeries(outcomeExpired): tt.want})
+			}
+		})
+	}
 }

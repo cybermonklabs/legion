@@ -4,12 +4,14 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -178,6 +180,30 @@ func compiledOMP(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return binary
+}
+
+// TestReadHeldNamesTheHeldFile checks that a read error after the held file is opened again names
+// the file, not the /proc path of its descriptor.
+func TestReadHeldNamesTheHeldFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	held, err := holdNoFollow(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	data, err := readHeld(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data != held {
+		defer data.Close()
+	}
+	_, _, err = kindOf(data)
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != dir || !errors.Is(err, syscall.EISDIR) {
+		t.Fatalf("kindOf of a held directory: %v, want a read error that names %s", err, dir)
+	}
 }
 
 func TestResolveSessionAgentReportsAnUnreadableOMPEntry(t *testing.T) {
@@ -388,4 +414,314 @@ func TestResolveSessionAgentResolvesALinkInTheEntryPathBeforeTheDotDotAfterIt(t 
 			}
 		})
 	}
+}
+
+// Not parallel: the backing hooks are shared by the resolver.
+// A mutation runs during the first check only, unless the row sets every: then it runs during each.
+func TestResolveSessionAgentRepair(t *testing.T) {
+	if resolveAttempts != 3 {
+		t.Errorf("resolveAttempts = %d, want the three checks that the docs and the changelog name", resolveAttempts)
+	}
+	binary := compiledOMP(t)
+	fullRead := []string{"lstat", "held", "read", "final"}
+	noRead := []string{"lstat", "held", "final"}
+	for _, tc := range []struct {
+		name         string
+		mode         fs.FileMode
+		mutation     string
+		every        bool
+		wantErr      error
+		refused      string
+		wantStages   []string
+		wantFallback []string
+	}{
+		{name: "execute-only", mode: 0o111, wantStages: noRead},
+		{name: "execute-only-swap-after-hold", mode: 0o111, mutation: "held-binary", every: true, wantErr: ErrReplaced,
+			wantStages: slices.Repeat(noRead, resolveAttempts)},
+		{name: "readable", mode: 0o755, mutation: "chmod", wantStages: fullRead},
+		{name: "stable", mode: 0o755, wantStages: fullRead},
+		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead},
+		{name: "replace-fallback", mode: 0o755, mutation: "replace-fallback", wantStages: slices.Concat(fullRead, fullRead),
+			wantFallback: append([]string{"lstat"}, fullRead...)},
+		{name: "replace-link", mode: 0o755, mutation: "link", refused: unsafeInstallation, wantStages: []string{"lstat", "lstat"}},
+		{name: "replace-file", mode: 0o755, mutation: "binary", wantStages: append([]string{"lstat"}, fullRead...)},
+		{name: "replace-file-every-attempt", mode: 0o755, mutation: "binary", every: true, wantErr: ErrReplaced,
+			wantStages: slices.Repeat([]string{"lstat"}, resolveAttempts)},
+		{name: "execute-only-replaced", mode: 0o111, mutation: "binary", wantStages: append([]string{"lstat"}, noRead...)},
+		{name: "replace-fifo", mode: 0o755, mutation: "fifo", refused: unsafeInstallation, wantStages: []string{"lstat", "lstat"}},
+		{name: "swap-after-hold", mode: 0o755, mutation: "held-script", every: true, wantErr: ErrReplaced,
+			wantStages: slices.Repeat(fullRead, resolveAttempts)},
+		{name: "swap-back-after-hold", mode: 0o755, mutation: "restore", wantStages: fullRead},
+		{name: "denied-readable", mode: 0o755, mutation: "deny", wantErr: syscall.EACCES, wantStages: []string{"lstat", "held"}},
+		{name: "unreadable-second", mode: 0o755, mutation: "unreadable-fallback", wantErr: syscall.EACCES},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			oldObserve, oldOpen := observeBacking, openHeldData
+			t.Cleanup(func() { observeBacking, openHeldData = oldObserve, oldOpen })
+			wrapper := filepath.Join(t.TempDir(), "omp")
+			entry := filepath.Join(t.TempDir(), "omp")
+			backing, fallback := wrapper+".real", entry+".real"
+			var original string
+			replacement := backing + ".replacement"
+			write := func(path string, body []byte, mode fs.FileMode) {
+				t.Helper()
+				if err := testexec.WriteFile(path, body, mode); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(path, mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(wrapper, []byte(ompWrapper), 0o755)
+			check(os.Symlink(wrapper, entry))
+			if tc.mutation == "fallback" || tc.mutation == "unreadable-fallback" || tc.mutation == "replace-fallback" {
+				write(backing, script, tc.mode)
+			} else {
+				write(backing, binary, tc.mode)
+			}
+			fallbackMode := fs.FileMode(0o755)
+			if tc.mutation == "unreadable-fallback" {
+				fallbackMode = 0o111
+			}
+			write(fallback, binary, fallbackMode)
+			if tc.mode == 0o111 || fallbackMode == 0o111 {
+				executable := backing
+				if fallbackMode == 0o111 {
+					executable = fallback
+				}
+				check(exec.Command(executable, "-test.run=^$").Run())
+				opened, err := os.Open(executable)
+				if err == nil {
+					opened.Close()
+					t.Skip("this process can read files without read permission")
+				}
+				if !errors.Is(err, syscall.EACCES) {
+					t.Fatalf("open execute-only path: %v, want EACCES", err)
+				}
+			}
+			if tc.mutation == "chmod" {
+				check(os.Chmod(backing, 0o111))
+				check(os.Chmod(backing, 0o755))
+			}
+			snapshot, err := os.Lstat(backing)
+			check(err)
+			var stages, fallbackStages []string
+			var planted []os.FileInfo
+			var dataErr error
+			attempt := 0
+			switch tc.mutation {
+			case "deny":
+				openHeldData = func(*os.File) (*os.File, error) {
+					return nil, &fs.PathError{Op: "open", Path: "held", Err: syscall.EACCES}
+				}
+			case "held-binary":
+				openHeldData = func(held *os.File) (*os.File, error) {
+					data, err := readHeld(held)
+					dataErr = err
+					return data, err
+				}
+			}
+			observeBacking = func(stage, path string) {
+				if path == fallback {
+					fallbackStages = append(fallbackStages, stage)
+					if tc.mutation == "replace-fallback" && stage == "lstat" && len(fallbackStages) == 1 {
+						check(os.Rename(fallback, fallback+".original"))
+						write(fallback, binary, 0o755)
+						replaced, err := os.Lstat(fallback)
+						check(err)
+						planted = append(planted, replaced)
+					}
+					return
+				}
+				if path != backing {
+					t.Errorf("checked unexpected backing %s", path)
+					return
+				}
+				stages = append(stages, stage)
+				if stage == "lstat" {
+					attempt++
+					// A new name each check keeps every file it moves aside, so no inode number is reused.
+					original = backing + ".original" + strconv.Itoa(attempt)
+				}
+				if attempt > 1 && !tc.every {
+					return
+				}
+				switch {
+				case stage == "lstat" && tc.mutation == "link":
+					check(os.Rename(backing, original))
+					check(os.Symlink(original, backing))
+					followed, err := os.Stat(backing)
+					check(err)
+					if !os.SameFile(snapshot, followed) {
+						t.Error("the planted link did not point to the snapshot inode")
+					}
+					if _, compiled, err := Kind(backing); err != nil || !compiled {
+						t.Errorf("ordinary open through planted link = %t, %v", compiled, err)
+					}
+					fd, err := syscall.Open(backing, syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
+					if err == nil {
+						syscall.Close(fd)
+					}
+					if !errors.Is(err, syscall.ELOOP) {
+						t.Errorf("no-follow open of planted link = %v, want ELOOP", err)
+					}
+				case stage == "lstat" && tc.mutation == "binary" || stage == "held" && tc.mutation == "held-binary":
+					check(os.Rename(backing, original))
+					write(backing, binary, tc.mode)
+					replaced, err := os.Lstat(backing)
+					check(err)
+					if os.SameFile(snapshot, replaced) {
+						t.Error("the planted file reused the snapshot inode")
+					}
+					planted = append(planted, replaced)
+				case stage == "lstat" && tc.mutation == "fifo":
+					check(os.Rename(backing, original))
+					check(syscall.Mkfifo(backing, 0o755))
+				case stage == "held" && (tc.mutation == "held-script" || tc.mutation == "restore"):
+					check(os.Rename(backing, original))
+					write(backing, script, 0o755)
+				case stage == "read" && tc.mutation == "restore":
+					check(os.Rename(backing, replacement))
+					check(os.Rename(original, backing))
+				}
+			}
+			type result struct {
+				path string
+				err  error
+			}
+			resolve := func() result {
+				path, err := ResolveSessionAgent(entry)
+				return result{path, err}
+			}
+			var got result
+			if tc.mutation == "fifo" {
+				done := make(chan result, 1)
+				go func() { done <- resolve() }()
+				select {
+				case got = <-done:
+				case <-time.After(10 * time.Second):
+					t.Error("the resolver blocked opening a replacement FIFO")
+					fd, err := syscall.Open(backing, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+					check(err)
+					syscall.Close(fd)
+					got = <-done
+				}
+			} else {
+				got = resolve()
+			}
+			wantPath := backing
+			if tc.mutation == "fallback" || tc.mutation == "replace-fallback" {
+				wantPath = fallback
+			}
+			switch {
+			case tc.refused != "":
+				if got.path != "" || got.err == nil || !strings.Contains(got.err.Error(), tc.refused) {
+					t.Errorf("resolve = (%q, %v), want a refusal that says %q", got.path, got.err, tc.refused)
+				}
+			case tc.wantErr != nil:
+				if got.path != "" || !errors.Is(got.err, tc.wantErr) {
+					t.Errorf("resolve = (%q, %v), want (\"\", %v)", got.path, got.err, tc.wantErr)
+				}
+			case got.path != wantPath || got.err != nil:
+				t.Errorf("resolve = (%q, %v), want (%q, <nil>)", got.path, got.err, wantPath)
+			}
+			if tc.wantStages != nil && !slices.Equal(stages, tc.wantStages) {
+				t.Errorf("backing stages = %v, want %v", stages, tc.wantStages)
+			}
+			if tc.wantFallback != nil && !slices.Equal(fallbackStages, tc.wantFallback) {
+				t.Errorf("fallback stages = %v, want %v", fallbackStages, tc.wantFallback)
+			}
+			if tc.mutation != "fallback" && tc.mutation != "unreadable-fallback" && tc.mutation != "replace-fallback" && len(fallbackStages) != 0 {
+				t.Errorf("resolver visited fallback after its first backing result: %v", fallbackStages)
+			}
+			if tc.mutation == "held-binary" && !errors.Is(dataErr, syscall.EACCES) {
+				t.Errorf("reopening original inode = %v, want EACCES", dataErr)
+			}
+			if tc.mutation == "binary" || tc.mutation == "held-binary" || tc.mutation == "replace-fallback" {
+				want := 1
+				if tc.every {
+					want = resolveAttempts
+				}
+				if len(planted) != want {
+					t.Fatalf("planted %d replacements, want %d", len(planted), want)
+				}
+			}
+			if tc.name == "replace-file-every-attempt" {
+				if len(planted) < 2 {
+					t.Fatalf("planted %d replacements, want at least the last two checks' to compare with the refusal", len(planted))
+				}
+				// The last check saw the file the check before it planted, and held the one it planted itself.
+				for _, info := range planted[len(planted)-2:] {
+					inode := strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Ino), 10)
+					if got.err == nil || !strings.Contains(got.err.Error(), "inode "+inode) {
+						t.Errorf("refusal omitted inode %s: %v", inode, got.err)
+					}
+				}
+			}
+			if tc.mutation == "unreadable-fallback" {
+				if got.err == nil || !strings.Contains(got.err.Error(), fallback) || strings.Contains(got.err.Error(), "/proc/self/fd/") {
+					t.Errorf("refusal = %v, want it to name %s and no /proc/self/fd path", got.err, fallback)
+				}
+			}
+		})
+	}
+	for _, blocked := range []bool{true, false} {
+		name := "searchable-dotdot"
+		if blocked {
+			name = "blocked-dotdot"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			denied, entry := filepath.Join(root, "blocked"), filepath.Join(root, "entry", "omp")
+			for _, dir := range []string{denied, filepath.Dir(entry)} {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(entry, []byte(ompWrapper), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(entry+".real", binary, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				if err := os.Chmod(denied, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(denied, 0o700) })
+			}
+			raw := denied + "/../entry/omp"
+			if _, err := os.Stat(filepath.Clean(raw)); err != nil {
+				t.Fatal(err)
+			}
+			_, kernelErr := os.Stat(raw)
+			got, err := ResolveSessionAgent(raw)
+			if blocked {
+				if kernelErr == nil {
+					t.Skip("this process searches directories without search permission")
+				}
+				t.Logf("uid=%d, blocked mode=0600", os.Geteuid())
+				if !errors.Is(kernelErr, syscall.EACCES) || got != "" || !errors.Is(err, syscall.EACCES) {
+					t.Fatalf("raw traversal: kernel=%v, resolve=(%q, %v), want EACCES", kernelErr, got, err)
+				}
+			} else if kernelErr != nil || got != entry+".real" || err != nil {
+				t.Fatalf("searchable traversal: kernel=%v, resolve=(%q, %v)", kernelErr, got, err)
+			}
+		})
+	}
+	t.Run("plain-entry", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "omp")
+		if err := os.WriteFile(path, binary, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveSessionAgent(path); got != path || err != nil {
+			t.Fatalf("plain entry: resolve=(%q, %v), want %s", got, err, path)
+		}
+	})
 }

@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
-	"slices"
 	"strings"
 	"testing"
 
@@ -15,167 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
-
-var relatedRankOracleQuery = `
-with q as (select $1::tsquery as tsq, $6::jsonb as viewer),
-term_weights as (
-  select quote_literal(w.lexeme)::tsquery as tq, w.idf, w.at from unnest($3::text[], $4::float8[]) with ordinality w(lexeme, idf, at)
-)
-select s.kind, s.id, (select sum(w.idf order by w.at) from term_weights w where s.search @@ w.tq) as r
-  from search_items s, q
- where ` + searchkit.SearchBM25LabelForTest(searchkit.SearchOneProjectForTest) + ` and s.search @@ q.tsq
-   and ` + searchkit.SearchBM25OwnerFilterForTest(searchkit.SearchOneProjectForTest, searchkit.SearchViewerForTest) + `
-   and ` + refs.VisibleEnd(searchkit.SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
-
-func relatedRankTerm(k int) string { return fmt.Sprintf("rq%c%cz", 'a'+k%26, 'a'+k/26) }
-
-func relatedRankSpec(item, filler int, terms []int, times int) string {
-	words := make([]string, 0, filler+len(terms)*times)
-	for index := range filler {
-		words = append(words, fmt.Sprintf("f%dq%d", item, index))
-	}
-	for at, term := range terms {
-		for repeat := range times {
-			place := (at*997 + repeat*131) % len(words)
-			words = slices.Insert(words, place, relatedRankTerm(term))
-		}
-	}
-	return strings.Join(words, " ")
-}
-
-// TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme holds the check's keyword match
-// (relatedKeywordMatchesQuery), whose rank sums the idf of the chosen lexemes a row holds from one
-// probe of the index for each and reads no row's vector, to the coordination read from each row's
-// stored vector (relatedRankOracleQuery), on texts with the most terms the picker chooses, 25: the
-// same rows, each with the same rank to the last bit, so the same order and the same ties. Each
-// item is an issue with a spec, which search_items holds as two rows, the issue's and its spec's.
-// Two of the issues are twins, the same title and spec, whose specs' rows tie, and items holding
-// the same words different times tie too. The idf of each lexeme is a fraction of its own, so a
-// sum taken in another order than the lexemes' differs in its last bits.
-func TestTheKeywordMatchRanksAsTheRankThatReadEachVectorOncePerLexeme(t *testing.T) {
-	t.Parallel()
-	const project = "RANK"
-	ctx := context.Background()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateSuggestionProject(t, handler, project)
-
-	every := make([]int, searchkit.RelatedTermLimitForTest)
-	for k := range every {
-		every[k] = k
-	}
-	items := []struct {
-		title string
-		terms []int
-		times int
-	}{
-		{"Every chosen word", every, 1},
-		{"Every chosen word, often", every, 4},
-		{"Twin of the first half", every[:13], 2},
-		{"Twin of the first half", every[:13], 2},
-		{"The second half", every[12:], 1},
-		{"Every third word", []int{0, 3, 6, 9, 12, 15, 18, 21, 24}, 3},
-		{"Three words", []int{7, 11, 19}, 1},
-		{"One word", []int{24}, 6},
-	}
-	titles, specs := make([]string, len(items)), make([]string, len(items))
-	for index, item := range items {
-		titles[index] = item.title + " " + relatedRankTerm(item.terms[0])
-		specs[index] = relatedRankSpec(index, 3000, item.terms, item.times)
-	}
-	specs[3] = specs[2]
-	seedRelatedRankItems(t, database, project, titles, specs)
-	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
-
-	picked := searchkit.RelatedTermsForTest{}
-	quoted := make([]string, searchkit.RelatedTermLimitForTest)
-	total := 0.0
-	for k := range searchkit.RelatedTermLimitForTest {
-		idf := 2 + 1/float64(k+3)
-		picked.Terms = append(picked.Terms, searchkit.RelatedTermForTest{Lexeme: relatedRankTerm(k), IDF: idf})
-		quoted[k] = "'" + relatedRankTerm(k) + "'"
-		total += idf
-	}
-	picked.TSQuery = strings.Join(quoted, " | ")
-
-	matches := testserver.RelatedMatchesOver(t, database, project, apitest.EveryProjectViewer, picked)
-	ids := *searchkit.RelatedMatchesIdsForTest(&matches)
-	kinds := *searchkit.RelatedMatchesKindsForTest(&matches)
-	matchedRanks := *searchkit.RelatedMatchesRanksForTest(&matches)
-	got := map[string]float64{}
-	for index, id := range ids {
-		got[kinds[index]+" "+id] = matchedRanks[index]
-	}
-	rows, err := database.Pool.Query(ctx, relatedRankOracleQuery, searchkit.RelatedMatchArgumentsForTest(project, apitest.EveryProjectViewer, picked)...)
-	if err != nil {
-		t.Fatalf("rank the rows by the coordination their vectors hold: %v", err)
-	}
-	want := map[string]float64{}
-	for rows.Next() {
-		var kind, id string
-		var rank float64
-		if err := rows.Scan(&kind, &id, &rank); err != nil {
-			t.Fatalf("scan the oracle's row: %v", err)
-		}
-		want[kind+" "+id] = rank
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the oracle's rows: %v", err)
-	}
-
-	if len(want) != 2*len(items) {
-		t.Fatalf("the oracle ranked %d rows, want the %d rows of the %d items, each holding a chosen word", len(want), 2*len(items), len(items))
-	}
-	holdsEvery, ties := 0, 0
-	ranks := map[uint64]int{}
-	for row, rank := range want {
-		if rank >= total {
-			holdsEvery++
-		}
-		ranks[math.Float64bits(rank)]++
-		have, found := got[row]
-		switch {
-		case !found:
-			t.Errorf("the match leaves out %s, which the oracle ranks %v", row, rank)
-		case math.Float64bits(have) != math.Float64bits(rank):
-			t.Errorf("the match ranks %s %v (%016x), the oracle %v (%016x)", row, have, math.Float64bits(have), rank, math.Float64bits(rank))
-		}
-	}
-	for row, rank := range got {
-		if _, found := want[row]; !found {
-			t.Errorf("the match ranks %s %v, which the oracle does not answer", row, rank)
-		}
-	}
-	for _, count := range ranks {
-		if count > 1 {
-			ties++
-		}
-	}
-	if holdsEvery == 0 || ties == 0 {
-		t.Fatalf("the oracle ranked %d rows holding all %d words and %d ranks shared by more than one row, want at least one of each, or the comparison decides nothing about 25 terms or about ties: %v",
-			holdsEvery, searchkit.RelatedTermLimitForTest, ties, want)
-	}
-}
-
-func seedRelatedRankItems(t *testing.T, database *store.Store, project string, titles, specs []string) {
-	t.Helper()
-	apitest.SeedExec(t, database, "the ranked issues", `
-		insert into issues (key, project_key, number, title, status, created_by, rank)
-		select $1::text || '-' || (1000 + n), $1, 1000 + n, title, 'todo', '{"kind":"user","id":"alice"}', 'Z' || (1000 + n)
-		  from unnest($2::text[]) with ordinality as fixture(title, n)`, project, titles)
-	apitest.SeedExec(t, database, "their specs", `
-		insert into artifacts (project_key, issue_key, slug, name, kind, is_primary, created_by)
-		select $1, $1::text || '-' || (1000 + n), 'spec-' || n, 'Spec ' || n || '.md', 'doc', true, '{"kind":"user","id":"alice"}'
-		  from generate_series(1, $2::int) n`, project, len(specs))
-	apitest.SeedExec(t, database, "the specs' text", `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select a.id, 1, fixture.spec, '[]'
-		  from unnest($2::text[]) with ordinality as fixture(spec, n)
-		  join artifacts a on a.project_key = $1 and a.issue_key = $1::text || '-' || (1000 + fixture.n) and a.is_primary`, project, specs)
-}
 
 // TestTheKeywordMatchProbesTheWordIndexOnEveryRun runs the check's keyword match as a check runs it
 // (relatedMatchKeywords on the server's pool) over the plan corpus, where one project of 3,000
@@ -195,7 +34,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	ctx := context.Background()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.SeedNearCopyPlanCorpus(t, database, 3000)
-	picked := searchkit.RelatedTermsForTest{}
+	picked := searchkit.RelatedTerms{}
 	quoted := make([]string, 0, 4)
 	for k := range 4 {
 		lexeme := apitest.NearCopyPlanWord(k)

@@ -32,7 +32,14 @@
   }
 }
 
-@theme {
+@custom-variant row-tight {
+  @container inbox-row (width < 14rem) {
+    @slot;
+  }
+}
+
+/* Container queries inline the breakpoint, but browser tests also read its computed value. */
+@theme static {
   --container-ask-block-line: 36rem;
 }
 
@@ -46,6 +53,15 @@
   syntax: "<length>";
   inherits: false;
   initial-value: 0px;
+}
+
+/* An open question's answer field stands where the words of its answer will stand: one level
+   deeper than the question (TreeRow's answerShift), and under the choices by the room the
+   question's row keeps below and the answer's row keeps above (TreeRow's ROW_SPACE). Its
+   choices stay under the question's words. */
+[data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+  margin-top: calc(2 * var(--tree-row-space));
+  margin-left: var(--tree-answer-shift, 0px);
 }
 
 [data-foot-clearance="after"]::after {
@@ -94,6 +110,7 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-disclosure: var(--color-disclosure);
   --app-warning-line: var(--color-warning-line);
   --app-attention-text: var(--color-attention-text);
   --app-attention-tint: var(--color-attention-tint);
@@ -121,6 +138,7 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-disclosure: var(--color-page-quiet);
   --color-warning-line: var(--color-page-waiting);
   --color-attention-text: var(--color-page-waiting-text);
   --color-attention-tint: var(--color-page-waiting-tint);
@@ -148,6 +166,7 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-disclosure: var(--app-disclosure);
   --color-warning-line: var(--app-warning-line);
   --color-attention-text: var(--app-attention-text);
   --color-attention-tint: var(--app-attention-tint);
@@ -175,10 +194,12 @@ a {
   --color-text-disabled: var(--color-rail-ink-muted);
   --color-accent: var(--color-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-rail-ink-secondary);
   --color-empty-state: var(--color-rail-ink-muted);
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
   --color-link: var(--color-rail-accent);
+  --color-link-hover: var(--color-rail-accent-hover);
 }
 
 [data-palette="icon-rail"] {
@@ -194,6 +215,7 @@ a {
   --color-text-disabled: var(--color-icon-rail-text);
   --color-accent: var(--color-icon-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-icon-rail-text);
   --color-empty-state: var(--color-icon-rail-text);
   --color-primary: var(--color-icon-rail-accent);
   --color-on-primary: var(--color-icon-rail);
@@ -228,6 +250,7 @@ html[data-issue-page-drawn] {
   input,
   select,
   textarea {
+    /* biome-ignore lint/plugin: a phone zooms the page when a field under 16 px takes the focus. */
     font-size: 1rem;
   }
 
@@ -238,6 +261,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) {
   html {
+    /* biome-ignore lint/plugin: this is the room under what stands fixed at the foot of a narrow page. */
     scroll-padding-bottom: 5rem;
   }
 
@@ -284,7 +308,7 @@ html[data-issue-page-drawn] {
   }
 
   .dispatch-inline-link {
-    padding-block: 6px;
+    padding-block: var(--spacing-inline-link-padding);
   }
 
   label:has(input[type="checkbox"]),
@@ -320,9 +344,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) button::before {
     left: 0;
-    transform: translateY(-50%);
+    translate: 0 -50%;
   }
 }
 
@@ -332,7 +356,7 @@ html[data-issue-page-drawn] {
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
-  [data-head-assign] button,
+  :is([data-head-assign], [data-head-dismiss]) button,
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]),
   [data-design-dense] {
@@ -364,7 +388,13 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
+  .ds-press-below
+    :is(
+      .ds-control,
+      [data-ask-head-priority] button,
+      [data-inbox-snooze],
+      :is([data-head-assign], [data-head-dismiss]) button
+    ):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }
@@ -376,7 +406,7 @@ html[data-issue-page-drawn] {
   .ds-press-down [data-byline-badge] > button::after {
     content: "";
     position: absolute;
-    inset: 100% 0 auto;
+    inset: calc(100% + 1px) -1px auto;
     height: 8px;
   }
 
@@ -392,7 +422,7 @@ html[data-issue-page-drawn] {
 }
 
 :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-  --bar-control-height: 28px;
+  --bar-control-height: 1.75rem;
   --bar-control-target: var(--bar-control-height);
   height: var(--bar-control-height);
   min-height: 0;
@@ -436,7 +466,7 @@ html[data-issue-page-drawn] {
 
 @media (pointer: coarse) {
   :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
-    --bar-control-height: 36px;
+    --bar-control-height: 2.25rem;
   }
 }
 
@@ -466,9 +496,6 @@ html[data-issue-page-drawn] {
     height: var(--bar-control-target);
   }
 
-  [data-control="control-row"] [data-control="segmented-control"] {
-    column-gap: 2px;
-  }
   [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
     min-width: calc(var(--bar-control-target) + 2px);
   }
@@ -528,18 +555,6 @@ html[data-issue-page-drawn] {
   .field-control {
     isolation: isolate;
   }
-
-  .field-search::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    /* design-allow spacing: center the 44 px label target behind the native search input. */
-    inset-block: min(0px, calc(50% - 22px));
-  }
-
-  .field-search > input {
-    position: relative;
-  }
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
@@ -598,8 +613,13 @@ html[data-issue-page-drawn] {
     inset: -9px -3px;
   }
 
-  [data-conversation-tree] :is([data-tree-words], [data-tree-fields]) {
+  [data-conversation-tree]
+    :is([data-tree-words], [data-tree-fields], [data-tree-label], [data-tree-label-room]) {
     margin-left: 8px;
+  }
+
+  [data-conversation-tree] [data-tree-choices] [data-ask-answer-form] {
+    margin-left: calc(var(--tree-answer-shift, 0px) + 8px);
   }
 
   [data-conversation-tree] li[data-selected] {
@@ -645,10 +665,23 @@ html[data-issue-page-drawn]
   --blockquote-color: var(--color-editor-quote-ink);
 }
 
+.dispatch-markdown pre {
+  border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
+}
+
 [data-node-words] .dispatch-markdown pre {
   display: block;
   max-width: 100%;
   overflow-x: auto;
+}
+
+:is(.dispatch-doc .milkdown, .dispatch-markdown) [data-github-snippet] > pre {
+  border-radius: 0;
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) table {
@@ -661,7 +694,7 @@ html[data-issue-page-drawn]
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) {
   border: 1px solid var(--color-editor-quote-line);
-  padding: 0.375rem 0.75rem;
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
   text-align: left;
   vertical-align: top;
 }
@@ -724,7 +757,9 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   padding-left: clamp(
     0px,
     calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
@@ -733,16 +768,19 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   margin-left: clamp(
     calc(-4px - 1rem),
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+  /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   margin-right: clamp(
     -1px,
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+  /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   padding-right: clamp(
     0px,
     calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
@@ -756,16 +794,20 @@ html[data-issue-page-drawn]
 
 .dispatch-doc .milkdown h1 {
   font-size: var(--text-xl);
-  line-height: 1.3;
+  line-height: var(--text-xl--line-height);
 }
 
 .dispatch-doc .milkdown h2 {
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   font-size: 1.125rem;
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   line-height: 1.4;
 }
 
 .dispatch-doc .milkdown h3 {
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   font-size: 1rem;
+  /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   line-height: 1.5;
 }
 
@@ -841,23 +883,24 @@ html[data-issue-page-drawn]
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
-  text-transform: uppercase;
+  text-transform: capitalize;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
+  /* biome-ignore lint/plugin: the theme has no variable for a full round. */
   border-radius: 9999px;
   padding: 0 calc(var(--spacing) * 2);
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.25rem;
+  line-height: 20px;
   background-color: var(--color-editor-code-bg);
   color: var(--color-block-badge-ink);
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-title] {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.625;
+  line-height: 20px;
   color: var(--color-root-ink);
 }
 
@@ -924,7 +967,7 @@ html[data-issue-page-drawn]
     cursor: auto;
   }
 
-  .ds-press-down + * a {
+  [data-ask-byline] + * a {
     position: relative;
   }
 }
@@ -949,7 +992,6 @@ html[data-issue-page-drawn]
   :is(h1, h2, h3, h4, h5, h6, p, ul, ol, li, code, pre, blockquote, a, hr) {
   background: revert-layer;
   border: revert-layer;
-  border-radius: revert-layer;
   color: revert-layer;
   font-family: revert-layer;
   font-size: revert-layer;
@@ -1000,6 +1042,12 @@ html[data-issue-page-drawn]
   width: var(--ask-measure-width);
 }
 
+.proof-typed-block-ask[data-ask-returned-height] > [data-proof-block-content] {
+  height: var(--ask-returned-height);
+  margin-bottom: var(--ask-returned-margin);
+  overflow: clip;
+}
+
 .proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(
     > [data-dispatch-ask-question] > [data-ask-question]
   )
@@ -1034,13 +1082,17 @@ html[data-issue-page-drawn]
 }
 
 @media (width < 80rem) {
+  html .dispatch-action-bar[data-touch="true"] {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--margin-sheet-height, 0px)) + 12px);
+  }
+
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
-    transform: translateX(-50%);
+    transform: translate(-50%, max(0px, 100% + var(--margin-sheet-height, 0px) + 16px - 100dvh));
     max-width: calc(100vw - 24px);
   }
 }
@@ -1105,19 +1157,19 @@ html[data-issue-page-drawn]
 }
 
 [data-node-words] .dispatch-markdown :where(p, ul, ol, pre, blockquote, table) {
-  margin: 0 0 6px;
+  margin: 0 0 calc(var(--spacing) * 2);
 }
 
 [data-node-words] .dispatch-markdown :where(ul, ol) {
-  padding-left: 22px;
+  padding-left: calc(var(--spacing) * 6);
 }
 
 [data-node-words] .dispatch-markdown :where(li) {
-  margin: 0 0 2px;
+  margin: 0 0 var(--spacing);
 }
 
 [data-node-words] .dispatch-markdown :where(h1, h2, h3, h4, h5, h6) {
-  margin: 6px 0 2px;
+  margin: calc(var(--spacing) * 2) 0 var(--spacing);
   line-height: inherit;
 }
 
@@ -1133,10 +1185,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {
@@ -1174,7 +1222,7 @@ html[data-issue-page-drawn]
   inset-inline: 0;
   bottom: 0;
   overflow: hidden;
-  padding: 2px 6px;
+  padding: 4px 8px;
   font-size: 12px;
   line-height: 16px;
   white-space: nowrap;
@@ -1208,7 +1256,7 @@ html[data-issue-page-drawn]
 .dispatch-mermaid {
   --bg-color: transparent;
   --text-color: currentColor;
-  margin-block: 1em;
+  margin-block: calc(var(--spacing) * 4);
   margin-inline: 0;
 }
 
@@ -1227,16 +1275,19 @@ html[data-issue-page-drawn]
 .dispatch-markdown [data-markdown-task-checkbox] {
   appearance: none;
   background-color: transparent;
-  block-size: 0.9375em;
+  block-size: calc(var(--spacing) * 4);
   border: 1px solid color-mix(in srgb, currentColor 55%, transparent);
-  border-radius: 0.1875em;
-  font-size: inherit;
-  inline-size: 0.9375em;
+  border-radius: 2px;
+  inline-size: calc(var(--spacing) * 4);
   margin-block: 0;
-  margin-inline: -1.375em 0.4375em;
+  margin-inline: calc(var(--spacing) * -6) calc(var(--spacing) * 2);
   opacity: 1;
   pointer-events: none;
   vertical-align: middle;
+}
+
+.dispatch-markdown figcaption > [data-markdown-task-checkbox] {
+  margin-inline-start: 0;
 }
 
 .dispatch-markdown [data-markdown-task-checkbox]:checked {
@@ -1269,7 +1320,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
-  margin-block: 1.1428571em;
+  margin-block: calc(var(--spacing) * 4);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1277,7 +1328,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   :is(ul, ol) {
-  padding-inline-start: 1.5714286em;
+  padding-inline-start: calc(var(--spacing) * 6);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1286,7 +1337,7 @@ html[data-issue-page-drawn]
   li
   .dispatch-markdown
   :is(ul, ol) {
-  margin-block: 0.5714286em;
+  margin-block: calc(var(--spacing) * 2);
 }
 
 /* biome-ignore lint/style/noDescendingSpecificity: this rule sets list-style-type alone, which no
@@ -1313,8 +1364,8 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   li {
-  margin-block: 0.2857143em;
-  padding-inline-start: 0.4285714em;
+  margin-block: var(--spacing);
+  padding-inline-start: var(--spacing);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1364,7 +1415,7 @@ html[data-issue-page-drawn]
   [data-dispatch-ask-footer]
   .dispatch-markdown
   code {
-  font-size: 0.8571429em;
+  font-size: var(--text-xs);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1373,13 +1424,13 @@ html[data-issue-page-drawn]
   .dispatch-markdown
   pre {
   background-color: var(--tw-prose-pre-bg);
-  border-radius: 0.25rem;
   color: var(--tw-prose-pre-code);
-  font-size: 0.8571429em;
+  font-size: var(--text-xs);
+  /* biome-ignore lint/plugin: the typography plugin gives a code block outside a document this factor. */
   line-height: 1.6666667;
-  margin-block: 1.6666667em;
+  margin-block: calc(var(--spacing) * 4);
   overflow-x: auto;
-  padding: 0.6666667em 1em;
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
 }
 
 :is(.dispatch-doc, .dispatch-markdown)
@@ -1402,8 +1453,8 @@ html[data-issue-page-drawn]
   border-inline-start: 0.25rem solid var(--tw-prose-quote-borders);
   font-style: italic;
   font-weight: 500;
-  margin-block: 1.3333333em;
-  padding-inline-start: 1.1111111em;
+  margin-block: calc(var(--spacing) * 4);
+  padding-inline-start: calc(var(--spacing) * 4);
   quotes: "\201C" "\201D" "\2018" "\2019";
 }
 
@@ -1441,9 +1492,17 @@ html[data-issue-page-drawn]
   > [data-dispatch-ask-question]
   > :not([data-ask-saved-question])
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote):not(:where(th > p, td > p)) {
   font-size: inherit;
   line-height: inherit;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-top: var(--block-text-gap-before, 0);
   margin-bottom: var(--block-text-gap, 16px);
 }

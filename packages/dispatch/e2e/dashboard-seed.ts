@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { Actor, HandoffSummary } from "@legion/contracts";
 import {
   LEGION_CLAIM_STATES,
   type LegionClaimState,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
-import type { Actor, HandoffSummary } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
@@ -189,6 +189,13 @@ export interface TileCount {
   readonly whole: number;
 }
 
+interface ShownDecision {
+  readonly id: string;
+  readonly node: string;
+  readonly heading: string;
+  readonly words: string;
+}
+
 export interface DashboardSeed {
   readonly key: string;
   readonly decisionsDocumentId: string;
@@ -206,8 +213,8 @@ export interface DashboardSeed {
     readonly urgent: string;
   };
   readonly decisions: {
-    readonly first: { readonly id: string; readonly heading: string; readonly words: string };
-    readonly second: { readonly id: string; readonly heading: string; readonly words: string };
+    readonly first: ShownDecision;
+    readonly second: ShownDecision;
     readonly kept: string;
     readonly person: string;
     readonly replaced: string;
@@ -369,6 +376,7 @@ function quotedWords(words: string): string {
 interface DecisionRead {
   readonly id: string;
   readonly kept: boolean;
+  readonly node: string;
   readonly textSha256: string;
   readonly waiting: boolean;
 }
@@ -382,6 +390,7 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
       {
         id: blockId,
         kept: entry.kept !== null,
+        node: entry.node.id,
         textSha256: entry.text_sha256,
         waiting: entry.waiting_review,
       },
@@ -435,10 +444,8 @@ export async function awaitDashboardCheckEvents(page: Page, key: string): Promis
     .poll(
       async () => {
         const latest = await sql(`select max(id)::text from events where issue_key = ${issue}
-          and exists (select 1 from check_state_sets where issue_key = ${issue} and event_seq > 0)
-          and not exists (select 1 from check_states_owed where issue_key = ${issue})
-          and not exists (select 1 from check_states where issue_key = ${issue} and event_seq = 0)
-          and not exists (select 1 from check_state_sets where issue_key = ${issue} and event_seq = 0)`);
+          and exists (select 1 from check_state_sets where issue_key = ${issue})
+          and not exists (select 1 from check_states_owed where issue_key = ${issue})`);
         if (latest === "") return "check states are still settling";
         const response = await page.context().request.get("/auth/whoami");
         if (!response.ok()) return `sign-in answered HTTP ${response.status()}`;
@@ -602,6 +609,8 @@ export async function seedDashboard(
   const written = await writeDecisions(key, specArtifactId, words);
   const keptId = written.ids.kept;
   const kept = written.read.find((decision) => decision.id === keptId);
+  const first = written.read.find((decision) => decision.id === written.ids.first);
+  if (first === undefined) throw new Error(`${key} holds no first decision`);
   await keepDecision(specArtifactId, keptId, kept?.textSha256 ?? "");
   await awaitDecisions(key, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
@@ -639,7 +648,6 @@ export async function seedDashboard(
         failed: check.verdict === "fail" ? 1 : 0,
         negative_control: "Drew no Dashboard and the row failed.",
         observed: check.verdict === "fail" ? "1 failed" : "1 passed",
-        role: "tester",
         run: RUN,
         surface: "browser",
         verdict: check.verdict,
@@ -682,6 +690,7 @@ export async function seedDashboard(
       first: {
         heading: words.first.heading,
         id: written.ids.first,
+        node: first.node,
         words: quotedWords(words.first.words),
       },
       kept: keptId,
@@ -689,7 +698,8 @@ export async function seedDashboard(
       replaced: written.ids.replaced,
       second: {
         heading: words.second.heading,
-        id: second,
+        id: second.id,
+        node: second.node,
         words: quotedWords(words.second.words),
       },
     },
@@ -698,8 +708,8 @@ export async function seedDashboard(
       { id: threads.comment, kind: "thread" },
       { id: verificationArtifactId, kind: "stale" },
       { id: approval.id, kind: "approval" },
-      { id: second, kind: "decision" },
-      { id: written.ids.first, kind: "decision" },
+      { id: second.node, kind: "decision" },
+      { id: first.node, kind: "decision" },
       { id: replied.id, kind: "question" },
       { id: inWords.id, kind: "question" },
       { id: byOption.id, kind: "question" },
@@ -803,16 +813,18 @@ async function writeSecondDecision(
   key: string,
   specArtifactId: string,
   words: SeededDecisions
-): Promise<string> {
+): Promise<DecisionRead> {
   await writeDecision(
     specArtifactId,
     { ...words.second, id: "d-second", shaped: statement(key, "r4") },
     asPlanner
   );
-  await awaitDecisions(key, "the second decision block", (decisions) =>
+  const read = await awaitDecisions(key, "the second decision block", (decisions) =>
     decisions.some((one) => one.id === "d-second")
   );
-  return "d-second";
+  const second = read.find((one) => one.id === "d-second");
+  if (second === undefined) throw new Error(`${key} holds no second decision`);
+  return second;
 }
 
 async function awaitUnread(key: string, threads: readonly string[]): Promise<void> {
@@ -858,7 +870,7 @@ export interface AskTodayDecision {
 export interface AskTodaySeed extends DashboardSeed {
   readonly blockPath: string;
   readonly notesId: string;
-  readonly pictureSlug: string;
+  readonly pictureId: string;
   readonly plannerName: string;
   readonly records: Readonly<
     Record<
@@ -1015,7 +1027,7 @@ export async function seedAskToday(): Promise<AskTodaySeed> {
     asks: { ...seed.asks, approval: { id: approval.ask.id, version: approval.version } },
     blockPath: `/issues/${key}/spec`,
     notesId,
-    pictureSlug: picture.artifact.slug,
+    pictureId: picture.artifact.id,
     plannerName: PLANNER.origin?.session_title ?? PLANNER.id,
     records: {
       anchored: anchored.id,

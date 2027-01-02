@@ -1,5 +1,4 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
@@ -21,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, stored keptNotice) error {
@@ -39,7 +38,9 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 	}
 	switch {
 	case refusal != nil:
-	case !roles.Valid(notice.Role):
+	case len(notice.Role) > maxNoticedRoleBytes:
+		refusal = fmt.Errorf("its role's name is %d bytes long, past the %d a notice's rows hold", len(notice.Role), maxNoticedRoleBytes)
+	case !roleresolution.Valid(notice.Role):
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.subject != bus.KeptNoticeGivenUpSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's given-up subject", stored.subject, notice.Role)
@@ -70,7 +71,7 @@ func recordKeptGivenUp(ctx context.Context, deps Deps, instance uuid.UUID, store
 	return inHolderTransaction(ctx, deps, instance, fmt.Sprintf("given-up notice %d", stored.sequence), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		if refusal != nil {
 			slog.Error("dispatch outbox: a given-up notice names no stretch of a role's kept lane; it is passed over",
-				"sequence", stored.sequence, "subject", stored.subject, "role", notice.Role, "error", refusal)
+				"sequence", stored.sequence, "subject", shortName(stored.subject), "role", shortName(notice.Role), "error", refusal)
 			return holderWrite{}, nil
 		}
 		return holderWrite{}, noteGivenUp(ctx, tx, givenUpNote{
@@ -180,7 +181,7 @@ func (o *Outbox) postGivenUpNotes(ctx context.Context, hold fence) (full, failed
 			attempts = max(attempts, note.attempts)
 		}
 		resolution, err := resolveRole(ctx, deps, role)
-		if err != nil || resolution.State != roles.Live {
+		if err != nil || resolution.State != roleresolution.Live {
 			if err != nil && !lostToContextEnd(ctx, err) {
 				slog.Warn("dispatch outbox: read role's holder to tell it of its given-up stretches", "role", role, "error", err)
 			}

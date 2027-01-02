@@ -33,7 +33,7 @@ import (
 // TestEveryDispatchSubjectParsesUnderAContractsRow holds every subject Dispatch writes to a row
 // of contracts.SubjectProject whose family contracts.SubjectProjectFamilies declares, read as the
 // project Dispatch wrote it for, and to no empty token: the owner subjects of every event type
-// (contracts.DispatchEventTypes) on an issue with and without its project, a document and a
+// (contracts.DispatchEventTypes) on an issue, a document and a
 // project (Envelope, ownerSubjects), a record type's on its issue and that issue's project, which
 // every record row names (readBatchSQL reads it off the issue's row, whose project_key is never
 // null), the subject of a role route and of a session route (addRoute), a role route's forward
@@ -65,14 +65,13 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 		name  string
 		event model.Event
 	}{
-		{name: "an issue with its project", event: model.Event{IssueKey: new("ACME-7"), Project: project}},
-		{name: "an issue without its project", event: model.Event{IssueKey: new("ACME-7")}},
+		{name: "an issue", event: model.Event{IssueKey: new("ACME-7"), Project: project}},
 		{name: "a document", event: model.Event{ArtifactID: new("00000000-0000-0000-0000-000000000040"), Project: project}},
 		{name: "a project", event: model.Event{Project: project}},
 	}
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, owner := range owners {
-			if slices.Contains(model.RecordEventTypes, eventType) && (owner.event.IssueKey == nil || owner.event.Project == "") {
+			if slices.Contains(model.RecordEventTypes, eventType) && owner.event.IssueKey == nil {
 				continue
 			}
 			event := owner.event
@@ -133,12 +132,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 		{
 			name:  "issue",
 			event: model.Event{IssueKey: new("ACME-7"), Project: "ACME", Type: "comment.created"},
-			want:  []string{"notifications.dispatch.issue.ACME-7.comment.created", "notifications.dispatch.issue.ACME.ACME-7.comment.created"},
-		},
-		{
-			name:  "issue without project",
-			event: model.Event{IssueKey: new("ACME-7"), Type: "comment.created"},
-			want:  []string{"notifications.dispatch.issue.ACME-7.comment.created"},
+			want:  []string{"notifications.dispatch.issue.ACME.ACME-7.comment.created"},
 		},
 		{
 			name:  "document",

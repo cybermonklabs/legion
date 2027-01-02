@@ -79,7 +79,7 @@ func heardWakeIDs(t *testing.T, wakes *natsgo.Subscription, kind, name string, n
 
 func newWakeKeyRig(t *testing.T) *senderLimitRig {
 	t.Helper()
-	return holdWakeKeyRig(t, newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))))
+	return holdWakeKeyRig(t, newSenderLimitRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))))
 }
 
 func holdWakeKeyRig(t *testing.T, rig *senderLimitRig) *senderLimitRig {

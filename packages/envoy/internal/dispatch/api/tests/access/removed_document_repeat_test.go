@@ -52,16 +52,18 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 	removed := apitest.EmptyDocument(t, rig.Handler, rig.Private.Issue, "removed.md").ID
 	standing := testserver.CreateIssueDocument(t, rig.Handler, rig.Private.Issue, "standing.md", "# Standing\n").ID
 	byToken := apitest.EmptyDocument(t, rig.Handler, rig.Private.Issue, "removed-by-a-token.md").ID
+	marked := apitest.EmptyDocument(t, rig.Handler, rig.Private.Issue, "marked.md").ID
+	apitest.MarkDeleted(t, rig.Database, marked, 1)
 	madeUp := uuid.NewString()
-	removal, tokensRemoval, refusal := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	removal, tokensRemoval, refusal, nothingRemoved := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 
-	// requireAlike sends one key for the removed document, for a hidden one and for one that nobody made.
-	requireAlike := func(what, login, key string) {
+	// requireAlike sends one key for the document that is gone, for a hidden one and for one that nobody made.
+	requireAlike := func(what, login, gone, key string) {
 		t.Helper()
 		remove(login, madeUp, uuid.NewString()) // The first use of a token is recorded, which would count as a statement more.
 		var first string
 		var asked []string
-		for _, id := range []string{madeUp, standing, removed} {
+		for _, id := range []string{madeUp, standing, gone} {
 			answer, statements := remove(login, id, key)
 			body := strings.ReplaceAll(answer.Body.String(), id, "ID")
 			if answer.Code != http.StatusNotFound || answer.Header().Get(contracts.IdempotencyKeyHeader) != "" || apitest.Replayed(answer) {
@@ -80,12 +82,13 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 
 	requireRemoved("a member removes a document", member, removed, removal, false)
 	requireRemoved("the member, who sees every project, sends the removal again", member, removed, removal, true)
-	requireAlike("another token of the member, under the key of the member's removal", elsewhere, removal)
+	requireAlike("another token of the member, under the key of the member's removal", elsewhere, removed, removal)
 	requireRemoved("a token removes a document", within, byToken, tokensRemoval, false)
 	requireRemoved("the token sends its removal again", within, byToken, tokensRemoval, true)
 	requireRemoved("the token's person sends it again at their own sign-in", member, byToken, tokensRemoval, true)
-	requireAlike("an outsider, under the key of the member's removal", outsider, removal)
-	requireAlike("an outsider, under a key of their own", outsider, uuid.NewString())
+	requireAlike("an outsider, under the key of the member's removal", outsider, removed, removal)
+	requireAlike("an outsider, under a key of their own", outsider, removed, uuid.NewString())
+	requireRemoved("a member removes a document that an earlier build marked deleted", member, marked, nothingRemoved, false)
 	for what, key := range map[string]string{"under the key of the member's removal": removal, "under a key of their own": uuid.NewString()} {
 		if answer, _ := remove(owner, removed, key); answer.Code != http.StatusNotFound {
 			t.Errorf("another member removes the removed document %s: %d %s, want 404", what, answer.Code, answer.Body)
@@ -106,14 +109,21 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 		apitest.PrivateTestProject, member)
 
 	missing, _ := remove(member, madeUp, uuid.NewString())
-	hidden, _ := remove(member, rig.Private.Document, refusal)
-	if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() || apitest.Replayed(hidden) {
-		t.Errorf("who lost the project sends their refused removal of a standing document again: %d %s, want what a made-up id gets, and not the kept refusal: %s",
-			hidden.Code, hidden.Body, missing.Body)
+	for what, sent := range map[string]struct{ id, key string }{
+		"their refused removal of a standing document":        {rig.Private.Document, refusal},
+		"their removal of a document that was marked deleted": {marked, nothingRemoved},
+	} {
+		hidden, _ := remove(member, sent.id, sent.key)
+		if hidden.Code != http.StatusNotFound || strings.ReplaceAll(hidden.Body.String(), sent.id, madeUp) != missing.Body.String() || apitest.Replayed(hidden) {
+			t.Errorf("who lost the project sends %s again: %d (replayed %t) %s, want what a made-up id gets, and not the kept answer: %s",
+				what, hidden.Code, apitest.Replayed(hidden), hidden.Body, missing.Body)
+		}
 	}
 	// Chosen so: the answer holds no word, and they removed the document themselves.
 	requireRemoved("who lost the project sends their own removal again", member, removed, removal, true)
-	requireAlike("who lost the project, under a new key", member, uuid.NewString())
+	requireRemoved("who lost the project sends their token's removal again", member, byToken, tokensRemoval, true)
+	requireRemoved("the token sends its removal again, once its person lost the project", within, byToken, tokensRemoval, true)
+	requireAlike("who lost the project, under a new key", member, removed, uuid.NewString())
 	for what, id := range map[string]string{"a hidden document": standing, "a made-up id": madeUp} {
 		if answer, _ := remove(member, id, removal); answer.Code != http.StatusNotFound || strings.ReplaceAll(answer.Body.String(), id, madeUp) != missing.Body.String() {
 			t.Errorf("who lost the project sends the key of their removal for %s: %d %s, want what a made-up id gets: %s", what, answer.Code, answer.Body, missing.Body)
@@ -125,6 +135,8 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 	if code, _ := testserver.RefusalOf(t, lost); lost.Code != http.StatusConflict || code != apicode.KeyCommitted.Name() {
 		t.Errorf("who removed the document sends it again after its answer was lost: %d %s, want 409 %s", lost.Code, lost.Body, apicode.KeyCommitted.Name())
 	}
-	requireAlike("another token of the member, once the answer was lost", elsewhere, removal)
-	requireAlike("an outsider, once the answer was lost", outsider, removal)
+	requireAlike("another token of the member, once the answer was lost", elsewhere, removed, removal)
+	requireAlike("an outsider, once the answer was lost", outsider, removed, removal)
+	apitest.LoseAnswer(t, rig.Database, tokensRemoval)
+	requireAlike("the token that removed a document, once its answer was lost", within, byToken, tokensRemoval)
 }

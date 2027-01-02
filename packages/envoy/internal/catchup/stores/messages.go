@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/kvpublish"
@@ -47,6 +48,13 @@ func (s *Store) readExact(ctx context.Context, stream string, seq uint64) (bus.E
 	})
 	got.Info = after
 	return got, err
+}
+
+// ReadCIEvent asks once for the CI event at seq. The login may ask that store for nothing else, so no identity and no
+// bounds come with it: the caller compares what it gets with the reference that named seq.
+func (s *Store) ReadCIEvent(ctx context.Context, seq uint64) (bus.StreamValue, error) {
+	got, err := bus.ReadExactValue(ctx, s.api, cievidence.CopiesStream, seq)
+	return got.Value, err
 }
 
 // ReadMailbox reads only seq from the mailboxes. Identity and bounds accompany a missing number.
@@ -123,7 +131,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 	if err != nil {
 		return ListWrite{}, err
 	}
-	seq, writeErr := s.publish(publishing, func() (uint64, error) {
+	seq, writeErr := s.publish(publishing, bus.Stream, func(conn *nats.Conn) (uint64, error) {
 		current, err := s.settledInfo(publishing, bus.Stream)
 		if err != nil {
 			return 0, err
@@ -134,7 +142,7 @@ func (s *Store) WriteList(ctx context.Context, publishTimeout time.Duration, ses
 		if current.State.LastSeq < info.State.LastSeq {
 			return 0, bus.ErrStreamWentBack
 		}
-		return kvpublish.UpdateHeaders(publishing, s.conn, bus.Stream, subject, body, header, after)
+		return kvpublish.UpdateHeaders(publishing, conn, bus.Stream, subject, body, header, after)
 	})
 	cancel()
 	if errors.Is(writeErr, ErrRecoveryNotSettled) {

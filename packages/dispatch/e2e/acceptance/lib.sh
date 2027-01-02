@@ -178,6 +178,13 @@ run() {
   cli "$@" >"$work/out" 2>&1 || fail "$section" "$what" "dispatch $1 exited $?: $(<"$work/out")"
 }
 
+# shellcheck disable=SC2034 # $doc_token is this function's answer, read by its caller
+read_token() {
+  run "$1" "read $2's $3" doc-read --issue "$2" --artifact "$3"
+  doc_token="$(sed -n 's/^Document token: //p' "$work/out" | tail -n 1)"
+  [[ -n "$doc_token" ]] || fail "$1" "read $2's $3" "no document token in: $(<"$work/out")"
+}
+
 
 seeded_kinds='["best-practice","boring-solution","botec","conway","first-principles","inversion","pre-mortem","reversibility","second-order","trade-off"]'
 
@@ -240,14 +247,14 @@ mint_token() {
 revoke_tokens() {
   local person
   for person in "${!minted[@]}"; do
-    request "cookie:$person" DELETE "/api/v2/me/agent-tokens/$(q "${minted[$person]}")"
+    request "cookie:$person" DELETE "/api/v2/tokens/$(q "${minted[$person]}")"
     [[ "$status" == 2?? ]] ||
       printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
   done
 }
 
 invoke() {
-  request "$3" POST "/api/v1/issues/$key/lenses" "$4"
+  request "$3" POST "/api/v2/issues/$key/lenses" "$4"
   want_status 201 "$1" "$2"
   cp "$work/body" "$work/invoked"
   lens="$(jq -er '.address' "$work/invoked")" || fail "$1" "$2" "no address: $(body)"
@@ -259,12 +266,10 @@ invoke() {
 
 seeded_catalogue() {
   local held
-  send GET /api/v2/lens-kinds
+  send GET /api/v2/schema
   want_status 200 "$driver" "read the catalogue"
   cp "$work/body" "$work/catalogue.json"
-  jq -e '.total == (.items | length)' "$work/catalogue.json" >/dev/null ||
-    fail "$driver" "the read answers the whole catalogue" "$(body)"
-  held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+  held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
     "$work/catalogue.json")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
   [[ "$held" == "$seeded_kinds" ]] ||
     fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
@@ -301,7 +306,7 @@ another_project() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"

@@ -4,7 +4,6 @@
 ["TestABackwardMoveNoRowServesIsRefused"]	300
 ["TestABackwardMoveOfAMergedIssueIsRefused"]	300
 ["TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep"]	300
-["TestABackwardMoveOntoAcceptingWritesNeedsReview"]	300
 ["TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine"]	300
 ["TestABackwardMoveThatKeepsItsStatusPostsItsReasonAsAMessage"]	300
 ["TestABackwardMoveToStepNamesWhichStep"]	300
@@ -119,7 +118,6 @@
 ["TestAHeldChildWhoseLinksAreTakenOffStarts"]	300
 ["TestAHeldIssueThatLeavesEndsItsHeldStep"]	300
 ["TestAHeldMoveCountsAsTodayAndFiresNoHook"]	300
-["TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen"]	300
 ["TestAHeldStartClosesTheCheckOfTheLookItHolds"]	300
 ["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]	300
 ["TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine"]	300
@@ -132,10 +130,8 @@
 ["TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds"]	300
 ["TestAHookNamesAMoveOfAnyOrderAtItsFifthReturn"]	300
 ["TestAHookPromptNamesTheAgentOfItsRolesStep"]	300
-["TestAJoinThatWaitedAtAReadmissionStartsAgain"]	300
 ["TestAKeptApprovalALaterChangesRequestClearedIsNotNamed"]	300
 ["TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten"]	300
-["TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt"]	300
 ["TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped"]	300
 ["TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess"]	300
 ["TestALateAncestorDoneEndsNoWaitWhileDispatchShowsItOpen"]	300
@@ -175,7 +171,6 @@
 ["TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone"]	300
 ["TestAMergeOwedAfterAnotherCarriedEffectOfItsStepStartsItsMerger"]	300
 ["TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone"]	300
-["TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce"]	300
 ["TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves"]	300
 ["TestAMoveAppliedBeforeTheRegistrationKeepsTheAgentsTurn"]	300
 ["TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo"]	300
@@ -260,8 +255,6 @@
 ["TestARedeliveredPlanGiveWritesNothingASecondTime"]	300
 ["TestAReenteredChildEndsItsOldRun"]	300
 ["TestAReenteredChildKeepsItsOwnPriority"]	300
-["TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce"]	300
-["TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop"]	300
 ["TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval"]	300
 ["TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion"]	300
 ["TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst"]	300
@@ -286,7 +279,7 @@
 ["TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt"]	300
 ["TestARemedysWorkingCopyIsOneLiteralShellArgument"]	300
 ["TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain"]	300
-["TestAReparentReadNamesR1sPathOnlyWhereItIsOpen"]	300
+["TestAReparentReadTellsTheRootItStaysItsOwnTree"]	300
 ["TestARepeatReportOfOneFailedAttemptTellsNoOneAgain"]	300
 ["TestAReplyDeliveredBeforeItsAsksCloseLeavesTheCloseToIt"]	300
 ["TestAReplyOnAnAskTheRootCannotWaitOnDeclaresNothing"]	300
@@ -307,10 +300,6 @@
 ["TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue"]	300
 ["TestAResumedStepNamesItsTasksPullRequest"]	300
 ["TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne"]	300
-["TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep"]	300
-["TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep"]	300
-["TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies"]	300
-["TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue"]	300
 ["TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt"]	300
 ["TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes"]	300
 ["TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest"]	300
@@ -341,7 +330,6 @@
 ["TestARowOfNoStepBecomesTheRowOfTheRolesStep"]	300
 ["TestARunNamesItsStepsCommits"]	300
 ["TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain"]	300
-["TestARunStillOpenAfterTheMergeHoldsTheNextChange"]	300
 ["TestARunWithNoPlanRowsWalksTodaysDefaultSteps"]	300
 ["TestARunWithNoPullRequestNamesNone"]	300
 ["TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused"]	300
@@ -367,7 +355,6 @@
 ["TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch"]	300
 ["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]	300
 ["TestAStartReadsItsTasksPullRequestOnce"]	300
-["TestAStatusThatTurnsGreenLeavesNoRedName"]	300
 ["TestAStepIDIsStableAndDistinct"]	300
 ["TestAStepOfASecondTaskNamesItsOwnWorkingCopy"]	300
 ["TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce"]	300
@@ -416,11 +403,9 @@
 ["TestAVersionAddsChangesAndRemovesTasksOfTwoRoles"]	300
 ["TestAVersionChangingTaskCountKeepsARunningStepsStoredClaim"]	300
 ["TestAVersionMovesTheRequestThroughItsOwnEdit"]	300
-["TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing"]	300
 ["TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken"]	300
 ["TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain"]	300
 ["TestAVersionThatChangesTheStoppedTaskStartsItAgain"]	300
-["TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore"]	300
 ["TestAVersionThatGivesTheMergeToAnExistingTask"]	300
 ["TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack"]	300
 ["TestAVersionThatRemovesATaskWithImplementationWorkIsRefused"]	300
@@ -562,7 +547,6 @@
 ["TestEachTaskLabelIsALineTheTaskWrites"]	300
 ["TestEachTaskOfAParentGetsTheStartItsChildrenHeld"]	300
 ["TestEachTaskOfAWaitingParentStandsAtTheStartItHolds"]	300
-["TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit"]	300
 ["TestEachTasksReviewGetsTheCommitOfItsOwnLastReview"]	300
 ["TestEnteringAStepThatMovesItsWorkerRepublishesTheRoleHolders"]	300
 ["TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun"]	300
@@ -602,7 +586,6 @@
 ["TestLegacyReviewHistoryKeepsInvalidIdentitiesAndReadFailuresDistinct"]	300
 ["TestLegacyReviewHistoryKeepsItsExplicitOwnerAndEntry"]	300
 ["TestLingerHandsOver"]	300
-["TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey"]	300
 ["TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDropped"]	300
 ["TestMemoryGuardAKillIsToldToTheReportingRoleAlone"]	300
 ["TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped"]	300
@@ -643,7 +626,6 @@
 ["TestOwedEntryReadsARootArchitectEntryAsItReadsAPhaseWorkers"]	300
 ["TestOwedEntryWeighsARoleAgainstItsOwnEntries"]	300
 ["TestOwnerCanStopPassedWorkWithoutStoppingItsReusedAgent"]	300
-["TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule"]	300
 ["TestPlanningReadoutRemembersASelectedOwnerPlanAcrossLaterDefaultWork"]	300
 ["TestReconcileAwaitingMovesOnlyTheRootHoldingItsSlot"]	300
 ["TestReenterChildKeepsItsOpenCheckAndItsLook"]	300
@@ -686,19 +668,10 @@
 ["TestTheArchitectsCompletionInAcceptingIsRefused"]	300
 ["TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason"]	300
 ["TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces"]	300
-["TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart"]	300
 ["TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted"]	300
-["TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands"]	300
-["TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks"]	300
-["TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks"]	300
-["TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfItsRolesOwnClaim"]	300
-["TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped"]	300
-["TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedThatServesBoth"]	300
-["TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake"]	300
 ["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]	300
 ["TestTheBoundsHoldAcrossARestartOfTheDaemon"]	300
 ["TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester"]	300
-["TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck"]	300
 ["TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep"]	300
 ["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]	300
 ["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300
@@ -742,7 +715,7 @@
 ["TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt"]	300
 ["TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks"]	300
 ["TestTheIssuesMessagesOfATasksCountsNameTheTask"]	300
-["TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath"]	300
+["TestTheKeptDecisionsTaskNamesThePersonsApproval"]	300
 ["TestTheLastStepOfALineThatDoesNotMergeMovesToDone"]	300
 ["TestTheLastWorkerOfARoleOnATaskIsThatTasksAgent"]	300
 ["TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero"]	300

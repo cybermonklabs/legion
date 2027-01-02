@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -25,9 +25,22 @@ const (
 	NoRequirementsGap = "the spec marks no requirements"
 	NoCheckReason     = "has no check"
 	noPlanTaskReason  = "has no plan task"
+
+	checkBlockType    = "check"
+	planTaskBlockType = "plan_task"
 )
 
 func (s *Server) IssueCoverage(ctx context.Context, q core.Queryer, who model.Actor, issueKey string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
+	return s.coverageBy(ctx, q, who, issueKey, []string{checkBlockType, planTaskBlockType}, trees)
+}
+
+// CheckCoverage is the issue's coverage by checks alone, and names no document that it is owed plan
+// tasks of.
+func (s *Server) CheckCoverage(ctx context.Context, q core.Queryer, who model.Actor, issueKey string) (displaymodel.IssueCoverage, error) {
+	return s.coverageBy(ctx, q, who, issueKey, []string{checkBlockType}, nil)
+}
+
+func (s *Server) coverageBy(ctx context.Context, q core.Queryer, who model.Actor, issueKey string, types []string, trees *texttrees.Reader) (displaymodel.IssueCoverage, error) {
 	coverage := displaymodel.IssueCoverage{Issue: issueKey, Requirements: []displaymodel.RequirementCoverage{}, Gaps: []string{}}
 	var specRefKey string
 	err := q.QueryRow(ctx, `
@@ -61,7 +74,7 @@ func (s *Server) IssueCoverage(ctx context.Context, q core.Queryer, who model.Ac
 	states := make(map[string]string, len(requirements))
 	served := map[string]servingCounts{}
 	queueRequirementStates(batch, who, specRefKey, requirements, states)
-	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), served)
+	queueServingBlockCounts(batch, who, coverage.SpecArtifactID, requirements, append([]string{issueKey}, descendants...), types, served, &coverage.IndexOwed)
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return displaymodel.IssueCoverage{}, err
 	}
@@ -78,7 +91,7 @@ func (s *Server) IssueCoverage(ctx context.Context, q core.Queryer, who model.Ac
 			if requirement.Checks == 0 {
 				requirement.Gaps = append(requirement.Gaps, NoCheckReason)
 			}
-			if coverage.HasPlan && requirement.PlanTasks == 0 {
+			if coverage.HasPlan && requirement.PlanTasks == 0 && slices.Contains(types, planTaskBlockType) {
 				requirement.Gaps = append(requirement.Gaps, noPlanTaskReason)
 			}
 		}
@@ -121,7 +134,7 @@ func (s *Server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 	var requirements []displaymodel.RequirementCoverage
 	var typedTrees []TypedBlockTree
 	err := s.TypedBlocksIn(ctx, artifactID, "requirement", trees != nil, func(node *pmdoc.Node, id string, tree TypedBlockTree) {
-		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: blockWords(node)})
+		requirements = append(requirements, displaymodel.RequirementCoverage{BlockID: id, Text: requirementText(node)})
 		if trees != nil {
 			typedTrees = append(typedTrees, tree)
 		}
@@ -224,25 +237,30 @@ type servingCounts struct {
 	planTasks int
 }
 
-func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues []string, served map[string]servingCounts) {
+func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID string, requirements []displaymodel.RequirementCoverage, issues, types []string, served map[string]servingCounts, owed **displaymodel.IndexOwed) {
 	blockIDs := make([]string, len(requirements))
 	for index, requirement := range requirements {
 		blockIDs[index] = requirement.BlockID
 	}
-	b.Queue(servingBlockCountsQuery, specArtifactID, blockIDs, issues, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+	b.Queue(servingBlockCountsQuery, specArtifactID, blockIDs, issues, refs.VisibilityArg(who), types).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var blockID, blockType string
-			var count int
-			if err := rows.Scan(&blockID, &blockType, &count); err != nil {
+			var blockID, blockType *string
+			var count *int
+			var behind *displaymodel.IndexOwed
+			if err := rows.Scan(&blockID, &blockType, &count, &behind); err != nil {
 				return fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
 			}
-			counts := served[blockID]
-			if blockType == "check" {
-				counts.checks += count
-			} else {
-				counts.planTasks += count
+			if blockID == nil || blockType == nil || count == nil {
+				*owed = behind
+				continue
 			}
-			served[blockID] = counts
+			counts := served[*blockID]
+			if *blockType == checkBlockType {
+				counts.checks += *count
+			} else {
+				counts.planTasks += *count
+			}
+			served[*blockID] = counts
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("read what serves the requirements of %s: %w", specArtifactID, err)
@@ -251,17 +269,29 @@ func queueServingBlockCounts(b *pgx.Batch, who model.Actor, specArtifactID strin
 	})
 }
 
+// servingBlockCountsQuery answers a row for each count, and one row with the documents whose block
+// index is behind. One statement reads both, because a pass that ends between two statements would
+// leave old counts with no sign that they are old.
 var servingBlockCountsQuery = `
-	select t.block_id, s.type, count(*)
+	with behind as materialized (
+		select a.id, a.issue_key, a.slug, ` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$4") + ` as named
+		from artifacts a
+		where a.issue_key = any($3) and a.kind = 'doc' and ` + refs.BlockIndexBehind("a.id") + `
+	)
+	select t.block_id, s.type, count(*), null::jsonb
 	from document_blocks t
 	join block_refs r on r.to_kind = 'block' and r.to_id = t.node_id
 	join document_blocks s on s.artifact_id = r.artifact_id and s.block_id = r.block_id
 	join artifacts a on a.id = r.artifact_id
 	where t.artifact_id = $1::uuid and t.block_id = any($2) and t.type = 'requirement'
-	  and r.kind = 'serves' and a.issue_key = any($3) and s.type in ('check', 'plan_task')
+	  and r.kind = 'serves' and a.issue_key = any($3) and s.type = any($5)
 	  and not coalesce((
 	      select true from graph_nodes serving
 	      where serving.kind = '` + refs.StoredKindOf(refs.BlockNodeKind) + `' and serving.id = s.node_id
 	        and serving.state = '` + graphstore.StateProposed + `'
 	        and ` + refs.VisibleKindRow(refs.BlockNodeKind, "serving", "$4") + `), false)
-	group by t.block_id, s.type`
+	group by t.block_id, s.type
+	union all
+	select null, null, null, ` + refs.IndexOwed(`(
+		select * from behind where behind.id = $1::uuid or `+refs.MayHoldBlocks("behind.id", "$5::text[]")+`
+	)`)

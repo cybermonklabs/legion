@@ -14,6 +14,29 @@ const RoomSubjectPrefix string = bus.RoomSubjectPrefix
 // side, for the message to open.
 const RoomSealWindow time.Duration = bus.RoomSealWindow
 
+// RoomConnection is what one reading says of a process's connection for room messages
+// (Rooms.Connection).
+type RoomConnection = bus.RoomConnection
+
+// The readings of a room connection: connected, away for less than RoomRenewalLimit because of a
+// planned renewal of its login, or away for any other reason or for longer.
+const (
+	RoomCut       RoomConnection = bus.RoomCut
+	RoomRenewing  RoomConnection = bus.RoomRenewing
+	RoomConnected RoomConnection = bus.RoomConnected
+)
+
+// RoomRenewalLimit is how long a planned renewal can keep a room connection away before it reads
+// RoomCut.
+const RoomRenewalLimit time.Duration = bus.RoomRenewalLimit
+
+const RoomSealOverhead int = bus.RoomSealOverhead
+
+// RoomSeal is the seal of the room bus, for a room message that goes another way than NATS.
+type RoomSeal = bus.RoomSeal
+
+func NewRoomSeal(keys [][]byte) (RoomSeal, error) { return bus.NewRoomSeal(keys) }
+
 const roomWriteDeadline = 5 * time.Second
 
 var (
@@ -123,7 +146,9 @@ func (r *Rooms) Reply(request RoomMessage, data []byte) error {
 	return r.rooms.Reply(original, data)
 }
 
-func (r *Rooms) Connected() bool { return r.rooms.Connected() }
+// Connection reads the connection once, so that no change between two readings shows a planned
+// renewal as a cut.
+func (r *Rooms) Connection() RoomConnection { return r.rooms.Connection() }
 
 func (r *Rooms) ConnectionChanged() <-chan struct{} { return r.rooms.ConnectionChanged() }
 

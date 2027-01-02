@@ -1,23 +1,15 @@
-import { ROUTES } from "../web/src/route-data";
+import { ROUTES, type RoutePath, routePage } from "../web/src/route-data";
 
 export interface WalkRoute {
   readonly path: string;
   readonly page: string;
 }
 
-export const walkRoutes = ROUTES.flatMap((route) => {
-  let page: string = route.component;
-  if ("redirectTo" in route) {
-    const destination = ROUTES.find((entry) =>
-      entry.paths.some((pattern) => pattern === route.redirectTo.split("?")[0])
-    );
-    if (destination === undefined) throw new Error(`No destination page for ${route.id}`);
-    page = destination.component;
-  }
-  return route.paths.map((path) => ({ page, path }));
-}) satisfies readonly WalkRoute[];
+export const walkRoutes = ROUTES.flatMap((route) =>
+  route.paths.map((path) => ({ page: routePage(route), path }))
+) satisfies readonly WalkRoute[];
 
-export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
+export type WalkRoutePath = RoutePath;
 
 export const lazyPieces = {
   "answer-card":
@@ -55,6 +47,9 @@ export const lazyPieces = {
   "issue-map":
     "the map of an issue tree, visible inside #issue-children-panel once its read has answered " +
     "(features/issue/ChildrenTab.tsx)",
+  "issue-query-table":
+    "the live issue table, which a standalone issue query draws inside a document " +
+    "(features/doc/document-paragraphs.tsx, features/project/IssueQueryTable.tsx)",
   "issue-threads":
     "the issue's Threads tab, which the URL switch ?threads=1 turns on " +
     "(features/issue-threads/ThreadsTab.tsx, features/issue/IssuePage.tsx)",

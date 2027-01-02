@@ -134,6 +134,7 @@ var retiredSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
+	{"DISPATCH_SEARCH_HEDGE_AFTER", "one keyword read follows a meaning statement that runs out of time, and with DISPATCH_MEANING_VECTOR_ARMS=on, once the fill of meaning_vectors is done, the keyword read runs beside the meaning arms"},
 }
 
 const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
@@ -204,6 +205,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE",
 	"DISPATCH_TEST_ROOM_REREAD",
 	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL",
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD",
 	"DISPATCH_TEST_ROOM_DROP_LEGACY",
 	"DISPATCH_TEST_STORE_DELIVERY_LIMIT",
 	"DISPATCH_TEST_ROUTE_ROSTER_TTL",
@@ -221,11 +223,9 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_CREATE_STAGED",
 	"DISPATCH_TEST_RECONCILE_AT_START",
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE",
-	"DISPATCH_TEST_HOLD_DECISIONS_STEP",     // kept for one release: decisions-step
-	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", // kept for one release: decisions-step
 	"DISPATCH_TEST_VERSION_PASS_INTERVAL",
-	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
 	"DISPATCH_TEST_MERGE_BOT_FAST",
+	"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST",
 	"DISPATCH_TEST_CI_RECONCILE_INTERVAL",
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE",
 	"DISPATCH_TEST_DB_SAMPLE_INTERVAL",
@@ -237,12 +237,15 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE",
 	"DISPATCH_TEST_REDELIVERY_INTERVAL",
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+	"DISPATCH_TEST_CI_OVERDUE_AFTER",
+	"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT",
 	"DISPATCH_TEST_LEASE_INTERVAL",
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY",
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL",
 	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD",
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD",
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL",
+	"DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT",
 	"DISPATCH_TEST_PROCESS_HEARTBEAT",
 	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT",
@@ -255,6 +258,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_POOL_IDLE",
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
 	"DISPATCH_TEST_BOOT_PROBE_TIMEOUT",
+	"DISPATCH_TEST_STOP_GRACE",
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
 	"DISPATCH_TEST_CI_RECONCILE_AT_START",
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
@@ -288,10 +292,7 @@ var testSettingNames = []string{
 }
 
 func refuseTestSettings(env settingValues, problems *settingProblems) {
-	if testSettingsTaken {
-		return
-	}
-	for _, name := range testSettingNames {
+	for _, name := range refusedTestSettings(testSettingNames) {
 		if env.get(name) != "" {
 			problems.add(name, "refused", fmt.Errorf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it", name))
 			if problems.stop() {
@@ -314,11 +315,8 @@ type settingValue struct {
 
 func readSettings(lookup func(string) (string, bool)) settingValues {
 	rows := settings()
-	count := len(rows) + len(removedSettings) + len(retiredSettings)
-	if !testSettingsTaken {
-		count += len(testSettingNames)
-	}
-	values := make(settingValues, count)
+	refused := refusedTestSettings(testSettingNames)
+	values := make(settingValues, len(rows)+len(removedSettings)+len(retiredSettings)+len(refused))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -335,10 +333,8 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
-	if !testSettingsTaken {
-		for _, name := range testSettingNames {
-			read(name)
-		}
+	for _, name := range refused {
+		read(name)
 	}
 	return values
 }

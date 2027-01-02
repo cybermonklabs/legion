@@ -68,6 +68,18 @@ func newPhase(t *testing.T, name string, budget time.Duration) phase {
 	return p
 }
 
+// ddlWait is the wait a two-replica store's migrations keep for the other replica.
+type ddlWait bool
+
+const (
+	// clickHouseDDLWait keeps ClickHouse's own distributed DDL wait on each statement, as
+	// production's telemetry.Migrate has it.
+	clickHouseDDLWait ddlWait = false
+	// storeDDLWait makes the store wait for the other replica itself
+	// (telemetrytest.Options.OwnDDLWait).
+	storeDDLWait ddlWait = true
+)
+
 type storeFixture int
 
 const (
@@ -80,12 +92,11 @@ const (
 	keptLiveMigration
 )
 
-// twoReplicaStore starts the store on its two replicas and applies the migrations, or keeps the pair
-// an earlier case migrated (keptLiveMigration). With ownDDLWait the store waits for the other replica
-// itself (telemetrytest.Options.OwnDDLWait); without it each statement keeps ClickHouse's own
-// distributed DDL wait, as production's telemetry.Migrate has it. TestNoLoss and TestNoLossControls
-// keep ClickHouse's wait, so the shipped migration path still runs on two replicas.
-func twoReplicaStore(t *testing.T, fixture storeFixture, ownDDLWait bool) *telemetrytest.Store {
+// twoReplicaStore starts the store on its two replicas and applies the migrations with wait, or
+// keeps the pair an earlier case migrated (keptLiveMigration). TestNoLossControls keeps
+// clickHouseDDLWait, so the shipped migration path still runs on two replicas: TestTwoReplicaRig
+// asks for it too, but keeps the pair TestNoLossCICases migrated with storeDDLWait.
+func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetrytest.Store {
 	t.Helper()
 	if state := os.Getenv("TELEMETRY_CLICKHOUSE_STATE"); state != "" {
 		t.Fatalf("the two-replica cases migrate the live replicas, but TELEMETRY_CLICKHOUSE_STATE is %q: their target must use the clickhouse_replicas service, which restores no state", state)
@@ -98,7 +109,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, ownDDLWait bool) *telem
 	options.Replicas = 2
 	options.KeepSchema = fixture == keptLiveMigration
 	options.Migrations = len(migrations)
-	options.OwnDDLWait = ownDDLWait
+	options.OwnDDLWait = wait == storeDDLWait
 	store := telemetrytest.Start(t, options)
 	applied := store.MigrateSchema(t)
 	switch {
@@ -113,7 +124,7 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, ownDDLWait bool) *telem
 		t.Logf("%s starts with these rows outside the migration ledger (table, rows): %s", server, cmp.Or(strings.ReplaceAll(store.QueryOn(t, server, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' GROUP BY table ORDER BY table"), "\n", "; "), "none"))
 	}
 	requireCleanStart(t, store)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
 	}
@@ -460,7 +471,7 @@ func durableInfo(t *testing.T, store *telemetrytest.Store) *nats.ConsumerInfo {
 
 const (
 	shippedAckWait = 60 * time.Second
-	redeliveryWait = 5 * time.Second
+	redeliveryWait = 10 * time.Second
 )
 
 func requireAckWait(t *testing.T, store *telemetrytest.Store, p phase, want time.Duration) nats.ConsumerConfig {
@@ -586,7 +597,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration, false)
+	store := twoReplicaStore(t, liveMigration, storeDDLWait)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)
@@ -621,7 +632,7 @@ func TestNoLoss(t *testing.T) {
 	t.Logf("k-no-loss: the insert %s, its reader killed, ended on %s as its query log says: %q", readerHeld.QueryID, readerHeld.Server, barrier.Ended(t, readerHeld, kills.deadline))
 	killed.publishRange(t, store, killReaderAt+1, startReaderAt)
 	restore := shortenAckWait(t, store, kills)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	kills.awaitRetry(t, barrier, readerHeld)
 	t.Logf("k-no-loss: the %d messages of the held insert %s came back %s after their publish began; the shipped %s acknowledgement wait brings them back no sooner", len(readerHeld.Keys), readerHeld.QueryID, time.Since(publishing).Round(time.Millisecond), shippedAckWait)
 	requireAckWait(t, store, kills, redeliveryWait)
@@ -689,7 +700,7 @@ func TestNoLoss(t *testing.T) {
 }
 
 func TestNoLossControls(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration, false)
+	store := twoReplicaStore(t, liveMigration, clickHouseDDLWait)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
@@ -753,7 +764,7 @@ func TestNoLossControls(t *testing.T) {
 
 	drain := newPhase(t, "control: the shipped reader drains both controls", controlBudget)
 	restore := shortenAckWait(t, store, drain)
-	store.StartReader(t)
+	store.StartShippedReader(t)
 	for _, batch := range []noLossBatch{alone, refused} {
 		took, held := drain.await(t, store, batch, up, batch.n, time.Now())
 		t.Logf("control: the shipped reader, started in their place, stored %s on %s within %s: %s", batch.name, up, took, held.describe(batch.n))
@@ -875,7 +886,7 @@ func (m ciMessage) row() string {
 }
 
 func TestNoLossCICases(t *testing.T) {
-	store := twoReplicaStore(t, liveMigration, true)
+	store := twoReplicaStore(t, liveMigration, storeDDLWait)
 	servers := store.Servers()
 	p := newPhase(t, "k-no-loss CI cases", ciBudget)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream)
@@ -977,7 +988,7 @@ func TestNoLossCICases(t *testing.T) {
 }
 
 func TestTwoReplicaRig(t *testing.T) {
-	store := twoReplicaStore(t, keptLiveMigration, false)
+	store := twoReplicaStore(t, keptLiveMigration, clickHouseDDLWait)
 	servers := store.Servers()
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
 	message := newBatch("rig one message", 1)

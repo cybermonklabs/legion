@@ -1,20 +1,21 @@
 import { type Mock, spyOn } from "bun:test";
+import type { DispatchEvent, GraphEdge } from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { trackQueryFetches } from "../../api/query-refresh";
-import type { DispatchEvent, GraphEdge } from "../../api/types";
-import { useListPages } from "../issue-page/details-leaves";
+import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { SHOW_MORE } from "../issue-page/show-more-fixture";
 import { IssueReferencedBy } from "./IssueReferencedBy";
 import {
   type ReferencedByCount as Count,
   type ReferencedByPage as Page,
+  type ReferencedByWindow,
+  referencedByWindow,
   useReferencedByMargin,
 } from "./referenced-by-pages";
 
@@ -237,12 +238,18 @@ export const DETAILS: Form = { name: "the new page's Details", page: true, surfa
 export const HEADER: Form = { name: "today's header", page: false, surface: "header" };
 export const FORMS = [DETAILS, HEADER] as const;
 
+const marginWindows = new WeakMap<Element, ReferencedByWindow>();
+
+export function marginWindow(): number | undefined {
+  const margin = document.querySelector("[data-margin-window]");
+  return margin === null ? undefined : marginWindows.get(margin)?.rows;
+}
+
 function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
-  const pages = useListPages();
+  const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   const retried = useRef(false);
   const list = !open ? null : form.page ? (
     <IssueReferencedBy
-      page
       pages={pages}
       reference={REFERENCE}
       retried={retried}
@@ -253,7 +260,11 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   );
   return (
     <>
-      <span data-margin-window={pages.drawn} hidden />
+      <span
+        data-margin-window=""
+        hidden
+        ref={(span) => void (span !== null && marginWindows.set(span, pages.window))}
+      />
       {list}
     </>
   );
@@ -366,6 +377,23 @@ export const countKey = (form: Form) => ["referenced-by-count", REFERENCE, form.
 export const COUNT_KEY = countKey(DETAILS);
 
 export const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
+
+export const ACCESS_CHANGE = {
+  actor: { id: "alice", kind: "user" },
+  created_at: CREATED_AT,
+  id: 14,
+  notify: false,
+  payload: {},
+  type: "access_group.changed",
+} as unknown as DispatchEvent;
+
+export const PROJECT_ACCESS_CHANGE = {
+  ...ACCESS_CHANGE,
+  id: 15,
+  payload: { project: "CORE" },
+  project: "CORE",
+  type: "project.access_changed",
+} as unknown as DispatchEvent;
 
 export const CITATION = {
   actor: { id: "planner", kind: "session" },

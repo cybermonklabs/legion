@@ -324,6 +324,10 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
 		return []string{"$KV." + bucket + ".>"}
 	}
+	// Their own subjects lie under mailboxTestFamily, and an account refuses two streams that overlap.
+	if slices.Contains(natsgrant.RoleServiceStores(), stream) {
+		return []string{"layout.today." + stream + ".>"}
+	}
 	if stream == native.MailboxStream {
 		return []string{mailboxTestFamily}
 	}
@@ -798,8 +802,6 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		answer := requireAPIAnswer(t, c.Conn, subject, []byte(`{"seq":`+strconv.FormatUint(last, 10)+`}`))
 		require.NoError(t, json.Unmarshal(answer.Data, &got), "%s", answer.Data)
 		require.Equal(t, last, got.Message.Seq, "%s's message", subject)
-	case "STREAM.MSG.DELETE":
-		requireDeletesOne(t, c.Conn, subject, d.sides[call.stream].Conn, d.streams[call.stream], d.seed(t, call.stream))
 	case "DIRECT.GET":
 		if call.rest == "" {
 			keys := []string{d.seed(t, call.stream) + ".batch-a", d.seed(t, call.stream) + ".batch-b"}

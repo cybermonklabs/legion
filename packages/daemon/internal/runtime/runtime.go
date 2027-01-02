@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type Runtime interface {
@@ -41,6 +42,23 @@ type Freezer interface {
 
 type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
+}
+
+type TaskProcessAbsenceVerifier interface {
+	TaskProcessFinder
+	TaskProcessMissProvesAbsence() bool
+}
+
+type PreparedTaskPodReader interface {
+	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
+	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
+}
+
+// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
+// then fetches instead of waiting for its backstop. An empty branch means the repository
+// itself changed: a rename, a transfer or a new default branch.
+type RepositoryCacheNotifier interface {
+	NoteRepositoryChange(repo ghrepo.Repository, branch string)
 }
 
 type MissingCheckout interface {
@@ -72,6 +90,49 @@ type RepositoryCacheGate interface {
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
 }
 
+// ActorDeleter is a runtime that deletes an issue's actor and its volume on the operator's word that
+// the issue's work is rescued (`legion actor delete --issue KEY --rescued`). It deletes nothing while
+// the actor holds a saved report with no final answer, or a saved request it cannot read, and
+// returns *ActorHeldError then. It checks and deletes one actor, named by its UID, so a new actor of
+// the issue that starts between the check and the delete stays. An issue with no actor and no
+// volume returns an error that wraps ErrNoActor. A second call finishes a delete that stopped
+// halfway, with the actor gone and its volume left.
+type ActorDeleter interface {
+	DeleteRescuedIssueActor(ctx context.Context, issue string) error
+}
+
+// ErrNoActor is the refusal of DeleteRescuedIssueActor for an issue that has no actor and no volume
+// of one, as for a key that was typed wrong.
+var ErrNoActor = errors.New("the issue has no actor")
+
+// ActorHeldError is the refusal of DeleteRescuedIssueActor: the issue's actor keeps its volume. Keys
+// are its saved reports with no final answer, Unread the saved requests it could not read, and
+// Reason why the list could not be read at all (the actor is not running, or its link is down), or
+// empty.
+type ActorHeldError struct {
+	Issue  string
+	Keys   []string
+	Unread []string
+	Reason string
+}
+
+func (e *ActorHeldError) Error() string {
+	var held []string
+	if len(e.Keys) > 0 {
+		held = append(held, "saved reports with no final answer: "+strings.Join(e.Keys, ", "))
+	}
+	if len(e.Unread) > 0 {
+		held = append(held, "saved requests it cannot read: "+strings.Join(e.Unread, ", "))
+	}
+	if e.Reason != "" {
+		held = append(held, e.Reason)
+	}
+	if len(held) == 0 {
+		held = append(held, "no reason given")
+	}
+	return fmt.Sprintf("issue %s's actor keeps its volume: %s", e.Issue, strings.Join(held, "; "))
+}
+
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
@@ -80,7 +141,26 @@ var ErrProjectReleased = errors.New("the project release holds every pod of the 
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
-var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
+// ErrEvictionRefused is Kubernetes refusing the eviction of a pod that is still there, by a
+// disruption budget or by the daemon's permission. The pod stands, and a later try asks again for
+// the same pod UID.
+var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
+
+var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
+
+var ErrLaunchOfLeftTree = errors.New("the launch names a tree its issue has left")
+
+// IssueHome is read from one snapshot of the store: Tree is the tree the issue's Sandbox belongs to ("" for none),
+// TreeLive and OwnTreeLive say whether Tree and the tree of the issue's own key are live, TreeWaits says whether
+// Tree's root waits for its slot to open its tree again, and RunsElsewhere names a claim of the issue that may
+// still run outside Tree.
+type IssueHome struct {
+	Tree          string
+	TreeLive      bool
+	OwnTreeLive   bool
+	TreeWaits     bool
+	RunsElsewhere string
+}
 
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
@@ -94,7 +174,7 @@ type AwaitingPodRound struct {
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
 
-func (e *AwaitingPodRound) Is(target error) bool { return target == ErrAwaitingPodRound }
+func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
@@ -123,6 +203,8 @@ func RoundReasons(reasons []string) string {
 	return strings.Join(ordered, ", ")
 }
 
+// TakenPod is a launch's own replacement of a live pod or of a kept volume, which the daemon
+// records before the runtime acts (`pod_replacements`).
 type TakenPod struct {
 	Operation  string
 	Claim      claim.Token
@@ -171,6 +253,28 @@ var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
+
+// PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
+// one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a
+// pod that runs is none. Claim is the agent whose start failed, and empty for a frozen pod and an update. WaitedIn
+// is the UID of the pod in which the start waited for its launcher: when that pod is found frozen too, both are one
+// failure. Round is the round of the issue's tries in which the start began. Only the daemon knows it, so a runtime
+// leaves it 0, and a failure without one belongs to the round in which it is recorded.
+type PodFailure struct {
+	Issue             string
+	Claim             claim.Token
+	Pod, PodUID, Node string
+	Created           time.Time
+	WaitedIn          string
+	Round             int64
+	Frozen, Update    bool
+	At                time.Time
+	Cause             string
+}
+
+// ErrPodFailed is a start that failed because of the issue's pod. The daemon counts it for the pod, so the
+// agent is not charged for it.
+var ErrPodFailed = errors.New("the pod of the issue failed")
 
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
@@ -240,6 +344,16 @@ type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
+// IssuePodPrograms names the live pod of the claim's issue whose launcher takes no run of an agent program: it does
+// not run the program, or it gives the reports of its agent to the daemon, which takes none.
+// The pod keeps the launcher that it was made with, so the claim can start that program only in a later pod.
+// A pod whose launcher is not connected is not named, as after each restart of the daemon: its programs are
+// unknown, and a role that runs a program there already would lose its conversation in a start without it.
+// The start waits for that launcher, and then refuses a program that is missing with ErrProgramMissing.
+type IssuePodPrograms interface {
+	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
+}
+
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
@@ -288,14 +402,21 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
 }
 
+// IssuePodDeleter ends the pod that an issue has now, whatever its agents do, and answers its name. end says why,
+// for the record of each agent in it. The name is empty when the issue has no pod, or its pod is ending already.
+// The error is ErrTurnBusy while a start or another end holds the pod.
+type IssuePodDeleter interface {
+	DeleteIssuePod(ctx context.Context, issue, end string) (pod string, err error)
+}
+
 // UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
 type UnsentReportReader interface {
 	UnsentReports(issue, podUID string) UnsentReports
 }
 
 // UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
-// has one reason for each launcher whose reports are not in Count. It is empty again when nobody has known
-// for five minutes, since a pod does not wait for ever for a launcher that is gone.
+// has one reason for each launcher whose reports are not in Count. It is empty again UnknownReportsBound after the
+// last moment at which a launcher of the pod could still tell.
 type UnsentReports struct {
 	Count   int
 	Unknown []string
@@ -310,6 +431,17 @@ func (u UnsentReports) Keeps(podUID string) string {
 		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
 	}
 	return ""
+}
+
+// UnknownReportsBound is how long a pod stays, or an ended launch stays open, for reports that nobody knows of: where
+// no launcher can tell of them any more, where a start needs another pod, and while the launcher of an ended process
+// is away.
+const UnknownReportsBound = 5 * time.Minute
+
+// UnansweredReportReader reads what the launcher of an ended process said of the reports that the process left
+// and that Dispatch has not answered. known is false while that launcher can still tell and has not.
+type UnansweredReportReader interface {
+	UnansweredReports(loc Locator) (count int, known bool)
 }
 
 type LaunchSessionNamer interface {
@@ -365,12 +497,6 @@ type IssueVolumeRecoveryReader interface {
 type IssueVolumeRecovery struct {
 	Kept      bool
 	BlockedBy string
-}
-
-// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
-// the issue's pod record and found no kept volume. It answers false where it could not read one.
-type IssueDiskReader interface {
-	IssueDiskEndsWithPod(issue string) bool
 }
 
 type GatewayClassWriter interface {
@@ -433,10 +559,8 @@ type GatewayClassWrite struct {
 
 type ProjectPods interface {
 	IssueSuspender
-	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
-	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
 	DeleteProjectSandbox(ctx context.Context, name string) error
 	ReleaseProjectController(ctx context.Context, token claim.Token) error
 }
@@ -634,6 +758,16 @@ type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
 
+// ErrReportsWait says that the launcher starts no run yet, because Dispatch has not answered a report that the
+// run before saved. Only the login of that run can send it, and the next run ends that login.
+var ErrReportsWait = wait.New("the start waits for the answer to a report of the run before")
+
+// ErrPreparedCheckoutNeedsScopeProof marks a prepared Start whose checkout failed and whose scope may still run.
+var ErrPreparedCheckoutNeedsScopeProof = errors.New("the prepared task start could not open its checkout and needs scope-end proof")
+
+// ErrProgramMissing says that the launcher of the pod takes no run of the agent program of the start.
+var ErrProgramMissing = wait.New("the pod's launcher is too old to run the agent program of this start")
+
 var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
 
 type noProcessStarted struct{ error }
@@ -672,13 +806,16 @@ type SpawnSpec struct {
 	KeepIssueVolume bool
 	Role            claim.Role
 	RoleType        string
-	Generation      uint64
-	BootToken       string
-	Env             map[string]string
-	Secrets         map[string]string
-	Prompt          PromptParts
-	Repository      ghrepo.Repository
-	DefaultBranch   string
+	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
+	// empty for a built-in role, and for a role of a plan or a repository that runs on Oh My Pi.
+	ServesAs      claim.Role
+	Generation    uint64
+	BootToken     string
+	Env           map[string]string
+	Secrets       map[string]string
+	Prompt        PromptParts
+	Repository    ghrepo.Repository
+	DefaultBranch string
 	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
 	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
 	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.
@@ -753,6 +890,7 @@ func (s SpawnSpec) RoleProfile() string {
 }
 
 const RoleTypeVariable = "LEGION_ROLE_TYPE"
+const GeneratedRetroVariable = "LEGION_GENERATED_RETRO"
 
 type Variant struct {
 	Experiment       string
@@ -858,6 +996,8 @@ const (
 	DeathDiskLimit       DeathCauseKind = "disk_limit"
 	DeathDiskRequest     DeathCauseKind = "disk_request"
 	DeathMissingCheckout DeathCauseKind = "checkout_mismatch"
+	// DeathPodFroze is the end of a pod whose launcher did not answer. The daemon counts it for the pod.
+	DeathPodFroze DeathCauseKind = "pod_froze"
 )
 
 type DeathCause struct {

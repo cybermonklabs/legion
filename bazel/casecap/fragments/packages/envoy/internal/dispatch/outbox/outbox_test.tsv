@@ -145,8 +145,6 @@
 ["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300
-["TestIssueSubjectsPublishTheSameStoredEventToBothFilters"]	300
-["TestIssueSubjectsRetryOnlyTheDeniedProjectSubject"]	300
 ["TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery"]	300
 ["TestLoadPrimaryDocumentAuthorsReadsEveryIssueOfABatchInOneQuery"]	300
 ["TestNoEventEnvelopeSaysAnythingAboutAReply"]	300

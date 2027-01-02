@@ -232,6 +232,14 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 	}
 }
 
+func (h *levelHubs) underSignIns(t *testing.T, when string, move func()) {
+	t.Helper()
+	stop := h.signIns(t)
+	move()
+	stop()
+	h.requireQuiet(t, when)
+}
+
 func (h *levelHubs) signIn(server int) error {
 	try := func(urls ...string) (settled bool, err error) {
 		before, began := h.moves.Load(), time.Now()
@@ -256,9 +264,20 @@ func (h *levelHubs) signIn(server int) error {
 	return nil
 }
 
+func signerAt(t *testing.T, server *testnats.Server) string {
+	t.Helper()
+	client, err := nats.Connect(server.URL(), levelClient("client")...)
+	require.NoError(t, err)
+	defer client.Close()
+	id, err := client.GetClientID()
+	require.NoError(t, err)
+	return authorizedUser(t, server, id)
+}
+
 type levelDecisions struct {
-	mu    sync.Mutex
-	users map[string]int
+	signer string
+	mu     sync.Mutex
+	users  map[string]int
 }
 
 func (d *levelDecisions) decide(_ context.Context, _ Deps, _ []config.NATSService, req Request) (Decision, error) {
@@ -269,7 +288,7 @@ func (d *levelDecisions) decide(_ context.Context, _ Deps, _ []config.NATSServic
 	}
 	d.users[req.User]++
 	return Decision{
-		Name:    sessionNamePrefix + req.User,
+		Name:    sessionNamePrefix + d.signer + req.User,
 		Grant:   natsgrant.Permissions{Publish: []string{"client.>"}, Subscribe: []string{"_INBOX.>"}},
 		Expires: time.Now().Add(time.Hour),
 	}, nil
@@ -293,9 +312,14 @@ func (d *levelDecisions) total() int {
 
 func startLevelService(t *testing.T, urls []string, keys testnats.CalloutKeys) (*Service, *levelDecisions) {
 	t.Helper()
+	return startLevelServiceAs(t, "", urls, keys)
+}
+
+func startLevelServiceAs(t *testing.T, signer string, urls []string, keys testnats.CalloutKeys) (*Service, *levelDecisions) {
+	t.Helper()
 	settings := serviceSettings(t, urls[0], keys)
 	settings.URLs = urls
-	decisions := &levelDecisions{}
+	decisions := &levelDecisions{signer: signer}
 	return startServiceWith(t, settings, Deps{Metrics: NewMetrics(metrics.New())}, decisions.decide), decisions
 }
 
@@ -392,20 +416,15 @@ func (o *olderService) awaitRefused(t *testing.T, what string) {
 // services of this build and two older ones keep their connections through it, under steady sign-ins.
 func TestLoginLevelHubChangesALevel(t *testing.T) {
 	t.Parallel()
-	for _, move := range []struct {
+	type move struct {
 		name     string
 		from, to int
-	}{
-		{"the first level", noLevel, 0},
-		{"a first raise", noLevel, 1},
-		{"a raise", 0, 1},
-		{"level 1 to 2", 1, 2},
-		{"level 2 to 3", 2, 3},
-		{"level 3 to 4", 3, 4},
-		{"level 4 to 5", 4, 5},
-		{"level 5 to 6", 5, 6},
-		{"a lowering", 1, 0},
-	} {
+	}
+	moves := []move{{"the first level", noLevel, 0}, {"a first raise", noLevel, natslevel.Newest()}, {"a raise", 0, 1}, {"a lowering", 1, 0}}
+	for level := 2; level <= natslevel.Newest(); level++ {
+		moves = append(moves, move{fmt.Sprintf("level %d to %d", level-1, level), level - 1, level})
+	}
+	for _, move := range moves {
 		t.Run(move.name, func(t *testing.T) {
 			t.Parallel()
 			h := startLevelHubs(t, move.from)
@@ -433,22 +452,13 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 			}
 			levels := []int{move.from, move.from, move.from}
 
-			stop := h.signIns(t)
-			h.reload(t, move.to, false, levels...)
-			stop()
-			h.requireQuiet(t, "the new file reached every running server")
+			h.underSignIns(t, "the new file reached every running server", func() { h.reload(t, move.to, false, levels...) })
 			for index := range levels {
-				stop := h.signIns(t)
-				h.restart(t, index, move.to)
-				stop()
+				h.underSignIns(t, fmt.Sprintf("server %d restarted", index), func() { h.restart(t, index, move.to) })
 				levels[index] = move.to
 				h.requireLevels(t, levels...)
-				h.requireQuiet(t, fmt.Sprintf("server %d restarted", index))
 				if index == 0 {
-					stop := h.signIns(t)
-					h.reload(t, move.to, true, levels...)
-					stop()
-					h.requireQuiet(t, "another change was reloaded in the middle")
+					h.underSignIns(t, "another change was reloaded in the middle", func() { h.reload(t, move.to, true, levels...) })
 				}
 			}
 			for _, service := range current {
@@ -474,6 +484,50 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 			older[2].awaitRefused(t, "the hub to refuse an older service that starts late")
 			h.requireSignIns(t, "after an older service started late")
 			require.Equal(t, before, signed(), "older services signed clients in at level %d", move.to)
+		})
+	}
+}
+
+// TestLoginLevelHubTakesAFirstRaiseBack restarts one of three servers with the newest level, and then
+// takes the level out of the file again. Where all servers read one file, another one that restarts by
+// itself in between takes the level too, and keeps it until it restarts again. The login service on the
+// third server signs the first server's clients in too, so a second one connects to the first server
+// alone: only its own sign-ins show that a service works at the level.
+func TestLoginLevelHubTakesAFirstRaiseBack(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name      string
+		restarted []int
+	}{
+		{"one server restarted", []int{0}},
+		{"another server restarted by itself", []int{0, 1}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			h := startLevelHubs(t, noLevel)
+			const own = "first-"
+			first, _ := startLevelServiceAs(t, own, h.cluster.URLs()[:1], h.keys)
+			third, _ := startLevelServiceAs(t, "third-", h.cluster.URLs()[2:], h.keys)
+			levels := []int{noLevel, noLevel, noLevel}
+			move := func(name string, level, answersAt int) {
+				h.underSignIns(t, name+": the file reached every running server", func() { h.reload(t, level, false, levels...) })
+				for _, index := range run.restarted {
+					h.underSignIns(t, fmt.Sprintf("%s: server %d restarted", name, index), func() { h.restart(t, index, level) })
+					levels[index] = level
+					h.requireLevels(t, levels...)
+				}
+				requireLoginLevel(t, first, answersAt)
+				require.Equal(t, h.cluster.URLs()[0], hubConn(t, first).ConnectedUrl())
+				requireLoginLevel(t, third, 0)
+				h.requireSignIns(t, name)
+				testwait.Until(t, name+": the first server's own login service to sign a client in", func() (string, bool) {
+					signer := signerAt(t, h.cluster.Servers[0])
+					return signer, signer == sessionNamePrefix+own+"client"
+				})
+			}
+			move("the raise", natslevel.Newest(), natslevel.Newest())
+			move("the way back", noLevel, 0)
+			h.requireLevels(t, noLevel, noLevel, noLevel)
 		})
 	}
 }

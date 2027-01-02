@@ -16,9 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -75,8 +74,8 @@ func testCrossRankScalePlan(t *testing.T) {
 	}
 	everyProject, oneProject := []string{"issues_rank_list_order"}, []string{"issues_project_rank_order"}
 	var v1Pages []string
-	for _, texts := range []issues.ListingTextsForTest{issues.RankListingsV1ForTest, issues.RankProjectListingsV1ForTest} {
-		v1Pages = append(v1Pages, issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsNowForTest(&texts))), issues.ListingTextPageForTest(issues.ListingTextPairEveryForTest(issues.ListingTextsRoutedForTest(&texts))))
+	for _, texts := range []lists.ListingTextsForTest{lists.RankListingsV1ForTest, lists.RankProjectListingsV1ForTest} {
+		v1Pages = append(v1Pages, lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsNowForTest(&texts))), lists.ListingTextPageForTest(lists.ListingTextPairEveryForTest(lists.ListingTextsRoutedForTest(&texts))))
 	}
 	for _, row := range []struct {
 		target  string
@@ -93,7 +92,7 @@ func testCrossRankScalePlan(t *testing.T) {
 			requestCtx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
 			response := requireCrossRank(t, row.target, r.Send(requestCtx, row.target, http.MethodGet, row.target, nil), http.StatusOK)
-			if rows, _ := issuestest.CrossRankListed(t, response); len(rows) != scalePlanPage {
+			if rows, _ := crossRankListed(t, response); len(rows) != scalePlanPage {
 				t.Fatalf("%s listed %d rows, want a page of %d", row.target, len(rows), scalePlanPage)
 			}
 			var page *apitest.CrossRankStatement
@@ -153,8 +152,8 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 				input += child.Rows * max(child.Loops, 1)
 			}
 		}
-		if input > scalePlanPage {
-			t.Errorf("%s takes %.0f rows into %s, more than a page of %d:\n%s", subject, input, node, scalePlanPage, explaintest.Outline(t, plan))
+		if input > scalePlanPage+1 {
+			t.Errorf("%s takes %.0f rows into %s, more than a page of %d and the row that shows a next one:\n%s", subject, input, node, scalePlanPage, explaintest.Outline(t, plan))
 		}
 	}
 }

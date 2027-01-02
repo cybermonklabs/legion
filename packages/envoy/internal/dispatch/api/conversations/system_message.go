@@ -44,7 +44,7 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 		return message.ID, err
 	}
 	stored, err := docs.UnderTransactionSchema(poolguard.WithTransactionTracking(ctx), func(ctx context.Context) (model.Message, error) {
-		stored, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, message.ID, issueKey, input, delivery, false, actor)
+		stored, _, err := conversationkit.Of(s.Server).CreateStoredMessage(ctx, message.ID, issueKey, input, delivery, false, actor, nil)
 		return stored, err
 	})
 	if issuekit.IsUniqueViolation(err) {
