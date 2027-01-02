@@ -1181,7 +1181,11 @@ const credentialWants: readonly CredentialWant[] = [
   { credential: "a revoked personal token", status: 401 },
   { credential: "an unknown bearer", status: 401 },
   { credential: "a JWT-shaped bearer with no OIDC issuer", status: 401 },
-  { code: "BROKER_TOKEN_NOT_ACTIVE", credential: "a DPoP presentation with an unknown token", status: 401 },
+  {
+    code: "BROKER_TOKEN_NOT_ACTIVE",
+    credential: "a DPoP presentation with an unknown token",
+    status: 401,
+  },
 ];
 
 async function credentialRows(

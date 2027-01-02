@@ -66,7 +66,9 @@ export async function publishRoleHolders(
   const brokerUrl = process.env.AGENT_SECRETS_URL;
   const subjectFile = process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE;
   if (!brokerUrl || !subjectFile) {
-    throw new Error("Role-holder seeds need the harness's local broker URL and fixture identity file");
+    throw new Error(
+      "Role-holder seeds need the harness's local broker URL and fixture identity file"
+    );
   }
   const project = key.slice(0, key.indexOf("-"));
   const session = `legion-daemon:${project}`;
