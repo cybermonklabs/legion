@@ -326,12 +326,6 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx, sweep context.Cont
 	}
 	write, cancelWrite := r.clock.WithTimeout(context.WithoutCancel(ctx), windowReadinessStampTimeout)
 	defer cancelWrite()
-	stopWrite := context.AfterFunc(ctx, func() {
-		if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
-			cancelWrite()
-		}
-	})
-	defer stopWrite()
 	endWrite := context.AfterFunc(sweep, cancelWrite)
 	defer endWrite()
 	var numbers []int
