@@ -50,6 +50,7 @@ go_test(
         "command_live_test.go",
         "command_test.go",
         "move_live_test.go",
+        "rendered_live_test.go",
         "rig_live_test.go",
         "scenes_live_test.go",
         "world_live_test.go",
@@ -60,6 +61,7 @@ go_test(
     env = _CALLOUTD_ENV,  # keep
     shards = 1,  # keep
     deps = [
+        "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",

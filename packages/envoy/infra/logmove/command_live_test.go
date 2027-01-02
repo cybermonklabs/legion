@@ -19,16 +19,17 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The command moves every store that it knows, each made as the topology declares it. It signs in through the auth
-// service with the token of one service account, which the entries log-move and connection-cut name.
+// The command moves every store that it knows, each made as the topology declares it, between servers that run the
+// two files that a clustered hub renders with its side of the link. The test changes in them only the link's port and
+// the one user with which the new servers' start is awaited. The command signs in through the auth service with the
+// token of one service account, which the entries log-move and connection-cut name.
 func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
-	h := startHubs(t)
-	h.startAuthServices(t)
+	h := startRenderedHubs(t)
+	oldAt := h.admin(t)
 	log := bus.StreamConfig()
 	log.Replicas = 3
 	declared := map[string]nats.StreamConfig{bus.Stream: log}
@@ -48,7 +49,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 			if !known {
 				values = nats.KeyValueConfig{Bucket: bucket, TTL: 3 * time.Minute, Storage: nats.FileStorage, Replicas: 3}
 			}
-			js, err := h.oldAt.JetStream()
+			js, err := oldAt.JetStream()
 			require.NoError(t, err)
 			_, err = js.CreateKeyValue(&values)
 			require.NoError(t, err, name)
@@ -60,23 +61,23 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 			require.NoError(t, err)
 			var made settings
 			require.NoError(t, json.Unmarshal(raw, &made))
-			require.NoError(t, createStream(t.Context(), h.oldAt, made), name)
+			require.NoError(t, createStream(t.Context(), oldAt, made), name)
 		}
 		for _, consumer := range consumers[name] {
-			require.NoError(t, call(t.Context(), h.oldAt, "CONSUMER.CREATE."+name+"."+consumer.Config.Durable, map[string]any{"stream_name": name, "config": consumer.Config}, nil))
+			require.NoError(t, call(t.Context(), oldAt, "CONSUMER.CREATE."+name+"."+consumer.Config.Durable, map[string]any{"stream_name": name, "config": consumer.Config}, nil))
 		}
 		for n := range 20 {
 			subject := strings.NewReplacer(">", fmt.Sprintf("key-%d", n), "*", "any").Replace(config.Subjects[n%len(config.Subjects)])
-			_, err := h.oldAt.Request(subject, []byte(fmt.Sprint(n)), askWait)
+			_, err := oldAt.Request(subject, []byte(fmt.Sprint(n)), askWait)
 			require.NoError(t, err, subject)
 		}
-		before[name], err = readStream(t.Context(), h.oldAt, name)
+		before[name], err = readStream(t.Context(), oldAt, name)
 		require.NoError(t, err)
 		require.Positive(t, before[name].State.Messages, name)
 	}
 
 	token := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(token, []byte(jobToken), 0o600))
+	require.NoError(t, os.WriteFile(token, []byte(moveToken), 0o600))
 	var health []string
 	for _, server := range h.new.Servers {
 		health = append(health, server.MonitorURL()+"/healthz")
@@ -92,7 +93,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		o.leaveFor, o.slowWrite, o.slowRequest = time.Second, time.Second, time.Second
 		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, t.Logf)
 	}
-	ends := testnats.Connect(t, h.old.URL())
+	ends := h.admin(t, nats.NoReconnect())
 	require.NoError(t, run("copy", "--stores", bus.Stream))
 	for _, word := range []string{"switch", "back"} {
 		require.ErrorContains(t, run(word, "--stores", bus.Stream), "--stores leaves out ENVOY_CI_COPIES", word)
@@ -100,7 +101,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	require.NoError(t, run("copy"))
 	require.NoError(t, run("compare"))
 	for _, name := range streams {
-		stand[name], err = readers(t.Context(), h.oldAt, name)
+		stand[name], err = readers(t.Context(), oldAt, name)
 		require.NoError(t, err)
 	}
 	events := declared[topology.CIEventsStream]
@@ -108,14 +109,14 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	require.NoError(t, err)
 	var made settings
 	require.NoError(t, json.Unmarshal(raw, &made))
-	require.NoError(t, createStream(t.Context(), h.oldAt, made))
+	require.NoError(t, createStream(t.Context(), oldAt, made))
 	for _, consumer := range consumers[topology.CIEventsStream] {
-		require.NoError(t, call(t.Context(), h.oldAt, "CONSUMER.CREATE."+events.Name+"."+consumer.Config.Durable, map[string]any{"stream_name": events.Name, "config": consumer.Config}, nil))
+		require.NoError(t, call(t.Context(), oldAt, "CONSUMER.CREATE."+events.Name+"."+consumer.Config.Durable, map[string]any{"stream_name": events.Name, "config": consumer.Config}, nil))
 	}
-	_, err = h.oldAt.Request(strings.Replace(events.Subjects[0], ">", "one", 1), []byte("an event"), askWait)
+	_, err = oldAt.Request(strings.Replace(events.Subjects[0], ">", "one", 1), []byte("an event"), askWait)
 	require.NoError(t, err)
 	require.ErrorContains(t, run("switch", "--limit", "1s"), "the switch went back: the wait passed its limit of 1s: the reader clickhouse-ci of ENVOY_CI_EVENTS stands at number 0 of 1")
-	read, err := h.oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+events.Name+"."+topology.ClickHouseCIDurable, []byte(`{"batch":1,"expires":4000000000}`), 1)
+	read, err := oldAt.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT."+events.Name+"."+topology.ClickHouseCIDurable, []byte(`{"batch":1,"expires":4000000000}`), 1)
 	require.NoError(t, err)
 	require.Len(t, read, 1)
 	require.NoError(t, read[0].AckSync())
@@ -123,14 +124,14 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		require.NoError(t, run(word), word)
 	}
 	testwait.Until(t, "the programs to lose the old servers", func() (string, bool) {
-		return ends.Status().String(), ends.IsClosed() && h.oldAt.Stats().Reconnects > 0
+		return ends.Status().String(), ends.IsClosed() && oldAt.Stats().Reconnects > 0
 	})
 	service, err := kube.CoreV1().Services("envoy").Get(t.Context(), "envoy-log", metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "new", service.Spec.ExternalName)
 
 	for _, name := range streams {
-		at := connect(t, h.new, accountOf(name), "")
+		at := h.operator(t, name)
 		after, err := readStream(t.Context(), at, name)
 		require.NoError(t, err)
 		require.NotNil(t, after, name)

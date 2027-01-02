@@ -9,9 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -24,14 +21,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
-
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 const storeRoom = testnats.FileStoreLimit(8 << 40)
 
@@ -46,49 +40,26 @@ func user(name, password string, grant natsgrant.Permissions) string {
 	return fmt.Sprintf(`{user: %s, password: %s, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}`, name, password, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe))
 }
 
-const authAccount = "AUTH"
-
-func authService(keys testnats.CalloutKeys, step natslayout.Step, users ...string) (account, section string) {
-	tags := ""
-	if step != natslayout.StepNone {
-		tags = fmt.Sprintf("server_tags: [%q]\n", natslayout.StepTag(step))
-	}
-	return fmt.Sprintf("  %s { users: [{nkey: %s, permissions: {publish: [\"$SYS._INBOX.>\"], subscribe: [\"$SYS.REQ.USER.AUTH\"]}}] }\n", authAccount, keys.ServicePublic),
-		fmt.Sprintf("authorization { auth_callout { issuer: %s, xkey: %s, account: %s, auth_users: [%s, %s] } }\n%s", keys.IssuerPublic, keys.XKeyPublic, authAccount, keys.ServicePublic, strings.Join(users, ", "), tags)
-}
-
-func newServers(keys testnats.CalloutKeys) string {
-	var all strings.Builder
-	account := func(name string, users ...string) {
-		fmt.Fprintf(&all, `  %s { jetstream: enabled, users: [%s], imports: [
-    {service: {account: HUB_LINK, subject: "%[3]s.CONSUMER.CREATE.*"}}
-    {service: {account: HUB_LINK, subject: "%[3]s.CONSUMER.DELETE.*.*"}}
+func newServers() string {
+	return fmt.Sprintf(`
+accounts {
+  PLAIN { jetstream: enabled, users: [{user: plain, password: plain}] }
+  MOVED { jetstream: enabled, users: [{user: moved, password: moved}, %s], imports: [
+    {service: {account: HUB_LINK, subject: "%[2]s.CONSUMER.CREATE.*"}}
+    {service: {account: HUB_LINK, subject: "%[2]s.CONSUMER.DELETE.*.*"}}
     {service: {account: HUB_LINK, subject: "$JS.FC.*.*.*"}}
     {stream: {account: HUB_LINK, subject: "MIRROR.>"}}
   ]}
-`, name, strings.Join(users, ", "), natslayout.OldHubAPI)
-	}
-	static := []string{"plain", "moved", "mover"}
-	for name := range accounts {
-		account(name, fmt.Sprintf("{user: %[1]s, password: %[1]s}", name))
-		static = append(static, name)
-	}
-	account("MOVED", "{user: moved, password: moved}", user("mover", "mover", natsgrant.LogMoveTarget([]string{"*"})))
-	auth, section := authService(keys, natslayout.StepNative, static...)
-	return fmt.Sprintf(`
-%[4]saccounts {
-%[3]s  PLAIN { jetstream: enabled, users: [{user: plain, password: plain}] }
-%[1]s  HUB_LINK { exports: [
+  HUB_LINK { exports: [
     {service: "%[2]s.CONSUMER.CREATE.*"}, {service: "%[2]s.CONSUMER.DELETE.*.*"}, {service: "$JS.FC.*.*.*"}, {stream: "MIRROR.>"}
   ]}
 }
 no_auth_user: plain
 leafnodes { listen: "127.0.0.1:-1", authorization { user: link, password: link, account: HUB_LINK } }
-`, all.String(), natslayout.OldHubAPI, auth, section)
+`, user("mover", "mover", natsgrant.LogMoveTarget([]string{"*"})), natslayout.OldHubAPI)
 }
 
 type hubs struct {
-	keys           testnats.CalloutKeys
 	old, new       *testnats.Cluster
 	oldAt, newAt   Conn
 	source, target Conn
@@ -97,52 +68,37 @@ type hubs struct {
 
 func startHubs(t *testing.T) *hubs {
 	t.Helper()
-	keys := testnats.NewCalloutKeys(t)
-	h := &hubs{keys: keys, new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(keys), "")}
+	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(), "")}
 	var remotes []string
 	for _, server := range h.new.Servers {
 		remotes = append(remotes, fmt.Sprintf("%q", "nats-leaf://link:link@127.0.0.1:"+strconv.Itoa(varz(t, server).LeafNode.Port)))
 	}
-	auth, section := authService(keys, natslayout.StepNone, "plain", "mover")
 	mover := natsgrant.LogMoveSource([]string{"*"})
 	mover.Publish = append(mover.Publish, apiPrefix+"CONSUMER.INFO.*.*")
 	h.old = storeRoom.StartNamedCluster(t, "old", 3, fmt.Sprintf(`
-%saccounts {
-%s  ALL { jetstream: enabled, mappings: { "%s.>": "$JS.API.>" }, users: [{user: plain, password: plain}, %s] }
+accounts {
+  ALL { jetstream: enabled, mappings: { "%s.>": "$JS.API.>" }, users: [{user: plain, password: plain}, %s] }
 }
 leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, section, auth, natslayout.OldHubAPI, user("mover", "mover", mover), strings.Join(remotes, ", ")), "")
+`, natslayout.OldHubAPI, user("mover", "mover", mover), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.LogMoveInbox), connect(t, h.new, "mover", natsgrant.LogMoveInbox)
+	awaitLinks(t, h.old)
+	return h
+}
+
+func awaitLinks(t *testing.T, old *testnats.Cluster) {
+	t.Helper()
 	testwait.Until(t, "each of the old servers to link with the new ones", func() (string, bool) {
 		var links []int
 		linked := true
-		for _, server := range h.old.Servers {
+		for _, server := range old.Servers {
 			n := varz(t, server).Leafs
 			links, linked = append(links, n), linked && n > 0
 		}
 		return fmt.Sprint(links), linked
 	})
-	return h
-}
-
-const (
-	jobAccount = "system:serviceaccount:envoy:envoy-log-move"
-	jobToken   = "the-token-of-the-job"
-)
-
-func (h *hubs) startAuthServices(t *testing.T) {
-	t.Helper()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
-	keys, tokens := t.TempDir(), t.TempDir()
-	require.NoError(t, h.keys.WriteSeeds(keys))
-	require.NoError(t, os.WriteFile(filepath.Join(tokens, jobAccount), []byte(jobToken), 0o600))
-	for set, native := range map[*testnats.Cluster]bool{h.old: false, h.new: true} {
-		process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, "-keys", keys, "-nats", set.URL(), "-account", "ALL", "-native="+strconv.FormatBool(native),
-			"-streams-operator-made", "-service-tokens", tokens, "-services", "log-move/-/*="+jobAccount+" connection-cut/-/*="+jobAccount))
-		process.WaitForOutput(t, "calloutd: ready")
-	}
 }
 
 func varz(t *testing.T, server *testnats.Server) natsserver.Varz {
