@@ -115,17 +115,7 @@ func classifyMigration(sql, earlier string) (migration, error) {
 // classifyMigrationAfter classifies a migration after the earlier new migrations of the candidate.
 // checked maps each column that one of them adds with a CHECK to the path of that migration. The
 // result's checked maps each such column after this migration, under its name then, and each column
-// this migration adds with a CHECK to "". names holds the names that the previous release has in public
-// and what is there after the earlier new migrations; the result's names, what is there after this
-// one. Each statement is classified with the temporary relations and types that the migration's
-// earlier statements made in pg_temp and did not end, which PostgreSQL finds first for a name with no
-// schema; only then does publicNames apply the statement to them, and to what is in public, as to a
-// previous migration's. So a DROP TABLE that names one with no schema or in pg_temp, DISCARD TEMP or
-// DISCARD ALL ends it, a rename keeps it in pg_temp under its new name, and a SET SCHEMA changes
-// nothing, since PostgreSQL moves no table into or out of pg_temp. A later statement that names an
-// ended one with no schema names a relation of another schema on the search path, as shadowOf and the
-// index checks read it, and the statement that ends or renames it changes only pg_temp
-// (ownTemporary).
+// this migration adds with a CHECK to "".
 func classifyMigrationAfter(sql, earlier string, checked map[column]string, names releaseNames) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
@@ -296,13 +286,6 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, name
 	return result, errors.Join(problems...)
 }
 
-// ownTemporary marks each change of a DROP or a rename of a table, view or materialized view, or of a
-// column of one, that finds a relation of the migration's own session: one that the statement names in
-// pg_temp, or names with no schema where temporary holds it as a relation with a row type, which
-// PostgreSQL finds first. The change then names that relation in pg_temp, and checkReferences passes
-// it, since the previous release cannot read it and it ends with the session. changes are the
-// statement's, as classifyDDL gives them: one for each relation that a DROP names, in its order, or one
-// for a rename.
 func ownTemporary(stmt *pgquery.Node, changes []columnChange, temporary map[string]nameKind) {
 	own := func(schema, name string) bool {
 		return schema == "pg_temp" || schema == "" && temporary[name]&rowRelation != 0

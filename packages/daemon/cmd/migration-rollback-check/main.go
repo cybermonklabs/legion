@@ -234,8 +234,7 @@ type migration struct {
 	// CHECK, under its name after this one, to the path of the migration that adds it, or to "" for
 	// this one.
 	checked map[column]string
-	// names are the names of the previous release and what is in public after this migration.
-	names releaseNames
+	names   releaseNames
 }
 
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {

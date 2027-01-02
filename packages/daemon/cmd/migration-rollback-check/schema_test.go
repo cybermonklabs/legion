@@ -27,10 +27,6 @@ func comesFirst(change string) string {
 	return change + ", after which it can come before public on the search path \"$user\", public, where each later statement that names no schema, also in a later migration, creates its relation or type, which no audit of this migration can check"
 }
 
-// takesName is why check refuses a statement that names no schema and creates name, which the previous
-// release has in public: a CREATE TABLE, VIEW or TYPE, a CREATE INDEX on a table named with no schema,
-// or the index of a named PRIMARY KEY, UNIQUE or EXCLUDE constraint or an identity column's SEQUENCE
-// NAME sequence, in a CREATE TABLE or an ALTER TABLE of such a table.
 func takesName(name string) string {
 	return "creates " + name + " with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's " + name
 }
@@ -839,8 +835,7 @@ func TestAnIndexOnTheNameOfAnEndedTemporaryTableRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name, before, index string
 		// listed holds the kind and the text of the statement whose finding a record lists.
-		listed [][2]string
-		// changes holds the refusals, with no finding, of a DROP TABLE or a rename of a table of public.
+		listed  [][2]string
 		changes []string
 		// refuses says that the index refuses with its finding.
 		refuses bool
@@ -1012,8 +1007,7 @@ func TestAPartialIndexAfterADropIfExistsOfItsNameRefusesOnlyForItsPredicate(t *t
 	predicate := "index claims_by_token on public.claims has a WHERE predicate"
 	for _, tc := range []struct {
 		name, drop string
-		// shadow says that the index refuses for its name too.
-		shadow bool
+		shadow     bool
 	}{
 		{"a partial index after DROP INDEX IF EXISTS of its name", "drop index if exists claims_by_token;", false},
 		{"control: a partial index after DROP INDEX IF EXISTS of its name in another schema", "drop index if exists side.claims_by_token;", true},
@@ -1057,10 +1051,8 @@ func TestADropOrRenameOfTheMigrationsOwnTemporaryRelationPasses(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name, sql string
-		// listed holds the kind and the text of the statement whose finding a record lists.
-		listed [][2]string
-		// refused is the refusal of the DROP, or "" where the check passes.
-		refused string
+		listed    [][2]string
+		refused   string
 	}{
 		{"a DROP of the migration's temporary table", temp + "drop table claims;", nil, ""},
 		{"a DROP of the migration's temporary table as pg_temp.claims", temp + "drop table pg_temp.claims;", nil, ""},
