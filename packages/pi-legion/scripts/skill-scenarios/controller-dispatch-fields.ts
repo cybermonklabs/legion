@@ -166,6 +166,13 @@ const SCOPED_BODY = [
     fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
   },
   {
+    match: routes([
+      ["POST", "/api/v2/issues/{key}/runs/{run}/launches/{number}/notices"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}/notices"],
+    ]),
+    fields: exclusions(["notice_key", "the launch-bound approval dedupe key"]),
+  },
+  {
     match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],

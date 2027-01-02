@@ -25,6 +25,7 @@ func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, numbe
 // TaskLaunchExecution is the saved team, binding and execution observations of one task launch.
 type TaskLaunchExecution struct {
 	Task, TeamRun, TeamProject, BindingID, Session string
+	TaskKey                                        string
 	Model                                          *string
 	EndedAt                                        *time.Time
 	ScopeEnd                                       *report.TaskScopeEnd
@@ -34,11 +35,11 @@ type TaskLaunchExecution struct {
 // ReadTaskLaunchExecution reads the saved team, binding and execution observations of one task launch.
 func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64) (TaskLaunchExecution, error) {
 	var launch TaskLaunchExecution
-	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end, l.retired
+	err := tx.QueryRow(ctx, `select a.task_id, a.task_key, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end, l.retired
 		from workflow_task_attempts a
 		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
 		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
-		issue, attempt, number).Scan(&launch.Task, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Session, &launch.Model, &launch.EndedAt, &launch.ScopeEnd, &launch.Retired)
+		issue, attempt, number).Scan(&launch.Task, &launch.TaskKey, &launch.TeamRun, &launch.TeamProject, &launch.BindingID, &launch.Session, &launch.Model, &launch.EndedAt, &launch.ScopeEnd, &launch.Retired)
 	return launch, err
 }
 

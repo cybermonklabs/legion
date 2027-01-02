@@ -2229,6 +2229,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
 - `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions, ends follows and sends to one session through `envoybus.DispatchSessions` and `envoybus.Publisher`, where `envoy.Client` uses the listener's routes.
+  Task approval notices use the listener's send and receipt routes in both modes, so a repeat reads the original receipt for the bound worker.
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.

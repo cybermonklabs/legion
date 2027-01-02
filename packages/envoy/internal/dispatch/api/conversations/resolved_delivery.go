@@ -63,6 +63,7 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	approvalNotice bool
 	deadline       func() time.Time
 	anyPrivate     bool
 	protected      access.ProtectedProjects
@@ -206,6 +207,10 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 		input.Role = routeRole(d.route)
 	}
 	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
+	if d.approvalNotice {
+		input.ApprovalNotice = true
+		input.ExpectsReply = contracts.ExpectsReplyUnset
+	}
 	input.LimitPassed = d.sendLimitPassed
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
@@ -238,10 +243,10 @@ func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) Se
 		outcome.destination = destination
 		return outcome
 	}
-	if send.Duplicate {
+	if send.Duplicate && !d.approvalNotice {
 		return SendOutcome{duplicate: true, queued: queued, destination: destination}
 	}
-	return SendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept, destination: destination}
+	return SendOutcome{envelopeID: &send.EnvelopeID, duplicate: send.Duplicate, queued: queued, kept: send.Kept, destination: destination}
 }
 
 func listenerFailureText(err error) string {

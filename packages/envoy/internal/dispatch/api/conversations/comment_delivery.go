@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -219,6 +220,14 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			return
 		}
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if legionkit.IsTaskLaunchNotice(comment) {
+		code := apicode.MentionInput
+		if conversationkit.OnMessageRoute(r.Context()) {
+			code = apicode.MessageInput
+		}
+		core.WriteError(w, r, code, "a launch approval notice may only be delivered to its bound launch")
 		return
 	}
 	if comment.IssueKey == nil && comment.ArtifactID == nil && actor.Kind == "session" &&

@@ -694,6 +694,12 @@ type TaskLaunchTextClient interface {
 	TaskLaunchText(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (TaskLaunchWord, error)
 }
 
+// TaskLaunchNoticeClient records a notice or recovers its exact receipt without creating one.
+type TaskLaunchNoticeClient interface {
+	PostTaskLaunchNotice(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof, string, string) (report.TaskLaunchNoticeReceipt, error)
+	ReplayTaskLaunchNotice(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof, string, string) (report.TaskLaunchNoticeReceipt, error)
+}
+
 // TaskLaunchWord is what Dispatch says of one launch: whether it may receive work, and what it holds
 // of its task text. A Dispatch that keeps no task texts names no text, and so does a launch whose
 // text was never saved.
@@ -712,10 +718,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
 		return TaskLaunchWord{}, fmt.Errorf("the current claim has no exact task launch proof")
 	}
-	headers := http.Header{}
-	headers.Set("X-Dispatch-Task-Session", session)
-	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
-	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	headers := taskLaunchHeaders(session, proof)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
 	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
@@ -726,6 +729,49 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 		return TaskLaunchWord{}, fmt.Errorf("decode the task launch authorization: %w", err)
 	}
 	return TaskLaunchWord{Eligible: answer.Eligible, TaskText: answer.TaskText}, nil
+}
+
+// PostTaskLaunchNotice submits or retries a notice for one current binding.
+func (c *HTTPClient) PostTaskLaunchNotice(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
+	return c.taskLaunchNotice(ctx, http.MethodPost, launch, session, proof, key, text)
+}
+
+// ReplayTaskLaunchNotice reads the existing receipt without admitting a notice or starting a retry.
+func (c *HTTPClient) ReplayTaskLaunchNotice(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
+	return c.taskLaunchNotice(ctx, http.MethodPut, launch, session, proof, key, text)
+}
+
+func (c *HTTPClient) taskLaunchNotice(ctx context.Context, method string, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof, key, text string) (report.TaskLaunchNoticeReceipt, error) {
+	if session == "" || proof.TeamRun == "" || proof.BindingID == "" {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("the current claim has no exact task launch proof")
+	}
+	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "/notices"
+	input := report.TaskLaunchNotice{Task: launch.Task, NoticeKey: key, Text: text}
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, method, path, "", input, true, taskLaunchHeaders(session, proof))
+	if err != nil {
+		return report.TaskLaunchNoticeReceipt{}, err
+	}
+	var receipt report.TaskLaunchNoticeReceipt
+	if err := c.decode(payload, &receipt); err != nil {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("decode the task launch notice receipt: %w", err)
+	}
+	if receipt.MessageID == "" || receipt.Issue != launch.Issue || receipt.Run != launch.Attempt || receipt.Launch != launch.Launch ||
+		receipt.Task != launch.Task || receipt.Session != session || receipt.TeamRun != proof.TeamRun ||
+		receipt.BindingID != proof.BindingID || receipt.NoticeKey != key {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("Dispatch returned a different notice receipt for launch %d of %s's %s", launch.Launch, launch.Issue, launch.Task)
+	}
+	if (receipt.DeliveryState == report.TaskNoticeSent || receipt.DeliveryState == report.TaskNoticeQueued) && receipt.EnvelopeID == "" {
+		return report.TaskLaunchNoticeReceipt{}, fmt.Errorf("Dispatch returned no listener receipt for notice %s", key)
+	}
+	return receipt, nil
+}
+
+func taskLaunchHeaders(session string, proof claim.TaskLaunchProof) http.Header {
+	headers := http.Header{}
+	headers.Set("X-Dispatch-Task-Session", session)
+	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
+	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
+	return headers
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {

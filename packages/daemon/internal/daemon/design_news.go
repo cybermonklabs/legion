@@ -580,6 +580,9 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 func (w *workflowRuntime) reconcileDesignNewsAtBoot(ctx context.Context, budget time.Duration) error {
 	bounded, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	if err := store.FillLaunchDesign(bounded, w.pool, w.dispatchProject); err != nil {
+		return err
+	}
 	return w.queueOwedDesignNews(bounded)
 }
 
@@ -601,6 +604,16 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 				return err
 			}
 			if news := record.OwedNews(facts); len(news.Members) > 0 || news.ArchitectOwed() {
+				owed = append(owed, root)
+				continue
+			}
+			workers, err := record.OwedWorkerApprovals(ctx, tx, root, facts)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(workers, func(worker record.WorkerApproval) bool {
+				return worker.Offer != nil && !worker.Offer.Failed || prepareWorkerApproval(worker)
+			}) {
 				owed = append(owed, root)
 			}
 		}

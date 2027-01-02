@@ -120,6 +120,8 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v1/projects/{key}/related":                    relatedSearchRefresh,
 	"POST /api/v1/delivery-rank":                             storesNoRank,
 	"POST /api/v1/projects/{key}/delivery-rank":              storesNoRank,
+
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/notices": "It reads the original notice receipt and stores nothing.",
 }
 
 func refuseFirstCommits(t *testing.T, tour *testserver.RouteTour, target string) func() []core.WriteAttemptTraceForTest {

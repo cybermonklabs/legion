@@ -48,6 +48,7 @@ go_library(
         "stopped_steps.go",
         "store.go",
         "task_custody.go",
+        "task_design_versions.go",
         "task_launch_branch.go",
         "task_launch_settled.go",
         "task_retry.go",

@@ -1,5 +1,4 @@
 ASK_ID_INPUT ask id not a full id
-DECISION_BLOCK_IN_BODY decision block in a body
 INVALID_COMMENT comment input invalid
 MENTION_INPUT mentions invalid
 NOTICE_ARTIFACT_REFUSAL_INVALID notice artifact refusal metadata is malformed

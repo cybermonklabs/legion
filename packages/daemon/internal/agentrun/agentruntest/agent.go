@@ -62,6 +62,7 @@ const Model = "claude-scripted-1"
 type Agent struct {
 	ConfigDir string
 	Model     string
+	StartMCP  func(ctx context.Context, cwd, session, name, command string, args, env []string) error
 	Play      func(*Turn) Outcome
 	Before    func(prompt string)
 	Refuse    func(prompt string) *acp.RequestError
@@ -477,6 +478,8 @@ func (l *live) offer() {
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
 		Session  string                     `json:"sessionId"`
+		Cwd      string                     `json:"cwd"`
+		Servers  []acp.McpServer            `json:"mcpServers"`
 		Prompt   []acp.ContentBlock         `json:"prompt"`
 		Meta     map[string]json.RawMessage `json:"_meta"`
 		Settings []struct {
@@ -533,6 +536,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		l.reply(id, initialized)
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
+		if !l.openSession(id, asked.Cwd, l.store.conversation, asked.Servers) {
+			return
+		}
 		l.offer()
 		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
@@ -540,6 +546,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		rows, err := kept.rows()
 		if err != nil {
 			l.refuse(id, &acp.RequestError{Code: -32002, Message: "Resource not found: " + asked.Session})
+			return
+		}
+		if !l.openSession(id, asked.Cwd, asked.Session, asked.Servers) {
 			return
 		}
 		l.store = kept
@@ -651,6 +660,28 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 	}
+}
+
+func (l *live) openSession(id json.RawMessage, cwd, session string, servers []acp.McpServer) bool {
+	start := l.agent.StartMCP
+	if start == nil {
+		return true
+	}
+	for _, server := range servers {
+		stdio := server.Stdio
+		if stdio == nil {
+			continue
+		}
+		env := make([]string, len(stdio.Env))
+		for i, pair := range stdio.Env {
+			env[i] = pair.Name + "=" + pair.Value
+		}
+		if err := start(l.ctx, cwd, session, stdio.Name, stdio.Command, stdio.Args, env); err != nil {
+			l.refuse(id, &acp.RequestError{Code: -32603, Message: err.Error()})
+			return false
+		}
+	}
+	return true
 }
 
 func (l *live) rewind(id json.RawMessage, cursor string) {

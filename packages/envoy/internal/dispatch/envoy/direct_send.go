@@ -29,15 +29,15 @@ type requestRefusedError struct{ cause *envoybus.ErrBadRequest }
 func (e requestRefusedError) Error() string { return e.cause.Words }
 func (e requestRefusedError) Unwrap() error { return e.cause }
 
-// Send asks Envoy what the session is, and then stores the message itself. Its answers and its errors are the
-// Client's. A send for a role is the Client's whole: only the listener's route can keep it for the role's next
-// holder, or hand it on where the holder has changed.
+// Send asks Envoy what the session is, and then stores the message itself. Its answers and errors are the
+// Client's. Role sends and task approval notices use the listener's route, which keeps a role's copy for
+// its next holder and records the original receipt for an approval sent to the exact session.
 //
 // The endpoint refuses a message that is too large in words alone, so the small copy goes out after each refusal
 // of the request. The refusal of the small copy is final.
 func (d *Direct) Send(ctx context.Context, input SendInput) (SendResult, error) {
-	if input.Role != "" {
-		return d.roleRoutes.Send(ctx, input)
+	if input.Role != "" || input.ApprovalNotice {
+		return d.listenerRoutes.Send(ctx, input)
 	}
 	sent, err := d.send(ctx, input)
 	if refused := (requestRefusedError{}); !errors.Is(err, ErrTooLarge) && !errors.As(err, &refused) {

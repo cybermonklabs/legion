@@ -125,6 +125,15 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	st := migratedStore(t)
 	ctx := t.Context()
 	seedTaskCustodyIssue(t, st)
+	if _, err := st.Pool().Exec(ctx, `with root as (
+		insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION', 'LEGION-208', 'Design root', 'implementing', 1, 'in_progress', 'B', 1)
+		returning key
+	)
+	insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+	select key, 'spec', 'approval-design', 4, 4 from root`); err != nil {
+		t.Fatal(err)
+	}
 	worker := tmuxClaim("legion-LEGION-209-implementer")
 	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
@@ -143,6 +152,10 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 		t.Fatalf("reserve the first launch = %+v, %v", reserved, err)
 	}
 	if err := st.RecordTaskSession(ctx, reserved, worker.Session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches
+		set design_versions = '{"spec:approval-design":5}'::jsonb where binding_id = $1`, reserved.BindingID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskSession(ctx, reserved, "some-other-session"); !errors.Is(err, ErrTaskCustodyChanged) {
@@ -185,6 +198,19 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	replacement, err := st.ReserveTaskLaunch(ctx, next, take.TeamRun, worker.Token)
 	if err != nil || replacement.Launch != 2 || replacement.BindingID == reserved.BindingID {
 		t.Fatalf("replacement = %+v, %v, want a new exact launch after the process ended", replacement, err)
+	}
+	if err := st.RecordTaskSession(ctx, replacement, "replacement-session"); err != nil {
+		t.Fatal(err)
+	}
+	var original, nextCredit int
+	if err := st.Pool().QueryRow(ctx, `select
+		(select (design_versions->>'spec:approval-design')::int from task_agent_launches where binding_id = $1),
+		(select (design_versions->>'spec:approval-design')::int from task_agent_launches where binding_id = $2)`,
+		reserved.BindingID, replacement.BindingID).Scan(&original, &nextCredit); err != nil {
+		t.Fatal(err)
+	}
+	if original != 5 || nextCredit != 4 {
+		t.Fatalf("design credit on the original launch and replacement = %d, %d; want 5 on the original and the task's starting version 4 on the replacement", original, nextCredit)
 	}
 }
 

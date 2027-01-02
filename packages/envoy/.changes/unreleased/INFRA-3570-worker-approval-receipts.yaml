@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Dispatch can recover the listener's receipt for an approval notice after
+  the task assignment ends, without sending another copy or redirecting the
+  notice to a replacement worker.
+time: 2027-01-02T04:21:59Z
+custom:
+  Issue: INFRA-3570

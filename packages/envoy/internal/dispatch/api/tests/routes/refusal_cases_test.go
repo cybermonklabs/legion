@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
@@ -26,6 +28,7 @@ const (
 
 var sharedLayerRefusals = []apicode.Refusal{
 	core.LimitRefusal, core.OffsetRefusal, core.JSONBodyInvalidRefusal, core.JSONBodyHoldsNULRefusal, graphkit.TestModelRefusal,
+	legionkit.RunReportInputRefusal, core.RunReportNoSessionRefusal, conversationkit.BodyDecisionBlockRefusal,
 }
 
 var v2RefusalFaults = routeList{dir: "../../../routes/v2/refusalfaults", root: "/api/v2"}

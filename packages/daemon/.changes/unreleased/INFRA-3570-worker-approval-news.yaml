@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A planner or implementer can receive design approval news without another
+  task prompt. If a worker takes another task in the same session, it does not
+  receive an approval the listener already stored for that session.
+time: 2027-01-02T04:21:59Z
+custom:
+  Issue: INFRA-3570

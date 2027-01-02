@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -193,6 +194,14 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
+	var approvalRetryBy time.Time
+	var approvalTried bool
+	if intent.Attempt > 1 && legionkit.IsTaskLaunchNotice(c.Comment) {
+		approvalRetryBy, approvalTried, err = legionkit.TaskLaunchNoticeRetryHistory(ctx, tx, intent.PostID, intent.Target, intent.DedupeID)
+		if err != nil {
+			return relayAttemptState{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -202,6 +211,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
 		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend,
+		approvalRetryBy: approvalRetryBy, approvalTried: approvalTried,
 		connectedOnly: attempt.ConnectedOnly || isSessionSwitchComment(c.Comment, attempt.Delivery), anyPrivate: anyPrivate,
 		protected: protected, byLimited: byLimited,
 	}
@@ -238,6 +248,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	c.Comment = comment
+	approvalNotice := legionkit.IsTaskLaunchNotice(comment)
 	if unnamed, err := c.endUnnamed(ctx, state); err != nil || unnamed != nil {
 		return resolvedDelivery{}, unnamed, err
 	}
@@ -260,7 +271,9 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	resolveFrom := &c.read
-	if c.Intent.AttemptCount > 0 && c.read.SessionID == nil {
+	if approvalNotice {
+		resolveFrom = &model.CommentDelivery{SessionID: &c.Intent.Addressee, Delivery: c.Intent.Delivery}
+	} else if c.Intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
 	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
@@ -275,7 +288,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 			failure: &failure, updateAttempt: true,
 		}, nil
 	}
-	if c.queuesUnknownSession && target.SessionID == nil && target.attemptSessionID != "" &&
+	if !approvalNotice && c.queuesUnknownSession && target.SessionID == nil && target.attemptSessionID != "" &&
 		strings.HasPrefix(target.Target, "session:") {
 		pinned := target.attemptSessionID
 		target.SessionID = &pinned
@@ -361,7 +374,8 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,
 		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
 		project: created.Project, throughRoleService: c.throughRoleService,
-		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
+		approvalNotice: approvalNotice,
+		anyPrivate:     state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}
 	return c.send, nil, nil
 }
@@ -418,6 +432,82 @@ func (c *CommentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 		return errStaleFixFinding
 	}
 	return err
+}
+
+var errStaleLaunchNotice = errors.New("the recorded approval notice launch no longer holds the task")
+
+const approvalNoticeSendWindow = 2 * dispatchenvoy.CallWindow
+
+var approvalNoticeSendSlot = make(chan struct{}, 1)
+
+func (c *CommentRelay) lockLaunchNotice(ctx context.Context, target ResolvedMention) (func(), error) {
+	session := c.Intent.Addressee
+	if c.Comment.IssueKey == nil || session == "" || c.Intent.Target != "session:"+session ||
+		target.redirect != nil || (target.SessionID != nil && *target.SessionID != session) {
+		return nil, errStaleLaunchNotice
+	}
+	select {
+	case approvalNoticeSendSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	tx, err := c.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return legionkit.RequireCurrentDesignNoticeBinding(c.S.Deps.WorkflowContext(ctx), tx, *c.Comment.IssueKey, c.Intent.DedupeID, session)
+	})
+	if err != nil {
+		<-approvalNoticeSendSlot
+		if errors.Is(err, core.ErrReportStale) || errors.Is(err, legionkit.ErrReportMissing) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, errStaleLaunchNotice
+		}
+		return nil, err
+	}
+	release := func() {
+		defer func() { <-approvalNoticeSendSlot }()
+		clear, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
+		defer cancel()
+		_ = tx.Rollback(clear)
+	}
+	if err := store.AllowIdle(ctx, tx, approvalNoticeSendWindow); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+type taskNoticeReceiptReader interface {
+	ReadTaskNoticeReceipt(context.Context, dispatchenvoy.SendInput) (string, error)
+}
+
+func (c *CommentRelay) retiredApprovalNotice(ctx context.Context, tried bool, sendBy time.Time) (RelaySettle, error) {
+	refused := RelaySettle{
+		claim: c.renewed, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+		failure: new(errStaleLaunchNotice.Error()), updateAttempt: true,
+		answered: &listenerAnswered{sessionID: &c.Intent.Addressee},
+	}
+	if !tried {
+		return refused, nil
+	}
+	reader, ok := c.S.Deps.Envoy.(taskNoticeReceiptReader)
+	if !ok {
+		return RelaySettle{}, dispatchenvoy.ErrUnavailable
+	}
+	body, _ := model.EventBody(c.send.body)
+	envelopeID, err := reader.ReadTaskNoticeReceipt(ctx, dispatchenvoy.SendInput{
+		TargetSession: c.Intent.Addressee, Project: c.send.project, Message: body,
+		IdempotencyKey: c.Intent.DedupeID,
+		LimitPassed:    func() bool { return !time.Now().Before(sendBy) },
+	})
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return refused, nil
+	}
+	if err != nil {
+		return RelaySettle{}, err
+	}
+	return RelaySettle{
+		claim: c.renewed, intentState: model.IntentSent, attemptState: model.DeliveryStateSent,
+		envelopeID: &envelopeID, duplicate: true, updateAttempt: true,
+		answered: &listenerAnswered{sessionID: &c.Intent.Addressee},
+	}, nil
 }
 
 func (c *CommentRelay) endUnnamed(ctx context.Context, state relayAttemptState) (*RelaySettle, error) {
@@ -564,7 +654,7 @@ func (c *CommentRelay) answer(ctx context.Context, outcome SendOutcome, state re
 	answer := relayAnswer{handOn: true}
 	session := c.target.attemptSessionID
 	direct := c.Comment.IssueKey == nil && c.Comment.ArtifactID == nil
-	if (direct || c.queuesUnknownSession) &&
+	if !c.send.approvalNotice && (direct || c.queuesUnknownSession) &&
 		(&Server{Server: c.S}).mayQueueForUnknownSessionOf(c.Intent.Target, session, c.send.connectedOnly, outcome.failure) {
 		renewed, held, err := (&Server{Server: c.S}).renewCommentIntentClaim(ctx, c.Intent, c.renewed)
 		if err != nil {

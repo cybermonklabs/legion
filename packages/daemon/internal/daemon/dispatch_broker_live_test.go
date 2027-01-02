@@ -2221,9 +2221,11 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 	}
 	refs, ctx := daemon.tasks, r.t.Context()
 	var writes []rigWrite
-	call := func(name string, read bool, do func() error) {
+	call := func(name string, read bool, do func() error) rigWrite {
 		r.t.Helper()
-		writes = append(writes, r.daemonCall(name, read, do))
+		write := r.daemonCall(name, read, do)
+		writes = append(writes, write)
+		return write
 	}
 	var issue dispatch.Issue
 	call("IssueRow", true, func() error {
@@ -2337,6 +2339,42 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 				TeamRun: team, BindingID: proof.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),
 			})
 		})
+		noticeKey := "design-news:" + proof.BindingID + ":spec@1"
+		const noticeText = "The approved requirements changed for the waiting task."
+		var admitted report.TaskLaunchNoticeReceipt
+		post := call("PostTaskLaunchNotice", false, func() error {
+			receipt, err := client.PostTaskLaunchNotice(ctx, launch, session, proof, noticeKey, noticeText)
+			if err != nil {
+				return err
+			}
+			if receipt.DeliveryState != report.TaskNoticePending {
+				return fmt.Errorf("posted task launch notice returned %+v, want a pending delivery", receipt)
+			}
+			admitted = receipt
+			return nil
+		})
+		replay := call("ReplayTaskLaunchNotice", true, func() error {
+			receipt, err := client.ReplayTaskLaunchNotice(ctx, launch, session, proof, noticeKey, noticeText)
+			if err != nil {
+				return err
+			}
+			if admitted.MessageID == "" || receipt.MessageID != admitted.MessageID {
+				return fmt.Errorf("replayed task launch notice returned %+v, want the original message %q", receipt, admitted.MessageID)
+			}
+			r.t.Logf("replayed task launch notice %s for %s task %s under binding %s (delivery %s)",
+				receipt.MessageID, receipt.Issue, receipt.Task, receipt.BindingID, receipt.DeliveryState)
+			return nil
+		})
+		noticeRoute := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d/notices", launch.Issue, launch.Attempt, launch.Launch)
+		for _, want := range []struct {
+			call   rigWrite
+			method string
+		}{{post, http.MethodPost}, {replay, http.MethodPut}} {
+			records := want.call.records
+			if len(records) != 1 || records[0].Method != want.method || records[0].Route != noticeRoute {
+				r.t.Errorf("%s recorded %+v, want one %s %s", want.call.write, records, want.method, noticeRoute)
+			}
+		}
 		waitProof := report.TaskWaitProof{
 			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
 		}
@@ -2674,6 +2712,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the rig's listener names replaced by %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
 	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
+	report.say("The own-project daemon posts a notice for the waiting task's exact launch and reads the same message ID back with PUT. Both requests are refused 403 RUN_REPORT_FORBIDDEN under the control token.")
 	report.say("HandBackTaskRelease is the act of an outside team: the daemon takes the handback task of %s for the team of its other issue %s, and gives it back open before the launch it reserved was confirmed. Under the control the take and the hand back are refused 403 RUN_REPORT_FORBIDDEN.", daemon.tasks.issue, daemon.tasks.outside)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
@@ -2738,6 +2777,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"CheckIssueAdmission":  {"STATUS_WRITE_NOT_PERMITTED", "only the issue's own proven daemon can check admission"},
 		"PutTaskPlan":          {steprecord.CodeWriter, "only the issue's own proven daemon can select its task-form plan"},
 		"RequestClose":         {"CLOSE_CALLER_FORBIDDEN", "only the issue's own proven daemon or a person can request verified close"},
+
+		"PostTaskLaunchNotice":   {"RUN_REPORT_FORBIDDEN", "only the executing team's proven daemon may post a notice for its exact launch"},
+		"ReplayTaskLaunchNotice": {"RUN_REPORT_FORBIDDEN", "only the executing team's proven daemon may read the notice receipt for its exact launch"},
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "HandBackTaskRelease", "PutTaskLaunchExecution",
@@ -2752,6 +2794,18 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	r.assertTokensOf(other.session, scoped)
 	for _, write := range withQ {
 		r.assertTokensOf(other.session, write)
+		if want, refused := refusedRows[write.write]; refused && write.client == "the daemon's client" {
+			mutations := write.mutations()
+			if len(mutations) == 0 {
+				t.Errorf("the control's %s through %s sent no request (%s; the proxy recorded %+v), want it refused 403 %s, since %s", write.write, write.client, write.outcome, write.records, want.code, want.rule)
+			}
+			for _, record := range mutations {
+				if record.Status != http.StatusForbidden || record.Code != want.code {
+					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s", write.write, write.client, record.Method, record.Route, record.Status, record.Code, want.code, want.rule)
+				}
+			}
+			continue
+		}
 		if write.read {
 			continue
 		}
@@ -2765,18 +2819,6 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			for _, record := range write.records {
 				if r.namesP(record) {
 					t.Errorf("the control's %s through %s addressed %s %s", write.write, write.client, record.Method, record.Route)
-				}
-			}
-			continue
-		}
-		if want, refused := refusedRows[write.write]; refused && write.client == "the daemon's client" {
-			mutations := write.mutations()
-			if len(mutations) == 0 {
-				t.Errorf("the control's %s through %s sent no write (%s; the proxy recorded %+v), want it refused 403 %s, since %s", write.write, write.client, write.outcome, write.records, want.code, want.rule)
-			}
-			for _, record := range mutations {
-				if record.Status != http.StatusForbidden || record.Code != want.code {
-					t.Errorf("the control's %s through %s: %s %s was answered %d %s, want 403 %s, since %s", write.write, write.client, record.Method, record.Route, record.Status, record.Code, want.code, want.rule)
 				}
 			}
 			continue

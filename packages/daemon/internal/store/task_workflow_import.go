@@ -983,7 +983,7 @@ type ImportedTaskProcess struct {
 }
 
 func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id string, receipt json.RawMessage, processes []ImportedTaskProcess, opened ...LegacyTaskRun) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return TransactScoped(ctx, pool, "complete the task workflow import", treelock.ForIssueIfRecorded(issue), func(ctx context.Context, tx pgx.Tx) error {
 		for _, run := range opened {
 			if err := openImportedUncountedRun(ctx, tx, issue, run); err != nil {
 				return err
@@ -998,6 +998,9 @@ func CompleteTaskWorkflowImport(ctx context.Context, pool TxPool, issue, id stri
 					(select locator from claims where token = $6 and issue = $1 and session = $7 and generation = $8))
 				on conflict (issue, attempt, launch) do nothing`, issue, p.Task, p.Attempt, p.Launch, p.BindingID,
 				p.Claim, p.Session, int64(p.Generation), p.TeamRun); err != nil {
+				return err
+			}
+			if err := startLaunchDesign(ctx, tx, issue, p.BindingID, true); err != nil {
 				return err
 			}
 			if p.DeliveryID != "" {
@@ -1722,7 +1725,7 @@ func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage 
 
 // CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
 func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess, receipt json.RawMessage) error {
-	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	return TransactScoped(ctx, pool, "complete the task workflow continuation", treelock.ForIssueIfRecorded(issue), func(ctx context.Context, tx pgx.Tx) error {
 		var same bool
 		err := tx.QueryRow(ctx, `update task_workflow_continuations c set receipt = coalesce(c.receipt, $5::jsonb)
 			from task_workflow_imports i where i.issue = $1 and i.import_id = $2::uuid and c.issue = i.issue
@@ -1756,6 +1759,6 @@ func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, st
 		if tag.RowsAffected() != 1 {
 			return ErrTaskWorkflowImportSourceChanged
 		}
-		return nil
+		return startLaunchDesign(ctx, tx, issue, p.BindingID, true)
 	})
 }

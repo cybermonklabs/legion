@@ -83,10 +83,9 @@ func (s *Server) authorizeTaskLaunch(ctx context.Context, target core.RunReportT
 // requires of the daemon alone: a worker still hears of changes while its inputs are not.
 func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, target core.RunReportTarget, number int64,
 	task string, writer core.IssueWriter, headers http.Header) (bool, error) {
-	attempt := workflow.Attempt(target.Run)
-	slot, _ := workflow.MatchTask(task)
-	if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
-		return false, legionkit.ErrReportMissing
+	attempt, slot, err := legionkit.MatchTaskLaunchAttempt(workflow, target.Run, task)
+	if err != nil {
+		return false, err
 	}
 	worker := cmp.Or(headers.Get("X-Dispatch-Task-Session"), headers.Get("X-Dispatch-Task-Team"), headers.Get("X-Dispatch-Task-Binding")) == ""
 	if worker {
@@ -96,14 +95,10 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	} else if !writer.ProvesProjectDaemon(attempt.TeamProject) {
 		return false, core.ErrReportSession
 	}
-	latest := attempt.LatestLaunch()
-	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
-	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
-		latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
-		!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
-		return false, core.ErrReportStale
+	latest, ready, err := legionkit.CurrentTaskLaunch(workflow, attempt, slot, number)
+	if err != nil {
+		return false, err
 	}
-	ready := slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number)
 	if !worker {
 		if err := legionkit.AuthorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, ready, headers); err != nil {
 			return false, err

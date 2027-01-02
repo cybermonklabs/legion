@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -172,5 +174,59 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 				t.Errorf("the recorded origins are %q, want %q", told, row.origin)
 			}
 		})
+	}
+}
+
+func TestDirectDirectoryUsesListenerForTaskApprovalReceipts(t *testing.T) {
+	t.Parallel()
+	const target, key, event = "ses_worker", "design-news:binding:spec@1", "original-approval"
+	methods := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode notice call: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != sendRoute || request.TargetSession != target || request.IdempotencyKey != key ||
+			(r.Method == http.MethodPost && (request.Handoff == nil || *request.Handoff)) {
+			t.Errorf("notice used %s %s with %+v, want a call pinned to %s under %s", r.Method, r.URL.Path, request, target, key)
+		}
+		select {
+		case methods <- r.Method:
+		default:
+			t.Errorf("unexpected extra notice request %s", r.Method)
+		}
+		if err := json.NewEncoder(w).Encode(listenerwire.SendResponse{
+			Envelope:  listenerwire.Envelope{EventID: event, DedupeKey: "agent." + target + "." + key},
+			Recipient: target,
+			Duplicate: r.Method == http.MethodPut, State: listenerwire.SendConnected,
+		}); err != nil {
+			t.Errorf("encode notice receipt: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	sessions := &standInSessions{resolve: func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error) {
+		return listenerwire.SendsResolveAnswer{}, errors.New("approval used the native send")
+	}}
+	direct := NewDirect(New(server.URL, sendIdentity(t)), sessions, nil)
+	input := SendInput{TargetSession: target, IdempotencyKey: key, Message: "Review the approved design.",
+		ApprovalNotice: true, LimitPassed: func() bool { return false }}
+	sent, err := direct.Send(t.Context(), input)
+	if err != nil || sent.EnvelopeID != event || sent.Recipient != target {
+		t.Fatalf("send = %+v, %v, want receipt %s for %s", sent, err, event, target)
+	}
+	reader, ok := any(direct).(interface {
+		ReadTaskNoticeReceipt(context.Context, SendInput) (string, error)
+	})
+	if !ok {
+		t.Fatal("the direct directory cannot read the listener's approval receipt")
+	}
+	got, err := reader.ReadTaskNoticeReceipt(t.Context(), input)
+	if err != nil || got != event {
+		t.Fatalf("receipt = %q, %v, want %s", got, err, event)
+	}
+	if len(methods) != 2 || <-methods != http.MethodPost || <-methods != http.MethodPut {
+		t.Fatal("want one listener POST and one receipt PUT in order")
 	}
 }

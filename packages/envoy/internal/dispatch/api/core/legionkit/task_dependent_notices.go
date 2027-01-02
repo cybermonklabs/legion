@@ -30,6 +30,7 @@ type TaskNoticeMessage struct {
 	sourceID  int64
 	sourceSeq int64
 	DedupeID  string `json:"-" dispatch:"private"`
+	launch    *launchNoticeWrite
 }
 
 type TaskFixNoticeSource struct {
@@ -218,8 +219,12 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	}, len(notices))
 	for index, notice := range notices {
 		mention := conversationkit.MentionForTarget("session:"+notice.Session, taskNoticeDelivery)
+		id := ids[index]
+		if notice.launch != nil {
+			id = notice.launch.id
+		}
 		comment := model.Comment{
-			ID: ids[index], IssueKey: issue, Author: actor, Body: notice.Body,
+			ID: id, IssueKey: issue, Author: actor, Body: notice.Body,
 			Mentions: []model.Mention{mention}, Deliveries: []model.CommentDelivery{},
 		}
 		if issue == nil {
@@ -250,9 +255,20 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			return nil, err
 		}
 		attemptOf := core.AttemptDelivery{QueuesUnknownSession: true, RequestedBy: &actor, CreatedAt: &createdAt}
+		if notice.launch != nil {
+			attemptOf.QueuesUnknownSession = false
+			attemptOf.RequestedBy = &notice.launch.requester
+		}
 		var attempt model.CommentDelivery
 		if err := conversationkit.QueueMentionAttempt(queue, comment.ID, mention, attemptOf, &attempt); err != nil {
 			return nil, err
+		}
+		if notice.launch != nil {
+			if err := core.QueueExec(queue, `
+				update comment_deliveries set session_id = $3
+				where comment_id = $1 and target = $2 and attempt = 1`, comment.ID, mention.Target, notice.Session); err != nil {
+				return nil, err
+			}
 		}
 		indexing, err := refs.PlanItemIndex(reads.Item.Index, refs.ItemComment, comment.ID, comment.Body, text.Origins{}, createdAt, nil, nil)
 		if err != nil {
@@ -273,7 +289,11 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if notice.sourceID == 0 {
 			if err := queue.Queue(func(batch *store.WriteBatch) error {
 				var intents []string
-				conversationkit.QueueLatestEventDeliveryIntent(batch, taskNoticeIntent(comment, notice), &intents)
+				saved := &intents
+				if notice.launch != nil {
+					saved = &notice.launch.intents
+				}
+				conversationkit.QueueLatestEventDeliveryIntent(batch, taskNoticeIntent(comment, notice), saved)
 				return nil
 			}); err != nil {
 				return nil, err

@@ -1,19 +1,20 @@
 package apicode
 
 var (
-	HandoffMissing          = shared("handoff missing", HandoffNotFound)
-	RunReportInputInvalid   = Condition{"run report input invalid"}
-	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
-	RunReportAbsent         = shared("run, launch binding, or report receipt missing", RunReportMissing)
-	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
-	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
-	NoTaskIsReady           = Condition{"the session has no open launch that is ready"}
-	NewestLaunchTaken       = Condition{"the session's newest launch was taken from it"}
-	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
-	WorkflowWaitAbsent      = shared("this issue does not hold the wait", WorkflowWaitMissing)
-	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
-	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
-	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
+	HandoffMissing            = shared("handoff missing", HandoffNotFound)
+	RunReportInputInvalid     = Condition{"run report input invalid"}
+	RunReportCallerWrong      = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent           = shared("run, launch binding, or report receipt missing", RunReportMissing)
+	RunReportDoesNotStand     = Condition{"launch is stale or the receipt state does not permit this write"}
+	TaskLaunchNoticeKeyReused = shared("the exact launch notice key holds different text", TaskLaunchNoticeKeyConflict)
+	RunReportPullUnproved     = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
+	NoTaskIsReady             = Condition{"the session has no open launch that is ready"}
+	NewestLaunchTaken         = Condition{"the session's newest launch was taken from it"}
+	TaskNeedsFleetUnshared    = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
+	WorkflowWaitAbsent        = shared("this issue does not hold the wait", WorkflowWaitMissing)
+	WorkflowWaitCallerWrong   = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged       = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson   = Condition{"declared ask is not with a person and holds no matching person answer"}
 
 	// TaskHandbackCensusDiffers is a hand back of a task that is closed or held by another
 	// attempt, or whose launches or binding differ from the one unstarted launch it names.

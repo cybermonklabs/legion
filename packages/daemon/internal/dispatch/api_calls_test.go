@@ -43,9 +43,16 @@ const (
 	callUUID    = "11111111-1111-4111-8111-111111111111"
 )
 
+const approvalNoticeKey = "design-news:" + callUUID + ":spec@2"
+const approvalNoticeText = "The approved design changed."
+
 var (
-	callLaunch = claim.TaskLaunch{Issue: callIssue, Task: "build", Attempt: callUUID, Launch: 1}
-	callProof  = claim.TaskLaunchProof{TeamRun: callUUID, BindingID: callUUID}
+	callLaunch           = claim.TaskLaunch{Issue: callIssue, Task: "build", Attempt: callUUID, Launch: 1}
+	callProof            = claim.TaskLaunchProof{TeamRun: callUUID, BindingID: callUUID}
+	approvalNoticeAnswer = map[string]any{
+		"message_id": callUUID, "issue": callIssue, "run": callUUID, "launch": 1, "task": "build", "session": "session",
+		"team_run": callUUID, "binding_id": callUUID, "notice_key": approvalNoticeKey, "delivery_state": "pending",
+	}
 )
 
 func errorOf[T any](_ T, err error) error { return err }
@@ -613,6 +620,20 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"task_text.text": "Build the change."},
 		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_FORBIDDEN", "RUN_REPORT_NOT_FOUND"},
+	},
+	"PostTaskLaunchNotice": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.PostTaskLaunchNotice(ctx, callLaunch, "session", callProof, approvalNoticeKey, approvalNoticeText))
+		},
+		answer:   approvalNoticeAnswer,
+		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
+	},
+	"ReplayTaskLaunchNotice": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.ReplayTaskLaunchNotice(ctx, callLaunch, "session", callProof, approvalNoticeKey, approvalNoticeText))
+		},
+		answer:   approvalNoticeAnswer,
+		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {

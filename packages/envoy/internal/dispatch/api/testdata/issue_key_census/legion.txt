@@ -414,6 +414,9 @@ report.Submission verdict none
 report.TaskCloseInput attempt none
 report.TaskCloseInput release_id none
 report.TaskCloseInput team_run none
+report.TaskLaunchNotice notice_key none
+report.TaskLaunchNotice task none
+report.TaskLaunchNotice text none
 report.TaskOpenInput ended[].attempt none
 report.TaskOpenInput ended[].binding_id none
 report.TaskOpenInput ended[].number none
