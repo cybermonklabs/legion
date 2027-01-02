@@ -359,10 +359,15 @@ func shotAuthReads(served *api.ServerForTest, cookies identity.CookieIdentity, c
 		"/auth/whoami": func(ctx context.Context) error {
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/whoami", nil)
 			request.AddCookie(cookie)
-			if _, err := cookies.Login(request); err != nil {
+			login, err := cookies.Login(request)
+			if err != nil {
 				return err
 			}
-			_, err := api.ServerEventFeedHeadForTest(served, ctx)
+			if _, err := api.ServerEventFeedHeadForTest(served, ctx); err != nil {
+				return err
+			}
+			viewed := core.RequestWithViewerForTest(request, model.Actor{Kind: "user", ID: login})
+			_, err = api.ServerRequestViewerForTest(served, viewed.Context())
 			return err
 		},
 	}
