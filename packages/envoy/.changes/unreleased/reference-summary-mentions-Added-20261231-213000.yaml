@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/reference-summary?mentions=false` answers the links set on purpose
+  alone and no mention, so it answers for an issue whose thousands of mentions in comments pass the
+  time bound of the whole summary. `mentions` is `null` in that answer, which says that they were
+  not read. A node that a mention joins too is the same row, but its `kinds`, `via`, `also_references`
+  and direction are those of the links set on purpose. Three partial indexes serve the read, two
+  on `refs` and one on `comment_block_refs`; each holds only the links that are not mentions. The
+  access log's `read_shape` names the form as `mentions=false;relation=summary`.
+time: 2026-12-31T21:30:00Z
+custom:
+    Issue: reference-summary

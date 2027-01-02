@@ -1,0 +1,19 @@
+# nats-stores-prestarted-info: a leader reading started before the value read ends validates that value.
+# package: ./internal/catchup/stores/
+# must fail: TestAnInfoStartedBeforeAReadEndsCannotValidateIt
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -109,7 +109,12 @@
+ 		}
+ 		p.snapshotMu.Lock()
+ 		state := p.snapshotsFor(stream)
+-		flight := s.queueSnapshot(ctx, stream, state, wait)
++		flight := state.kinds[s.kind].current
++		if flight == nil {
++			flight = s.queueSnapshot(ctx, stream, state, wait)
++		} else {
++			flight.waiters++
++		}
+ 		p.snapshotMu.Unlock()
+ 		info, err := s.awaitSnapshot(ctx, flight)
+ 		if err == nil || ctx.Err() != nil || (!flight.unanswered && flight.sharesConnectionWith(s)) {

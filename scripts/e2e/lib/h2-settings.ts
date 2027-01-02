@@ -1,0 +1,71 @@
+import http2 from "node:http2";
+import { isIP } from "node:net";
+import tls from "node:tls";
+
+const USAGE = "usage: bun scripts/e2e/lib/h2-settings.ts <https-url>";
+const DEADLINE_MS = 10_000;
+
+interface Answer {
+  readonly url: string;
+  readonly alpn: string | false;
+  readonly settings: http2.Settings | null;
+}
+
+function fail(message: string, code: number): never {
+  process.stderr.write(`h2-settings: ${message}\n`);
+  process.exit(code);
+}
+
+function target(argv: readonly string[]): URL {
+  const [raw, ...extra] = argv;
+  if (raw === undefined || extra.length > 0) fail(USAGE, 2);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    fail(`not a URL: ${raw}\n${USAGE}`, 2);
+  }
+  if (parsed.protocol !== "https:") fail(`not an https URL: ${raw}\n${USAGE}`, 2);
+  return parsed;
+}
+
+const url = target(process.argv.slice(2));
+const host = url.hostname.replace(/^\[(.*)\]$/u, "$1");
+
+const deadline = setTimeout(
+  () => fail(`${url.origin} sent no SETTINGS within ${DEADLINE_MS / 1_000}s`, 2),
+  DEADLINE_MS
+);
+const answer = Promise.withResolvers<Answer>();
+const socket = tls.connect({
+  ALPNProtocols: ["h2", "http/1.1"],
+  host,
+  port: url.port === "" ? 443 : Number(url.port),
+  ...(isIP(host) === 0 ? { servername: host } : {}),
+});
+socket.once("error", (error) => fail(`${url.origin}: ${error.message}`, 2));
+socket.once("secureConnect", () => {
+  const alpn = socket.alpnProtocol ?? false;
+  if (alpn !== "h2") {
+    socket.destroy();
+    answer.resolve({ alpn, settings: null, url: url.href });
+    return;
+  }
+  const session = http2.connect(url, { createConnection: () => socket });
+  session.once("error", (error) => fail(`${url.origin}: ${error.message}`, 2));
+  session.once("remoteSettings", (settings) => {
+    session.close();
+    answer.resolve({ alpn, settings, url: url.href });
+  });
+});
+
+const read = await answer.promise;
+clearTimeout(deadline);
+process.stdout.write(`${JSON.stringify(read)}\n`);
+if (read.settings?.enableConnectProtocol === true) {
+  fail(
+    `${url.origin} advertises SETTINGS_ENABLE_CONNECT_PROTOCOL: a browser would run Dispatch's live socket over HTTP/2, where the INFRA-258 hang can return`,
+    1
+  );
+}
+process.exit(0);

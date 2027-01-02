@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session no longer loses a change of the topics that it follows, where a switch to another session,
+  a branch or the end of Oh My Pi comes while an earlier change is still being saved.
+  Where the session's records do not answer in time, the answer to `envoy_subscribe` and
+  `envoy_unsubscribe` says that the change is not saved.
+time: 2026-12-31T17:00:00Z
+custom:
+  Issue: INFRA-8612

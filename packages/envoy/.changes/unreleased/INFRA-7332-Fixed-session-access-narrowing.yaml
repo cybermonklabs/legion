@@ -1,0 +1,14 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  A session whose access token no longer names a private project stops receiving that project's
+  events and records at its next registration, also when the listener then refuses that registration
+  or fails to store it. A refused registration takes nothing from a newer registration or role claim
+  of the same session. If the listener cannot read the session's record or cannot write the smaller
+  list of projects, the session keeps the earlier projects until a registration that can. An edge
+  listener does the same for every project, a public one too. It keeps two lists of a session's
+  projects. While they differ, as after another replica refused the registration, the session's
+  messages wait until a registration or a role claim makes the two the same again. Before, the
+  listener in most cases went on with the projects of the last token it admitted until a later
+  registration was stored.

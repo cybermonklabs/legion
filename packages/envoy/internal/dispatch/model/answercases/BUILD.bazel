@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "answercases",
+    srcs = ["cases.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/model/answercases",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+)

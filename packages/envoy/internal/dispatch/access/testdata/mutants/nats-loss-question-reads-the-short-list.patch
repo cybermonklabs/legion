@@ -1,0 +1,16 @@
+# nats-loss-question-reads-the-short-list: the rule reads the list of the token alone, which no longer names what the token lost, so its session reads the private project's words again
+# package: ./internal/dispatch/api/tests/going/
+# must fail: TestAnAnswerGoesToTheCredentialThatAskedForIt
+# package: ./internal/dispatch/access/
+# must fail: TestAQuestionOutsideAnyProjectPassesItsPersonAtTheSignInAndTheSessionThatAsked
+--- a/packages/envoy/internal/dispatch/access/items.go
++++ b/packages/envoy/internal/dispatch/access/items.go
+@@ -34,7 +34,7 @@
+ // projects of the present.
+ func MissesListedProjectClause(viewerParam string) string {
+ 	return clause("MissesListedProjectClause", unseenProjectSQL(`array(select jsonb_array_elements_text(
+-		coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), nullif(`+viewerParam+`::jsonb->'lists', 'null'))))`, viewerParam))
++		nullif(`+viewerParam+`::jsonb->'lists', 'null')))`, viewerParam))
+ }
+ 
+ // unseenProjectSQL asks the tables' owner, since a request under the row policies can't tell a hidden project from a key that

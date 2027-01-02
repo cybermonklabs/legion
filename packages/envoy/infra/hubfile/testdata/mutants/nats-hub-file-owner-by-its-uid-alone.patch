@@ -1,0 +1,15 @@
+# nats-hub-file-owner-by-its-uid-alone: a pod whose owner has the UID of the StatefulSet and another kind or name counts as its own, though the controller does not count it.
+# package: ./infra/hubfile/
+# must fail: TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn/an_owner_of_another_kind
+# must fail: TestAPodThatTheStatefulSetDoesNotCountIsNotTakenForOneOfItsOwn/an_owner_of_another_name
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -177,7 +177,7 @@
+ 
+ func controls(hub *appsv1.StatefulSet, pod *corev1.Pod) bool {
+ 	owner := metav1.GetControllerOf(pod)
+-	return owner != nil && owner.UID == hub.UID && owner.Kind == "StatefulSet" && owner.Name == hub.Name
++	return owner != nil && owner.UID == hub.UID
+ }
+ 
+ type reader struct {

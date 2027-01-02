@@ -1,0 +1,164 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type mintRig struct {
+	h        *harness
+	grants   *credential.Grants
+	statuses *statusRecorder
+	fault    *testdb.CommitFault
+	faulted  http.Handler
+	log      *lockedLog
+}
+
+func newMintRig(t *testing.T) *mintRig {
+	t.Helper()
+	grants := credential.New(nil)
+	h, _, statuses := newArchitectHarness(t, grants, nil)
+	dsn, fault := testdb.CommitFaults(t, h.store.Pool().Config().ConnString())
+	faulted, err := testpg.OpenStore(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the store through the fault proxy: %v", err)
+	}
+	t.Cleanup(faulted.Close)
+	log := &lockedLog{}
+	handler := NewServer("127.0.0.1", 8437, Options{
+		Supervisor:    h.supervisor,
+		BootTokens:    h.tokens,
+		Project:       testProject,
+		OperatorToken: testOperatorToken,
+		Controller:    faulted,
+		Grants:        grants,
+		Pool:          faulted.Pool(),
+		Record:        record.NewStore(),
+		Dispatch:      statuses,
+		Log:           slog.New(slog.NewTextHandler(log, nil)),
+	}).Handler
+	return &mintRig{h: h, grants: grants, statuses: statuses, fault: fault, faulted: handler, log: log}
+}
+
+func secretVia(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(ControllerSecretRequest{PluginContract: DaemonAPIVersion()})
+	if err != nil {
+		t.Fatalf("encode the request: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/legion/v1/controller/secret", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func (r *mintRig) sessionGrant(t *testing.T, session, secret string) GrantResponse {
+	t.Helper()
+	recorder := r.h.controllerSessionGrant(session, secret)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the controller session grant of %s = %d; body %s", session, recorder.Code, recorder.Body)
+	}
+	var grant GrantResponse
+	decodeInto(t, recorder, &grant)
+	return grant
+}
+
+func (r *mintRig) generation(t *testing.T) uint64 {
+	t.Helper()
+	stored, found, err := r.h.store.Controller(context.Background(), testProject)
+	if err != nil || !found {
+		t.Fatalf("read the controller record = %t, %v", found, err)
+	}
+	return stored.Generation
+}
+
+func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newMintRig(t)
+	first := rig.h.mintedSecret()
+	registration := rig.h.registeredController(first, "ses_first")
+	earlier := rig.sessionGrant(t, "ses_first", registration.Secret)
+
+	fired := rig.fault.Cut("insert into controllers", testdb.CutAfterCommitRefusing)
+	if recorder := secretVia(t, rig.faulted); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("the mint whose outcome is unknown = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	testdb.Met(t, fired)
+	stored, _, err := rig.h.store.Controller(context.Background(), testProject)
+	if err != nil || stored.Generation != 2 || stored.Registered() {
+		t.Fatalf("the controller record = %+v, %v; want generation 2 with no registration: the mint committed", stored, err)
+	}
+	if _, err := rig.grants.Redeem(earlier.GrantID); err != nil {
+		t.Fatalf("the earlier grant before the store answers = %v, want it redeemed: the hook waits", err)
+	}
+
+	rig.fault.Refuse(false)
+	awaitConfirmedMint(t, rig.log)
+	if _, err := rig.grants.Redeem(earlier.GrantID); !errors.Is(err, credential.ErrUnavailable) {
+		t.Fatalf("the earlier grant after the store answers = %v, want it revoked", err)
+	}
+	refused(t, rig.h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: earlier.GrantID, Issue: "LEGION-208"}, nil), http.StatusForbidden, "GRANT_UNAVAILABLE")
+	if got := rig.generation(t); got != 2 {
+		t.Fatalf("the controller generation = %d, want 2: no second mint ran", got)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing.T) {
+	t.Parallel()
+	rig := newMintRig(t)
+	first := rig.h.mintedSecret()
+	registration := rig.h.registeredController(first, "ses_first")
+	rig.sessionGrant(t, "ses_first", registration.Secret)
+
+	fired := rig.fault.Cut("insert into controllers", testdb.CutAfterCommitRefusing)
+	if recorder := secretVia(t, rig.faulted); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("mint A, whose outcome is unknown = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	testdb.Met(t, fired)
+	second := rig.h.mintedSecret()
+	if got := rig.generation(t); got != 3 {
+		t.Fatalf("the generation after mint B = %d, want 3", got)
+	}
+	replacement := rig.h.registeredController(second, "ses_second")
+	current := rig.sessionGrant(t, "ses_second", replacement.Secret)
+	operator := controllerGrant(t, rig.h)
+
+	rig.fault.Refuse(false)
+	awaitConfirmedMint(t, rig.log)
+	for _, held := range []struct {
+		name string
+		id   string
+	}{{"the newer session's grant", current.GrantID}, {"the operator's grant", operator.GrantID}} {
+		if _, err := rig.grants.Redeem(held.id); err != nil {
+			t.Errorf("%s after mint A's late hook = %v, want it to stand", held.name, err)
+		}
+	}
+	refused(t, rig.h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: current.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
+}
+
+func awaitConfirmedMint(t *testing.T, log *lockedLog) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, 10*time.Second, time.Second))
+	defer cancel()
+	lines := log.waitLines(t, ctx, "api: minted a controller capability; the previous controller's registration and grants are revoked", "generation=2")
+	if len(lines) != 1 {
+		t.Fatalf("mint A's hook logged %d confirmations, want one: %q", len(lines), lines)
+	}
+}

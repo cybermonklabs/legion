@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A person's Send or Aside that arrives while Claude Code runs a turn reaches the agent as the
+  person's own message, as a line typed during a turn does. Since Claude Code 2.1.326 the agent was
+  told that the message was a "Note from the claude-envoy plugin, not from the user". A Stop still
+  takes back a message that the agent has not read, and a session that ends before it read the
+  message gets it when it resumes. On Claude Code 2.1.326 to 2.1.332, which let no
+  prompt enter a running turn, the message says that the user wrote it. Messages of other agents
+  keep their label. A message with a picture now arrives during a turn too, as its text alone, as it
+  does in an idle session: before, Claude Code refused it.
+time: 2026-12-28T15:30:00Z
+custom:
+  Issue: INFRA-9373

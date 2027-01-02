@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/toolwrap/identity.go b/packages/daemon/internal/agentsession/toolwrap/identity.go
+--- a/packages/daemon/internal/agentsession/toolwrap/identity.go
++++ b/packages/daemon/internal/agentsession/toolwrap/identity.go
+@@ -15,9 +15,6 @@ func NewIdentity(uid, gid string, groups []string) (*Identity, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read UID: %w", err)
+ 	}
+-	if u == 0 {
+-		return nil, errors.New("uid 0 is not allowed")
+-	}
+ 	g, err := parseID(gid)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read GID: %w", err)

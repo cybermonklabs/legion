@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `dispatch` command prints a control character in a text as its escape, such as `\u001b`, in every answer, refusal and warning. Tabs and line ends stay as they are. A document that `dispatch doc-read` prints whole, an uploaded file and a handoff come out as they are stored, and show the escapes only on a terminal. The text of a single block, which `dispatch read --ref` and `dispatch doc-read --blocks` print, shows the escapes in a file too. A JSON answer that `dispatch api` prints keeps its value, and shows a character from `\u007f` to `\u009f` as its escape. An answer that is not JSON comes as the server sent it.
+time: 2026-12-31T23:50:00.000000000Z
+custom:
+    Issue: visible-control-characters

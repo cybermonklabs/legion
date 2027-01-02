@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  When `dispatch result` is given --role, it still sends no role, and its warning no longer says that a later release refuses one: Dispatch now refuses a result that names a role.
+time: 2026-12-30T01:56:47Z
+custom:
+  Issue: INFRA-6477

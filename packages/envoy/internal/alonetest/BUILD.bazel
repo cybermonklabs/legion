@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "alonetest",
+    srcs = ["alonetest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/alonetest",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+)

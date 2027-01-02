@@ -1,0 +1,77 @@
+{
+  "properties": {
+    "done": {
+      "type": "boolean"
+    },
+    "due_date": {
+      "anyOf": [
+        {
+          "description": "a calendar day as \"YYYY-MM-DD\" (0001-01-01 to 9999-12-31)",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expected_at": {
+      "anyOf": [
+        {
+          "description": "an RFC3339 timestamp",
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "name": {
+      "description": "A plain-text name, required to make a milestone.",
+      "maxLength": 200,
+      "type": "string"
+    },
+    "order": {
+      "type": "integer"
+    },
+    "status": {
+      "anyOf": [
+        {
+          "description": "The explicit milestone status. Give null to clear it.",
+          "enum": [
+            "not_started",
+            "under_way",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status_note": {
+      "description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
+      "maxLength": 200,
+      "type": "string"
+    },
+    "tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "waits_for": {
+      "$ref": "#/components/schemas/MilestoneWaitsInput"
+    }
+  },
+  "type": "object"
+}

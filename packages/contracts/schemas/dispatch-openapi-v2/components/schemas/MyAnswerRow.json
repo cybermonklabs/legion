@@ -1,0 +1,64 @@
+{
+  "oneOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/MyAnswerRowAnswer"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "answer"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/components/schemas/MyAnswerRowReply"
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "reply"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  ],
+  "properties": {
+    "kind": {
+      "enum": [
+        "answer",
+        "reply"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind"
+  ],
+  "type": "object",
+  "x-discriminator": {
+    "mapping": {
+      "answer": "#/components/schemas/MyAnswerRowAnswer",
+      "reply": "#/components/schemas/MyAnswerRowReply"
+    },
+    "propertyName": "kind"
+  }
+}

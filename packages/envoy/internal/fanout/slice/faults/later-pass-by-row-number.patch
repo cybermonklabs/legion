@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -30,6 +30,7 @@
+ 	told     bool
+ 	untold   bool
+ 	written  time.Time
++	atStart  bool
+ }
+ 
+ type owing struct {
+@@ -372,6 +373,10 @@
+ 		done(ErrOwedAgain)
+ 		return
+ 	}
++	if !s.behind.atStart && s.row.LogID == m.LogID && m.Seq <= s.row.LogSeq {
++		done(nil)
++		return
++	}
+ 	given := bySession(m, copies)[name]
+ 	if len(copies) == 0 {
+ 		given = c.noCopy(s, m)
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -217,7 +217,7 @@
+ 	lowered := c.front.add(from.Seq, from.StoredAt, 1)
+ 	for name, mark := range start.Behind {
+ 		s := c.session(name)
+-		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true, written: start.markWritten[name]}
++		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true, atStart: true, written: start.markWritten[name]}
+ 		if s.behind.written.IsZero() {
+ 			s.behind.written = time.Now()
+ 		}

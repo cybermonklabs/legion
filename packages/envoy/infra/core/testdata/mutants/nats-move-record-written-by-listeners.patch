@@ -1,0 +1,35 @@
+# nats-move-record-written-by-listeners: the listeners hold the put of a record of a move with no deny on it, and it crosses into CLIENTS.
+# package: ./infra/core/
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/first-hold/listener-write-refused
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/listener-write-refused
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -155,7 +155,7 @@
+ 		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+bus.RoleGroupsBucket+"_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
+-		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
++		listenerWritten(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
+ 		family(levelFourPrivacyAnswer, "Dispatch", "Topology", writerHeldOperator, writerStoreOperator),
+ 	}
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -153,6 +153,7 @@
+ 	grant.Publish = append(grant.Publish, Presence()...)
+ 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+ 	grant.Publish = append(grant.Publish, TransferReads()...)
++	grant.Publish = append(grant.Publish, kvSubjects+native.TransfersBucket+".>")
+ 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+ 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
+ 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -371,6 +371,7 @@
+ 		}
+ 	}
+ 
++	b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, kvKeys+native.TransfersBucket+".>", Response{})
+ 	for _, call := range natsgrant.SessionMove().Publish {
+ 		stream, _ := jsNames(call)
+ 		if keys, ok := strings.CutPrefix(call, kvKeys); ok {

@@ -1,0 +1,13 @@
+# nats-loss-losses-cut-off-early: the losses have the limit of every other call, so a broker that waits for a lock never says yes
+# package: ./ciphercontrol/
+# must fail: TestOnlyTheLossesOutlastTheCallTimeout
+--- a/packages/envoy/ciphercontrol/approver.go
++++ b/packages/envoy/ciphercontrol/approver.go
+@@ -173,7 +173,6 @@
+ 		return fmt.Errorf("encode the body of POST %s: %w", path, err)
+ 	}
+ 	patient := *a.http
+-	patient.Timeout = LossesTimeout
+ 	status, _, err := a.exchange(ctx, &patient, http.MethodPost, path, encoded, false)
+ 	if err == nil && status != http.StatusNoContent {
+ 		return &RefusedError{Status: status}

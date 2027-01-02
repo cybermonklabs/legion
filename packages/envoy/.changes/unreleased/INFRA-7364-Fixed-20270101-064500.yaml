@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A later mention is never given an old place, and a large document no longer holds its issue while Dispatch prepares it for meaning search.
+
+  - A block that cites an issue in an edit made before the document's block index is complete takes the event of that index, not the event of the document's first citation. So a reader who asks for references after an event gets it. A link that got the older event before this change keeps it while it stands.
+  - Dispatch writes and deletes the search windows of a document in transactions of at most 2,000 windows, and lets other writes on the issue go on between them. The document counts as waiting for its windows until the last of them.
+time: 2027-01-01T06:45:00Z
+custom:
+  Issue: INFRA-7364

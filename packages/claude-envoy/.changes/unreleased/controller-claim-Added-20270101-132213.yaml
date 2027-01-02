@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A Claude Code session that the Legion daemon starts as its project's controller
+  (`LEGION_CONTROLLER=1`) registers at the daemon as the controller. It takes the role
+  `legion-<project>-controller` and works for no issue.
+time: 2027-01-01T13:22:13Z
+custom:
+  Issue: INFRA-8609

@@ -1,0 +1,70 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hubcompare",
+    srcs = [
+        "compare.go",
+        "monitor.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/hubcompare",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "hubcompare_test",
+    size = "small",
+    srcs = [
+        "compare_test.go",
+        "kept_test.go",
+        "monitor_live_test.go",
+        "monitor_test.go",
+    ],
+    embed = [":hubcompare"],
+    deps = select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/hubcompare/hubcomparetest",
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
+)

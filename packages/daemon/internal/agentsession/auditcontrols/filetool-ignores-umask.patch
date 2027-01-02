@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/filetool/publish.go
++++ b/packages/daemon/internal/agentsession/filetool/publish.go
+@@ -67,6 +67,8 @@ func (c *fileChange) stage(root *os.Root) error {
+ 		if err := f.Chmod(c.mode.info.Mode()); err != nil {
+ 			return fmt.Errorf("preserve mode: %w", err)
+ 		}
++	} else if err := f.Chmod(mode); err != nil {
++		return err
+ 	}
+ 	if err := f.Sync(); err != nil {
+ 		return err
