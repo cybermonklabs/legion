@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { Node as PMNode, Schema } from "@milkdown/kit/prose/model";
+import { Fragment, type Node as PMNode, type Schema } from "@milkdown/kit/prose/model";
 import { Transform } from "@milkdown/kit/prose/transform";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
@@ -37,10 +37,14 @@ function blockOf(parts: readonly Part[], heading?: number): PMNode {
   return engine.schema.nodeFromJSON({ type: "doc", content: [block] });
 }
 
-const everything = (doc: PMNode) =>
-  JSON.stringify(doc, (key, value) =>
-    key === "blockId" || key === "marker" ? undefined : value
-  );
+const withTextsJoined = (node: PMNode): PMNode =>
+  node.isText ? node : node.copy(Fragment.fromArray(node.children.map(withTextsJoined)));
+
+function everything(doc: PMNode): string {
+  const isOwn = (key: string) => key === "blockId" || key === "marker";
+  const held = JSON.stringify(doc, (key, value) => (isOwn(key) ? undefined : value));
+  return JSON.stringify(withTextsJoined(doc.type.schema.nodeFromJSON(JSON.parse(held))));
+}
 const allButLinks = (doc: PMNode) =>
   everything(new Transform(doc).removeMark(0, doc.content.size, doc.type.schema.marks.link).doc);
 const itsWords = (doc: PMNode) => doc.textBetween(0, doc.content.size, "\n", "\n");
@@ -70,7 +74,7 @@ const expectWritten = (text: string, written: string) =>
 test.each([
   ["**a <b> b**", "**a&#32;**<b>**&#32;b**"],
   ["~~a <b> b~~", "~~a&#32;~~<b>~~&#32;b~~"],
-  ["*a ![x](y) b*", "*a&#32;*![x](y)*&#32;b*"],
+  ['*a ![x](y "z") b*', '*a&#32;*![x](y "z")*&#32;b*'],
   ["[a <https://u.test> b](u)", "[a ](u)<https://u.test>[ b](u)"],
   ["[<t> ](u)", "<t>[ ](u)"],
 ])("a mark that %s cuts keeps the space beside the cut", expectWritten);
@@ -91,7 +95,10 @@ test.each([
   ["a space on both sides of the delimiter", "a **&#32;b&#32;** c"],
   ["beside an escaped character", "&#97;**&#32;\\<b>&#32;**&#99;"],
   ["in a heading", "# **a&#32;**&#98;"],
-  ["in a table cell", "| **a&#32;**&#98; | [a ](u) |\n| --------------- | ------- |"],
+  [
+    "in a table cell",
+    "| **a&#32;**&#98; | [a ](u) |\n| --------------- | ------- |\n| c               | d       |",
+  ],
   ["a link", "a[ b ](u)c"],
   ["a link's escaped character", "[\\<b> ](u)"],
   ["bold inside a link", "[**a&#32;**](u)b"],
@@ -109,30 +116,58 @@ test.each([
 test.each<[string, readonly Part[], page: string, server: string]>([
   [
     "after bold, before it",
-    [["a ", "bold"], ["b", "italic_"]],
+    [
+      ["a ", "bold"],
+      ["b", "italic_"],
+    ],
     "**a&#32;**_b_",
     "**a&#32;***&#98;*",
   ],
   [
     "before bold",
-    [["a", "italic_"], [" b", "bold"]],
+    [
+      ["a", "italic_"],
+      [" b", "bold"],
+    ],
     "_a_**&#32;b**",
     "*&#97;***&#32;b**",
   ],
   [
     "in bold of two, before italic",
-    [["a ", "bold_"], ["b", "italic"]],
+    [
+      ["a ", "bold_"],
+      ["b", "italic"],
+    ],
     "__a&#32;__*b*",
     "**a&#32;***&#98;*",
   ],
   ["after a letter", ["a", ["b ", "italic_"]], "&#97;_b&#32;_", "a*b&#32;*"],
-  [
-    "between two letters",
-    ["x", [" a", "italic_"], "b"],
-    "&#120;_&#32;a_&#98;",
-    "&#120;*&#32;a*b",
-  ],
+  ["between two letters", ["x", [" a", "italic_"], "b"], "&#120;_&#32;a_&#98;", "&#120;*&#32;a*b"],
   ["beside no space", ["a", ["b", "italic_"], "c"], "&#97;_b_&#99;", "a*b*c"],
+  [
+    "that has a space on each side",
+    ["a ", ["b", "italic_"], " c ", ["d", "bold_"], " ", ["e ", "italic_"], ["f", "italic_", "bold"]],
+    "a _b_ c __d__ _e **f**_",
+    "a *b* c **d** *e **f***",
+  ],
+  [
+    "after italic with an asterisk",
+    [
+      ["a ", "italic"],
+      ["b", "italic_"],
+    ],
+    "*a&#32;*_b_",
+    "*a b*",
+  ],
+  [
+    "after bold that ends in struck words",
+    [
+      ["a ", "bold", "struck"],
+      ["b", "bold_"],
+    ],
+    "**~~a&#32;~~**__b__",
+    "**~~a&#32;~~&#98;**",
+  ],
 ])("a mark that the page writes with a low line is read back: %s", (_, parts, page, server) =>
   expectReadBack(blockOf(parts), page, { onServer: server })
 );
@@ -162,7 +197,6 @@ test.each([
 
 test.each([
   ["spaces beside marks", "a **b** c *d* ~~e~~ [f](u) g"],
-  ["low lines beside spaces", "a _b_ c __d__ _e **f**_"],
   ["letters beside marks", "a**b**c*d*e~~f~~g[h](u)i"],
   ["a letter after bold around strikethrough", "**~~x.~~**a"],
   ["a letter before italic around strikethrough", "b*~~\\*~~*"],
@@ -179,7 +213,11 @@ test.each<[string, readonly Part[], string]>([
   ["of two code units", [["a ", "italic"], "\u{1fffe}z"], "*a* \u{1fffe}z"],
   ["beside a space alone in it", ["a", [" ", "bold"], "\u0001z"], "a \u0001z"],
   ["behind a letter of its own", ["b ", ["a ", "struck"], "\u0001z"], "b ~~a~~ \u0001z"],
-  ["beside a link in it", [["x", "bold"], ["w ", "bold", "link"], "\u0001z"], "**x[w](u)** \u0001z"],
+  [
+    "beside a link in it",
+    [["x", "bold"], ["w ", "bold", "link"], "\u0001z"],
+    "**x[w](u)** \u0001z",
+  ],
   ["before two marks", ["x\u0001", [" b", "bold", "struck"]], "x\u0001 **~~b~~**"],
   [
     "and a link behind it holds one",
@@ -191,9 +229,8 @@ test.each<[string, readonly Part[], string]>([
     [["x ", "bold"], "\u0001 and ", ["two ", "bold"], "three"],
     "**x** \u0001 and **two&#32;**&#116;hree",
   ],
-])(
-  "a mark's space goes outside it where a character has no reference: %s",
-  (_, parts, written) => expectReadBack(blockOf(parts), written, { keeps: itsWords })
+])("a mark's space goes outside it where a character has no reference: %s", (_, parts, written) =>
+  expectReadBack(blockOf(parts), written, { keeps: itsWords })
 );
 
 test.each<[string, readonly Part[], string]>([
@@ -263,12 +300,16 @@ test.each([
     grow: (size: number) => "word\n\n".repeat(size),
     full: 20_000,
   },
-])("$name are written at a cost proportional to their length", (shape) => {
-  const read = new Map<string, PMNode>();
-  const written = parsedWithinCostBounds(`the writing of ${shape.name}`, shape, (body) => {
-    const doc = read.get(body) ?? engine.parseMarkdown(body);
-    read.set(body, doc);
-    return engine.serializeMarkdown(doc);
-  });
-  expect(written.trim()).toBe(shape.grow(shape.full).trim());
-}, 300_000);
+])(
+  "$name are written at a cost proportional to their length",
+  (shape) => {
+    const read = new Map<string, PMNode>();
+    const written = parsedWithinCostBounds(`the writing of ${shape.name}`, shape, (body) => {
+      const doc = read.get(body) ?? engine.parseMarkdown(body);
+      read.set(body, doc);
+      return engine.serializeMarkdown(doc);
+    });
+    expect(written.trim()).toBe(shape.grow(shape.full).trim());
+  },
+  300_000
+);

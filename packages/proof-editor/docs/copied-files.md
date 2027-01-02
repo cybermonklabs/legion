@@ -265,6 +265,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The module's `root` handler writes the document inside `writingMarkEdges` from `./mark-edge-spaces`, legion's own, which puts its own `text` handler around the one in use for that one write.
     There a space at the edge of bold, italic or strikethrough, and a letter that keeps its delimiter from closing or opening, are written as character references.
     The delimiter is the one the mark's own handler writes.
+    Two neighbouring marks of one type that get the same delimiter are written as one mark.
     Where such a character has no reference, as a control character has none, the marks that close or open beside it give up their spaces at that place.
     The `break` and `html` handlers have one more rule.
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.

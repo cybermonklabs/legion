@@ -81,9 +81,21 @@ function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
   return edge === "first" && ATTENTION_SIGNS.includes(character) ? "\\" : character;
 }
 
+function joinMarksOfOneSign(parent: TreeNode, signOf: Writer["signOf"]): void {
+  const joined: TreeNode[] = [];
+  for (const node of parent.children ?? []) {
+    const last = joined.at(-1);
+    const isOneMark = DELIMITED_BY_RUNS.has(node.type) && last?.type === node.type;
+    if (!isOneMark || signOf(last) !== signOf(node)) joined.push(node);
+    else for (const child of node.children ?? []) last.children?.push(child);
+  }
+  parent.children = joined;
+}
+
 function leavesOf(parent: TreeNode, { signOf }: Writer): Leaf[] {
   const leaves: Leaf[] = [];
   const collect = (within: TreeNode, runs: readonly Run[]) => {
+    joinMarksOfOneSign(within, signOf);
     for (const node of within.children ?? []) {
       if (DELIMITED_BY_RUNS.has(node.type))
         collect(node, [...runs, { node, parent: within, sign: signOf(node) }]);
