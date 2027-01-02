@@ -20,6 +20,11 @@ const (
 
 var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAILURE", "TIMEOUT"}
 
+// FailedTargetsFile is a test leg's failed-target file. GlobalFiles names each checkout file that a
+// member reaches only by changing that path; the writer keeps its base name among GlobalNames for a
+// reader that does not read GlobalFiles, and this reader does not read that base name as global in
+// every directory. LeftOut is the count of failed targets the writer left out of the file; a file
+// without it, as an older writer writes it, shows a target left out by LeftOutUnread.
 type FailedTargetsFile struct {
 	Version            int            `json:"version"`
 	Complete           bool           `json:"complete"`
@@ -32,11 +37,13 @@ type FailedTargetsFile struct {
 	GlobalNames        []string       `json:"global_names"`
 	GlobalSuffixes     []string       `json:"global_suffixes"`
 	GlobalDirs         []string       `json:"global_dirs"`
+	GlobalFiles        []string       `json:"global_files,omitempty"`
 	Packages           []string       `json:"packages"`
 	ExecutedFiles      *[]string      `json:"executed_files,omitempty"`
 	Targets            []FailedTarget `json:"targets"`
 	BazelOptions       []string       `json:"bazel_options,omitempty"`
 	LegDefects         *[]string      `json:"leg_defects,omitempty"`
+	LeftOut            *int           `json:"failed_targets_left_out,omitempty"`
 }
 
 type FailedTargetEvidence struct {
@@ -108,7 +115,7 @@ func (f *FailedTargetsFile) noResult(members []MemberChange, staging bool) bool 
 	}
 	return !slices.ContainsFunc(members, func(m MemberChange) bool { return rule.reaches(m, executed) }) &&
 		!slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
-			return slices.Contains(FailedStatuses, t.Status) && rule.reachedBy(members, t, f.byNamedPaths(t, staging))
+			return slices.Contains(FailedStatuses, t.Status) && !t.inputLost() && rule.reachedBy(members, t, f.byNamedPaths(t, staging))
 		})
 }
 
@@ -117,10 +124,14 @@ func (f *FailedTargetsFile) byNamedPaths(t FailedTarget, staging bool) bool {
 }
 
 // LeftOutUnread ends the leg defect the failed-target writer records for a failed target it leaves
-// out of the file because the files the target reads did not read whole.
+// out of the file because the files the target reads did not read whole. The reader reads it only
+// in a file with no count of the failed targets left out, as an older writer writes it.
 const LeftOutUnread = " is left out, as the files it reads did not read whole"
 
 func (f *FailedTargetsFile) leavesOutAFailedTarget() bool {
+	if f.LeftOut != nil {
+		return *f.LeftOut != 0
+	}
 	return f.LegDefects == nil || slices.ContainsFunc(*f.LegDefects, func(d string) bool { return strings.HasSuffix(d, LeftOutUnread) })
 }
 
@@ -221,8 +232,11 @@ type CauseTarget struct {
 // Cause is why a run failed. UnknownNamesOnlyMembers is whether Unknown is the bot's own words,
 // which name no pull request but members of the run. It is false where Unknown copies the name of
 // a job, the label of a target or the text of a file, since these can name any pull request.
-// NoResult names the failed jobs whose Bazel ended for a fault of the build service, where no
-// member's change can have caused that end: they gave no result, so the run goes again.
+// NoResult names the failed jobs that gave no result, so the run goes again: a job whose Bazel
+// ended for a fault of the build service, where no member's change can have caused that end, and a
+// job where the build service lost an input of a failed target that a member's change reaches. A
+// failure of the build service has no member as its cause, so that target names no member; it is
+// a CauseTarget with BuildService and NoResult both set.
 type Cause struct {
 	Unknown                 string
 	UnknownNamesOnlyMembers bool
@@ -320,7 +334,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		// Version 1 did not check whether tests could reach shared state outside the sandbox.
 		fileComplete := f.Complete && f.Version == FailedTargetsVersion
 		remainingComplete := f.LegDefects != nil && len(*f.LegDefects) == 0
-		omitted, service := false, false
+		omitted, service, lost := false, false, false
 		var comparison map[string][]baseFailure
 		if f.Version == FailedTargetsVersion && (f.Infrastructure == "" || f.BuildServiceMark()) && len(base) > 0 {
 			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
@@ -353,6 +367,11 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				c.Targets = append(c.Targets, ct)
 				continue
 			}
+			if t.inputLost() {
+				ct.BuildService, ct.NoResult, lost = true, true, true
+				c.Targets = append(c.Targets, ct)
+				continue
+			}
 			if len(t.Defects) > 0 {
 				remainingComplete = false
 			}
@@ -371,9 +390,12 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			c.Targets = append(c.Targets, ct)
 		}
+		if lost {
+			c.NoResult = append(c.NoResult, job.Name)
+		}
 		if omitted {
 			fileComplete = remainingComplete
-		} else if service && f.IncompleteOnlyForBuildService() {
+		} else if (service || lost) && f.IncompleteOnlyForBuildService() {
 			fileComplete = true
 		}
 		c.Complete = c.Complete && fileComplete
@@ -392,14 +414,22 @@ func InfrastructureBuildFailureClass(class string) bool {
 	return class != "" && class != ownBuildFailureClass
 }
 
-var buildServiceClasses = []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"}
+var lostInputClasses = []string{"execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"}
+
+var buildServiceClasses = append([]string{"spawn.REMOTE_CACHE_EVICTED"}, lostInputClasses...)
 
 // BuildServiceFailure is whether the target failed to build with a class Bazel gives for a blob or
 // an input the remote cache lost. Bazel gives spawn.REMOTE_CACHE_EVICTED also where it cannot write
 // a parameter file whose name the rule decides, so such a target names no member only where no
-// member's change reaches it.
+// member's change reaches it; where one does, its cause is unknown. An input the cache lost names
+// no member wherever it is: where a member's change reaches its target, the job has no result, and
+// the run goes again.
 func (t FailedTarget) BuildServiceFailure() bool {
 	return t.Status == "FAILED_TO_BUILD" && t.Infrastructure && slices.Contains(buildServiceClasses, t.Class)
+}
+
+func (t FailedTarget) inputLost() bool {
+	return t.BuildServiceFailure() && slices.Contains(lostInputClasses, t.Class)
 }
 
 // IncompleteOnlyForBuildService is whether a version 2 file is incomplete only for the defects of
@@ -486,15 +516,20 @@ func (c Cause) Verdict() (CauseVerdict, []int) {
 
 type reachRule struct {
 	globalNames    map[string]bool
+	globalFiles    map[string]bool
 	globalSuffixes []string
 	globalDirs     []string
 	packages       map[string]bool
 }
 
 func newReachRule(f *FailedTargetsFile) reachRule {
-	r := reachRule{globalNames: map[string]bool{}, globalSuffixes: f.GlobalSuffixes, globalDirs: f.GlobalDirs, packages: map[string]bool{}}
+	r := reachRule{globalNames: map[string]bool{}, globalFiles: map[string]bool{}, globalSuffixes: f.GlobalSuffixes, globalDirs: f.GlobalDirs, packages: map[string]bool{}}
 	for _, n := range f.GlobalNames {
 		r.globalNames[n] = true
+	}
+	for _, p := range f.GlobalFiles {
+		r.globalFiles[p] = true
+		delete(r.globalNames, path.Base(p))
 	}
 	for _, p := range f.Packages {
 		r.packages[p] = true
@@ -504,7 +539,7 @@ func newReachRule(f *FailedTargetsFile) reachRule {
 
 func (r reachRule) global(p string) bool {
 	base := path.Base(p)
-	if r.globalNames[base] {
+	if r.globalFiles[p] || r.globalNames[base] {
 		return true
 	}
 	for _, s := range r.globalSuffixes {

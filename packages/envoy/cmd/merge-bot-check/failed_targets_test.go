@@ -105,6 +105,12 @@ func TestFailedTargetsNamesEveryFileTheFailedTargetReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var fields struct {
+		LeftOut *int `json:"failed_targets_left_out"`
+	}
+	if err := json.Unmarshal(b, &fields); err != nil || fields.LeftOut == nil || *fields.LeftOut != 0 {
+		t.Fatalf("failed_targets_left_out %v (%v), want 0: the file keeps every failed target", fields.LeftOut, err)
+	}
 	for _, tc := range []struct {
 		changed string
 		verdict mergebot.CauseVerdict
@@ -223,6 +229,95 @@ func TestFailedTargetsNamesTheFilesBazelrcOptionsNameAsGlobal(t *testing.T) {
 		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 7, Files: []string{tc.changed}}})
 		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
 			t.Errorf("a failed test and a change to %s: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
+		}
+	}
+}
+
+// The writer names each checkout file that .bazelrc, a file it imports, or MODULE.bazel and the
+// .bzl files it loads name by its path, as global_files, so that a member reaches such a file only
+// by changing that path. It keeps the file's base name among the global names for a reader that
+// does not read global_files. A file whose base name is a global name in every directory, such as
+// go.mod, stays a global name alone. Beside a failed test, a change to a file of the same name as
+// the pinned tool's file in another directory lands the group, and a change to the pinned file or
+// to any go.mod leaves; beside Bazel exit 32 with no failed target, a change to the downloader's
+// configuration splits the group, and a change to a file of the same name in another directory
+// runs it again.
+func TestFailedTargetsNamesEachFileAnOptionNamesByItsPath(t *testing.T) {
+	t.Parallel()
+	w := newLegWorkspace(t)
+	for name, text := range map[string]string{
+		".bazelrc": "common --downloader_config=.github/actions/setup-bazel/downloader.cfg\n" +
+			"build --credential_helper=%workspace%/tools/cred.sh\nbuild:go --repo_env=GOMOD=%workspace%/third_party/go.mod\n",
+		".github/actions/setup-bazel/downloader.cfg": "rewrite (.*) mirror/$1\n",
+		"tools/cred.sh":      "exit 0\n",
+		"third_party/go.mod": "module example.com/third_party\n",
+	} {
+		p := filepath.Join(w.in.workspace, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	globalFiles := func(t *testing.T, file mergebot.FailedTargetsFile) ([]byte, []string) {
+		t.Helper()
+		b, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields struct {
+			GlobalFiles []string `json:"global_files"`
+		}
+		if err := json.Unmarshal(b, &fields); err != nil {
+			t.Fatal(err)
+		}
+		return b, fields.GlobalFiles
+	}
+	file := failedTargetsFile(w.in)
+	b, got := globalFiles(t, file)
+	if want := []string{".github/actions/setup-bazel/downloader.cfg", "bazel/deps.lock.json", "tool.pin", "tools/cred.sh"}; !slices.Equal(got, want) {
+		t.Fatalf("global files %q, want %q", got, want)
+	}
+	for _, name := range []string{"downloader.cfg", "cred.sh", "tool.pin", "deps.lock.json", "go.mod"} {
+		if !slices.Contains(file.GlobalNames, name) {
+			t.Errorf("global names %q omit %s, which a reader of global names alone needs", file.GlobalNames, name)
+		}
+	}
+	for _, tc := range []struct {
+		changed string
+		verdict mergebot.CauseVerdict
+	}{
+		{"tool.pin", mergebot.CauseLeaves},
+		{"b/tool.pin", mergebot.CauseLands},
+		{".github/actions/setup-bazel/downloader.cfg", mergebot.CauseLeaves},
+		{"docs/downloader.cfg", mergebot.CauseLands},
+		{"third_party/go.mod", mergebot.CauseLeaves},
+		{"b/go.mod", mergebot.CauseLeaves},
+	} {
+		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 7, Files: []string{tc.changed}}})
+		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
+			t.Errorf("a failed test and a change to %s: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
+		}
+	}
+	rewrite(t, w.in.verdict, `{"outcome":"FAIL","complete":true,"reasons":[],`,
+		`{"outcome":"FAIL","complete":false,"reasons":["BuildFinished exit 32"],"infrastructure_exit":32,`)
+	rewrite(t, w.in.verdict, `{"label":"//a:a_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`,
+		`{"label":"//a:a_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`)
+	b, _ = globalFiles(t, failedTargetsFile(w.in))
+	for _, tc := range []struct {
+		changed string
+		verdict mergebot.CauseVerdict
+	}{
+		{".github/actions/setup-bazel/downloader.cfg", mergebot.CauseSplits},
+		{"docs/downloader.cfg", mergebot.CauseRunsAgain},
+		{"docs/cred.sh", mergebot.CauseRunsAgain},
+		{"b/go.mod", mergebot.CauseSplits},
+	} {
+		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}},
+			[]mergebot.MemberChange{{Number: 6, Files: []string{"b/b.go"}}, {Number: 7, Files: []string{tc.changed}}})
+		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
+			t.Errorf("a change to %s beside exit 32: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
 		}
 	}
 }
@@ -445,8 +540,10 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 }
 
 // A failed target whose inputs did not all read would name a member alone where a second member's
-// change reaches it through what did not read: the file leaves the target out and is not complete,
-// so the group splits rather than removing the wrong member.
+// change reaches it through what did not read: the file leaves the target out, counts it in
+// failed_targets_left_out and is not complete, so the group splits rather than removing the wrong
+// member. Every rule reads its own BUILD file, so a query that does not name the BUILD file of the
+// target's package, such as one that names the target alone, did not read whole either.
 func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -468,6 +565,16 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "a/a_test.sh", "tools/x.go", "the tools' query is unreadable"},
+		{"the query names the target alone", func(t *testing.T, w legWorkspace) {
+			if err := os.WriteFile(filepath.Join(w.in.inputs, "1.txt"), []byte("//a:a_test\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "tools/x.go", "a/a_test.sh", "the query of //a:a_test names no BUILD file of its package"},
+		{"the query names another package's BUILD file alone", func(t *testing.T, w legWorkspace) {
+			if err := os.WriteFile(filepath.Join(w.in.inputs, "1.txt"), []byte("//a:a_test\n//b:BUILD.bazel\n//a:a_test.sh\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "a/a_test.sh", "a/BUILD.bazel", "the query of //a:a_test names no BUILD file of its package"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -480,6 +587,12 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 			b, err := json.Marshal(file)
 			if err != nil {
 				t.Fatal(err)
+			}
+			var fields struct {
+				LeftOut *int `json:"failed_targets_left_out"`
+			}
+			if err := json.Unmarshal(b, &fields); err != nil || fields.LeftOut == nil || *fields.LeftOut != 1 {
+				t.Fatalf("failed_targets_left_out %v (%v), want 1", fields.LeftOut, err)
 			}
 			members := []mergebot.MemberChange{{Number: 1, Files: []string{tc.read}}, {Number: 2, Files: []string{tc.unread}}}
 			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, members).Verdict(); verdict != mergebot.CauseSplits {
@@ -575,6 +688,12 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 		checked[k] = true
 		if len(data)+1 > limit || got.Complete {
 			t.Fatalf("limit %d: %d bytes with the newline, complete %t; want an incomplete file within the limit", limit, len(data)+1, got.Complete)
+		}
+		var fields struct {
+			LeftOut *int `json:"failed_targets_left_out"`
+		}
+		if err := json.Unmarshal(data, &fields); err != nil || fields.LeftOut == nil || *fields.LeftOut != len(smallest)-k {
+			t.Fatalf("limit %d: failed_targets_left_out %v (%v), want %d, the targets the cut left out", limit, fields.LeftOut, err, len(smallest)-k)
 		}
 		want := labels(smallest[:k])
 		slices.Sort(want)
@@ -755,15 +874,16 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 
 // A target that failed to build carries the verdict's failure class and log line into the file,
 // with whether its class is infrastructure: every class but the action's own error,
-// spawn.NON_ZERO_EXIT. Of these, only a fault of the remote cache names no member, and only where
-// no member's change reaches the target: Bazel 8.9.0 gives spawn.REMOTE_CACHE_EVICTED when it
-// cannot fetch a blob the cache lost (AbstractSpawnStrategy, ActionExecutionFunction), but also
-// when it cannot write a parameter file whose name the rule's BUILD file decides
-// (RemoteActionInputFetcher), execution.ACTION_INPUT_LOST for an input the cache lost
-// (LostInputsExecException), and actionRewinding.LOST_INPUT_TOO_MANY_TIMES when the same input is
-// lost again after rewinding (ActionRewindStrategy). Each is read with its log line kept, so a
-// stderr that reads like an error still names no member where no member reaches the target, and
-// is an unknown cause where a member changes its BUILD file. Every other class is one an action's
+// spawn.NON_ZERO_EXIT. Of these, only a fault of the remote cache names no member: Bazel 8.9.0
+// gives spawn.REMOTE_CACHE_EVICTED when it cannot fetch a blob the cache lost
+// (AbstractSpawnStrategy, ActionExecutionFunction), but also when it cannot write a parameter file
+// whose name the rule's BUILD file decides (RemoteActionInputFetcher), execution.ACTION_INPUT_LOST
+// for an input the cache lost (LostInputsExecException), and
+// actionRewinding.LOST_INPUT_TOO_MANY_TIMES when the same input is lost again after rewinding
+// (ActionRewindStrategy). Each is read with its log line kept, so a stderr that reads like an
+// error still names no member where no member reaches the target. Where a member changes its BUILD
+// file or an input, the cache's eviction is an unknown cause, and a lost input gives its job no
+// result, so the run goes again. Every other class is one an action's
 // own work can cause: a persistent worker that gave no response or could not be borrowed (an
 // undeclared flagfile), one that could not be prepared or prefetched, an I/O error of the spawn or
 // of reading its input, a failed Docker command, a timeout, a lack of memory and a class Bazel
@@ -832,7 +952,14 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		}
 		for _, reach := range []mergebot.MemberChange{{Number: 7, Files: []string{"a/BUILD.bazel"}}, group[0]} {
 			c := cause(t, infra, reach, group[1])
-			if verdict, leave := c.Verdict(); !strings.Contains(c.Unknown, class) || verdict != mergebot.CauseSplits || len(leave) != 0 {
+			verdict, leave := c.Verdict()
+			if class != "spawn.REMOTE_CACHE_EVICTED" {
+				if c.Unknown != "" || len(c.NoResult) != 1 || verdict != mergebot.CauseRunsAgain || len(leave) != 0 {
+					t.Errorf("%s that #7 reaches by %s: %s leaving %v (unknown %q, no result %v), want no result for the job and the run to go again", class, reach.Files[0], verdict, leave, c.Unknown, c.NoResult)
+				}
+				continue
+			}
+			if !strings.Contains(c.Unknown, class) || verdict != mergebot.CauseSplits || len(leave) != 0 {
 				t.Errorf("%s that #7 reaches by %s: %s leaving %v (unknown %q), want an unknown cause that splits", class, reach.Files[0], verdict, leave, c.Unknown)
 			}
 		}

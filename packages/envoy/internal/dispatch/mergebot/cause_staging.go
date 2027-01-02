@@ -27,13 +27,24 @@ type OmittedTarget struct {
 	BaseBuilds []BuildRunRef
 }
 
+// Comparable is whether a base run's failed-target file can show that the base already fails a
+// target: it names its job and either its run and attempt or its build-service run, is a version
+// 2 file that names more than targets and holds the leg's Bazel options, and reads as a cause of
+// its own, with no unknown cause and no job that gave no result. So a file marked for a Bazel exit
+// that gives no result (8, or a fault of the build service that no change can have caused) or for
+// any other exit is not compared.
+func (b BaseFile) Comparable() bool {
+	if !b.validRun() || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
+		return false
+	}
+	cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil)
+	return cause.Unknown == "" && len(cause.NoResult) == 0
+}
+
 func validBaseFiles(base []BaseFile) []BaseFile {
 	var valid []BaseFile
 	for _, b := range base {
-		if !b.validRun() || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
-			continue
-		}
-		if cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil); cause.Unknown == "" && len(cause.NoResult) == 0 {
+		if b.Comparable() {
 			valid = append(valid, b)
 		}
 	}

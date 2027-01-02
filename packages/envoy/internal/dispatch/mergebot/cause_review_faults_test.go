@@ -11,6 +11,8 @@ import (
 // Each row gives a file as a writer writes it and the verdict the reader must give for it. Where
 // a row needs executed_files or the package of the target that --run_under labels in global_dirs,
 // the row names it, and the writer's own tests (cmd/merge-bot-check) show that it writes them.
+// Row 5's lost input names no member, also where the member's change reaches it (#17926 finding 3,
+// option 1), so the member that the failed test beside it names alone leaves.
 func TestMergeBotReviewFaultsFindTheirCauses(t *testing.T) {
 	t.Parallel()
 	const head = `"version":2,"global_names":[".bazelrc","MODULE.bazel","WORKSPACE","go.mod"],"global_suffixes":[".bzl"],"global_dirs":%s,"packages":["","a","b","bazel/sh","docs"],"leg_defects":%s,"bazel_options":["--config=ci"]%s`
@@ -48,7 +50,7 @@ func TestMergeBotReviewFaultsFindTheirCauses(t *testing.T) {
 		{"2 control: exit 32, no failed target, no member changed a file the job runs", file(noDirs, none, executed, `,"complete":false`+mark(32)+`,"targets":[]`), []mergebot.MemberChange{doc, other}, mergebot.CauseRunsAgain},
 		{"3 exit 36, one failed target, member changed the CI script", file(noDirs, "[]", executed, `,"complete":true`+mark(36)+`,"targets":[`+failed+`]`), []mergebot.MemberChange{script, other}, mergebot.CauseSplits},
 		{"4 failed test, member changed the test wrapper", file(runUnder, "[]", executed, `,"complete":true,"targets":[`+failed+`]`), []mergebot.MemberChange{wrapper, other}, mergebot.CauseLeaves},
-		{"5 failed test and lost cache, member changed the test wrapper", file(runUnder, "[]", executed, `,"complete":true`+lostMark+`,"targets":[`+failed+`,`+lost+`]`), []mergebot.MemberChange{wrapper, other}, mergebot.CauseSplits},
+		{"5 failed test and lost cache, member changed the test wrapper", file(runUnder, "[]", executed, `,"complete":true`+lostMark+`,"targets":[`+failed+`,`+lost+`]`), []mergebot.MemberChange{wrapper, other}, mergebot.CauseLeaves},
 		{"6 whole-tree test names another path, no exit", file(noDirs, "[]", executed, `,"complete":true,"targets":[`+whole+`]`), []mergebot.MemberChange{doc, other}, mergebot.CauseLands},
 		{"7 whole-tree test names another path, exit 36", file(noDirs, "[]", executed, `,"complete":true`+mark(36)+`,"targets":[`+whole+`]`), []mergebot.MemberChange{doc, other}, mergebot.CauseRunsAgain},
 		{"7 control: whole-tree test, exit 36, member changed a named path", file(noDirs, "[]", executed, `,"complete":true`+mark(36)+`,"targets":[`+whole+`]`), []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}, other}, mergebot.CauseSplits},

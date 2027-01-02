@@ -82,7 +82,7 @@
   For `Reason: it conflicts with main`, resolve the conflict once `git merge-tree` of the head onto `main`’s tip shows it.
   If it shows none and no staging still holds the pull requests before it, tell the architect once with the comment.
   For `Reason: this stacked pull request does not include its current lower layer`, merge that lower layer as the base.
-  A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
+  A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging ran 3 times with no result`, needs nothing: the bot tests the same head again.
   If the work stays with the merger, wait once on Dispatch’s merge bot and the head, and end the turn.
   On each wake, read the issue comments again while the pull request is open.
 
