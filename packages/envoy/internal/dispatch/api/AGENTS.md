@@ -31,7 +31,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 	Huma: huma.Operation{
 		Method:      http.MethodPatch,
 		Path:        "/priorities/{id}",
-		Description: "Write each of title, description, owner and rank that the body names, …",
+		Description: "…",
 	},
 	Policy: priority.WriteOne(inputInvalid, rankInvalid, changedSinceRead),
 })
@@ -39,7 +39,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 
 `routing.Chain` in the input tells the handler who calls, and the names in `WriteOne(…)` are this route's own errors, beside the 404 of `Missing`.
 Huma counts before trimming, so a rule that trims stays in the handler.
-The priorities are older than Huma here, so for now the old decoder fills their input, and their list counts with `offset`.
+The priorities are older than Huma here, so the old decoder fills their input, and their list counts with `offset`.
 A new list takes its pages, errors and policy's `Orders` from `internal/dispatch/platform/resource/paging.go`.
 
 **2. Say who may use it.**
@@ -72,7 +72,8 @@ A full member can be outside it too; a restricted member sees only projects shar
 | facts about Dispatch itself | `SightDeployment` |
 
 **3. Write the handler,** in `internal/dispatch/api/issues/priority_operations.go`.
-An error of yours is `apicode.Refuse(apicode.PriorityInput, "title is required")`, and the SQL is in `internal/dispatch/prioritystore`.
+An error is `apicode.Refuse(apicode.PriorityInput, "title is required")`, and the SQL is in `internal/dispatch/prioritystore`.
+Ask `s.StoreOf(ctx)` or `s.Begin(ctx)` for the store, never `s.Deps.Store`: that silently passes the database's row policies.
 
 **4. Join the two** in the same file:
 
