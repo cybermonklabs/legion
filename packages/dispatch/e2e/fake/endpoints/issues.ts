@@ -1,4 +1,9 @@
-import type { UserStateStaleError } from "@legion/contracts";
+import type {
+  ArtifactWithTrees,
+  IssueAskRow,
+  IssueSummary,
+  UserStateStaleError,
+} from "@legion/contracts";
 import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -7,7 +12,6 @@ import { frontmatter } from "micromark-extension-frontmatter";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { ArtifactWithTrees, IssueAskRow, IssueSummary } from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   type Answer,

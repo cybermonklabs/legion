@@ -4,10 +4,10 @@ import {
   type DispatchWritingBox,
   type DispatchWritingBoxReach,
   dispatchWritingBox,
+  type MessageDeliveryMode,
 } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
 
-import type { MessageDeliveryMode } from "../web/src/api/types";
 import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { type FakeSession, getBusEvents, getSentMessages, setLiveSessions } from "./agents";

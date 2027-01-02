@@ -1,7 +1,7 @@
 /** @stack real each question is the server's dry run of a status change, which the row holds
  *  against its own call of that dry run, and each choice is read back from the issues the server
  *  wrote */
-import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
+import type { StatusChangeEntry, StatusChangeInput } from "@legion/contracts";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
 import { statusText } from "../web/src/lib/issue-status";
 import {

@@ -1,4 +1,4 @@
-import type { Actor, MessageDelivery, MessageWithTrees } from "../../../web/src/api/types";
+import type { Actor, MessageDelivery, MessageWithTrees } from "@legion/contracts";
 import { type Endpoint, getEndpoint } from "../endpoint";
 import { tree } from "./threads";
 
