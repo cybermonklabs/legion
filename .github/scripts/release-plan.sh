@@ -42,6 +42,7 @@ repo=${GITHUB_REPOSITORY:?repository}
 root=$(dirname -- "${BASH_SOURCE[0]}")
 number='(0|[1-9][0-9]*)'
 semver="^$number\\.$number\\.$number$"
+readonly npm_release_window=1800
 
 is_ancestor() {
   local status=0
@@ -110,10 +111,11 @@ skip_release() {
 
 declare -A _npm_versions=()
 declare -A _npm_stable=()
+declare -A _npm_listed=()
 _npm_read() {
   local name=$1
   [ -z "${_npm_versions[$name]+set}" ] || return 0
-  local raw both ver stable
+  local raw both ver stable listed
   if raw=$(npm view --json --prefer-online "$name" versions); then
     both=$(jq -ers '
       if length != 1 then empty else
@@ -140,12 +142,11 @@ _npm_read() {
                | if length == 0 then "none"
                  else sort_by(split(".") | map(tonumber)) | last
                  end) as $stable
-            | "\($base) \($stable)"
+            | "\($base) \($stable) \($list | join(" "))"
           end
       end
     ' <<< "$raw") || both=''
-    ver=${both%% *}
-    stable=${both##* }
+    read -r ver stable listed <<< "$both"
     if [ -z "$ver" ]; then
       printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "$name" >&2
       exit 1
@@ -156,13 +157,32 @@ _npm_read() {
     fi
     _npm_versions[$name]=$ver
     _npm_stable[$name]=$stable
+    _npm_listed[$name]=" $listed "
   elif jq -es 'length == 1 and .[0].error.code == "E404"' >/dev/null <<< "$raw"; then
     _npm_versions[$name]=E404
     _npm_stable[$name]=E404
+    _npm_listed[$name]=''
   else
     printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
     exit 1
   fi
+}
+
+npm_dropped() {
+  local tag=$1 version=$2 published now name answered=false
+  published=$(jq -nr --arg at "$3" '$at | fromdateiso8601?')
+  [ -n "$published" ] || return 1
+  now=$(date -u +%s)
+  (( now - published >= npm_release_window )) || return 1
+  for name in "${npm_packages[@]}"; do
+    _npm_read "$name"
+    [ "${_npm_versions[$name]}" != E404 ] || continue
+    [[ ${_npm_listed[$name]} != *" $version "* ]] || return 1
+    answered=true
+  done
+  $answered || return 1
+  printf 'release-plan.sh: %s is a public GitHub release, but %s seconds after it was published npm lists no version %s of %s; planning as if it was never released\n' \
+    "$tag" "$((now - published))" "$version" "${npm_packages[*]}" >&2
 }
 
 work=$(mktemp -d)
@@ -212,6 +232,9 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
   fi
   ((index < asked)) || read_releases "$index"
   [ "${states[index]}" != draft ] || read_release "$index" "$tag"
+  if [[ ${states[index]} == public:* ]] && (( plugin_count )) && npm_dropped "$tag" "$candidate" "${states[index]#public:}"; then
+    states[index]=unpublished
+  fi
   case ${states[index]} in
     public:*)
       if is_ancestor "$tag_commit" "$commit"; then
@@ -303,7 +326,7 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
       content_decision=changed
     fi
   else
-    content_decision=$("$root/release-pack-decision.sh" --published-at "$published_at" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+    content_decision=$("$root/release-pack-decision.sh" --published-at "$published_at" --release-window "$npm_release_window" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
     }

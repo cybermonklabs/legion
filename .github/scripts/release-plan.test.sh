@@ -107,7 +107,11 @@ case "$reply" in
   string-null) echo '"1.0.0" null'; exit 0 ;;
   single) printf '"1.0.0"\n' ;;
   \[*) echo "$reply" ;;
-  *) printf '["%s"]\n' "$reply" ;;
+  *)
+    releases=${RELEASE_TAGS:-/dev/null}
+    [ -f "$releases" ] || releases=/dev/null
+    jq -cn --arg reply "$reply" --rawfile releases "$releases" \
+      '[$reply] + [$releases | splits("\n") | select(test(" (public|draft-over-public)$")) | split(" ")[0] | sub("^.*-v"; "")] | unique' ;;
 esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
@@ -1004,8 +1008,8 @@ highest_merged_forces_release_on_unchanged() {
   npm_latest=1.1.0
 }
 
-recent_release_archive_retries() (
-  local fake=$work/registry
+fake_registry() {
+  fake=$work/registry
   mkdir -p "$fake"
   cat > "$fake/bun" <<'SH'
 #!/usr/bin/env bash
@@ -1016,9 +1020,18 @@ cp "$4/head.tgz" "$RETRY_DIR/same.tgz"
 SH
   cat > "$fake/npm" <<'SH'
 #!/usr/bin/env bash
-if [[ $1 == view ]]; then echo '"1.0.0"'; exit 0; fi
-[[ $1 == pack && $2 == *@1.0.0 && $3 == --pack-destination && $5 == --prefer-online ]] || exit 2
+listed=${LISTED:-'"1.0.0"'}
+if [[ $1 == view ]]; then
+  if [[ $listed == unreadable ]]; then echo '{"error":{"code":"E503"}}'; exit 1; fi
+  echo "$listed"
+  exit 0
+fi
+[[ $1 == pack && $3 == --pack-destination && $5 == --prefer-online ]] || exit 2
 echo "$2" >> "$RETRY_DIR/calls"
+if ! jq -e --arg version "${2##*@}" '[.] | flatten | any(.[]; . == $version)' <<< "$listed" > /dev/null; then
+  echo 'npm error code ETARGET' >&2
+  exit 1
+fi
 if (( $(wc -l < "$RETRY_DIR/calls") <= FAILURES )); then
   printf partial > "$4/aborted.tgz"
   if [[ $2 == alias@* ]]; then CODE=${CODE#*,}; else CODE=${CODE%%,*}; fi
@@ -1036,8 +1049,13 @@ SH
   chmod +x "$fake"/{npm,bun,sleep,date}
   RELEASE_TEST_NOW=$(date -u +%s)
   export RELEASE_TEST_NOW
-  checkout "$initial"
   unset LEGION_LAZY_BUN_CHECKOUT_INSTALL LEGION_LAZY_BUN_CHECKOUT_TOOL
+}
+
+recent_release_archive_retries() (
+  local fake
+  fake_registry
+  checkout "$initial"
   check_download() {
     local age=$1 code=$2 failures=$3 calls=$4 wait=$5 expected=$6 state=${7:-public}
     local names=(--npm example)
@@ -1099,10 +1117,61 @@ SH
   check_download 1800 E404 1 1 0 fail
 )
 
+plan_beside_a_release_npm_never_listed() {
+  local age=$1 listed=$2
+  fake_registry
+  remote "$published:$initial:public" "$dropped:$older:public"
+  checkout "$older"
+  : > "$fake/calls"
+  : > "$fake/waits"
+  rm -f -- "$work/notes.md"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$fake:$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        RELEASE_SOURCE_ROOT="$work/run" RETRY_DIR="$fake" CODE=E404 FAILURES=0 AGE="$age" LISTED="$listed" \
+        bash "$root/release-plan.sh" widget-v widget "$work/notes.md" --npm example -- 2> "$work/error"
+  ) || status=$?
+}
+
+a_release_npm_never_listed_is_not_the_base() (
+  local fake published=36.2.5 dropped=36.2.6 following
+  following=${dropped%.*}.$((${dropped##*.} + 1))
+  plan_beside_a_release_npm_never_listed 2400 "[\"$published\"]"
+  outputs skip=false superseded=false "version=$following" "previous=$published" "tag=widget-v$following" notes=true \
+    "resolved_version=$following" || fail "expected $following after $published, past the $dropped that npm never listed"
+  [ "$(<"$fake/calls")" = "example@$published" ] || fail "expected one download, of $published"
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = older ] || fail "expected the notes to carry the change of $dropped"
+  grep -Fq "widget-v$dropped is a public GitHub release, but" "$work/error" || fail "expected the plan to name widget-v$dropped"
+)
+
+a_release_npm_may_still_list_stays_the_base() (
+  local fake published=36.2.5 dropped=36.2.6
+  plan_beside_a_release_npm_never_listed 600 "[\"$published\"]"
+  [ "$status" -ne 0 ] && [ -z "$result" ] || fail "expected $dropped, which npm may still list, to stop the plan"
+  [ "$(awk '{s += $1} END {print s + 0}' "$fake/waits")" -gt 0 ] || fail 'expected the plan to wait for npm'
+  [ "$(sort -u "$fake/calls")" = "example@$dropped" ] || fail "expected downloads of $dropped alone"
+  grep -Fxq "release-pack-decision.sh: could not download example@$dropped" "$work/error" &&
+    grep -Fxq 'npm error code ETARGET' "$work/error" || fail "expected npm's refusal of $dropped"
+  ! grep -Fq 'is a public GitHub release, but' "$work/error" || fail "expected $dropped to stay the previous release"
+)
+
+an_unreadable_registry_stops_the_plan_before_a_download() (
+  local fake published=36.2.5 dropped=36.2.6
+  plan_beside_a_release_npm_never_listed 2400 unreadable
+  [ "$status" -ne 0 ] && [ -z "$result" ] || fail 'expected an unreadable registry to stop the plan'
+  grep -Fxq 'release-plan.sh: npm lookup failed for example; refusing to plan without registry state' "$work/error" ||
+    fail 'expected the plan to name the failed npm lookup'
+  [ ! -s "$fake/calls" ] || fail 'expected no download before npm answered'
+)
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
     recent_release_archive_retries
+    a_release_npm_never_listed_is_not_the_base
+    a_release_npm_may_still_list_stays_the_base
+    an_unreadable_registry_stops_the_plan_before_a_download
     only_public_releases_bound_the_notes
     previous_only_reads_the_published_ancestor
     a_test_image_names_its_rollback_target

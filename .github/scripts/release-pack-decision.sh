@@ -2,12 +2,14 @@
 set -euo pipefail
 
 published_at=''
+release_window=''
 previous_tarball=''
 pre_build_script=''
 
 while [ "$#" -gt 0 ]; do
   case $1 in
     --published-at) published_at=$2; shift 2 ;;
+    --release-window) release_window=${2:?seconds npm may take to list a published release}; shift 2 ;;
     --previous-tarball) previous_tarball=${2:?path to previous tarball}; shift 2 ;;
     --pre-build) pre_build_script=${2:?path to pre-build script}; shift 2 ;;
     *) break ;;
@@ -28,6 +30,11 @@ fi
 
 if [ ${#npm_names[@]} -eq 0 ]; then
   echo "release-pack-decision.sh: at least one npm package name is required" >&2
+  exit 2
+fi
+
+if [[ -n $published_at && ! $release_window =~ ^[1-9][0-9]*$ ]]; then
+  echo "release-pack-decision.sh: --published-at needs --release-window <seconds>" >&2
   exit 2
 fi
 
@@ -211,7 +218,7 @@ if [ -n "$previous_tarball" ]; then
   cp "$previous_tarball" "$prev_dest/"
 else
   downloaded=false
-  readonly max_release_age=1800 retry_interval=30
+  readonly retry_interval=30
   published=$(jq -nr --arg at "$published_at" '$at | fromdateiso8601?')
   while true; do
     missing=true
@@ -229,8 +236,8 @@ else
     if $downloaded || ! $missing || [[ -z $published ]]; then break; fi
     now=$(date -u +%s)
     age=$((now - published))
-    if (( age < 0 || age >= max_release_age )); then break; fi
-    delay=$((max_release_age - age))
+    if (( age < 0 || age >= release_window )); then break; fi
+    delay=$((release_window - age))
     if (( delay > retry_interval )); then delay=$retry_interval; fi
     printf 'release-pack-decision.sh: npm has no archive yet for %s@%s. Retrying in %s seconds.\n' "${npm_names[0]}" "$previous" "$delay" >&2
     sleep "$delay"
