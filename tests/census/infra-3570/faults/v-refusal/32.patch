@@ -1,5 +1,5 @@
 Fault: A pull request that another task already binds is accepted for a second task.
-Expect: refuse a second binding: status=200
+Expect: task_pull_binding_read_test\.go:1297: refuse a second binding: status=200
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_pull_binding.go b/packages/envoy/internal/dispatch/api/issues/task_pull_binding.go
 index c37997d97e44..c7f3f87ce751 100644
 --- a/packages/envoy/internal/dispatch/api/issues/task_pull_binding.go
