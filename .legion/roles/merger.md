@@ -17,15 +17,16 @@
   Add no subscription for these reads: they set which GitHub reads a wake makes, not which events wake you.
   On each wake, read the rules, and on the merge bot’s route the current head’s checks.
   Read the pull request in the first turn of your assignment, after a relaunch, and on the first wake after a `wake_at` you set has passed, whether that deadline or an event woke you.
-  Where your wait sets no `wake_at`, also read it on each wake by a message or by a comment that mentions your role.
-  After that, read it on a wake only where the wake’s event shows that it may have changed.
+  Where your wait sets no `wake_at`, also read it, and on the merge bot’s route the head’s reviews, on each wake by a message, a Legion notice or a comment that mentions your role.
+  After that, read it on a wake where the wake’s event shows that it may have changed, or where a line below asks for it.
   A pull request event shows that when it closes, reopens or merges the pull request, or when its `head_sha`, `base_ref`, `stack_base_ref` or `draft` differs from your last read.
-  A message, or a comment that mentions your role, shows that when it says the pull request merged, closed or has a new head.
+  A message, a Legion notice, or a comment that mentions your role, shows that when it says, or asks whether, the pull request merged, closed or has a new head.
   Any other event shows that when its `head_sha` or `sha` is not the head you last read.
-  An event with neither field, such as a Legion notice, shows no change.
+  Any other event with neither field, such as another Legion notice, shows no change.
   A pull request event that changes none of these, such as a label, an assignee, a review request or a title edit, shows no change.
   Skip a pull request read only where you followed `github.cybermonklabs.legion.pr.<number>` (`github.cybermonklabs.legion.pr.<number>.>` includes it) before your last read of it; otherwise read it on each wake.
-  A move of `main` sends no pull request event, so on a wake that skips the pull request read, run `git fetch origin main` and `git merge-tree --write-tree` of the head you last read onto `origin/main`; if it shows a conflict, read the pull request.
+  A move of the base sends no pull request event: on a wake that skips the pull request read while it is open, run `git fetch origin <base> <head you last read>` and `git merge-tree --write-tree origin/<base> <head you last read>`, where `<base>` is its `base_ref` (`main`, or a stack layer’s lower layer).
+  If either command exits non-zero, whether from a conflict or a failure, read the pull request.
   On the merge bot’s route, read the head’s reviews in the first turn, after a relaunch, on the first wake after the route became the merge bot’s, on the first wake after a `wake_at` you set has passed, on a wake by a review event, and when the head moves.
   On the merge bot’s route, skip a review read only where you followed `github.cybermonklabs.legion.pr.<number>.review` (or `github.cybermonklabs.legion.pr.<number>.>`) before your last read of the reviews; otherwise read them on each wake.
   Before you send a missing required review to anyone, read the head’s reviews once, unless that wake already read them.
