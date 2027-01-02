@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "mod",
+    srcs = [
+        "calls.go",
+        "mod.go",
+        "socket.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/abi/mod",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "mod_test",
+    srcs = ["socket_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":mod"],
+)

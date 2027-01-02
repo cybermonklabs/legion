@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "hook",
+    srcs = ["hook.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/agent-host/internal/hook",
+    visibility = ["//packages/envoy/cmd/agent-host:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/clikit",
+    ],
+)

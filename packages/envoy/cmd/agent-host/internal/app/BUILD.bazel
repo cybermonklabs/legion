@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "app",
+    srcs = [
+        "app.go",
+        "command.go",
+        "inbound.go",
+        "mcp.go",
+        "session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/agent-host/internal/app",
+    visibility = ["//packages/envoy/cmd/agent-host:__subpackages__"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/relay",
+        "//packages/envoy/agenthost/tmuxpane",
+        "//packages/envoy/agenthost/transport",
+        "//packages/envoy/agentsession",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clikit",
+        "//packages/envoy/cmd/agent-host/internal/hook",
+        "//packages/envoy/envoyops",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/envoytools",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/slackpost",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "app_test",
+    srcs = [
+        "command_test.go",
+        "inbound_test.go",
+        "mcp_test.go",
+        "session_test.go",
+    ],
+    embed = [":app"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/transport",
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket/agentsockettest",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/envoytools",
+        "//packages/envoy/listenerclient/listenerclienttest",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
+    ],
+)

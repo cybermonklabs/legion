@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "engine",
+    srcs = ["engine.go"],
+    importpath = "github.com/sjawhar/envoy/agenthost/abi/engine",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/agenthost/abi"],
+)
+
+go_test(
+    name = "engine_test",
+    srcs = ["engine_test.go"],
+    embed = [":engine"],
+)

@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "protocolgen_lib",
+    srcs = [
+        "contracts.go",
+        "main.go",
+        "render.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/abi/protocolgen",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/abi/engine",
+        "//packages/envoy/agenthost/abi/mod",
+    ],
+)
+
+go_binary(
+    name = "protocolgen",
+    embed = [":protocolgen_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "protocolgen_test",
+    srcs = ["generate_test.go"],
+    embed = [":protocolgen_lib"],
+)

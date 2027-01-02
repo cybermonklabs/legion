@@ -55,7 +55,10 @@ go_library(
 go_test(
     name = "envoysettings_test",
     size = "small",
-    srcs = ["settings_test.go"],
+    srcs = [
+        "settings_test.go",
+        "transport_test.go",
+    ],
     deps = [
         ":envoysettings",
         "//packages/envoy/envoyjsontest",

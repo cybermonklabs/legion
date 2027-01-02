@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "transport",
+    srcs = [
+        "controller.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/agenthost/transport",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/internal/buildversion",
+    ],
+)
+
+go_test(
+    name = "transport_test",
+    srcs = [
+        "deps_test.go",
+        "transport_test.go",
+    ],
+    embed = [":transport"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
