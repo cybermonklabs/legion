@@ -40,6 +40,10 @@ func readContinuedIssueReferences(t *testing.T, filter string) {
 		apitest.SeedExec(t, database, "link the other issue before the snapshot", linkIssueReference, keys[1], "https://github.com/Example-Org/sync/issues/7")
 	}
 	probe.before.Store(&addLink)
+	if filter != "" {
+		afterPreflight := func() { probe.before.Store(&addLink) }
+		probe.before.Store(&afterPreflight)
+	}
 	path := "/api/v2/issues?continuation=true&limit=1&ref=" + listIssueReference + filter
 	r := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice")
 	first := httptest.NewRecorder()

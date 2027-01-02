@@ -137,7 +137,7 @@ func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
 func (s *Server) readRouteStatusPage(
 	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *core.RouteRoster, fetchErr error,
 	inSnapshot func(ctx context.Context, read func(tx pgx.Tx) error) error,
-	skipRoster func() bool,
+	referenceHasKeys func(tx pgx.Tx) (bool, error),
 	snapshotViewer func(tx pgx.Tx) (context.Context, error),
 	candidatesOf func(tx pgx.Tx, roster core.RouteRoster, judges bool) ([]v2IssueRouteCandidate, error),
 	page func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error),
@@ -147,7 +147,22 @@ func (s *Server) readRouteStatusPage(
 	var rosterErr error
 	if fetched != nil {
 		roster, rosterErr = *fetched, fetchErr
-	} else if skipRoster == nil {
+	} else {
+		if referenceHasKeys != nil {
+			var hasKeys bool
+			err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+				var err error
+				hasKeys, err = referenceHasKeys(tx)
+				return err
+			})
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return nil, false
+			}
+			if !hasKeys {
+				return nil, true
+			}
+		}
 		roster, rosterErr = s.readListingRosterOnArrival(ctx, routeStatus)
 	}
 	if !ListingRosterJudges(roster, rosterErr, routeStatus) && ctx.Err() != nil {
@@ -160,14 +175,6 @@ func (s *Server) readRouteStatusPage(
 		snapshotCtx, err := snapshotViewer(tx)
 		if err != nil {
 			return err
-		}
-		if skipRoster != nil {
-			if skipRoster() {
-				return nil
-			}
-			if fetched == nil {
-				roster, rosterErr = s.readListingRosterOnArrival(ctx, routeStatus)
-			}
 		}
 		roster, rosterErr = s.listingRosterIn(snapshotCtx, tx, roster, rosterErr, routeStatus)
 		judges := ListingRosterJudges(roster, rosterErr, routeStatus)
