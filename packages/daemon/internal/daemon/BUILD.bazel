@@ -621,6 +621,7 @@ exports_files(
         "issue_reconcile.go",
         "notice_exceptions.go",
         "outbox.go",
+        "selected_claim_states.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
