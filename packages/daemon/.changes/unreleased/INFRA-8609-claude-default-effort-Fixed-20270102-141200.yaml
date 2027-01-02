@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The ACP adapter of Claude Code in the worker image says in the description of its `default`
+    effort choice which level Claude Code applies, for example "Medium", as its `default` model
+    choice says which model. The live view in Dispatch can then show the thinking level that runs
+    instead of "default". The value of the choice stays `default`.
+time: 2027-01-02T14:12:00Z
+custom:
+    Issue: INFRA-8609
