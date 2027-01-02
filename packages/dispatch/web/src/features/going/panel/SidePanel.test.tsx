@@ -1,10 +1,20 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { KEPT_SEND_RESUME_MS } from "../../writes/write-storage";
 import { openGoingRun } from "../open-ask";
 import {
   ASKER,
@@ -1633,6 +1643,63 @@ test("a question asked again after a reload carries the key of its first send, s
     await answered(shell, "run-1", "Two are open.");
     expect(panel().textContent).toContain("Two are open.");
     expect(window.sessionStorage.getItem("dispatch.going-panel")).not.toContain(ASKED);
+  } finally {
+    shell.restore();
+  }
+});
+
+async function heldAtTheSide(): Promise<{
+  readonly keys: readonly (string | undefined)[];
+  readonly stored: ReadonlyMap<string, string>;
+}> {
+  const first = openShell();
+  try {
+    first.answers.set("POST /api/v2/going-runs", () => Promise.withResolvers<never>().promise);
+    await askAtTheSide();
+    return { keys: startKeys(first), stored: storedTab() };
+  } finally {
+    first.restore();
+  }
+}
+
+test("a question pressed just inside the time a kept write resumes on its own is asked again after a reload, once, under its key", async () => {
+  const { keys, stored } = await heldAtTheSide();
+  setSystemTime(Date.now() + KEPT_SEND_RESUME_MS - 1_000);
+  const shell = openShell({ tab: stored });
+  try {
+    await flush();
+    expect(keys).toHaveLength(1);
+    expect(startKeys(shell)).toEqual(keys);
+  } finally {
+    setSystemTime();
+    shell.restore();
+  }
+});
+
+test("a question pressed longer ago than a kept write resumes on its own comes back after a reload as a draft in the panel's box and is not sent", async () => {
+  const { stored } = await heldAtTheSide();
+  setSystemTime(Date.now() + KEPT_SEND_RESUME_MS + 1_000);
+  const shell = openShell({ tab: stored });
+  try {
+    await flush();
+    expect(startsSent(shell)).toEqual([]);
+    expect(panel().querySelector("textarea")?.value).toBe(ASKED);
+  } finally {
+    setSystemTime();
+    shell.restore();
+  }
+});
+
+test("a question an older page kept without the time of its press comes back after a reload as a draft and is not sent", async () => {
+  const { stored } = await heldAtTheSide();
+  const earlier = stored.get("dispatch.going-panel") ?? "";
+  const shell = openShell({
+    tab: new Map([["dispatch.going-panel", earlier.replace(/"at":\d+,/u, "")]]),
+  });
+  try {
+    await flush();
+    expect(startsSent(shell)).toEqual([]);
+    expect(panel().querySelector("textarea")?.value).toBe(ASKED);
   } finally {
     shell.restore();
   }
