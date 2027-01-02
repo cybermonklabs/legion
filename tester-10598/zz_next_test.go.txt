@@ -1,0 +1,12 @@
+package main
+
+import "testing"
+
+// an offset that ends while a later file still runs: the value lies before the end of the replay
+func TestZZNextFile(t *testing.T) {
+	slow := "do $$ begin perform pg_sleep(4); end $$;\n"
+	zzTable(t, []zzCase{
+		{"an offset of 1.5 s, and the next file runs for 4 s", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '1500 milliseconds');\n", zzNext: slow}, "", "stops", []string{"late.at", zzForm}},
+		{"no offset, and the next file runs for 4 s", crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp());\n", zzNext: slow}, "select count(*)::text from late", "proven", nil},
+	})
+}

@@ -1,0 +1,110 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// the URL of the server gives a time zone of its own
+func TestZZServerZone(t *testing.T) {
+	for named, zone := range map[string]string{"Kolkata": "options=-c%20timezone%3DAsia/Kolkata", "Auckland and a date style": "application_name=x&options=-c%20timezone%3DPacific/Auckland%20-c%20datestyle%3DSQL,DMY"} {
+		for _, row := range []zzCase{
+			{"an offset", zzAfter.with(crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp() + interval '30 seconds');\n"}), "", "stops", []string{"late.at", zzForm}},
+			{"current_date", crafted{zzForm: "create table dated (id integer primary key, day date);\ninsert into dated values (1, current_date);\n"}, "", "stops", []string{"dated.day"}},
+			{"a time without its zone", crafted{zzForm: zzLate + "insert into late values (1, '2027-01-31 09:00');\n"}, "", "stops", []string{"late.at"}},
+			{"no offset", zzAfter.with(crafted{zzForm: zzLate + "insert into late values (1, clock_timestamp()), (2, now());\n"}), "select count(*)::text from late", "proven", nil},
+		} {
+			row.name += ", " + named
+			t.Run(row.name, func(t *testing.T) {
+				c := newCutCheckout(t, row.files)
+				plain := c.server
+				mark := "?"
+				if strings.Contains(plain, "?") {
+					mark = "&"
+				}
+				c.server = plain + mark + zone
+				zzRun(t, c, c.set, row)
+			})
+		}
+	}
+}
+
+// a file that stood beside the keeper of its number, then alone, and then left as the keeper came back
+func TestZZStoodAlone(t *testing.T) {
+	const older, file, keeper = "0003_baseline.up.sql", "0005_mine.up.sql", "0005_keeper.up.sql"
+	for _, row := range []struct {
+		name  string
+		steps []crafted
+		want  string
+	}{
+		{"both, then the keeper alone (a renumbered twin)", []crafted{{file: "select 5;\n", keeper: "select 55;\n"}, {keeper: "select 55;\n"}}, "[]"},
+		{"alone, both, then the keeper alone", []crafted{{file: "select 5;\n"}, {file: "select 5;\n", keeper: "select 55;\n"}, {keeper: "select 55;\n"}}, "lost"},
+		{"both, the file alone, then the keeper alone", []crafted{{file: "select 5;\n", keeper: "select 55;\n"}, {file: "select 5;\n"}, {keeper: "select 55;\n"}}, "lost"},
+		{"both, the file alone, both, then the keeper alone", []crafted{{file: "select 5;\n", keeper: "select 55;\n"}, {file: "select 5;\n"}, {file: "select 5;\n", keeper: "select 55;\n"}, {keeper: "select 55;\n"}}, "lost"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			repo := newScratchRepo(t)
+			files := crafted{wholeA: "select 1;\n", wholeB: "select 2;\n"}
+			from := repo.commit(files)
+			base := files.with(crafted{older: baselineBetween(t, from, from, files)})
+			commit := repo.commit(base)
+			for _, step := range row.steps {
+				commit = repo.commit(base.with(step))
+			}
+			set := base.with(row.steps[len(row.steps)-1]).load(t)
+			newest, _ := pgmigrate.NewestBaseline(set)
+			got, err := lostMigrations(context.Background(), repo.dir, &trunk{commit: commit, set: set, newest: newest})
+			found := "[]"
+			if len(got) > 0 {
+				found = "lost"
+			}
+			mark := "as wanted"
+			if found != row.want {
+				mark = "NOT AS WANTED"
+			}
+			fmt.Printf("ZZ %-58s %q %v [%s]\n", row.name, got, err, mark)
+		})
+	}
+}
+
+// the real binary gets SIGINT while a file of the replay runs
+func TestZZInterrupt(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "baseline")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, signal := range []string{"INT", "TERM"} {
+		c := newCutCheckout(t, crafted{zzForm: "do $$ begin if current_setting('application_name') is not null and (select count(*) from pg_stat_activity where datname like 'baseline_cut%') > 0 and current_database() like 'baseline%' then perform pg_sleep(40); end if; end $$;\n"})
+		var out bytes.Buffer
+		run := exec.Command(binary, "cut", "--repo", c.dir, "--database-url", c.server, "--recorded", "production="+c.recorded)
+		run.Stdout, run.Stderr = &out, &out
+		if err := run.Start(); err != nil {
+			t.Fatal(err)
+		}
+		count := func() string {
+			return zzAsk(t, c.server, "select count(*)::text from pg_database where datname like 'baseline_cut%'")
+		}
+		for i := 0; i < 240 && zzAsk(t, c.server, "select count(*)::text from pg_stat_activity where datname like 'baseline_cut%' and query like '%pg_sleep(40)%' and state = 'active'") == "0"; i++ {
+			time.Sleep(250 * time.Millisecond)
+		}
+		during, began := count(), time.Now()
+		_ = exec.Command("kill", "-"+signal, fmt.Sprint(run.Process.Pid)).Run()
+		err := run.Wait()
+		tail := strings.Split(strings.TrimSpace(out.String()), "\n")
+		fmt.Printf("ZZ SIG%s: %v after %s; databases of the cut: %s during, %s after; checkout changes: %q\n", signal, err, time.Since(began).Round(time.Millisecond), during, count(), c.changes())
+		for _, line := range tail[max(0, len(tail)-4):] {
+			fmt.Printf("ZZ      > %.400s\n", line)
+		}
+		left, _ := filepath.Glob(filepath.Join(os.TempDir(), "baseline-cut-*"))
+		fmt.Printf("ZZ      temporary directories that stay: %d\n", len(left))
+	}
+}
