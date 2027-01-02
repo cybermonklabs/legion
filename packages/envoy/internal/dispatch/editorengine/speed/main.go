@@ -7,9 +7,9 @@ import (
 )
 
 func main() {
-	commands := map[string]func([]string) error{"dump": dump, "one": one, "crowd": crowd, "profile": profile}
+	commands := map[string]func([]string) error{"dump": dump, "heap": heap, "one": one, "crowd": crowd, "profile": profile}
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: speed dump|one|crowd|profile [flags]")
+		fmt.Fprintln(os.Stderr, "usage: speed dump|heap|one|crowd|profile [flags]")
 		os.Exit(2)
 	}
 	if err := commands[os.Args[1]](os.Args[2:]); err != nil {

@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,7 +119,8 @@ type sample struct {
 const ms = float64(time.Millisecond)
 
 func engineOf(instances int) (*editorengine.Engine, error) {
-	engine, err := editorengine.New(editorengine.Config{Instances: instances})
+	heap, _ := strconv.ParseUint(os.Getenv("SPEED_HEAP_MIB"), 10, 64)
+	engine, err := editorengine.New(editorengine.Config{Instances: instances, HeapLimit: heap << 20})
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +133,64 @@ func engineOf(instances int) (*editorengine.Engine, error) {
 	}
 	fmt.Printf("%d instances started in %s, GOMAXPROCS %d\n", instances, time.Since(began).Round(time.Millisecond), runtime.GOMAXPROCS(0))
 	return engine, nil
+}
+
+func heap(args []string) error {
+	flags := flag.NewFlagSet("heap", flag.ExitOnError)
+	paths := flags.String("cases", "", "")
+	rounds := flags.Int("rounds", 3, "")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	for path := range strings.SplitSeq(*paths, ",") {
+		file, err := readCases(path)
+		if err != nil {
+			return err
+		}
+		engine, err := engineOf(1)
+		if err != nil {
+			return err
+		}
+		type tally struct {
+			calls, over int
+			other       string
+			took        []float64
+		}
+		by := map[string]*tally{}
+		var names []string
+		for range *rounds {
+			for _, c := range file.Cases {
+				name := fmt.Sprintf("%3d between, %s", c.Between, c.Edit)
+				if by[name] == nil {
+					by[name] = &tally{}
+					names = append(names, name)
+				}
+				one := by[name]
+				one.calls++
+				sent, _ := file.request("whole", c)
+				_, took, err := engine.CallTimed(context.Background(), sent)
+				switch {
+				case errors.Is(err, editorengine.ErrMemoryLimit):
+					one.over++
+				case err != nil:
+					one.other = err.Error()
+				default:
+					one.took = append(one.took, float64(took.Run)/ms)
+				}
+			}
+		}
+		for _, name := range names {
+			one := by[name]
+			slices.Sort(one.took)
+			middle := 0.0
+			if len(one.took) > 0 {
+				middle = at(one.took, 0.5)
+			}
+			fmt.Printf("HEAP %6d blocks, %s: %d of %d calls passed the memory limit, median of the others %.0f ms %s\n", file.Rows, name, one.over, one.calls, middle, one.other)
+		}
+		engine.Close()
+	}
+	return nil
 }
 
 func one(args []string) error {

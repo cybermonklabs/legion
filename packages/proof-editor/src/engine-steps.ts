@@ -7,7 +7,7 @@ import { createHeadlessProof } from "./lib-headless.js";
 import { sound, type Went, wentBy } from "./steps/carry";
 import { mergeLate, type Verdict } from "./steps/server";
 import type { Commit, Waiting, Wire } from "./steps/side";
-import { type Gap, Outside, Shrunk } from "./engine-window";
+import { type Gap, Outside, seenIn, Shrunk } from "./engine-window";
 
 export const speedClock = (): number => {
   const scope = globalThis as { speedClock?: () => number; performance?: { now(): number } };
@@ -130,6 +130,8 @@ function stepsIn(schema: Schema) {
     if (batch.version !== version) {
       const told = new Map(known?.map((one) => [one.key, one]));
       let next = 0;
+      if (shrunk && !shrunk.has(seenIn(batch.waiting, schema)))
+        throw new Outside("a block that the writer saw is in a part of the text that did not come");
       const waiting = shrunk ? shrunk.waiting(batch.waiting) : batch.waiting;
       const merge = () =>
         mergeLate(

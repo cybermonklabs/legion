@@ -1,4 +1,4 @@
-import type { Node as PmNode } from "@milkdown/kit/prose/model";
+import { Node as PmNode, type Schema } from "@milkdown/kit/prose/model";
 import type { StepMap } from "@milkdown/kit/prose/transform";
 import { mapOf, runs, Text, unrun, type Went } from "./steps/carry";
 import type { Commit, Waiting, Wire } from "./steps/side";
@@ -13,6 +13,7 @@ interface Place {
 }
 
 const INNER = 2;
+const SHELLS = 2;
 const PLACES = ["from", "to", "gapFrom", "gapTo", "target", "pos"] as const;
 
 export class Outside extends Error {}
@@ -87,6 +88,10 @@ export class Shrunk {
       gaps = through(own, mapFor(wire.step));
       return { ...wire, step: inStep(wire.step, (pos) => shrink(own, pos)) };
     });
+  }
+
+  has(places: readonly (readonly [number, number])[]): boolean {
+    return !this.first.some(({ at, size }) => places.some(([from, to]) => from < at + size && to > at));
   }
 
   waiting(given: Waiting): Waiting {
@@ -166,6 +171,58 @@ export interface Entry {
   readonly to: number;
   readonly size: number;
 }
+
+export function seenIn(waiting: Waiting, schema: Schema): [number, number][] {
+  let end = 0;
+  const places = waiting.side.names.map(([from, n]) => {
+    const at = end;
+    end += n;
+    return { from, n, at };
+  });
+  const out: [number, number][] = [];
+  const add = (first: number, last: number) => {
+    for (const { from, n, at } of places) {
+      const start = Math.max(first, from);
+      const stop = Math.min(last + 1, from + n);
+      if (start < stop) out.push([at + start - from, at + stop - from]);
+    }
+  };
+  for (const { near } of waiting.edits) {
+    if (!near) continue;
+    const [before, held, after, now] = near.seen;
+    for (const [page, runsOf] of [
+      [before, held],
+      [after, now],
+    ] as const) {
+      const names = unrun(runsOf);
+      const { children } = PmNode.fromJSON(schema, page);
+      let offset = 0;
+      children.forEach((node, n) => {
+        const start = offset;
+        offset += node.nodeSize;
+        const ends = n <= SHELLS || n >= children.length - 1 - SHELLS;
+        if (!ends && !children.slice(Math.max(0, n - SHELLS), n + SHELLS + 1).some(({ content }) => content.size)) return;
+        let first = start;
+        for (let i = start + 1; i <= offset; i++)
+          if (i === offset || names[i] !== (names[i - 1] as number) + 1) {
+            add(names[first] as number, names[i - 1] as number);
+            first = i;
+          }
+      });
+    }
+  }
+  return merged(out);
+}
+
+const merged = (places: readonly [number, number][]): [number, number][] => {
+  const out: [number, number][] = [];
+  for (const [from, to] of [...places].sort((a, b) => a[0] - b[0])) {
+    const last = out.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else out.push([from, to]);
+  }
+  return out;
+};
 
 export function touchedBy(
   steps: readonly Wire[],

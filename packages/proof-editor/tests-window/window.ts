@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import type { Node as PmNode, Schema } from "@milkdown/kit/prose/model";
 import { Step } from "@milkdown/kit/prose/transform";
 import { type StepsAnswer, type StepsRequest, stepsOp } from "../src/engine-steps";
-import { type Gap, nearest, touchedBy, windowOf } from "../src/engine-window";
+import { type Gap, nearest, seenIn, touchedBy, windowOf } from "../src/engine-window";
 import type { Verdict } from "../src/steps/server";
 import type { Commit } from "../src/steps/side";
 
@@ -94,6 +94,8 @@ export function compare(late: Late): void {
     count(`no places: ${(error as Error).message}`);
     return;
   }
+  const own = at;
+  if (!process.env.UNSEEN) at = [...own, ...seenIn(batch.waiting, schema)];
   const want = parts(out);
   let after = doc;
   for (const { step } of out.commits) after = Step.fromJSON(schema, step as never).apply(after).doc as PmNode;
@@ -112,7 +114,7 @@ export function compare(late: Late): void {
   const overlap = windowOf(doc.children.map((node) => node.nodeSize), since.map(({ map }) => map), [], 0)
     .filter(({ size }) => !size)
     .some(({ from }) =>
-      windowOf(doc.children.map((node) => node.nodeSize), since.map(({ map }) => map), at, 0, true)
+      windowOf(doc.children.map((node) => node.nodeSize), since.map(({ map }) => map), own, 0, true)
         .filter(({ size }) => !size)
         .some((one) => one.from === from)
     );

@@ -13,7 +13,7 @@ one() {
 }
 export -f one
 {
-  for check in "fault-beside|BESIDE=0" "fault-nearest|NEAREST=1"; do
+  for check in "fault-beside|BESIDE=0" "fault-nearest|NEAREST=1" "fault-unseen|UNSEEN=1"; do
     echo "${check%%|*}|zz-live|PADS=30 FROM=61001 RUNS=6 ${check#*|} OPTS='[{\"N\":3,\"merge\":true},{\"N\":3,\"merge\":true,\"table\":true}]'"
   done
   for part in $(seq 0 "${LIVE_PARTS:-11}"); do

@@ -101,11 +101,25 @@ for stage in "$@"; do
       "$work/speed-names" profile --cases "$work/c$rows.json" --form $form --between 5
     done; done
     ;;
-  crowd | crowd-large)
-    rows=200
-    [ "$stage" = crowd-large ] && rows=2000
+  heap)
+    for letters in 1 40; do
+      lists=
+      for rows in 2000 4000 6000 8000 10000; do
+        bun "$speed/cases.ts" --rows $rows --each 9 --between 5,100 --letters $letters --out "$work/h$rows-$letters.json" || exit 1
+        lists+=,$work/h$rows-$letters.json
+      done
+      for mib in 128 256; do
+        echo "$letters letters in a batch of letters, a limit of $mib MiB"
+        SPEED_HEAP_MIB=$mib "$go_bin" heap --cases "${lists:1}"
+      done
+    done
+    ;;
+  crowd | crowd-large | crowd-mixed)
     docs=
     for n in 1 2 3 4 5 6; do
+      rows=200
+      [ "$stage" = crowd-large ] && rows=2000
+      [ "$stage$n" = crowd-mixed1 ] && rows=2000
       bun "$speed/cases.ts" --rows $rows --each 12 --between 0,1,5 --seed $((n * 101)) --out "$work/t$rows-$n.json" || exit 1
       docs+=,$work/t$rows-$n.json
     done
@@ -121,7 +135,7 @@ for stage in "$@"; do
       crowd "$form-away" --form $form --away 40ms --db 10ms
       crowd "$form-away-uploads" --form $form --away 40ms --db 10ms --uploads 3 --upload "$work/upload.json"
     done
-    [ "$stage" = crowd-large ] && continue
+    [ "$stage" = crowd ] || continue
     for form in whole window; do
       crowd "$form" --form $form
       crowd "$form-uploads" --form $form --uploads 3 --upload "$work/upload.json"

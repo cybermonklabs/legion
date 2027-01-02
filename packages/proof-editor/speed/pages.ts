@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { Fragment, type Node as PmNode, Slice } from "@milkdown/kit/prose/model";
 import { ReplaceStep, Step } from "@milkdown/kit/prose/transform";
+import { seenIn } from "../src/engine-window";
 import { mapOf, type Went } from "../src/steps/carry";
 import { batchOf, type CaseFile, linesOf } from "./cases";
 import { rng, schema, Writer } from "./texts";
@@ -125,7 +126,7 @@ class Page {
       page: this.doc.pages.indexOf(this),
       version,
       batch,
-      at: [[at, at]],
+      at: [[at, at], ...seenIn(batch.waiting, schema)],
       ids: [this.writer.id(), this.writer.id()],
       letters: letters.length,
     });

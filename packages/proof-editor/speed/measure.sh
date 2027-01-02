@@ -2,7 +2,7 @@
 set -u
 version=$1
 shift
-stages=${*:-proof one crowd}
+stages=${*:-proof one crowd crowd-mixed heap}
 root=$(git rev-parse --show-toplevel) || exit 1
 trial=${TRIAL:-$TMPDIR/trial}
 runs=$trial/engine/runs

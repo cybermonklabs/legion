@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { Fragment, type Node as PmNode, Slice } from "@milkdown/kit/prose/model";
 import { ReplaceStep, type Step, Transform } from "@milkdown/kit/prose/transform";
 import type { Batch } from "../src/engine-steps";
+import { seenIn } from "../src/engine-window";
 import { doStep, finer, MoveStep, namesFor, opOf, wentBy } from "../src/steps/carry";
 import { type Commit, type Edit, Side } from "../src/steps/side";
 import { rng, type Rng, rowsOf, schema, textOf, Writer } from "./texts";
@@ -79,7 +80,7 @@ export function batchOf(
   return { version, steps: side.wire(edits), waiting: side.waiting(edits) };
 }
 
-function caseOf(doc: PmNode, version: number, between: number, n: number, r: Rng): Case {
+function caseOf(doc: PmNode, version: number, between: number, n: number, r: Rng, letters = 1): Case {
   const edit = (["letter", "paste", "move"] as const)[n % 3] as Case["edit"];
   const near = between > 0 && n % 2 === 1;
   const lines = linesOf(doc).filter(({ node }) => node.content.size > 45);
@@ -162,12 +163,19 @@ function caseOf(doc: PmNode, version: number, between: number, n: number, r: Rng
     ];
   }
   const writer = new Writer(r);
+  const gestures = [steps];
+  if (edit === "letter")
+    for (let i = 1; i < letters; i++) {
+      const p = (at[0] as [number, number])[0] + i;
+      gestures.push([new ReplaceStep(p, p, new Slice(Fragment.from(schema.text("x")), 0, 0))]);
+    }
+  const batch = batchOf(`w${n}`, edit, gestures, base, version - between);
   return {
     between,
     edit,
     near,
-    batch: batchOf(`w${n}`, edit, [steps], base, version - between),
-    at,
+    batch,
+    at: [...at, ...seenIn(batch.waiting, schema)],
     since,
     ids: Array.from({ length: 4 }, () => writer.id()),
   };
@@ -181,12 +189,12 @@ export interface CaseFile {
   readonly cases: readonly Case[];
 }
 
-export function casesOf(rows: number, each: number, betweens: readonly number[], seed: number): CaseFile {
+export function casesOf(rows: number, each: number, betweens: readonly number[], seed: number, letters = 1): CaseFile {
   const doc = textOf(rows, seed);
   const r = rng(seed + 1);
   const version = 1000;
   const cases = betweens.flatMap((between) =>
-    Array.from({ length: each }, (_, n) => caseOf(doc, version, between, n, r))
+    Array.from({ length: each }, (_, n) => caseOf(doc, version, between, n, r, letters))
   );
   return {
     rows: rowsOf(doc),
@@ -204,6 +212,7 @@ if (import.meta.main) {
       each: { type: "string", default: "60" },
       between: { type: "string", default: "0,1,5,20,100" },
       seed: { type: "string", default: "515" },
+      letters: { type: "string", default: "1" },
       out: { type: "string" },
     },
   });
@@ -211,7 +220,8 @@ if (import.meta.main) {
     Number(values.rows),
     Number(values.each),
     (values.between as string).split(",").map(Number),
-    Number(values.seed)
+    Number(values.seed),
+    Number(values.letters)
   );
   const json = JSON.stringify(file);
   writeFileSync(values.out as string, json);
