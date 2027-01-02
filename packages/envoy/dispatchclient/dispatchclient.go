@@ -51,14 +51,17 @@ type Invocation struct {
 // the route's {name} parameters and Query holds the query keys. Body takes Multipart, *Multipart,
 // a dispatchwire value encoded as JSON, or nil. Key is the Idempotency-Key of a write and
 // Invocation adds its invocation headers. Keyless writes send neither and get one attempt.
+// RetryTokenNotChecked lets a keyed write repeat a token check refusal at the server's Retry-After
+// or after one second if it supplies no usable wait.
 type Request struct {
-	Route      tools.Route
-	Path       map[string]string
-	Query      url.Values
-	Body       any
-	Key        string
-	Keyless    bool
-	Invocation *Invocation
+	Route                tools.Route
+	Path                 map[string]string
+	Query                url.Values
+	Body                 any
+	Key                  string
+	Keyless              bool
+	Invocation           *Invocation
+	RetryTokenNotChecked bool
 }
 
 // Answer is the server's answer to one request: its status, its headers and its body as sent.
@@ -88,13 +91,15 @@ const (
 
 // Error is a failed request. Problem is the server's RFC 9457 problem, or one that the client
 // made, such as SERVER_LACKS_OPERATION after a fresh read of the document. Outcome says what a
-// write did. Sent is false when no byte of the request went out. Body holds the server's refusal
-// bytes as sent, including any fields specific to the operation.
+// write did. Sent is false when the request reached no Dispatch server. Body holds the server's
+// refusal bytes, including operation-specific fields. Airlock holds details of an egress proxy
+// refusal if the proxy itself answered.
 type Error struct {
 	Problem dispatchwire.Problem
 	Body    []byte
 	Outcome Outcome
 	Sent    bool
+	Airlock *AirlockRefusal
 }
 
 func (e *Error) Error() string { return e.Problem.Detail }
