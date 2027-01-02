@@ -7,6 +7,10 @@ import type {
   MessageThreadPage,
   MessageWithTrees,
 } from "@legion/contracts";
+import type {
+  CommentReadV2,
+  PageOfCommentThreadLogItemV2,
+} from "@legion/contracts/dispatch-api-v2";
 
 import type { AgentCommentRow } from "../api/read-shapes";
 import type { CommentRead } from "../api/types";
@@ -159,9 +163,15 @@ export function agentRow(read: AgentConversationRead): AgentCommentRow {
   };
 }
 
-export const commentAnswer = ({ comment, replies }: CommentRead) => ({ ...comment, replies });
+export const commentAnswer = ({ comment, replies }: CommentRead): CommentReadV2 => ({
+  ...comment,
+  replies,
+});
 
-export function commentThreadsAnswer({ remaining, threads }: CommentThreadPage) {
+export function commentThreadsAnswer({
+  remaining,
+  threads,
+}: CommentThreadPage): PageOfCommentThreadLogItemV2 {
   const items = (threads ?? []).map(({ last_activity_at, ...thread }) => ({
     ...commentAnswer(thread),
     last_activity_at,
