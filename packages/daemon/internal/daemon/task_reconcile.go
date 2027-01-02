@@ -1591,6 +1591,9 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 	if err != nil || issue == nil {
 		return nil, false, err
 	}
+	if fact := intake.TaskReadmissionFact(snapshot); fact != nil && fact.Todo == nil && clearOfRecordedRootClose(snapshot, *issue) != nil {
+		return nil, false, errTaskRootAdmissionMoved
+	}
 	snapshot = workflowReadmissionForIssue(snapshot, issue)
 	if intake.TaskReadmissionFact(snapshot) != nil {
 		history, resumed, err := q.recoverSnapshotRootReopen(ctx, snapshot, *issue)

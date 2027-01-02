@@ -5,9 +5,10 @@ body: |-
   Dispatch counts that as clearing the close. The controller's later todo does not readmit the root,
   so the record kept the verified close and the daemon asked Dispatch to close the delivered root
   again before any architect's turn. The automatic close of the root now waits while the record still
-  holds the verified close and Dispatch shows that same close cleared. A todo that readmits the root
-  still gives its architect the turn first, and a close that Dispatch does not show cleared still
-  gets its automatic close.
+  holds the verified close and Dispatch shows that same close cleared, and the issue worker's later
+  reads of the root take it as not readmitted instead of failing. A todo that readmits the root still
+  gives its architect the turn first, and a close that Dispatch does not show cleared still gets its
+  automatic close.
 time: 2027-01-02T14:08:09Z
 custom:
   Issue: INFRA-7352
