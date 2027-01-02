@@ -81,7 +81,7 @@ import {
 } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
-import type { WriteBounds } from "../../api/client";
+import type { AgentStatesRead, WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { lostConnectionReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
@@ -4267,7 +4267,9 @@ test("a comment-delivery retry stays offered when the target is known by its rec
     await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
     await waitFor(() =>
       expect(
-        queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
+        queryClient
+          .getQueriesData<AgentStatesRead>({ queryKey: ["agent-states"] })
+          .map(([, read]) => read?.rows)
       ).toContainEqual([
         expect.objectContaining({ from_record: true, session_id: "worker-session" }),
       ])

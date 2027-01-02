@@ -208,6 +208,11 @@ Each concern goes through one module (paths under `web/src/`):
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
+- Whether an agent runs: the agent registry (`features/refs/agent-registry.ts`), one answer for a name's mark, a claim's holder and the lists of agents.
+  While Dispatch says `absence_unknown`, each agent that is not live, or that the list lacks, is `unknown`: no page says that it stopped or does not answer, and a page shows when it was last seen where it has that time.
+  The read of the named agents' states brings that word with its rows.
+  A page that holds the whole list reads the word from `GET /api/v2/agents?limit=1` at the pace of the list, since `GET /api/v1/agents` has no place for it, and a failed read of the word counts as not known.
+
 - Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines and its three views, as around the Agents page's list and the Conversation's turns.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.

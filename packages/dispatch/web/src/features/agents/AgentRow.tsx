@@ -26,6 +26,7 @@ import {
 } from "../../theme/shell-classes";
 import { useHeldSends } from "../conversation/held-sends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import type { AgentState } from "../refs/agent-registry";
 import { buildMachinePath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
 import { type AgentReply, agentSendKey } from "./AgentMessageComposer";
@@ -77,6 +78,7 @@ export function AgentRow({
   rolesOpen,
   section,
   selected,
+  state,
   unreadReplies,
   waitingOnAgent,
 }: {
@@ -116,6 +118,7 @@ export function AgentRow({
   section: string;
   pod: AgentPodRow | undefined;
   selected: boolean;
+  state: AgentState;
   /** Replies to this session the reader has not read, from the viewer's agent state. The page
    *  reads that state once for its grouping and hands each row its own number: a query of the
    *  row's own would be one more subscription to the same key per mounted row. */
@@ -253,14 +256,8 @@ export function AgentRow({
             ))}
           </CappedGroup>
         )}
-        {/* A session that has missed its heartbeats is still listed and still worth
-            messaging, so the row says which it is rather than looking like any other: its
-            name's mark alone is a ring a reader would have to hover. */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-          />
+          <AgentUnresponsiveNote lastSeen={agent.last_seen} state={state} />
           <span className={`whitespace-nowrap text-xs ${textMutedOnCanvas}`}>
             {agent.last_activity === null ? (
               "No Dispatch activity"

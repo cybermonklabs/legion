@@ -704,6 +704,22 @@ test("Agents shows the shared empty state when Envoy has no live sessions", asyn
   }
 });
 
+test("while Envoy can't tell which agents are running, an empty Agents list says so and not that no agent is connected", async () => {
+  const absence = spyOn(api, "agentAbsenceUnknown").mockResolvedValue(true);
+  const page = renderAgents({ listedAgents: [] });
+
+  try {
+    expect(await screen.findByTestId("agents-running-unknown")).toHaveTextContent(
+      "Envoy can't tell right now which agents are running."
+    );
+    expect(screen.queryByText("No agents are connected.")).not.toBeInTheDocument();
+  } finally {
+    page.view.unmount();
+    page.restore();
+    absence.mockRestore();
+  }
+});
+
 test("Agents labels an untitled session the way every other surface does", async () => {
   const untitled: Agent = { ...agents[1], session_id: "0123456789abcdef", title: "" };
   const page = renderAgents({ listedAgents: [untitled] });

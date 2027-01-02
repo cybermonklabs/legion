@@ -191,7 +191,7 @@ async function openDocumentWith(read: () => Promise<SubscriberList>) {
       token: "sha256:design-notes",
     }),
     spyOn(api, "getArtifactSubscribers").mockImplementation(read),
-    spyOn(api, "listAgentStates").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
   ];
   const { view } = renderDocumentPage();
   await screen.findByTestId("artifact-header");

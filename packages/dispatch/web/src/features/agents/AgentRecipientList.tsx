@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
+import { AGENTS_RUNNING_UNKNOWN } from "../../api/client";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useCachedAgentText } from "../refs/AgentName";
 import { registeredAgent, useAgentRows } from "../refs/agent-registry";
@@ -19,7 +20,7 @@ export function AgentRecipientList({
   selected,
   triggerRef,
 }: AgentRecipientListProps): ReactNode {
-  const { agents, isError, isPending, refetch } = useAgentRows();
+  const { absenceUnknown, agents, isError, isPending, refetch } = useAgentRows();
   const text = useCachedAgentText();
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
@@ -38,9 +39,11 @@ export function AgentRecipientList({
       emptyMessage={
         isPending
           ? "Loading agents…"
-          : agents.length === 0
-            ? "No agent is connected."
-            : "No agent matches that."
+          : agents.length > 0
+            ? "No agent matches that."
+            : absenceUnknown === true
+              ? AGENTS_RUNNING_UNKNOWN
+              : "No agent is connected."
       }
       error={isError ? "Could not load agents." : null}
       label={label}

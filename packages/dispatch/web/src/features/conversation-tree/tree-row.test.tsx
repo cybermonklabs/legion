@@ -3,6 +3,7 @@ import type { Actor, DisplayTree, IssueAskRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -168,7 +169,7 @@ async function labelOf(
   }
   const listed = spyOn(api, "listIssueAsks").mockResolvedValue([...asks]);
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const states = spyOn(api, "listAgentStates").mockResolvedValue([] as never);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const view = render(
     <QueryClientProvider client={client}>
       <NoTooltips>
@@ -281,7 +282,7 @@ test("an option's description stands on its line after its label, and the option
 
 test("an agent is named in a row's menu by its session's title, and an agent with no title is called an agent, never by its id", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const states = spyOn(api, "listAgentStates").mockResolvedValue([] as never);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   try {
     const page = (node: ReactNode) => <NoTooltips>{node}</NoTooltips>;

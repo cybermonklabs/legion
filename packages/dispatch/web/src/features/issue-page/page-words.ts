@@ -478,6 +478,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   pinned: "Pinned",
   labels_left_one: "label",
   labels_left_many: "labels",
+  last_seen: "last seen",
   route: "Route",
   name_version: "Name version",
   new_document: "New document",

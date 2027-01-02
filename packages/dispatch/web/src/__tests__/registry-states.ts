@@ -2,15 +2,18 @@ import { type Mock, spyOn } from "bun:test";
 import type { Agent, AgentStateRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
-import { api, statesOfList } from "../api/client";
+import { type AgentStatesRead, api, statesOfList } from "../api/client";
 import { agentStatesQuery, chunkNames } from "../features/refs/agent-registry";
 import { answerRequests } from "./network";
 
 export function statesOf(
-  agents: readonly Agent[] | (() => readonly Agent[])
-): (sessions: readonly string[], roles: readonly string[]) => Promise<AgentStateRow[]> {
-  return async (sessions, roles) =>
-    statesOfList(typeof agents === "function" ? agents() : agents, sessions, roles);
+  agents: readonly Agent[] | (() => readonly Agent[]),
+  absenceUnknown: () => boolean = () => false
+): (sessions: readonly string[], roles: readonly string[]) => Promise<AgentStatesRead> {
+  return async (sessions, roles) => ({
+    absenceUnknown: absenceUnknown(),
+    rows: statesOfList(typeof agents === "function" ? agents() : agents, sessions, roles),
+  });
 }
 
 export interface RegistrySpies {
@@ -28,9 +31,10 @@ export function answerRegistry(answer: ListenerAnswer, spies?: RegistrySpies): R
     return typeof answer === "function" ? answer() : answer;
   };
   listAgents.mockImplementation(listed);
-  listAgentStates.mockImplementation(async (sessions, roles) =>
-    statesOfList(await listed(), sessions, roles)
-  );
+  listAgentStates.mockImplementation(async (sessions, roles) => ({
+    absenceUnknown: false,
+    rows: statesOfList(await listed(), sessions, roles),
+  }));
   return { listAgentStates, listAgents };
 }
 
@@ -43,7 +47,7 @@ export function seedChunk(
   const { roles, sessions } = chunkNames(values);
   client.setQueryData(
     agentStatesQuery(values).queryKey,
-    statesOfList(agents, sessions, roles),
+    { absenceUnknown: false, rows: statesOfList(agents, sessions, roles) },
     options
   );
 }

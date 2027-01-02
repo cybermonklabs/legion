@@ -168,6 +168,7 @@ const REFUSAL_FAMILIES: Readonly<Record<string, RefusalWrite>> = {
 };
 
 const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
+  "agent-absence": "whether the server can tell which agents have stopped: one flag",
   "agent-artifacts": "a session's files and their names",
   "agent-pods": "the pods sessions run in: states, use against limits, last model calls and spend",
   "agent-states":

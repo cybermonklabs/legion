@@ -47,6 +47,14 @@ export const agentsQuery = () =>
     staleTime: 10_000,
   });
 
+export const agentAbsenceQuery = () =>
+  queryOptions({
+    queryKey: ["agent-absence"],
+    queryFn: () => api.agentAbsenceUnknown(),
+    networkMode: "always",
+    staleTime: 10_000,
+  });
+
 const SESSION = "session:";
 const ROLE = "role:";
 
@@ -142,6 +150,7 @@ export interface AgentRegistry {
   state(sessionId: string): AgentState;
   title(sessionId: string): string | undefined;
   lastSeen(sessionId: string): number | undefined;
+  readonly absenceUnknown: boolean | undefined;
   readonly titles: ReadonlyMap<string, string>;
   readonly rows: readonly AgentRow[] | undefined;
   readonly known: boolean;

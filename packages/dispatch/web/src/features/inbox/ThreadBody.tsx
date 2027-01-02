@@ -32,7 +32,7 @@ import {
   useState,
 } from "react";
 import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
-import { api } from "../../api/client";
+import { AGENT_RUNNING_UNKNOWN, api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
@@ -1402,7 +1402,7 @@ function AgentThreadBody({
       {}
       {opening === undefined && agent === undefined && !live.isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
-          {ENDED_SESSION_LINE}
+          {live.absenceUnknown === true ? AGENT_RUNNING_UNKNOWN : ENDED_SESSION_LINE}
         </p>
       ) : null}
     </>
