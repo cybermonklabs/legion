@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -103,7 +104,7 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 			waiting = append(unfinished, waiting[size:]...)
 			batch, page, tries = min(2*batch, int(keyFillRows)), min(2*page, sessionPageEntries), rowTries{}
 			continue
-		case stopsKeyFill(err):
+		case errors.Is(err, ErrKeyFillStrayed):
 			return err
 		case ctx.Err() != nil:
 			return ctx.Err()

@@ -5,8 +5,13 @@ On a disk that other work keeps busy, each such write can take most of a second,
 So every cluster that `packages/envoy/internal/testnats` starts keeps its stores in `/dev/shm`, as files on a memory filesystem.
 
 The cluster goes to the disk instead, under `TEST_TMPDIR`, where `/dev/shm` is no memory filesystem, has less than 16 MiB free (`memoryStoreRoom`), or refuses the lock described below.
-The test's log says for each cluster where its stores are and, on the disk, why.
-A single server is on the disk unless its test starts it with `StartOnMemoryFilesystem`, which fails the test where `/dev/shm` is no memory filesystem and goes to the disk in the other two cases.
+The test's log says where the stores of each cluster are, and those of each single server that asks for memory, and it says why where they are on the disk.
+A single server is on the disk unless its test starts it with one of these:
+
+- `URLInMemory` or `StartGrantedInMemory`, which go to the disk in the same three cases as a cluster.
+  They are for a test whose result depends on how soon its server answers a write, as the listener's tests of its lease do: on a busy disk that answer can take seconds, and the lease lapses.
+
+- `StartOnMemoryFilesystem`, which fails the test where `/dev/shm` is no memory filesystem and goes to the disk in the other two cases.
 
 ## Room
 
@@ -21,7 +26,7 @@ So every test server starts with `LargeFileStoreLimit`, a fixed limit, where its
 nats-server 2.10.29, which `//packages/envoy/scripts:forced_order_v2_10_29_test` runs, takes that limit from a configuration file only, so its clusters keep the share.
 
 A server that finds no room stops the stream or turns its JetStream off, and its test waits for an answer that never comes.
-For a member of a cluster in memory and for the server of `StartOnMemoryFilesystem`, the test then also fails with a line that names the server and what was free in `/dev/shm`; no other server is named.
+For a member of a cluster in memory and for a single server there, the test then also fails with a line that names the server and what was free in `/dev/shm`; no other server is named.
 
 ## What a killed test leaves
 

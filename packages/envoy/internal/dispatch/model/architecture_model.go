@@ -19,7 +19,6 @@ type ArchitectureSource struct {
 	ID             int64      `json:"-"`
 	Repo           string     `json:"repo"`
 	Branch         string     `json:"branch"`
-	Enabled        bool       `json:"enabled"`
 	InstallationID int64      `json:"-"`
 	CreatedBy      Actor      `json:"created_by"`
 	CreatedAt      time.Time  `json:"created_at"`

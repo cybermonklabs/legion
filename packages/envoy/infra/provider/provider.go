@@ -28,12 +28,14 @@ func New() (p.Provider, error) {
 			infer.ComponentF(aws.NewSecretsBroker),
 			infer.ComponentF(aws.NewEventStore),
 			infer.ComponentF(aws.NewRoleService),
+			infer.ComponentF(aws.NewFanout),
 			infer.ComponentF(gcp.NewNatsHub),
 			infer.ComponentF(gcp.NewClusteredNatsHub),
 			infer.ComponentF(gcp.NewDispatch),
 			infer.ComponentF(gcp.NewEventStore),
 			infer.ComponentF(gcp.NewWebhookIntake),
 			infer.ComponentF(gcp.NewFanout),
+			infer.ComponentF(gcp.NewEnvoyLogin),
 		).
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),

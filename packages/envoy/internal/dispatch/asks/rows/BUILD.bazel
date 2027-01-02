@@ -11,11 +11,13 @@ go_library(
         "waiting.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/rows",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/followrows",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",

@@ -22,13 +22,12 @@ const (
 	lockWaitSpanWhy        = "no state shows whether the role's default statement_timeout will cut a wait that queued behind the lock, since the waiter stays queued either way; synctest.Wait does not reach a Postgres backend; and the one later action, the holder's release, ends the wait, so the holder keeps the lock past that default before it lets go"
 )
 
-// Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
-// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the stale
-// meaning vector sweep's progress row, and a meaning graph build's session lock wait for their
+// Each owner lock that waits, a write phase's lock wait (WriteBatch.QueueLockWait), the search
+// items lock, the BM25 counts fill's row lock, and a meaning graph build's session lock wait for their
 // holder past the role's default statement_timeout and give their transaction back the bound in
 // force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large
-// document among them - holds its lock through its whole transaction, as a search items batch, a
-// BM25 counts fill batch and a stale sweep batch hold theirs. The role's default is
+// document among them - holds its lock through its whole transaction, as a search items batch
+// and a BM25 counts fill batch hold theirs. The role's default is
 // lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs the
 // wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend queued
 // behind it. The wait answers nil, and its transaction reads the role's default again. A shared
@@ -48,9 +47,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 
 	lock := func(owners ...Owner) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, owners...) }
-	}
-	approvals := func(ctx context.Context, tx pgx.Tx) error {
-		return LockMachineLoginApprovals(ctx, tx, "approvals@example.test")
 	}
 	writePhase := func(ctx context.Context, tx pgx.Tx) error {
 		return RunWrite(ctx, tx, func(b *WriteBatch) error {
@@ -96,11 +92,9 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			var open bool
 			return LockOwnerAndRead(ctx, tx, owners.issueA, `select closed_at is null from issues where key = $1`, []any{owners.issueA.Key}, &open)
 		}},
-		{name: "a person's machine-login approvals (LockMachineLoginApprovals)", hold: approvals, wait: approvals},
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
-		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder, waiter := beginLockWaitPair(t, slow.Pool, row.hold, lockWaitConnection(t, slow.Pool), row.wait)

@@ -8,3 +8,5 @@ package issues
 type DeliveryRankOrderForTest = deliveryRankOrder
 
 type DeliveryRankOrderUnreadForTest = deliveryRankOrderUnread
+
+var ReadEstimateRatioForTest = readEstimateRatio

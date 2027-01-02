@@ -79,10 +79,11 @@ When you change the action, also compare the SHA-256 of two builds with no cache
 A PostgreSQL service of a test with `size = "small"` keeps its data and log in a private directory under `/dev/shm` when there is room for its reservation: 512 MiB, 1,024 MiB for `postgres_dispatch_large`, or 2,048 MiB for `postgres_large`.
 A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size = "medium"` when there is room for that reservation.
 `postgres_dispatch` reserves 2,048 MiB for a medium test.
-On a remote worker each test has a `/dev/shm` of its own of 1 GiB, so a service that reserves more keeps its files on the disk there.
-So the cases of `cut_copies_answers_test` and `cut_copies_reads_test` are in two targets, and each runs one case at a time: two at once can fill more than 1 GiB.
-So each `second_addresses` part in `packages/envoy/internal/dispatch/api/tests/routes` runs four cases at a time: a case of a write keeps four databases to its end, so eight cases at once can fill 1 GiB.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
+On a remote worker each test has a `/dev/shm` of its own of 1 GiB, so a service that reserves more keeps its files on the disk there.
+So the cases of `cut_copies_answers_test` and `cut_copies_reads_test` are in two targets, and each runs one case at a time, which ends only once its own copy of the database is dropped: two cases at once, with the copies of the two before them not dropped yet, can fill more than 1 GiB.
+Each `second_addresses` part in `packages/envoy/internal/dispatch/api/tests/routes` runs four cases at a time: a case of a write keeps four databases to its end, so eight cases at once can fill 1 GiB.
+So `//packages/envoy/cmd/dispatch:dispatch_settings_readers_test` runs two cases at a time: a case keeps up to six databases to its end, so eight cases at once can fill 1 GiB.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.
 Until then it takes room that others reserved, so a test of any service there can fail with "No space left on device" beside such a service.
@@ -140,14 +141,14 @@ The `state_before_*` targets apply only the migrations older than their cutoff, 
 `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_held`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use `//bazel/clickhouse:state_migrated`.
 `clickhouse_replicas_first_migrated` restores that state on the first of two replicas only, and its test joins the second one to the store.
 `clickhouse_migrated_in_memory` uses `state_change_base`: despite its name, its store always lacks at least one migration.
-`clickhouse_before_phase_session_end`, `clickhouse_before_public_views_events_quota`, `clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
-The tests of the migration runner (`TestTheRunnerRecordsWhenItAppliedEachVersion`, `TestTheMigrationsApplyBeforeTheCIStreamExists`, `TestTwoRunnersApplyEachVersionOnceUnderTheKey` and `TestARunnerThatLostItsKeySendsNoFurtherStatement`) start from `clickhouse_before_public_views_events_quota`, one test to a target, and apply the migrations that its store lacks, the two newest when it was set.
+`clickhouse_before_phase_session_end`, `clickhouse_before_starting_state`, `clickhouse_before_stored_views_one_snapshot`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+The tests of the migration runner (`TestTheRunnerRecordsWhenItAppliedEachVersion`, `TestTheMigrationsApplyBeforeTheCIStreamExists`, `TestTwoRunnersApplyEachVersionOnceUnderTheKey` and `TestARunnerThatLostItsKeySendsNoFurtherStatement`) start from `clickhouse_before_stored_views_one_snapshot`, one test to a target, and apply the migrations that its store lacks: `20270101010323_stored_views_one_snapshot` and each one after it.
 Each new migration adds its own time to theirs: when they apply more than about five, move their cutoff forward, and leave at least two to apply, so that the two runners race over more than one version and the runner that loses its key after its first version leaves at least one to the other.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
 Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got.
-`clickhouse_migrated_held`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use this path.
+`clickhouse_migrated_held`, `clickhouse_volume_migrated`, `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` use this path.
 A later `Start` on two replicas always clears the store, and the test applies the migrations again.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
@@ -212,6 +213,7 @@ The restore uses ClickHouse's own refresh pause while loading tables and by defa
 Tests that reset the database can then create enabled refresh views.
 A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
 `clickhouse_migrated_held` and `clickhouse_volume_timeline_held` keep that startup pause on (`CLICKHOUSE_HOLD_VIEWS` in `bazel/clickhouse/BUILD.bazel`), so every refreshable view stays held from the server's start through each restore, and they give their tests `TELEMETRY_CLICKHOUSE_HOLDS_VIEWS`.
+The first is `clickhouse_migrated` with its views held: a test on it spends none of its time on the first runs of views it does not refresh, or on waiting for them.
 Their restorer (`storestate -restore -hold-views`, `telemetrytest.RestoreHeldFixture`) starts each snapshot view of the startup file for one refresh, holds it again, and fails unless every view is held at its end.
 Each test names the views it refreshes (`needViews` in `telemetry/timeline_stored_test.go`), and its first refresh of a view starts that view.
 The helper refuses requests to refresh views the test has left held.

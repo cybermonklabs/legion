@@ -22,6 +22,7 @@ import {
   nodeStateWord,
   nodeStateWords,
   nodeTypeName,
+  PLAN_WORDS,
   RESULT_VERDICT_WORDS,
   VERIFICATION_WORDS,
 } from "./page-words";
@@ -33,6 +34,7 @@ import {
   type WordClash,
   type WordFile,
 } from "./page-words-parts";
+import { PLAN_WORDS as PLAN_WORDS_DRAWN } from "./plan-filter/plan-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
 const schema = compiledBlockSchema;
@@ -498,4 +500,8 @@ test("no key is given by two of the files the page's words are joined from", () 
     ({ key, files: [first, second] }) => `${key}: ${first} and ${second}`
   );
   expect(clashes).toEqual([]);
+});
+
+test("the plan chart draws the page's own plan words: the chart reads them from its own module, so a word added to the table elsewhere would be drawn nowhere", () => {
+  expect({ ...PLAN_WORDS }).toEqual({ ...PLAN_WORDS_DRAWN });
 });

@@ -21,6 +21,7 @@ A listener that serves a session therefore has the old path stored for it, with 
 
 - The session's program must reach the listener with the session's own token, and not with a shared one (`ENVOY_TOKEN`).
   A request with a shared token stores no path.
+  For such a session the listener looks only every five minutes whether it has signed in on the native path, so both paths can serve it for that long and its mail can come twice.
   Where the command answers `no_path`, a registration with the session's own token ends that too, and not only a sign-in.
 
 ## Before a move
@@ -29,6 +30,7 @@ The command needs the platform identity token of the tool that moves sessions, w
 The hub gives that login the grant `natsgrant.SessionMove`, and the sign-in service admits it by its `session-move` entry.
 The sign-in service must offer the native path to the session, and the session's program must have said that it can run it.
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
+On the servers that hold the log, `envoy-infra topology apply` makes that store once each auth service that answers them runs a release that declares it.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
 Before a session that follows `notifications.envoy.github_rate.…` moves, the stack must run a release whose mail service delivers that lane.
 Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.
@@ -54,10 +56,43 @@ So first upgrade each daemon that writes to it, and then wait until its messages
 
 ## Several moves at the same time
 
-Move at most three sessions at the same time, each with its own run of the command.
-A session counts from the start of its move until its program has changed to the new path, which can be later than the end of the move.
-For that long the session's client goes on asking the listener for its old path, and each time the listener refuses it with `path_elsewhere`.
-That is about 27 refusals in 10 minutes for one session, and the alarm `envoy_registration_refused` fires above 100 for one cause: three sessions stay below it, and four do not.
+Move at most 100 sessions at the same time, each with its own run of the command.
+
+Write the ids of the sessions in a file, one for each line, and start the runs together:
+
+```bash
+mapfile -t sessions <sessions.txt
+runs=$(mktemp -d)
+for n in "${!sessions[@]}"; do
+  echo "$runs/$n.progress has the progress of ${sessions[n]}"
+done
+for n in "${!sessions[@]}"; do
+  (
+    envoy-admin session move --to native \
+      --servers tls://hub.example.test:4222 \
+      --sign-in-url https://sign-in.example.test \
+      --token-file /run/session-move/token \
+      -- "${sessions[n]}" >"$runs/$n.result" 2>"$runs/$n.progress" </dev/null
+    echo "${sessions[n]} ended with $?" >"$runs/$n.end"
+    cat "$runs/$n.result" >>"$runs/$n.end"
+    cat "$runs/$n.end"
+  ) &
+done
+wait
+```
+
+This first prints which file has the progress of each session, and then the exit code and the result of each run as soon as it ends.
+A session without an exit code still moves, and a move can wait without a limit for the delete of the old consumer.
+Its file says what the run waits for, and for a wrong call, which ends with 2, what was wrong.
+Act on the exit code and the result as ["How it ends"](#how-it-ends) says.
+For 75 that is mostly to run the same command again.
+A run can end with 0 and still leave a topic behind, and no later run of the command prints that topic again.
+
+After the end of its move, a session's program can still ask the listener for the old path, until it has changed to the new one.
+Each time the listener refuses it with `path_elsewhere`, or with `path_too_old` where the program cannot take its mail on the new path.
+If a program still does so more than 30 minutes after the end of the move, the alarm `envoy_session_move_program_left_behind` fires: the program gets no mail.
+Start the agent's program again.
+["Alarms"](#alarms) says how to find the session.
 
 ## A move
 
@@ -192,6 +227,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
 | `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
+| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. If the alarm stays on after that, the program is too old for the native path: install its newest release, and start it again. |
 
 ## Reasons
 
@@ -200,6 +236,8 @@ A move to the native path turns back by itself where it cannot read the place an
 | `not_offered` | Offer the native path to the session in the stack's settings. |
 | `program_too_old` | Start or update the session's program. A move to the native path that turns back stays open until the program can run the old path. |
 | `no_path` | The session has never signed in, or not for a long time. Let it sign in. |
+| `old_path_ended` | The stack has ended the old path, so no session goes back to it. |
+| `session_ended` | There is nothing to move. A session that never moved gets the native path at its next connection, where its program can run it and new sessions get that path. One that had gone back to the old path gets no new one: start a new session in its place. |
 | `sign_in_too_old` | Update the sign-in service. |
 | `not_operator` | Give the login its `session-move` entry at the sign-in service. |
 | `service_ended` | An operator has ended this pod or its account's tokens. Run the command in another pod or with a newer token. |
@@ -222,6 +260,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |
 | `stores_unread`, `count_unread` | Look at the servers of the native path and at `--native-servers`, and run the command again. To go back all the same, add `--without-stores`. |
+| `mail_on_the_way` | Run the command again at the time in the line, and first let the agent read its unread direct messages. Until then fan-out can still bring the session the mail that waited for its first sign-in, and the native path goes on serving it. The old path starts at the first list of a session that began on `native`, so waiting mail that the agent has not read stays behind, and the agent hears that some may be missing. So take back a session that began on `native` only if it has to leave the native path, and only after its agent has read its unread direct messages or you have given them to it. A session that came from `legacy` can go back at any time. With `--without-stores` the session goes back at once, and that mail stays behind too. In a log that has lost its end the agent can get it twice instead. |
 | `log_unread` | Look at the hub that `--servers` names, and run the command again. Without the log nobody knows where the old path starts. |
 | `bad_request` | Use the version of the command that belongs to the read service. |
 | `id_too_long`, `id_has_slash` | The old path cannot carry this session's id. The session stays on the native path. |

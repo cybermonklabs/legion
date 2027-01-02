@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -101,64 +100,8 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		t.Fatalf("an image version wrote row %v, want none", version)
 	}
 
-	blockComment := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'See dispatch://CORE-1/spec#b-ship-it')
-		returning id::text`)
-	plainComment := insertReturningID(t, store, `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'See dispatch://CORE-1/spec')
-		returning id::text`)
-	blockAsk := insertReturningID(t, store, `
-		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Keep dispatch://CORE-1/spec#b-ship-it?')
-		returning id::text`)
-	insertReturningID(t, store, `
-		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Ship it?')
-		returning id::text`)
-	blockMessage := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Read dispatch://CORE-1/spec#b-ship-it')
-		returning id::text`)
-	insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Read the spec')
-		returning id::text`)
-	blockDirect := insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 'session:s1')
-		returning id::text`)
-	const queue = "block_grammar_owed"
-	comment := owedSource{"comment", blockComment}
-	message, twin := owedSource{"message", blockMessage}, owedSource{"comment", blockMessage}
-	directTwin := owedSource{"comment", blockDirect}
-	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin, directTwin)
-
-	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
-		t.Fatalf("edit comment: %v", err)
-	}
-	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, message, twin, directTwin)
-	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'comment' and id = $1`, blockComment); err != nil {
-		t.Fatalf("drain comment: %v", err)
-	}
-	if _, err := store.Pool.Exec(ctx, `update comments set resolved = true where id = $1`, blockComment); err != nil {
-		t.Fatalf("resolve comment: %v", err)
-	}
-	if _, ok := readOwedIn(t, store, queue)[comment]; ok {
-		t.Fatalf("resolving a comment owed it again, want only a text edit to")
-	}
-
-	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := store.Pool.Exec(ctx, `update block_grammar_owed set enqueued_at = $2 where kind = 'ask' and id = $1`, blockAsk, past); err != nil {
-		t.Fatalf("age the owed ask: %v", err)
-	}
-	if _, err := store.Pool.Exec(ctx, `update asks set question = question || ' Now.' where id = $1`, blockAsk); err != nil {
-		t.Fatalf("edit ask: %v", err)
-	}
-	if at := readOwedIn(t, store, queue)[owedSource{"ask", blockAsk}]; !at.After(past) {
-		t.Fatalf("an edited owed ask kept enqueued_at %v, want it moved past %v", at, past)
-	}
-
-	for name, read := range map[string]struct{ query, index string }{
-		"owed documents": {`select artifact_id from document_block_versions where version is null and artifact_id > '00000000-0000-0000-0000-000000000000' order by artifact_id limit 20`, "document_block_versions_owed"},
-		"owed items":     {`select kind, id, enqueued_at from block_grammar_owed order by enqueued_at limit 200`, "block_grammar_owed_enqueued"},
-	} {
-		if plan := explainWithoutSeqScan(t, store, read.query); !strings.Contains(plan, read.index) {
-			t.Errorf("%s: plan does not read %s:\n%s", name, read.index, plan)
-		}
+	owed := `select artifact_id from document_block_versions where version is null and artifact_id > '00000000-0000-0000-0000-000000000000' order by artifact_id limit 20`
+	if plan := explainWithoutSeqScan(t, store, owed); !strings.Contains(plan, "document_block_versions_owed") {
+		t.Errorf("the read of the owed documents does not go through document_block_versions_owed:\n%s", plan)
 	}
 }

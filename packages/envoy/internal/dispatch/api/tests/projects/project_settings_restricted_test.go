@@ -17,7 +17,7 @@ import (
 func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 	t.Parallel()
 	const repo = "sample/guide"
-	f := testserver.NewAccessFixture(t, testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake(repo)))
+	f := testserver.NewAccessFixture(t, testserver.ArchitectureAppOptions(t, apitest.ReadableGitHubApp(repo)))
 	type settingWrite struct {
 		name, version, method, suffix string
 		body                          any
@@ -67,8 +67,6 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		writes = append(writes,
 			settingWrite{"add-architecture-source", version, put, "/architecture-sources/" + repo, branch, ok, nil},
 			settingWrite{"remove-architecture-source", version, del, "/architecture-sources/" + repo, nil, gone, seedSource},
-			settingWrite{"add-spec-source", version, put, "/spec-sources/" + repo, branch, ok, nil},
-			settingWrite{"remove-spec-source", version, del, "/spec-sources/" + repo, nil, gone, seedBy(put, branch)},
 			settingWrite{"set-daemon", version, put, "/legion/daemon", daemon, ok, nil},
 			settingWrite{"clear-daemon", version, del, "/legion/daemon", nil, gone, seedBy(put, daemon)},
 			settingWrite{"clear-controller", version, put, "/controller", map[string]any{"session": nil}, ok, seedController},
@@ -183,7 +181,6 @@ func projectSettingsSnapshot(t *testing.T, f testserver.AccessFixture, project s
 		select jsonb_build_object(
 			'project', to_jsonb(p),
 			'architecture_sources', (select jsonb_agg(to_jsonb(a) order by a.repo) from architecture_sources a where a.project_key = p.key),
-			'spec_sources', (select jsonb_agg(to_jsonb(s) order by s.repo) from spec_sources s where s.project_key = p.key),
 			'daemon', (select to_jsonb(l) from legion_settings l where l.project = p.key),
 			'controller', (select to_jsonb(c) from project_controllers c where c.project_key = p.key),
 			'events', (select jsonb_agg(jsonb_build_array(e.id, e.seq, e.type, e.actor, e.payload) order by e.id)

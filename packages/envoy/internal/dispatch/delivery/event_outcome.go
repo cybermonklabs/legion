@@ -24,11 +24,10 @@ const (
 	partChecks      eventPart = "checks"
 	partDeployRun   eventPart = "deploy_run"
 	partMergeWindow eventPart = "merge_window"
-	partMergeGroup  eventPart = "merge_group"
 	partAuthority   eventPart = "authority"
 )
 
-var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority}
+var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partAuthority}
 
 type partFailure struct {
 	part eventPart
@@ -61,8 +60,6 @@ func fateOf(f partFailure, spent bool) fate {
 		return keep
 	case !spent:
 		return handBack
-	case f.part == partMergeGroup:
-		return giveUp
 	}
 	return keep
 }
@@ -214,6 +211,6 @@ func (in *Intake) keepPart(ctx context.Context, subject string, envelope *contra
 	if errors.As(f.err, &window) {
 		return in.parkPastCap(ctx, subject, window)
 	}
-	return saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, subject, envelope.Payload,
+	return saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, subject, owedPullSizePayload(envelope),
 		githubapp.ShownErr(f.err).Error(), envelopeReceivedAt(envelope))
 }

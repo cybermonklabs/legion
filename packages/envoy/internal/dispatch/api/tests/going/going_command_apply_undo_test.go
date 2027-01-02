@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -38,6 +39,78 @@ import (
 func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 	t.Helper()
 	return testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
+}
+
+func TestARunOfAnEarlierBuildComparesAddressesWithoutTheirKind(t *testing.T) {
+	t.Parallel()
+	const pull, other = "https://github.com/acme/ferries/pull/12", "https://ferries.example/timetable"
+	link := func(t *testing.T, issue string, addresses ...string) agentwire.PlanChange {
+		t.Helper()
+		return agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]any{
+			"issue": issue, "external_links": addresses,
+		})}
+	}
+	links := func(t *testing.T, w testserver.CommandWitness, issue string) []model.ExternalLink {
+		t.Helper()
+		return apitest.ReadIssue(t, w.Alice, issue, apitest.CommandWitnessAlice).ExternalLinks
+	}
+	proposes := func(t *testing.T, plan goingplan.Plan, want ...model.ExternalLink) {
+		t.Helper()
+		var after struct {
+			ExternalLinks []model.ExternalLink `json:"external_links"`
+		}
+		if err := json.Unmarshal(plan.Rows[0].After, &after); err != nil || !slices.Equal(after.ExternalLinks, want) {
+			t.Fatalf("the plan proposes %s (%v), want the links %+v", plan.Rows[0].After, err, want)
+		}
+	}
+	recordedByAnEarlierBuild := func(t *testing.T, w testserver.CommandWitness, table, column, member string) {
+		t.Helper()
+		path := "array['" + member + "', 'external_links', '0', 'kind']"
+		tag, err := w.Db.Pool.Exec(t.Context(), `update `+table+` set `+column+` = jsonb_set(`+column+`::jsonb, `+path+`, '"url"')
+			where `+column+`::jsonb #>> `+path+` = 'github_pr'`)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the kind url in %s: %d rows, %v; want 1 row that held github_pr", table, tag.RowsAffected(), err)
+		}
+	}
+
+	t.Run("undo_removes_the_address", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+		path, client := w.Propose(t, "Link the pull request", link(t, issue, pull))
+		plan := w.ReadPlan(t, path)
+		proposes(t, plan, model.ExternalLink{URL: pull, Kind: "github_pr"})
+		apitest.RequireCommandStatus(t, "approve the link", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+		apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+		if got := links(t, w, issue); len(got) != 1 || got[0].URL != pull {
+			t.Fatalf("the run linked %+v, want %s", got, pull)
+		}
+		recordedByAnEarlierBuild(t, w, "going_plan_landings", "effect", "after")
+
+		apitest.RequireCommandStatus(t, "undo the link", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+		if got := links(t, w, issue); len(got) != 0 {
+			t.Fatalf("after Undo the issue keeps %+v, want no address", got)
+		}
+	})
+
+	t.Run("an_approved_plan_runs_with_no_second_approval", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+		apitest.RequireCommandStatus(t, "link the pull request", apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+issue,
+			map[string]any{"external_links": []map[string]string{{"url": pull}}}, ""), http.StatusOK)
+		path, client := w.Propose(t, "Link the timetable too", link(t, issue, pull, other))
+		recordedByAnEarlierBuild(t, w, "going_plan_rows", "shown", "before")
+
+		plan := w.ReadPlan(t, path)
+		proposes(t, plan, model.ExternalLink{URL: pull, Kind: "github_pr"}, model.ExternalLink{URL: other, Kind: "url"})
+		apitest.RequireCommandStatus(t, "approve the second address", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+		apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+		want := []model.ExternalLink{{URL: other, Kind: "url"}, {URL: pull, Kind: "github_pr"}}
+		if got := links(t, w, issue); !slices.Equal(got, want) {
+			t.Fatalf("the approved plan left %+v, want %+v", got, want)
+		}
+	})
 }
 
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {

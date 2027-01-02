@@ -7,9 +7,12 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -319,7 +322,11 @@ func TestAFirstTryBesideAnOpenDetachGoesWithTheNextPass(t *testing.T) {
 // not record, and goes on to the others: to another project's while a write holds the project's owner
 // lock, and to the other kinds of one partition where the row of one kind alone is refused. The next
 // pass builds what the first left out. A row that fails for another reason than a lock ends its pass.
-// A project that becomes hidden while its row waits for that lock gets no row and no graph.
+// A project that becomes hidden while its row waits for that lock gets no row and no graph. Where no
+// write holds an owner lock, the test gives each first try a minute, not the program's second, to get
+// a connection: the new bound allows a longer wait. The pass of the refused row starts while every
+// connection of the shared pool is taken for three seconds. If the pass reaches its first try within
+// two of them, the program's second ends that try without a connection.
 func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 	t.Parallel()
 	graphsOf := func(partition string) []string {
@@ -424,6 +431,7 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 	t.Run("one kind's row is refused", func(t *testing.T) {
 		t.Parallel()
 		db := openLabelTestStore(t)
+		db.meaningGraphFirstTryWait = time.Minute
 		if err := db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -434,13 +442,16 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			as $$ begin raise exception 'the first try is refused' using errcode = 'lock_not_available'; end $$`)
 		otherTaskExec(t, db, `create trigger refuse_first_try before insert on index_build_declarations
 			for each row when (new.index_name = '`+refused+`') execute function refuse_first_try()`)
-		requireBuilt(t, db, "the pass whose row of "+refused+" is refused", slices.DeleteFunc(slices.Clone(all), func(name string) bool { return name == refused }))
+		holdEveryConnection(t, db, 3*meaningGraphFirstTryWait)
+		built, err := db.runMeaningGraphBuilds(t.Context(), GraphBuildBudget{}, prepareAwaitedMeaningGraphs)
+		requireGraphs(t, "the pass whose row of "+refused+" is refused", built, err, slices.DeleteFunc(slices.Clone(all), func(name string) bool { return name == refused }))
 		otherTaskExec(t, db, "drop trigger refuse_first_try on index_build_declarations")
 		requireBuilt(t, db, "the next pass", []string{refused})
 	})
 	t.Run("the first kind's row fails for another reason", func(t *testing.T) {
 		t.Parallel()
 		db := openLabelTestStore(t)
+		db.meaningGraphFirstTryWait = time.Minute
 		if err := db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -465,6 +476,26 @@ func endStatementSnapshot(t *testing.T, tx pgx.Tx) {
 	if _, err := tx.Exec(t.Context(), "select 1", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func holdEveryConnection(t *testing.T, db *Store, hold time.Duration) {
+	t.Helper()
+	var held []*pgxpool.Conn
+	release := sync.OnceFunc(func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	})
+	t.Cleanup(release)
+	stat := db.Pool.Stat()
+	for range stat.MaxConns() - stat.AcquiredConns() {
+		conn, err := db.Pool.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+	}
+	time.AfterFunc(hold, release)
 }
 
 func meaningFirstTries(t *testing.T, db *Store) []string {

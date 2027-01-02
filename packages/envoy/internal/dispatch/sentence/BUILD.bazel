@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sentence",
+    srcs = [
+        "ends.go",
+        "sentence.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sentence",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+go_test(
+    name = "sentence_test",
+    size = "small",
+    srcs = ["sentence_test.go"],
+    data = ["//packages/contracts:fixtures/accepted-sentences.json"],  # keep
+    embed = [":sentence"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)

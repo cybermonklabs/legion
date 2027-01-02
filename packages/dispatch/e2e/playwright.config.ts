@@ -1,4 +1,5 @@
 import "./module-timing";
+import "./process-exit";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";

@@ -40,8 +40,6 @@ type graphEdgesArm struct {
 
 const movedArmsDeletedBy = "the child that moves issues and their documents"
 
-const askArmsDeletedBy = "the root's own pull request"
-
 const membershipArmFate = "a block's part_of its document for a row that carries its node, which the row itself states; it stays"
 
 var graphEdgesArms = []graphEdgesArm{
@@ -49,15 +47,12 @@ var graphEdgesArms = []graphEdgesArm{
 	{relation: "issues", fate: "child_of; the change that makes an issue's relations typed edges takes it"},
 	{relation: "issue_links", fate: "blocked_by; the change that makes an issue's relations typed edges takes it"},
 	{relation: "artifacts", fate: "attached_to; no child has moved it"},
-	{relation: "asks", projects: "ask", renders: "anchored_to", fate: "an ask's anchored_to; the store answers it for a row that carries its node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "comments", projects: "comment", renders: "anchored_to", fate: "a comment's anchored_to; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
-	{relation: "asks", projects: "ask", renders: "owned_by", fate: "an ask's owned_by; the store answers it for a row that carries its node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "comments", projects: "comment", renders: "owned_by", fate: "a comment's owned_by; the store answers it for a row that carries its node, and " + movedArmsDeletedBy + " deletes this arm"},
 	{relation: "comments", fate: "a reply's replies_to its thread; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's answers; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "comments", fate: "a reply's replies_to an ask; the child that moves the inbox, the messages and the read state writes it"},
 	{relation: "messages", fate: "a message's replies_to; the child that moves the inbox, the messages and the read state writes it"},
-	{relation: "ask_followers", projects: "ask_follower", renders: "followed_by", fate: "followed_by; the store answers it for a row that carries its ask's node, and " + askArmsDeletedBy + " deletes this arm"},
 	{relation: "components", fate: "a component's part_of; no child has moved it"},
 	{relation: "component_depends", fate: "depends_on; no child has moved it"},
 	{relation: "issue_component_members", fate: "affects; no child has moved it"},
@@ -158,7 +153,7 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 			"write the kind's tuples and let the store's own arm answer it, or declare the new arm here with the child that takes it.",
 			armRelations(read), want)
 	}
-	moved := movedArms(t, read, movedArmsDeletedBy, 4)
+	moved := movedArms(t, read)
 	membership, tuple := membershipArm(t, read), tupleArm(t, read)
 	createProjectedGraphEdges(t, database, read)
 
@@ -244,7 +239,7 @@ var nodelessRowTest = regexp.MustCompile(`(?:([a-z_]+)\.)?node_kind IS NULL`)
 
 var switchedByKind = regexp.MustCompile(`graph_store_cutover`)
 
-func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) []movedArm {
+func movedArms(t *testing.T, read []graphEdgesArm) []movedArm {
 	t.Helper()
 	for index, arm := range read {
 		if switchedByKind.MatchString(arm.text) {
@@ -263,17 +258,14 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) [
 			t.Errorf("arm %d (%s) over the moved kind %s carries no `node_kind is null` test, so it answers rows the store answers too:\n%s",
 				index+1, arm.relation, declared.projects, arm.text)
 		}
-		if !strings.Contains(declared.fate, movedArmsDeletedBy) && !strings.Contains(declared.fate, askArmsDeletedBy) {
-			t.Errorf("arm %d (%s) over the moved kind %s is declared with the fate %q, which names neither %s nor %s, the children that delete the moved arms",
-				index+1, arm.relation, declared.projects, declared.fate, movedArmsDeletedBy, askArmsDeletedBy)
-		}
-		if !strings.Contains(declared.fate, deletedBy) {
-			continue
+		if !strings.Contains(declared.fate, movedArmsDeletedBy) {
+			t.Errorf("arm %d (%s) over the moved kind %s is declared with the fate %q, which does not name %s, the child that deletes the moved arms",
+				index+1, arm.relation, declared.projects, declared.fate, movedArmsDeletedBy)
 		}
 		moved = append(moved, movedArm{place: index + 1, graphEdgesArm: arm})
 	}
-	if len(moved) != want {
-		t.Fatalf("this test declares %d arms over a moved kind that %s deletes, want %d", len(moved), deletedBy, want)
+	if len(moved) != 4 {
+		t.Fatalf("this test declares %d arms over a moved kind, want 4", len(moved))
 	}
 	return moved
 }
@@ -283,9 +275,6 @@ var tupleJoins = map[string]*regexp.Regexp{
 		` WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id OFFSET 0\) (\w+)` +
 		` WHERE (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
-	"asks":     regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
-	"ask_followers": regexp.MustCompile(`FROM ask_followers (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
-		` AND (\w+)\.session_id = edge\.to_id`),
 }
 
 func membershipArm(t *testing.T, read []graphEdgesArm) movedArm {
@@ -437,9 +426,7 @@ func movedArmOf(moved []movedArm, row graphEdgeRow) (int, bool) {
 		switch {
 		case arm.projects == "block" && row.fromKind == refs.BlockNodeKind && membership,
 			arm.projects == "block_ref" && row.fromKind == refs.BlockNodeKind && !membership,
-			arm.projects == "comment" && row.fromKind == "comment" && row.kind == arm.renders,
-			arm.projects == "ask" && row.fromKind == graphstore.KindAsk && row.kind == arm.renders,
-			arm.projects == "ask_follower" && row.fromKind == graphstore.KindAsk && row.kind == arm.renders:
+			arm.projects == "comment" && row.fromKind == "comment" && row.kind == arm.renders:
 			return index, true
 		}
 	}
@@ -458,11 +445,6 @@ func carriesItsNode(t *testing.T, database *store.Store, arm movedArm, row graph
 		args = append(args, row.kind, row.toKind, row.toID)
 	case "comment":
 		statement = `select node_kind is not null from comments where id = $1::uuid`
-	case "ask":
-		statement = `select node_kind is not null from asks where id = $1::uuid`
-	case "ask_follower":
-		statement = `select node_kind is not null from ask_followers where ask_id = $1::uuid and session_id = $2`
-		args = append(args, row.toID)
 	}
 	var marked bool
 	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&marked); err != nil {
@@ -1228,147 +1210,96 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 	return id
 }
 
-// The three arms over an ask's relations answer each row once, from the arm the row itself
-// decides: the asks arms of anchored_to and owned_by and the
-// ask_followers arm of followed_by answer only the rows whose node_kind is null, and the tuple arm
-// answers those relations from an ask's node only while the asks row, or the ask_followers row of
-// that ask and that session, carries the node.
-//
-// It is TestGraphEdgesLosesEveryArmOverAMovedKind's reading over the asks and their followers:
-// every reading reads the whole view, projectedGraphEdges over the same rows, each of the seven
-// moved arms and the tuple arm on their own, and holds the whole view to projectedGraphEdges row
-// for row, each row of a moved kind to exactly one arm, decided by its own projection row, the rows
-// of the class `store` to the lens catalogue's seeded sources, which are the only ones this fixture
-// holds (seededStoreClass), and refs.BacklinkCounts, for every node kind, to what the count
-// statement answers over the same rows (requireBacklinkCountsOfTheProjectionRows).
-//
-// The readings, in order. Three asks and two followers written as a build of an earlier release
-// wrote them, naming no node, come from the three old arms, each of which answers rows of its own,
-// while the two asks this release opens (asks.Open), whose rows and whose authors' follower rows
-// it marks, come from the tuple arm alone. An ask and a follower then written naming no node come
-// from their old arms alone. Then the rollback, as a build of the previous release does it,
-// retracting nothing in the store: a marked ask (with its follower row) deleted answers from no
-// arm, and a marked follower row deleted and written again naming no node answers once, from the
-// old arm.
-//
-// Each case fails when its arm's marker test is taken out of the view: an old arm without its
-// `node_kind is null` answers a marked row beside the tuple arm, and a tuple arm without its join
-// to asks or ask_followers answers a deleted row.
-// If this test fails because it is brittle, delete it.
-func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
+// An ask's anchored_to, owned_by and followed_by are what its node states: the view and the counts
+// answer each relation of an ask the service opens once, answer none for a row of asks or
+// ask_followers that names no node, and answer a follow no more once the session ends it.
+func TestAnAsksRelationsAreWhatItsNodeStates(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	facts.LetRowsDiffer(t, database.Pool)
-
-	read := readGraphEdgesArms(t, database)
-	if want := armRelations(graphEdgesArms); !slices.Equal(armRelations(read), want) {
-		t.Fatalf("graph_edges reads %v; this test declares %v", armRelations(read), want)
-	}
-	asked := movedArms(t, read, askArmsDeletedBy, 3)
-	moved := append(movedArms(t, read, movedArmsDeletedBy, 4), asked...)
-	firstAsked := len(moved) - len(asked)
-	membership, tuple := membershipArm(t, read), tupleArm(t, read)
-	createProjectedGraphEdges(t, database, read)
-
-	fixture := seedAskArmsFixture(t, database, service)
-	stored := seededStoreClass(t, database)
-	before := readEachArm(t, database, "beside marked rows", moved, membership, tuple, stored)
-	for index, arm := range asked {
-		if len(before.arms[firstAsked+index]) == 0 {
-			t.Errorf("arm %d (%s, %s) answers no row, want the rows that name no node", arm.place, arm.relation, arm.renders)
-		}
-	}
-	for _, edge := range fixture.made {
-		if view, arms, tupled := before.answering(edge); view != 1 || tupled != 1 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
-			t.Errorf("the view answers %s, which this release's writer marked, %d times (the moved arms %v, the tuple arm %d); want once, from the tuple arm",
-				edge, view, arms, tupled)
-		}
-	}
-	for _, kind := range []string{"artifact", graphstore.KindSession} {
-		if len(before.counts[kind]) == 0 {
-			t.Errorf("the %s backlink counts are empty, so their comparison with the projection rows proves nothing", kind)
-		}
-	}
-
-	written := writeAsksAsThePreviousRelease(t, database, fixture)
-	beside := readEachArm(t, database, "beside rows the previous release wrote", moved, membership, tuple, stored)
-	for _, edge := range written {
-		requireAnsweredOnceByItsOldArm(t, "a row the previous release wrote", beside, moved, edge)
-	}
-
-	deleted, rewritten := rollBackAsksAsThePreviousRelease(t, database, fixture)
-	rolledBack := readEachArm(t, database, "after the rollback", moved, membership, tuple, stored)
-	for _, edge := range deleted {
-		if view, arms, tupled := rolledBack.answering(edge); view != 0 || tupled != 0 || slices.ContainsFunc(arms, func(n int) bool { return n != 0 }) {
-			t.Errorf("after the rollback the view answers the deleted row %s %d times (the moved arms %v, the tuple arm %d), want no arm: a build of the previous release deleted it",
-				edge, view, arms, tupled)
-		}
-	}
-	for _, edge := range rewritten {
-		requireAnsweredOnceByItsOldArm(t, "a row the previous release deleted and wrote again", rolledBack, moved, edge)
-	}
-}
-
-type askArmsFixture struct {
-	document, runbook                         string
-	anchored, owned, block, created, runbooks string
-	made                                      []graphEdge
-}
-
-const (
-	askArmsSession    = "session-legacy"
-	createdAskSession = "session-made"
-)
-
-func seedAskArmsFixture(t *testing.T, database *store.Store, service *Service) askArmsFixture {
-	t.Helper()
 	ctx := context.Background()
-	var fixture askArmsFixture
-	fixture.document = createOwedDocument(t, database, service, "CORE-1", "", "choices", "Choices.\n", "")
-	settle(t, database, fixture.document)
-	fixture.runbook = scanGraphEdgeFixture(t, database, "the project's document", `
+	const session = "session-asks"
+
+	document := createOwedDocument(t, database, service, "CORE-1", "", "choices", "Choices.\n", "")
+	settle(t, database, document)
+	runbook := scanGraphEdgeFixture(t, database, "the project's document", `
 		insert into artifacts (project_key, slug, name, kind, is_primary, created_by)
 		values ('CORE', 'runbook', 'runbook.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text
 	`)
-	fixture.anchored = scanGraphEdgeFixture(t, database, "the anchored ask", `
-		insert into asks (issue_key, author, question, anchor)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Anchored on the document?', jsonb_build_object('artifact_id', $1::text))
+	issue := "CORE-1"
+	author := model.Actor{Kind: "session", ID: session}
+	anchored := openGraphAsk(t, service, document, asks.New{
+		IssueKey: &issue, Author: author, Kind: "question", Question: "Which choice?", Options: []model.AskOption{}, Urgency: "med",
+		Block: &asks.Block{ID: "made", Document: model.AskBlockArtifact{ID: document, Slug: "choices"}}, Project: "CORE",
+	})
+	owned := openGraphAsk(t, service, runbook, asks.New{
+		ArtifactID: &runbook, Author: author, Kind: "question", Question: "Which step?", Options: []model.AskOption{}, Urgency: "med", Project: "CORE",
+	})
+	unnamed := scanGraphEdgeFixture(t, database, "an ask that names no node", `
+		insert into asks (artifact_id, author, question, anchor)
+		values ($1::uuid, '{"kind":"user","id":"alice"}', 'Named by nobody?', jsonb_build_object('artifact_id', $1::text))
 		returning id::text
-	`, fixture.document)
-	fixture.owned = scanGraphEdgeFixture(t, database, "the owned ask", `
-		insert into asks (artifact_id, author, question)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'Owned by the runbook?')
-		returning id::text
-	`, fixture.runbook)
-	fixture.block = scanGraphEdgeFixture(t, database, "the block ask", `
-		insert into asks (issue_key, author, question, block_id, block_artifact_id)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Held by the document?', 'legacy-block', $1::uuid)
-		returning id::text
-	`, fixture.document)
-	for _, ask := range []string{fixture.anchored, fixture.owned} {
-		if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, ask, askArmsSession); err != nil {
-			t.Fatalf("follow ask %s as the release before follows it: %v", ask, err)
+	`, runbook)
+	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, unnamed, session); err != nil {
+		t.Fatalf("follow the ask that names no node: %v", err)
+	}
+	documentKey := scanGraphEdgeFixture(t, database, "the document's address", `select ref_key from artifacts where id = $1::uuid`, document)
+
+	follow := func(ask string) graphEdge {
+		return graphEdge{graphstore.KindAsk, ask, graphstore.TupleFollowedBy, graphstore.KindSession, session}
+	}
+	placed := []graphEdge{
+		{graphstore.KindAsk, anchored, graphstore.TupleAnchoredTo, graphstore.KindArtifact, documentKey},
+		{graphstore.KindAsk, owned, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
+	}
+	requireAskRelations(t, database, "asks the service opened", append(slices.Clone(placed), follow(anchored), follow(owned)))
+
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		unsent, lock, err := lockedAsks(ctx, tx, document)
+		if err != nil {
+			return err
+		}
+		followed, err := asks.Unfollow(ctx, unsent, lock, anchored, session, author, time.Now())
+		if err != nil {
+			return err
+		}
+		return appendAskEvent(ctx, tx, service.events, followed.Event())
+	}); err != nil {
+		t.Fatalf("end the session's follow: %v", err)
+	}
+	requireAskRelations(t, database, "an ask the session follows no more", append(slices.Clone(placed), follow(owned)))
+}
+
+func requireAskRelations(t *testing.T, database *store.Store, stage string, want []graphEdge) {
+	t.Helper()
+	var got []string
+	for _, row := range graphEdgeRows(t, database, "graph_edges") {
+		if row.fromKind == graphstore.KindAsk {
+			got = append(got, row.edge().String())
 		}
 	}
-
-	issue := "CORE-1"
-	author := model.Actor{Kind: "session", ID: createdAskSession}
-	fixture.created = openGraphAsk(t, service, fixture.document, asks.New{
-		IssueKey: &issue, Author: author, Kind: "question", Question: "Opened by this release?", Options: []model.AskOption{}, Urgency: "med",
-		Block: &asks.Block{ID: "made", Document: model.AskBlockArtifact{ID: fixture.document, Slug: "choices"}}, Project: "CORE",
-	})
-	fixture.runbooks = openGraphAsk(t, service, fixture.runbook, asks.New{
-		ArtifactID: &fixture.runbook, Author: author, Kind: "question", Question: "Owned by the runbook too?", Options: []model.AskOption{}, Urgency: "med", Project: "CORE",
-	})
-	documentKey := scanGraphEdgeFixture(t, database, "the document's address", `select ref_key from artifacts where id = $1::uuid`, fixture.document)
-	fixture.made = []graphEdge{
-		{graphstore.KindAsk, fixture.created, graphstore.TupleAnchoredTo, graphstore.KindArtifact, documentKey},
-		{graphstore.KindAsk, fixture.created, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
+	wanted := make([]string, 0, len(want))
+	targets := map[string]map[string]int{graphstore.KindArtifact: {}, graphstore.KindSession: {}}
+	for _, edge := range want {
+		wanted = append(wanted, edge.String())
+		targets[edge.toKind][edge.toID]++
 	}
-	return fixture
+	slices.Sort(got)
+	slices.Sort(wanted)
+	if !slices.Equal(got, wanted) {
+		t.Errorf("%s: the view answers\n  %s\nwant\n  %s", stage, strings.Join(got, "\n  "), strings.Join(wanted, "\n  "))
+	}
+	for kind, counts := range targets {
+		answered, err := refs.BacklinkCounts(t.Context(), database.Pool, model.Actor{}, kind, slices.Sorted(maps.Keys(counts)), nil)
+		if err != nil {
+			t.Fatalf("%s: count the %s backlinks: %v", stage, kind, err)
+		}
+		if !maps.Equal(answered, counts) {
+			t.Errorf("%s: the %s backlinks count %v, want %v", stage, kind, answered, counts)
+		}
+	}
 }
 
 func openGraphAsk(t *testing.T, service *Service, document string, new asks.New) string {
@@ -1390,46 +1321,6 @@ func openGraphAsk(t *testing.T, service *Service, document string, new asks.New)
 		t.Fatalf("open the ask %q: %v", new.Question, err)
 	}
 	return id
-}
-
-func writeAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture askArmsFixture) []graphEdge {
-	t.Helper()
-	later := scanGraphEdgeFixture(t, database, "the previous release's ask", `
-		insert into asks (artifact_id, author, question)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'Written by the previous release?')
-		returning id::text
-	`, fixture.runbook)
-	if _, err := database.Pool.Exec(context.Background(), `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, later, askArmsSession); err != nil {
-		t.Fatalf("follow the previous release's ask: %v", err)
-	}
-	return []graphEdge{
-		{graphstore.KindAsk, later, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
-		{graphstore.KindAsk, later, graphstore.TupleFollowedBy, graphstore.KindSession, askArmsSession},
-	}
-}
-
-func rollBackAsksAsThePreviousRelease(t *testing.T, database *store.Store, fixture askArmsFixture) (deleted, rewritten []graphEdge) {
-	t.Helper()
-	ctx := context.Background()
-	if tag, err := database.Pool.Exec(ctx, `delete from asks where id = $1::uuid and node_kind is not null`, fixture.runbooks); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the owned ask: %d rows, %v", tag.RowsAffected(), err)
-	}
-	if tag, err := database.Pool.Exec(ctx, `delete from ask_followers where ask_id = $1::uuid and session_id = $2 and node_kind is not null`,
-		fixture.created, createdAskSession); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the ask block's follower as the previous release deletes it: %d rows, %v", tag.RowsAffected(), err)
-	}
-	if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id, since) values ($1::uuid, $2, clock_timestamp())`,
-		fixture.created, createdAskSession); err != nil {
-		t.Fatalf("write the ask block's follower again as the previous release writes it: %v", err)
-	}
-	deleted = []graphEdge{
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleOwnedBy, graphstore.KindArtifact, "CORE/runbook"},
-		{graphstore.KindAsk, fixture.runbooks, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-	}
-	rewritten = []graphEdge{
-		{graphstore.KindAsk, fixture.created, graphstore.TupleFollowedBy, graphstore.KindSession, createdAskSession},
-	}
-	return deleted, rewritten
 }
 
 func requireTheRestoredBlockIsLive(t *testing.T, database *store.Store, refKey, blockID string) {

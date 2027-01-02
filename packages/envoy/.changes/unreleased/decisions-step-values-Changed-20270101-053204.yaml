@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's database no longer holds the design step `decisions` or the document role
+  `decisions`. Five migrations clear the stored values and narrow the checks of
+  `projects.gated_steps`, `design_gates.step` and `artifacts.role`, so an insert of either
+  value fails. A read of a past time still answers the old role for a document that was retired
+  after that time. For any other document it no longer answers that role. A write of a project's
+  gated steps or of an issue's design gates that still names `decisions` is taken, and the step is
+  dropped.
+time: 2027-01-01T05:32:04Z
+custom:
+  Issue: INFRA-10507

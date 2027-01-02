@@ -3,7 +3,7 @@ package core
 import "github.com/sjawhar/envoy/internal/principal"
 
 const (
-	// DispatchStartupBudgetSeconds is the time for a server that runs migrations before opening HTTP.
+	// DispatchStartupBudgetSeconds is the time for a container that runs envoy-dispatch migrate before its server opens HTTP.
 	DispatchStartupBudgetSeconds = 30 * 60
 	// EnvDispatchServerURL supplies Dispatch's canonical origin.
 	EnvDispatchServerURL = "DISPATCH_SERVER_URL"

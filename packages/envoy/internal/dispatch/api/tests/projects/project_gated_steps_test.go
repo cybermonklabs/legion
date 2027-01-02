@@ -184,9 +184,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 // The `decisions` step is gone, and a page of the release
 // before still publishes it, so the gated-steps write takes it and stores the list without it: a
 // list of that step and others stores the others, and a list of that step alone stores [spec],
-// never the empty list, which would gate nothing. A list this build reads back holds no
-// `decisions`: a stored list that holds it beside another step reads without it, and a stored list
-// of it alone reads as [spec].
+// never the empty list, which would gate nothing.
 func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -205,95 +203,6 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 		}
 		if !slices.Equal(stored, write.stored) {
 			t.Fatalf("publishing %v stored %v, want %v", write.published, stored, write.stored)
-		}
-	}
-	for _, read := range []struct{ stored, listed []string }{
-		{[]string{"decisions", "criteria", "spec"}, []string{"criteria", "spec"}},
-		{[]string{"decisions"}, []string{"spec"}},
-	} {
-		if _, err := database.Pool.Exec(context.Background(), `update projects set gated_steps = $1 where key = 'OLDER'`, read.stored); err != nil {
-			t.Fatalf("store %v as the release before published it: %v", read.stored, err)
-		}
-		if listed := apitest.ListedGatedSteps(t, handler, "OLDER"); !slices.Equal(listed, read.listed) {
-			t.Fatalf("a stored %v reads %v, want %v", read.stored, listed, read.listed)
-		}
-	}
-}
-
-// A stored list that holds the retired `decisions` step stays on the row, and this build answers
-// the row without that step wherever it answers it: the project list does (above), and so do the
-// patches of proven_sessions and default_repository, which answer the row and carry it as
-// project.updated's payload. A list of that step alone reads as [spec], never as none, which would
-// gate nothing. Each write changes the row, so each appends one event.
-func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	for _, held := range []struct {
-		project      string
-		stored, read []string
-	}{
-		{"HELDSPEC", []string{"decisions", "spec"}, []string{"spec"}},
-		{"HELDALONE", []string{"decisions"}, []string{"spec"}},
-	} {
-		apitest.CreateAdviceProject(t, handler, held.project)
-		if _, err := database.Pool.Exec(context.Background(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
-			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
-		}
-		for _, write := range []struct {
-			what string
-			body map[string]any
-		}{
-			{"proven_sessions true", map[string]any{"proven_sessions": true}},
-			{"proven_sessions false", map[string]any{"proven_sessions": false}},
-			{"default_repository", map[string]any{"default_repository": "acme/widgets"}},
-		} {
-			updates := apitest.ProjectUpdates(t, database, held.project)
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/"+held.project, write.body, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s on %s: status=%d body=%s", write.what, held.project, response.Code, response.Body.String())
-			}
-			if answered := apitest.DecodeBody[model.Project](t, response).GatedSteps; !slices.Equal(answered, held.read) {
-				t.Errorf("%s on %s holding %v answers the gated steps %v, want %v", write.what, held.project, held.stored, answered, held.read)
-			}
-			if after := apitest.ProjectUpdates(t, database, held.project); after != updates+1 {
-				t.Fatalf("%s on %s left %d project.updated events, want %d: the write changes the row", write.what, held.project, after, updates+1)
-			}
-			if carried := apitest.LatestProjectUpdate(t, database, held.project).GatedSteps; !slices.Equal(carried, held.read) {
-				t.Errorf("%s on %s holding %v appends project.updated carrying the gated steps %v, want %v", write.what, held.project, held.stored, carried, held.read)
-			}
-		}
-		var stored []string
-		if err := database.Pool.QueryRow(context.Background(), `select gated_steps from projects where key = $1`, held.project).Scan(&stored); err != nil {
-			t.Fatalf("read the stored list of %s: %v", held.project, err)
-		}
-		if !slices.Equal(stored, held.stored) {
-			t.Fatalf("%s now stores %v, want %v: these writes leave the stored list as it was", held.project, stored, held.stored)
-		}
-	}
-}
-
-// GET /api/v2/projects answers a stored list that holds the retired `decisions` step without it,
-// as GET /api/v1/projects does (scanListedProject): a list of that step alone reads as [spec].
-func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	for _, held := range []struct {
-		project      string
-		stored, read []string
-	}{
-		{"VTWOSPEC", []string{"decisions", "spec"}, []string{"spec"}},
-		{"VTWOALONE", []string{"decisions"}, []string{"spec"}},
-	} {
-		apitest.CreateAdviceProject(t, handler, held.project)
-		if _, err := database.Pool.Exec(context.Background(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
-			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
-		}
-		var answered []string
-		if err := json.Unmarshal(testserver.V2ProjectMembers(t, handler, held.project)["gated_steps"], &answered); err != nil {
-			t.Fatalf("decode the gated steps GET /api/v2/projects answers for %s: %v", held.project, err)
-		}
-		if !slices.Equal(answered, held.read) {
-			t.Errorf("GET /api/v2/projects answers %s holding %v with the gated steps %v, want %v", held.project, held.stored, answered, held.read)
 		}
 	}
 }

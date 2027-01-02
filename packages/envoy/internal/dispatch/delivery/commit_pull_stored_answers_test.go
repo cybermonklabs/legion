@@ -39,7 +39,7 @@ func TestOnlyACurrentHeadAnswersStoredHeadDiscovery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 7, $1)`, former); err != nil {
+	if _, err := pool.Exec(ctx, `select pull_request_commit_left('acme/widgets', 7, $1, null, now())`, former); err != nil {
 		t.Fatal(err)
 	}
 	var none HeadAnswers

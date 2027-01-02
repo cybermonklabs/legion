@@ -131,6 +131,7 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 			switch name {
 			case "checked_open":
 				payload["state"], payload["merged"] = "open", false
+				payload["additions"], payload["deletions"], payload["changed_files"] = 13, 2, 7
 				delete(payload, "merged_at")
 				delete(payload, "merge_commit_sha")
 			case "later_provider_update":
@@ -201,6 +202,14 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 				t.Fatalf("the original path redirected %d times, want one", redirects.Load())
 			}
 			current := read()
+			if name == "checked_open" {
+				var sized bool
+				if err := rig.Database.Pool.QueryRow(ctx, `select coalesce(file_counts = array[13,2,7]::bigint[]
+					and file_counts_head_sha = $3 and file_counts_base_ref = 'main', false)
+					from pull_request_heads where repo = $1 and number = $2`, repo, number, revision).Scan(&sized); err != nil || !sized {
+					t.Fatalf("the ordinary proof read did not retain size for its open head and base: %t, %v", sized, err)
+				}
+			}
 			if due, err := stalePullRequestHeads(ctx, rig.Database.Pool, 50); err != nil || len(due) != 0 {
 				t.Fatalf("a settled, definitively refused, or unrelated known-base pull is still due: %v, %v", due, err)
 			}
@@ -412,6 +421,9 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 		t.Fatalf("legacy observation unexpectedly proves its repository: %+v", h)
 	}
 
+	if err := delivery.RecordReconcileProgress(ctx, rig.Database.Pool, "repository-identities", "~", time.Now()); err != nil {
+		t.Fatalf("leave the first pass no repository name to ask GitHub for: %v", err)
+	}
 	stage.Store(1)
 	const interval = 200 * time.Millisecond
 	runBackground(interval)

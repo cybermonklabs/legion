@@ -407,6 +407,11 @@ var callerHandlerChecks = []callerHandlerCheck{
 		mounts:  []string{"PUT /api/v1/issues/{key}/design-gates"},
 		witness: callerMounted{mount: "PUT /api/v1/issues/{key}/design-gates"},
 		admit:   admitAsIssueDaemon},
+	{code: apicode.StepWriter, check: "the claim plan's check for the session that holds the issue",
+		why:     "the route admits signed-in callers and the handler reads the current claim under the issue owner lock",
+		mounts:  []string{"PUT /api/v2/issues/{key}/claim-plan"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/claim-plan"},
+		admit:   admitAsClaimHolder},
 	{code: apicode.ParentApproverRequired, check: "the parent approval's hold of the caller to a session that holds the architect claim of the child's parent (lockParentApprover)",
 		why:     "the proven-session rule admits every proven session's broker token, and only the approval's transaction reads, under the locks of the child and its parent, which sessions the Legion daemon published as the parent's architect",
 		mounts:  []string{"POST /api/v2/issues/{key}/parent-approvals"},
@@ -499,9 +504,9 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
 		}},
-	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
+	{code: apicode.CheckInOtherSession, check: "the reminder's and the report's hold of the caller to the session the check-in names (recordCheckInReminder, recordCheckInReport)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",
-		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders"},
+		mounts:  []string{"POST /api/v2/issues/{key}/check-in/reminders", "POST /api/v2/issues/{key}/check-in/reports"},
 		witness: callerMounted{mount: "POST /api/v2/issues/{key}/check-in/reminders"},
 		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
@@ -509,6 +514,39 @@ var callerHandlerChecks = []callerHandlerCheck{
 				v.mount.PathValue(built.Send.Target, "{key}"), v.credentialActor(t, built).ID)
 			return v.Send(t, built.Send, built.Target)
 		}},
+	{code: apicode.CloseCallerForbidden, check: "the verified close's hold of a proven session to the current architect of the issue or of an issue above it in its Legion tree (authorizeVerifiedClose)",
+		why:     "the issue closer's rule admits every proven session of the issue's project, and only the close's transaction reads which sessions the Legion daemon published as the architects of the issue's tree",
+		mounts:  []string{"POST /api/v2/issues/{key}/close"},
+		witness: callerMounted{mount: "POST /api/v2/issues/{key}/close"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			built := v.fresh(t)
+			key := v.mount.PathValue(built.Send.Target, "{key}")
+			if _, err := v.w.Database.Pool.Exec(context.Background(), `delete from issue_role_session_holders where issue_key = $1 and role = 'architect'`, key); err != nil {
+				t.Fatalf("clear the architect holders of %s: %v", key, err)
+			}
+			v.Exec(t, `insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+				values ($1, 'architect', $2, $3, true, now(), true)
+				on conflict (issue_key, session) do update set role = excluded.role, claim = excluded.claim, works_step = true, daemon_proven = true`,
+				key, v.credentialActor(t, built).ID, testserver.ClaimTokenOf(key, "architect"))
+			return v.Send(t, built.Send, built.Target)
+		}},
+	{code: apicode.StepWriter, check: "the claim step's check for the session that holds the issue",
+		why:     "the route admits signed-in callers and the handler reads the current claim under the issue owner lock",
+		mounts:  []string{"PUT /api/v2/issues/{key}/claim-steps/{task}/state"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/claim-steps/{task}/state"},
+		admit:   admitAsClaimHolder},
+}
+
+func admitAsClaimHolder(t *testing.T, v callerVary) callerfixture.CallerReply {
+	t.Helper()
+	callers := callerfixture.CapturedCallers()
+	at := slices.IndexFunc(callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == "session-own" })
+	if at < 0 {
+		t.Fatal("the claim holder is missing from the caller fixture")
+	}
+	v.kind = callers[at]
+	built := v.fresh(t)
+	return v.Send(t, built.Send, built.Target)
 }
 
 func admitAsIssueDaemon(t *testing.T, v callerVary) callerfixture.CallerReply {

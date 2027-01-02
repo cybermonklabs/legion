@@ -56,7 +56,7 @@ var MarkArms = map[string]reflect.Type{
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
 	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
-	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
+	"unread_replies the session's replies to the caller's direct messages newer than both marks that the caller has not read; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
@@ -70,14 +70,18 @@ const markWriteText = "issue: each field replaces the stored " +
 	"stored one is 409 STATE_STALE with the stored mark as " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
-	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
-	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
+	"ahead of the server, read_replies marks the session's own replies read, each where the caller has read the session's " +
+	"replies before it in the conversation, and pinned pins the session to the caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
-	"read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version " +
+	"read_through, dismissed and muted: read_through moves forward only, and dismissed true, which takes the version " +
 	"GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that " +
 	"version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. " +
+	"muted true, which takes that version too, dismisses a Reply thread and keeps it dismissed and read through " +
+	"later writes, and an ask waiting on the caller takes no mute; muted false ends the mute and leaves the thread " +
+	"dismissed, dismissed false ends it too, and muted true beside dismissed false is 400 INVALID_STATE. " +
 	"message: dismissed true, which takes the newest session reply and the " +
-	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
+	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's, " +
+	"and covers the replies that the caller may read; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
 	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person or a Legion daemon's, 403 " +
@@ -112,6 +116,7 @@ type (
 	threadMarkV2Input struct {
 		ReadThrough *string `json:"read_through"`
 		Dismissed   *bool   `json:"dismissed"`
+		Muted       *bool   `json:"muted"`
 		Version     *int64  `json:"version"`
 	}
 	messageMarkV2Input struct {

@@ -14,7 +14,7 @@
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
--- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
+-- the server's loops (block indexes, reference grammar, embeddings), and
 -- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
 -- functions those triggers call, and the tables two of them keep (artifact_version_counts, which
 -- the triggers of artifact_versions write, 20261203071001, and issue_sessions, which the insert
@@ -46,7 +46,7 @@ select p.key,
        coalesce(lower(nullif(d.payload->>'assignee', '')), 'nobody@example.invalid'),
        coalesce(array(select s.step from jsonb_array_elements_text(
                           case jsonb_typeof(g.payload->'gated_steps') when 'array' then g.payload->'gated_steps' else '[]'::jsonb end) as s(step)
-                      where s.step in ('decisions', 'criteria', 'spec')), '{}')
+                      where s.step in ('criteria', 'spec')), '{}')
   from (select n.key, min(n.created_at) as first_at, max(n.own_seq) as own_seq
           from (select e.project as key, e.created_at,
                        case when e.issue_key is null and e.artifact_id is null then e.seq end as own_seq

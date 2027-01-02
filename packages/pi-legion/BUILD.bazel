@@ -796,6 +796,7 @@ with_tools_test(
     name = "gofmt_skill_scenarios",
     size = "small",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
+    command_case = True,
     test = ":gofmt_skill_scenarios_command",
     tools = [
         "gofmt",

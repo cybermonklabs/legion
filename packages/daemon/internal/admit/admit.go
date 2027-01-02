@@ -51,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	capacityBegin     func() (func(), bool)
 	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
@@ -69,6 +70,7 @@ type Admission struct {
 	owedByWrite  uint64
 	owedByRepair uint64
 	lastPass     PassReport
+	capacityHeld []string
 	unsettled    PassReport
 	leftQueued   []string
 	owedTimer    OwedPassTimer
@@ -135,6 +137,35 @@ func (a *Admission) UseTaskGrantFence(check func(context.Context, record.SlotRes
 	a.taskGrantCurrent = check
 }
 
+// UseCapacityAdmission installs the project's gate for new admissions.
+func (a *Admission) UseCapacityAdmission(begin func() (func(), bool)) {
+	a.capacityBegin = begin
+}
+
+// BeginCapacityAdmission orders an external admission effect against the shared hold.
+// A nil Admission has no hold, so the effect may go on.
+func (a *Admission) BeginCapacityAdmission() (release func(), ok bool) {
+	if a == nil || a.capacityBegin == nil {
+		return func() {}, true
+	}
+	return a.capacityBegin()
+}
+
+func (a *Admission) beginLocalAdmission(ctx context.Context) bool {
+	return a.capacityBegin == nil || pg.HoldForCommit(ctx, a, a.capacityBegin)
+}
+
+func (a *Admission) capacityBlocksAdmission() bool {
+	if a.capacityBegin == nil {
+		return false
+	}
+	release, open := a.capacityBegin()
+	if open {
+		release()
+	}
+	return !open
+}
+
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
 	return a.taskAdmission != nil &&
 		(candidate.Kind == record.LineQueuedRoot || candidate.Kind == record.LineFirstPhase ||
@@ -157,6 +188,8 @@ type taskAdmissionRead struct {
 	approved         bool
 	entryPlan        *dispatch.WorkflowPlan
 	canResumeInSlot  bool
+	open             bool
+	labeled          bool
 	rereadsAsked     uint64
 	err              error
 }
@@ -220,7 +253,8 @@ func (a *Admission) ReadTaskAdmission(ctx context.Context, keys []string) contex
 		readings[key] = taskAdmissionRead{facts: snapshot.Admission, visibleBlockers: visible, revision: snapshot.Revision, status: snapshot.Status,
 			parent: parent, boundParent: boundParent, readyTaskWork: readyTaskWork, positionalPlan: positional, entryPlan: entryPlan, err: err,
 			ownsStandingWait: ownsWait, waitKnown: waitKnown, approved: err == nil && snapshot.Approval.Required && snapshot.Approval.Approved,
-			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status), rereadsAsked: rereadsAsked}
+			canResumeInSlot: snapshot.Open && snapshot.Labeled && inFlightStatus(snapshot.Status), open: snapshot.Open, labeled: snapshot.Labeled,
+			rereadsAsked: rereadsAsked}
 	}
 	return context.WithValue(ctx, taskAdmissionReadKey{}, readings)
 }
@@ -2033,10 +2067,10 @@ func (a *Admission) giveBackFinishedTreeSlot(ctx context.Context, tx pgx.Tx, mem
 // that has a gate: it keeps one that a person gave below its document's latest version for the new run, and
 // drops one that the gate no longer bears out. A step without a gate says nothing about its approval, so
 // the one that an earlier run owes stays owed. Where steps is empty, the deployment has no gated step, so it
-// decides on every step and drops the approval. ClearTreeGeneration clears the gates after it.
+// decides on every step and drops the approvals. ClearTreeGeneration clears the gates after it.
 func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, root record.Issue) error {
 	decided := record.DesignSteps()
-	var stale *record.KeptApproval
+	var stale []record.KeptApproval
 	if len(steps) > 0 {
 		gates, err := store.GatesOf(ctx, tx, root.Key)
 		if err != nil {
@@ -2049,9 +2083,9 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 				continue
 			}
 			decided = append(decided, step)
-			if approved := gate.ApprovedByPerson(); stale == nil && approved != nil && approved.Version < gate.LatestVersion &&
+			if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
 				!record.GateOpen(record.CloseBasis(gate)) {
-				stale = &record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion}
+				stale = append(stale, record.KeptApproval{Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
 			}
 		}
 	}
@@ -2060,14 +2094,18 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 			return err
 		}
 	}
-	switch {
-	case stale != nil:
-		return store.KeepReadmittedApproval(ctx, tx, root.Key, *stale)
-	case len(steps) == 0:
+	if len(steps) == 0 {
 		return store.DropReadmittedApproval(ctx, tx, root.Key)
-	default:
-		return store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided)
 	}
+	if err := store.DropReadmittedApprovalOf(ctx, tx, root.Key, decided); err != nil {
+		return err
+	}
+	for _, approval := range stale {
+		if err := store.KeepReadmittedApproval(ctx, tx, root.Key, approval); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts, moves *passMoves) ([]string, error) {
@@ -2403,6 +2441,9 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 		}
 		_, running := live[issue.Tree]
 		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+			if !a.beginLocalAdmission(ctx) {
+				return restored, nil
+			}
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -2620,11 +2661,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
+	var unjudged []record.LineEntry
 	run := a.beginPass(ctx, !store.InAdmission(ctx))
 	defer func() {
 		if run != nil {
 			run.admitted += admitted
 			run.released += len(released)
+			run.capacityHeld = a.capacityHeldAfter(moves.passed, unjudged)
+			run.report.CapacityHeld = len(run.capacityHeld)
 		}
 	}()
 	paused, err := a.paused(ctx, tx)
@@ -2715,6 +2759,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, nil
 	}
 	defer func() {
+		if len(pending) == 0 || a.capacityBlocksAdmission() {
+			return
+		}
 		for _, reservation := range pending {
 			if reservation.Project == a.project {
 				a.fact.owes = true
@@ -2732,6 +2779,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		held := record.HoldersOf(issues, pending.withSlots(slots))
 		opened, resumed := false, false
 		moves.round()
+		unjudged = nil
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
@@ -2788,11 +2836,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					}
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = line[at:], true
 					break
 				}
 				current := read.facts
-				if read.err == nil || dispatch.Missing(read.err) {
+				if read.err == nil || dispatch.Missing(read.err) || dispatch.NoRouteAtV2(read.err) {
 					a.answeredReadServed(issue.Key)
 				}
 				switch {
@@ -2830,6 +2878,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			if (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
+				moves.pass(candidate, place, record.PassedProviderCapacity)
+				waits.stop(line[at : at+1])
+				continue
+			}
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)
 				if !takes || !canonical || !known || read.err != nil || checked[reservation.ID] <= 0 ||
@@ -2858,7 +2911,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if !stands {
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = line[at:], true
 						break
 					}
 					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
@@ -2884,7 +2937,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.fact.owes = true
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = line[at:], true
 						break
 					}
 					if reserved && (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld)) {
@@ -2916,7 +2969,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !stands {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = line[at:], true
 					break
 				}
 			}

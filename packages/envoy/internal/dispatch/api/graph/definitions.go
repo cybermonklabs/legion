@@ -363,9 +363,6 @@ func recordInputs(record reviewer.Record) []string {
 	if record.Project != "" {
 		inputs = append(inputs, "project:"+record.Project)
 	}
-	if record.Decisions != "" {
-		inputs = append(inputs, "decisions")
-	}
 	if len(record.WriterTexts) > 0 {
 		inputs = append(inputs, "writer_texts")
 	}
@@ -411,6 +408,7 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	if draftstream.Asked(w, r) {
+		// arch: receives id=web-writing at="Dispatch server"
 		s.streamDefinition(w, r)
 		return
 	}

@@ -16,7 +16,7 @@ Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/db FAKE_ENVOY_PORT=9023 \
        without one the publisher writes no delivered_to tuple and the delivery checks here
        wait out their poll. The fake Envoy must hold that same bus, which the harness gives it
        from the same variable, to claim a role there, and the server must read the harness's
-       fake broker, e2e/fake-broker.ts, to take the token of a session it proves a person's.)
+       fake broker, e2e/run-fake-broker.sh, to take the token of a session it proves a person's.)
 USAGE
 }
 
@@ -458,9 +458,9 @@ for row in "$person_token|$person|$claimed_comment" "$twin_token|$twin|$twin_com
   written="${row##*|}"
   expected="${row#*|}"
   expected="${expected%|*}"
-  request "token:$held_token" GET "/api/v1/whoami"
+  request "token:$held_token" GET "/api/v2/me"
   want_status 200 G7 "read who the server takes $expected's token for"
-  expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.owner'
+  expect G7 "$expected's token resolves to $expected" "\"$expected\"" '.person'
   want_value G7 "the write $expected's token made records $expected as its owner" "$expected|$expected" \
     "select ($tuple_writer->>'owner') || '|' || (c.author->>'owner') from graph_tuples t
      join comments c on c.id::text = t.from_id
@@ -639,8 +639,7 @@ send POST "/api/v1/issues/$key/asks" "$(jq -cn --arg s "$session" \
 want_status 201 G11 "open an ask"
 ask="$(jq -er '.id' "$work/body")" || fail G11 "open an ask" "no ask id: $(body)"
 followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
-unseen_session="019a1c09-5555-7000-8000-$(printf '%012d' "$$")"
-readonly followed_session unseen_session
+readonly followed_session
 for follower in "$session" "$followed_session"; do
   request "person:$person" PUT "/api/v1/asks/$ask/followers/$follower"
   [[ "$status" == 200 || "$status" == 201 || "$status" == 204 ]] ||
@@ -651,24 +650,12 @@ want_value G11 "the store holds a node of the session that wrote" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$session'"
 want_value G11 "the store holds a node of the session that only follows" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$followed_session'"
-query G11 "write a follower row as the release before the store writes one" \
-  "insert into ask_followers (ask_id, session_id) values ('$ask', '$unseen_session')"
-want_value G11 "the store holds no node of the session it never recorded" 0 \
-  "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
 get "/api/v1/references?from=$(q "dispatch://$key/ask/$ask")&kind=followed_by"
 want_status 200 G11 "read the ask's followers through the graph"
 for recorded in "$session" "$followed_session"; do
   expect G11 "the recorded session $recorded answers a node" "[\"$recorded\"]" \
     --arg id "$recorded" '[.edges[] | select(.node.id == $id) | .node.id]'
 done
-expect G11 "a session the store never recorded answers no node at all" "[]" \
-  --arg id "$unseen_session" '[.edges[] | select(.node.id == $id) | .node.id]'
-want_value G11 "the read wrote no node" 0 \
-  "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
-query G11 "remove the row written as the release before the store writes one" \
-  "delete from ask_followers where ask_id = '$ask' and session_id = '$unseen_session'"
-want_value G11 "the row the release before the store wrote is gone" 0 \
-  "select count(*) from ask_followers where ask_id = '$ask' and session_id = '$unseen_session'"
 
 comment G12 "a comment mentioning a session whose every send the listener refuses" agent \
   "A mention the listener will not carry." "session:$answering_session"
@@ -714,10 +701,10 @@ bun "$broker_session" mint "$work/broker.key" "$proved_session" "$person" "$proj
 pass G13 "minted a token of the fake broker naming $proved_session, acting for $person"
 proved_spelling="${proved_identity%%|*}"
 proved_person="${proved_identity##*|}"
-request broker GET "/api/v1/whoami"
+request broker GET "/api/v2/me"
 want_status 200 G13 "read who the server takes the proved session's credential for"
 expect G13 "the credential is the session '$proved_spelling', acting for $proved_person" \
-  "{\"owner\":\"$proved_person\",\"session\":\"$proved_spelling\"}" '{owner, session}'
+  "{\"person\":\"$proved_person\",\"session\":\"$proved_spelling\"}" '{person, session}'
 comment G13 "the proved session writes a comment" broker "A note the session the broker proved wrote."
 readonly proved_comment="$comment"
 want_value G13 "the comment is authored by the proved session, not by its person" "session|$proved_spelling" \
@@ -736,7 +723,7 @@ expect G13 "what the proved session wrote stays that session's and is on no pers
 readonly outbox_writer='{"kind": "system", "id": "dispatch-outbox"}'
 run_sessions=("$session" "$loose_session" "$holder_session" "$second_holder_session"
   "$mentioned_session" "$stopped_session" "$answering_session" "$proved_session"
-  "$claimed_session" "$twin_session" "$dead_session" "$followed_session" "$unseen_session")
+  "$claimed_session" "$twin_session" "$dead_session" "$followed_session")
 sessions_sql="$(printf "'%s'," "${run_sessions[@]}")"
 readonly sessions_sql="${sessions_sql%,}"
 roles_sql="$(printf "'%s'," "$role" "$message_role")"

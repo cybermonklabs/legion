@@ -52,7 +52,7 @@ func TestRejectedConditionalEditWritesNothingDurable(t *testing.T) {
 	} {
 		updatesBefore, versionsBefore, eventsBefore := count()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", testCase.body, "alice")
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", testCase.body, "alice")
 		if response.Code != testCase.want {
 			t.Fatalf("%s: status=%d want %d body=%s", testCase.name, response.Code, testCase.want, response.Body.String())
 		}

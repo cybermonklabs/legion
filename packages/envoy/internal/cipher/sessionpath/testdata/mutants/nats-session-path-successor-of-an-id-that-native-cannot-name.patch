@@ -3,12 +3,12 @@
 # must fail: TestASessionThatNativeCannotNameStaysOnLegacy/a-successor-of-one-on-native
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -326,7 +326,7 @@
+@@ -407,7 +407,7 @@
  
  func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
  	switch {
 -	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session), !slices.Contains(canRun(r.Actor, programs), Native):
 +	case r.AwayFromHub && !r.Actor, !native.ValidNativeSessionID(r.Session) && r.Session == "", !slices.Contains(canRun(r.Actor, programs), Native):
  		return Legacy, nil
- 	case replaced != nil && !replaced.Known():
+ 	case replaced != nil && !replaced.isStored():
  		return "", ErrUnknownPath

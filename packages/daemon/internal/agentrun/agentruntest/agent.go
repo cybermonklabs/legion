@@ -25,7 +25,6 @@ const Model = "claude-scripted-1"
 
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
-// Before runs in the turn of a prompt, when that turn has begun and the agent has not asked the model yet.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 // Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
@@ -33,8 +32,7 @@ const Model = "claude-scripted-1"
 // into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
 // one during a turn that the agent started itself too, as Oh My Pi does. With Joins, session/load sends each
 // message as Oh My Pi does: its texts as one and then its pictures, under a new ID, and in the _meta of each update the ID
-// that the client gave it and the time at which it came into the conversation. With Bare too, that _meta is missing, as
-// with an older Oh My Pi.
+// that the client gave it and the time at which it came into the conversation.
 // Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
 // Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
@@ -63,7 +61,6 @@ type Agent struct {
 	ConfigDir string
 	Model     string
 	Play      func(*Turn) Outcome
-	Before    func(prompt string)
 	Refuse    func(prompt string) *acp.RequestError
 	Aside     func(id string, answer func(string))
 	Unchanged bool
@@ -72,7 +69,6 @@ type Agent struct {
 	Unshown   bool
 	Keeps     bool
 	Joins     bool
-	Bare      bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
@@ -322,6 +318,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	notices     bool
 	cursors     bool
 	set         map[string]string
 	turn        *Turn
@@ -487,6 +484,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
 				Cursors    *struct{} `json:"cursors"`
+				Notices    *struct{} `json:"notices"`
 			} `json:"session"`
 		} `json:"clientCapabilities"`
 		Cursor string `json:"cursorId"`
@@ -502,6 +500,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodInitialize:
 		l.mu.Lock()
 		l.compactions = asked.Client.Session.Compaction != nil
+		l.notices = asked.Client.Session.Notices != nil
 		l.cursors = l.agent.Rewinds != nil && asked.Client.Session.Cursors != nil
 		l.mu.Unlock()
 		initialized := map[string]any{
@@ -699,10 +698,7 @@ func (l *live) cursor(message string, anchor map[string]any) {
 func (l *live) sendAgain(message string, at time.Time, blocks ...acp.ContentBlock) (id string) {
 	id, params := message, map[string]any{"sessionId": l.store.conversation}
 	if l.agent.Joins {
-		id = uuid.NewString()
-	}
-	if l.agent.Joins && !l.agent.Bare {
-		params["_meta"] = map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
+		id, params["_meta"] = uuid.NewString(), map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
 	}
 	for _, block := range blocks {
 		params["update"] = map[string]any{"sessionUpdate": "user_message_chunk", "messageId": id, "content": block}
@@ -858,9 +854,6 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 			t.live.raw(map[string]any{
 				"type": "result", "subtype": "success", "num_turns": 0, "total_cost_usd": t.live.total, "origin": map[string]any{"kind": t.origin},
 			})
-		}
-		if t.Prompt != nil && t.live.agent.Before != nil {
-			t.live.agent.Before(t.Text())
 		}
 		t.Request()
 		outcome := play(t)
@@ -1063,6 +1056,40 @@ func (t *Turn) Use(tool, title string, input map[string]any) string {
 	return id
 }
 
+// Delegate starts a subagent with the tool Agent, which waits for it, and gives the ID of the call. The adapter does not
+// show such a call to a client that has subagents, so only Claude Code's own message of the subagent's task tells of it.
+// More changes that message.
+func (t *Turn) Delegate(description string, more map[string]any) string {
+	id := callID()
+	t.Begin(id, description, more)
+	return id
+}
+
+// Begin says that the task of a subagent began, for which the call with this ID waits. More changes that message.
+func (t *Turn) Begin(call, description string, more map[string]any) {
+	message := map[string]any{
+		"type": "system", "subtype": "task_started", "task_id": taskOf(call), "tool_use_id": call, "task_type": "local_agent",
+		"subagent_type": "general-purpose", "description": description, "is_backgrounded": false, "spawn_depth": 1, "prompt": "Look.",
+	}
+	maps.Copy(message, more)
+	t.live.raw(message)
+}
+
+// Change says what changed in the task of Begin: its status, or that it went to the background.
+func (t *Turn) Change(call string, patch map[string]any) {
+	t.live.raw(map[string]any{"type": "system", "subtype": "task_updated", "task_id": taskOf(call), "patch": patch})
+}
+
+// Return says that the task of Begin ended with this status.
+func (t *Turn) Return(call, status string) {
+	t.live.raw(map[string]any{
+		"type": "system", "subtype": "task_notification", "task_id": taskOf(call), "tool_use_id": call, "status": status,
+		"output_file": "", "summary": "It looked.",
+	})
+}
+
+func taskOf(call string) string { return "a" + strings.TrimPrefix(call, "toolu_") }
+
 func callID() string { return "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "") }
 
 func (t *Turn) announce(id, command string) {
@@ -1107,6 +1134,19 @@ func (t *Turn) Compaction(status string) {
 		update["error"] = "the summary failed"
 	}
 	t.live.update(update)
+}
+
+// Warn gives a warning of the program itself, which the conversation does not keep. Like the real adapters, it
+// writes the warning as words of the agent for a client that reads no notices.
+func (t *Turn) Warn(title string) {
+	t.live.mu.Lock()
+	reads := t.live.notices
+	t.live.mu.Unlock()
+	if !reads {
+		t.live.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("Warning: " + title + "\n\n")})
+		return
+	}
+	t.live.update(map[string]any{"sessionUpdate": "notice", "severity": "warning", "title": title})
 }
 
 // Reply shows the prompt, says text and completes the turn.

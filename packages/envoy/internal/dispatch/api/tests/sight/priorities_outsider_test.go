@@ -198,7 +198,6 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSeeThroughItsAgent(t *te
 	f.Rig.Broker.Says(reaching.Session, reaching)
 	apitest.SeedExec(t, f.Rig.Database, "the project that both sessions work for", `insert into session_projects (session_id, project_key)
 		values ($1, $3), ($2, $3) on conflict do nothing`, naming.Session, reaching.Session, apitest.SightHidden)
-	apitest.SeedExec(t, f.Rig.Database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
 	for _, write := range []struct {
 		session, method, path string
 		body                  map[string]any

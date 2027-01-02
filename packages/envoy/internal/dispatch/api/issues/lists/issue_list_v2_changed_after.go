@@ -121,14 +121,13 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 `
 	}
 
-	const chain = "subjects_chain"
 	return `with recursive ` + terms + `, page as (
 		select i.key, i.last_event_id from filtered i
 		order by ` + order + `
 		limit ` + limitParam + `
 	), subjects as (
 		select key from page
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	), ` + chainTerm(issueSummaryChain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(issueSummaryChain) + `
 	select ` + issueSummaryColumnsV2 + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
@@ -290,7 +289,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+		s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 		return
 	}
 
@@ -334,5 +333,5 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.writeChangedAfterPageV2(w, r, read, items, through, complete)
+	s.writeChangedAfterPageV2(w, r.WithContext(ctx), read, items, through, complete)
 }

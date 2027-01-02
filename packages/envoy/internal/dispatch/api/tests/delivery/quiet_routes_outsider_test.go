@@ -80,7 +80,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		}
 		apitest.SeedExec(t, rig.Database, "a change of the issue's design gate", `insert into design_gate_changes (issue) values ($1)`, issue)
 	}
-	apitest.SeedExec(t, rig.Database, "the journal's pass over what changed in Dispatch", `select merge_window_journal_dispatch_changes()`)
+	apitest.SeedExec(t, rig.Database, "the journal's pass over what changed in Dispatch", `select merge_window_journal_claimed_dispatch_changes('{}'::text[])`)
 	apitest.SeedExec(t, rig.Database, "the day of those changes", `update merge_window_events set event_at = '2026-12-07T11:00:00Z' where source = 'dispatch'`)
 	pass := apitest.EndedCIPass(t, rig.Database, uuid.NewString(), time.Minute, "complete")
 	apitest.SeedExec(t, rig.Database, "the pull request the pass stopped at", `update ci_reconcile_passes set cursor_from = $1, cursor_number = $1 where id = $2`, vaultPull, pass)
@@ -206,7 +206,6 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughIt
 	scoped.Projects = []string{"HUB"}
 	rig.Broker.Says(agentToken, scoped)
 	apitest.SeedExec(t, rig.Database, "the project that the writing session works for", `insert into session_projects (session_id, project_key) values ($1, 'VAULT')`, writer)
-	apitest.SeedExec(t, rig.Database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
 	if response := apitest.AgentRequest(t, rig.Handler, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 		"deploy_repo": "acme/widgets", "deploy_workflow_path": "deploy.yml", "production_job_names": []string{"release"},
 		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},

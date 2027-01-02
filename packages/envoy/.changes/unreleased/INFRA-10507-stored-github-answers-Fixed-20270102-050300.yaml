@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  This release's migration ends each stored answer of GitHub about who may read a repository, and
+  deletes the stored lines of its files. So a repository that an earlier release wrongly kept as
+  public stays so no longer. The next reader of a linked file makes Dispatch ask GitHub again.
+
+  An answer of GitHub that names no repository id now ends a stored "public" also if it holds an
+  error beside it.
+time: 2027-01-02T05:03:00Z
+custom:
+    Issue: INFRA-10507

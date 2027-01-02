@@ -2,6 +2,7 @@ import type {
   IssueTimeline,
   TimelineChildIssue,
   TimelineChildStatusSpan,
+  TimelineOutsideWrites,
   TimelineRun,
   TimelineTask,
 } from "@legion/contracts/dispatch-api-v2";
@@ -41,11 +42,27 @@ export function timelineTask(key: string, extra: Partial<TimelineTask> = {}): Ti
     in_plan: true,
     key,
     label: `Task ${key}`,
+    large_pull_request: null,
     needs: [],
     outputs: [],
     runs: [],
+    sent_back: 0,
+    slow_first_run_hours: null,
+    under_way: false,
     ...extra,
   };
+}
+
+export function measuredTimelineTasks(durations: readonly number[]): TimelineTask[] {
+  let end = -1;
+  return durations.map((hours, index) => {
+    const done = end;
+    end -= hours;
+    return timelineTask(`finished-${index}`, {
+      done_at: hoursFromNow(done),
+      runs: [timelineRun("implement", end, done)],
+    });
+  });
 }
 
 export function childTask(
@@ -147,5 +164,21 @@ export function statusSpan(
     ended_at: to === null ? null : hoursFromNow(to),
     started_at: hoursFromNow(from),
     status,
+  };
+}
+
+export function outsideWrite(
+  session: string,
+  from: number,
+  to: number,
+  writes: number,
+  title: string | null = `Agent ${session}`
+): TimelineOutsideWrites {
+  return {
+    from: hoursFromNow(from),
+    session_id: session,
+    title,
+    to: hoursFromNow(to),
+    writes,
   };
 }

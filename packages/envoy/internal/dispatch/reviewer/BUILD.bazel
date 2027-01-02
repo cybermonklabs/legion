@@ -25,7 +25,10 @@ go_library(
         "prompts/settle.md",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/reviewer",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
@@ -41,6 +44,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/writingcheck/plainwords",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

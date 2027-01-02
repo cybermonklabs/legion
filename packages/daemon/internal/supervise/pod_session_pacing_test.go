@@ -249,6 +249,49 @@ func TestARetryConfirmedBeforeReadinessWakesTheReadyWorkerOnce(t *testing.T) {
 	}
 }
 
+func TestARetryConfirmedInTheWorkersTurnWakesItInThatTurnOnce(t *testing.T) {
+	t.Parallel()
+	const pod, key = "pod-retry-in-turn", "retry-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	r := newSeamRig(t, pod)
+	wakes := make(chan bool, 3)
+	r.h.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+	r.h.deps.TaskWorkerKeyReady = func(token claim.Token) {
+		c := r.h.m.Published()
+		wakes <- token == r.h.token && c.State == StateWorking && r.h.m.TaskWorkerKey(c) == key
+	}
+	r.h.restart()
+	r.broker.setStatus(session, http.StatusServiceUnavailable)
+	r.h.rt.ScriptSpawn(r.inPod(1))
+	r.h.launch()
+	if err := r.hello(key); err != nil {
+		t.Fatal(err)
+	}
+	r.h.register()
+	r.h.ready()
+	r.h.must(StreamTurnStart{Claim: r.h.token})
+	r.h.wantState(StateWorking)
+	if c := r.h.m.Published(); r.h.m.TaskWorkerKey(c) != "" || len(wakes) != 0 {
+		t.Fatal("the failed registration supplied a worker key, or woke the worker")
+	}
+
+	r.broker.setStatus(session, http.StatusOK)
+	r.timers.fire()
+	testwait.Returns(t, "the retry's verified registration to settle", r.h.m.Wait)
+	r.h.wantState(StateWorking)
+	if c := r.h.store.load(r.h.token); c.PodSessionRegistered != c.Locator.Incarnation {
+		t.Fatal("the retry did not record the process")
+	}
+	if len(wakes) != 1 || !<-wakes {
+		t.Fatal("the key that the broker confirmed in the worker's turn did not wake the exact worker once in that turn")
+	}
+
+	r.h.must(StreamTurnEnd{Claim: r.h.token})
+	r.h.wantState(StateIdle)
+	if len(wakes) != 0 {
+		t.Fatal("the end of the turn woke the worker again for the same key")
+	}
+}
+
 func TestAReconnectWhoseEnrollmentFailedIsPaced(t *testing.T) {
 	t.Parallel()
 	const (

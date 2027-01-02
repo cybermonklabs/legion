@@ -12,7 +12,7 @@ A notification can be lost, and every transaction that sends one takes the same 
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
 The shared listener sends no `LISTEN` for that channel, because no write notifies it.
 A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
-The builders of the missing search words of document versions ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) register for it too, because every save of a document adds a row to that queue.
+The builders of the missing search words of document versions ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) register for it too, because every save of a document adds a row to that queue, and so they also find the document whose words in rows are then old.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.
 The wake also repeats with nothing new to read, for as long as an open write holds that horizon back, so a new loop that pauses after a failure must look for new work before a wake ends its pause.
 A read that says whether an open write still holds the log back costs PostgreSQL several times what the plain read does, so once a write has held it back for 250 ms, the process makes it every 250 ms only.
@@ -63,6 +63,13 @@ A document with no room left under the 1,048,576 items that ygo decodes in one u
 The passes try such a document again ten minutes after its last try, and each try logs one warning.
 They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
+The publisher of the projects' delivery orders runs in the process that has the outbox's publisher hold, and starts before that process's other first steps, because each of those can take seconds and an order must come within about ten seconds of its write.
+The rows in `delivery_rank_order_wakes` are the work that waits: each commit that adds one wakes it, and a new holder reads them at once.
+It also looks at them every five seconds, because a notice is lost where the connection that listens for it died without an error.
+It works on at most four projects at once.
+It ends the read of an order after five seconds, and a project whose turn failed comes again after one second.
+No process has the publisher hold while NATS cannot be reached, so the orders wait until then and the next holder publishes them.
+While a server of a version before this publisher runs beside it, that server can take a project's rows and publish nothing, where the order is the one of the last event.
 
 ## Embeddings and search
 
@@ -153,9 +160,7 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
 - **Handed back to NATS:** a part with any other failure.
   After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Three parts are not kept.
-A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
-The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
+Two parts are not kept.
 A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
 A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 
@@ -228,7 +233,7 @@ With an `error`, the App could not read the row's repository, the one it names o
 The reconcile checks such a row again only after a write changes it.
 
 Each architecture worker marks sources on startup and hourly using the database clock.
-It marks enabled sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
+It marks sources not owed already that have never answered, that the release before marked by clearing `succeeded_at`, or that last answered at least 24 hours ago, but, while the push intake's hold is live, no source whose last read refused its notes at the tree it read: the release before then reads such a source only on a push, a save in Settings or a Refresh.
 With no live hold (no NATS client, or an intake that stopped), no push reaches the worker, and the mark reads such a source once its last answer is 24 hours old, where the release before reads it at each pass.
 Pushes, Refresh and saves that need a new import mark a source sooner.
 A push makes the source due at once, also during the wait after a failed read.
@@ -255,7 +260,7 @@ A read that a database error stopped keeps the listings and blobs it got in the 
 If no push, save, grant or Refresh marked the source and no other server read it since, one retry asks first for the part that failed, and looks up the branch head only after that part answers.
 Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the worker can still import the architecture notes and keeps the stored CI checks map.
-After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
+After the notes import succeeds, the source stays owed for a map retry in one hour.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
 Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.

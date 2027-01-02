@@ -254,13 +254,14 @@ Dispatch records the group for its merge window.
 Repository authority events use numeric repository ids, not repository names, to end cached authority.
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
+A `renamed` or `transferred` payload also carries `previous_repo`, the name that the repository had before.
 Installation events carry `installation_id`, the installation's `account` login and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.
 On such an event for an action that ends authority, Dispatch invalidates every repository.
 An `added` event also names the added repositories, as `owner/name`, in the comma-separated `added_repositories`.
 The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority and invalidates nothing.
-On a grant, Dispatch marks each enabled architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
+On a grant, Dispatch marks each architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
 For `added`, those are the sources of the repositories that `added_repositories` names; for the other grants, the sources of the installation or of its `account`.
 The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.
@@ -589,6 +590,11 @@ Only `check_in.changed` is not published there: it goes to the sessions it names
 A session that follows the issue by its key alone, `notifications.dispatch.issue.<KEY>.>`, gets the event too, because the listener delivers what either form of the topic names.
 A program that reads the stream itself finds the event only on the subject that names the project.
 
+While a project is private, the message on an issue's or a project's own subject says what Dispatch's event lists answer to a reader who sees the public projects and the event's own, and no private one beside it.
+An event that the lists withhold from that reader, such as a child of an issue in another private project, has no message there.
+A session that follows the subject gets this text too, also where its login sees more: read the rest in Dispatch, or from the event lists with a login that sees both projects.
+It gets no `result.recorded` or `result.retracted` message of a result that an issue of the private project recorded, because the shorter text does not name that issue.
+
 Unlinked project documents and project settings keep their own subjects.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
@@ -604,12 +610,15 @@ notifications.dispatch.record.<PROJECT>.<KEY>.<type>     step.recorded, plan.rec
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
 A change to a milestone, including removal, appends one `milestone.recorded` with `issue`, `id` and `removed` in its payload.
 When an estimate changes, `expected_change` gives its `before` and `after` values, with null for an absent estimate.
+When an explicit status or its reason changes, `status_change` gives the `before` and `after` statuses, with null for an absent status, and `note_changed` says whether the reason changed.
+The reason text stays on the milestone.
 Each event is a row of Dispatch's event log that no issue owns, so it leaves the issue's update time, sequence and unread mark alone.
 On the subject, the event carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload.
 A step or plan carries the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, with `plan_document` null), with `id` the workflow node's id and `changed` the fields of the record that write set.
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent its task back to (`returned_to`).
-A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation` (a run with none first), then `started_at` (a run with none first), then `id`.
+A run's `generation` counts from 1, or is null for the run of a task that no plan holds.
 While a project is private, Dispatch's event lists and its live feed give a reader who does not see every project the run's place at the read among the runs that the reader sees.
 A listener cannot count them, so while a project is private, and at an edge listener always, a frame leaves `attempt` out.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
@@ -620,13 +629,33 @@ A reader that needs the rest uses `GET /api/v2/events?after=<id - 1>&limit=1` an
 The global event logs and the live and resumed WebSocket feeds show a record only to readers who can see its issue.
 The stored step, plan and milestone records have a null `issue_key` and name the issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+
+A milestone can wait for a milestone of another issue the writer can read.
+Use `dispatch milestone set --issue ACME-12 --id publish --wait-for-milestone SHIP-9/review`.
+Use a bare milestone ID for a wait within `ACME-12`.
+Dispatch refuses an edit that leaves a circle through milestones the writer can read and names the circle.
+If a circle becomes visible after access changes, remove one of its waits.
+The milestone read shows which visible targets are done, removed, or on closed issues, and counts any waits the reader cannot see.
+`waits_until` is the latest expected delivery time among the visible, unfinished milestone waits whose issues are open.
+It is null if none of those waits has an estimate.
+The writer's `expected_at` remains the time they supplied.
+Member issue details show `started_at`, the time the issue first entered `in_progress`, `testing`, `needs_review`, or `retro`, or null if it never did.
+A replay of an answer saved by an earlier build can have same-issue wait IDs and an empty `milestone_details` array.
+Read the issue with `?include=milestones` for current target details.
+The live feed sends the target issue's existing milestone frame to readers who can see that issue.
+The issue page rereads its milestones when that frame names a visible wait.
+An opened milestone in the timeline names its visible open waits and counts hidden waits.
+A wait on another issue includes a link to that issue.
+
 A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
 Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
 
 Each build's `notifications.dispatch.server.started` announcement carries `emits`, currently `["step.recorded", "plan.recorded", "milestone.recorded"]`.
 It also carries `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`.
+The milestone entries are `milestone.recorded:expected_change` and `milestone.recorded:status_change`.
 Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes none of these records and adds no field.
+The comment that is a check-in's report carries `check_in_report`, with its `check_in_id` and `due_at`, in its `comment.created`, `comment.edited`, `comment.resolved` and `comment.deleted` events, and `emits_fields` names each of them, as `comment.created:check_in_report`.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.
 A reader that needs every write therefore reads the tables `workflow_nodes` and `workflow_tuples`.
@@ -644,7 +673,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  /api/v2/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
@@ -669,6 +698,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+  A session that left an ask hears no comment in the ask's thread this way either, until it writes there or follows the ask again.
 - A `check_in.changed` event goes only to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic, and on no topic of the issue.
   It shows no card and starts no agent turn, also for a Legion controller.
 
@@ -1158,7 +1188,8 @@ Dispatch also stops retrying a role's copy 72 hours after its first try, before 
 That end writes the same comment.
 An event of the controller feed has no retry limit.
 The comment names the event and the role and says when Dispatch first tried to send it, or that the time is not known.
-It says when Dispatch stopped, why, and what to do.
+It says when Dispatch stopped and why.
+Where the event was not delivered, it asks the reader to tell the session that should hold the role, if the role needs to know of it.
 Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know whether the event reached the role.
 It is on the event's issue, or on the issue of the document the event is about, or on the project document.
 An event whose project document is deleted gets no comment, only a line in the server's log.
@@ -1178,6 +1209,8 @@ Where one of the tries may have arrived, the comment says that Dispatch does not
 Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
 It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
 A role of another project is not named in this comment either.
+Both comments give a reason only in Dispatch's own words, since a text of Envoy can name a session that not every reader may see.
+Where the server's log has more, the comment's last sentence says so, and gives the id of an event there.
 
 ### What a restored session gets
 
@@ -1692,6 +1725,12 @@ not a Legion role or of a session whose entry is missing or could not be read, g
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
 not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
+While a project is private, or the listener has no list of the private projects, a wake whose entry
+could not be read waits, since its session can be a private project's. The listener stores nothing of
+it and reads the entry again at its next try. It waits 30 seconds for the wake that a request raised,
+and for the wake of a stored message until that message's last delivery. Then it stores the wake on
+`notifications.legion.wake` alone, and counts it. A registry that is not open, and an entry that does
+not decode, make no wake wait.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
 The shared subject carries every wake of a public project that a listener reports, and
@@ -1758,12 +1797,18 @@ the hub's `protectedConsumers` or its `envoy-infra` release changes.
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
 | `notifications.envoy.github_rate.>` | |
+| `notifications.legion.*.state` | |
+| `notifications.legion.*.worker` | |
 
 The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `github_rate` row is the
 daemon's publish of its GitHub API use, each minute ([Running
-Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
+Legion](/legion/legion/running-legion/)); the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
 back on `_INBOX.>`.
+
+The last two rows are for the daemon's state and worker events.
+The daemon publishes these events through the listener's HTTP route and uses neither row.
+The login of a `daemon/-/-` entry holds `notifications.legion.<token>.state` and `notifications.legion.<token>.worker` for each of its projects in place of the two lanes.
 
 With shared intake, `legion state` uses `STREAM.MSG.GET` to read the timestamp of a consumer's
 oldest waiting message when the daemon does not hold the message. NATS does not answer a refused
@@ -1929,7 +1974,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_DISPATCH_ENDPOINTS` | `on` makes the listener answer the NATS requests that a Dispatch at `DISPATCH_SESSION_DELIVERY=envoy` makes of it; `off`, the default, answers none, and any other value refuses startup. Set it only on the listener beside Dispatch. `dispatch_endpoints` on its `/healthz` says whether it serves them ([the setting's conditions](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md)). |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_PROOF_ORIGINS` | Comma-separated origins the listener is reached at beside `ENVOY_PUBLIC_URL`, such as a second name while its callers move to it: a broker token's DPoP proof may name any of them, or `ENVOY_PUBLIC_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it. It is one of the broker-token settings, so it refuses startup without `ENVOY_AGENT_SECRETS_URL`. |
-| `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener uses this count when it creates the `ENVOY_NOTIFICATIONS` stream or one of its own buckets (`legion_agents`, `envoy_listener`, `envoy_dpop_proofs`, and `envoy_merge_state` on a listener with the GitHub route). The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state` with `envoy-infra buckets create`, using this count when the variable is set for the command or `--replicas` says so. The hub's deploy provisions `envoy_last_seen`, and a shared listener raises its copies with the others once it has opened it. The shared listener raises the stream and all these buckets when it finds fewer copies, at start (`envoy_known_sessions` excepted) and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch reads it only for its webhook redelivery bucket. |
+| `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener uses this count when it creates the `ENVOY_NOTIFICATIONS` stream or one of its own buckets (`legion_agents`, `envoy_listener`, `envoy_dpop_proofs`, and `envoy_merge_state` on a listener with the GitHub route). The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state` with `envoy-infra buckets create`, using this count when the variable is set for the command or `--replicas` says so. The hub's deploy provisions `envoy_last_seen`, and a shared listener raises its copies with the others once it has opened it. The shared listener raises the stream and all these buckets when it finds fewer copies, at start (`envoy_known_sessions` excepted) and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch does not read it: the topology Job makes its webhook redelivery bucket. |
 | `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. At the limit, the stream refuses every new message and keeps earlier messages until they reach their age limit. The listener answers a refused GitHub webhook `503`; Dispatch's redelivery sweep retries on doubling backoff until GitHub records the delivery or 72 hours have passed since its first failed attempt. Dispatch's outbox retries its event, and agent sends get `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream without a limit and preserves any configured limit. Set, it raises a smaller limit at start and every 30 seconds; it never lowers one. Give every shared listener the same value. Dispatch does not read it. See [Keeping the stream](#keeping-the-stream). A limit above the account's largest stream size makes the listener exit at start with an error naming the variable. |
 | `ENVOY_NOTIFICATIONS_RETENTION` | `limits` (default) leaves deployed retention unchanged. `interest` switches only after the session listener's retention durable (`keep-to-max-age-g<stream generation>`) covers every notification subject, so notifications survive without an active consumer. Any other value refuses startup. Enable `interest` only after every consumer runs a build that supports it. Set it on the session listener; the listener beside Dispatch makes no retention change. Enable it in production only after the pinned NATS build passes the production-shaped load test with consumer deletes, restart, leader change and the switch itself. On nats-server 2.15.4, a consumer delete held every publish for up to 16 seconds, a restart or leader change was still unhealthy after about 30 minutes, and the switch checked the stream against every consumer. For rollback, remove `interest` from all listeners, change the stream to limits retention, then roll back the binary; keep the durable. See [Keeping the stream](#keeping-the-stream). |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
@@ -2599,7 +2644,19 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
+volume. It forces each message it stores to disk before it answers the sender, so a stored message
+is still there after the machine lost power. The setting is `sync_interval: always` in
+`single-node.nats.conf`, beside the Compose file, and each of these writes waits for the disk. A
+setup that ran an earlier Compose file gets it with its next `up`, which starts NATS anew on the
+same volume, with its messages.
+
+NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
+starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
+`up` command again after you move it. After you change its version, run the `up` command and then
+`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
+where only the text of that file changed.
+
+A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its

@@ -612,7 +612,7 @@ func TestAKeyedRepeatWhoseCallerLosesTheRowAfterItsGatesAnswersAsAnIDNoRowHolds(
 	comment := apitest.DecodeBody[model.Comment](t, created).ID
 	changeOf := func(id, key string) *httptest.ResponseRecorder {
 		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v2/comments/"+id,
-			map[string]any{"body": "The remark, changed under a key."}, "", ""), apitest.UnlistedPerson)
+			map[string]any{"body": "The remark, changed under a key.", "words_revision": nil}, "", ""), apitest.UnlistedPerson)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		return rig.Serve(request)
 	}
@@ -670,10 +670,10 @@ func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 		invalidCode  string
 	}{
 		{method: http.MethodPatch, path: "/api/v2/comments/{id}", id: comment,
-			body: map[string]any{"body": "A replacement comment."}, invalid: map[string]any{"body": " "},
+			body: map[string]any{"body": "A replacement comment.", "words_revision": nil}, invalid: map[string]any{"body": " "},
 			missing: "COMMENT_NOT_FOUND", invalidCode: "INVALID_COMMENT"},
 		{method: http.MethodPut, path: "/api/v2/comments/{id}/body", id: comment, ifMatch: etag,
-			body: map[string]any{"body": "A replacement comment."}, invalid: map[string]any{"body": " "},
+			body: map[string]any{"body": "A replacement comment.", "words_revision": nil}, invalid: map[string]any{"body": " ", "words_revision": nil},
 			missing: "COMMENT_NOT_FOUND", invalidCode: "INVALID_COMMENT"},
 		{method: http.MethodDelete, path: "/api/v2/comments/{id}", id: comment, missing: "COMMENT_NOT_FOUND"},
 		{method: http.MethodPut, path: "/api/v2/comments/{id}/state", id: comment,

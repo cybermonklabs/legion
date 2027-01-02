@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { CHART_ROW } from "../plan-filter/gantt-keys";
-import { moveToRow } from "../useTreeKeymap";
+import { moveToRow } from "../tree-entry";
 import { writeMilestoneDue } from "./milestone-due-write";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -24,7 +24,11 @@ export function MilestoneDueControl({
   const send = (value: string | null) => {
     setDraft(null);
     if (value === milestone.due_date) return;
-    writeMilestoneDue(client, { issueKey, milestoneId: milestone.id, value }, milestone.name);
+    writeMilestoneDue(
+      client,
+      { issueKey, milestoneId: milestone.id, value },
+      TIMELINE_WORDS.milestone_due_write(milestone.name, issueKey)
+    );
   };
   const commit = () => {
     if (draft !== null) send(draft === "" ? null : draft);

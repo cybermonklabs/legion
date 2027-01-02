@@ -402,8 +402,8 @@ func (row winningRow) sameHeadVersion(other winningRow) bool {
 
 const authoritativeHeadQuery = `
 	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at, w.ci_head_version,
-	  w.state = 'open' and exists (select 1 from pull_request_former_heads f
-	          where lower(f.repo) = lower($1) and f.number = $2 and f.head_sha = $3)
+	  w.state = 'open' and exists (select 1 from pull_request_item_heads i
+	          where i.repo = lower($1) and i.number = $2 and i.head_sha = lower($3) and i.left_at is not null)
 	from pull_request_heads w
 	where lower(w.repo) = lower($1) and w.number = $2
 	order by w.repo

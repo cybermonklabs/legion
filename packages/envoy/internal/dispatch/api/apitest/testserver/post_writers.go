@@ -63,7 +63,7 @@ var PostWriters = []postWriter{
 	}},
 	{http.MethodPatch, "/api/v2/comments/{id}", func(t *testing.T, rig *ReleaseOneRig) {
 		comment := rig.Comment(t, "")
-		rig.Answered(t, "the comment's edit", rig.Alice(t, http.MethodPatch, "/api/v2/comments/"+comment, map[string]any{"body": apitest.InventoryBody("An edited comment")}))
+		rig.Answered(t, "the comment's edit", rig.Alice(t, http.MethodPatch, "/api/v2/comments/"+comment, map[string]any{"body": apitest.InventoryBody("An edited comment"), "words_revision": nil}))
 	}},
 	{http.MethodPut, "/api/v2/comments/{id}/body", func(t *testing.T, rig *ReleaseOneRig) {
 		comment := rig.Comment(t, "")
@@ -266,13 +266,6 @@ var PostWriters = []postWriter{
 		mark := map[string]any{"dismissed": true}
 		maps.Copy(mark, seen)
 		rig.Answered(t, "the dismissal of the agent thread", rig.Alice(t, http.MethodPatch, "/api/v2/me/marks/message/"+root, mark))
-	}},
-	{"", "the role-undelivered note", func(t *testing.T, rig *ReleaseOneRig) {
-		if _, err := api.ServerBackgroundForTest(rig.Served).PostSystemMessage(context.Background(), model.Actor{Kind: "system", ID: "dispatch-outbox"}, model.SystemMessage{
-			ID: uuid.NewString(), IssueKey: rig.Issue, Body: "A copy to role " + apitest.ReleaseOneRole + " was not delivered.",
-		}); err != nil {
-			t.Fatalf("post the role-undelivered note: %v", err)
-		}
 	}},
 	{"", "the Ask Rewrite side question", func(t *testing.T, rig *ReleaseOneRig) {
 		ask := rig.writerAsk(t, apitest.RewriteQuestion)

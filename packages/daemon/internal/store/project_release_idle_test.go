@@ -37,7 +37,8 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	if _, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength); err != nil {
 		t.Fatalf("start another project's release: %v", err)
 	}
-	if _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength); err != nil {
+	release, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength)
+	if err != nil {
 		t.Fatalf("start the project release: %v", err)
 	}
 
@@ -59,6 +60,9 @@ func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	})
 
 	t.Run("the boot that ends the project release lets the close start", func(t *testing.T) {
+		if err := st.FinishProjectRelease(ctx, release.ID, []byte(`{}`), releaseBound); err != nil {
+			t.Fatalf("finish the project release: %v", err)
+		}
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}

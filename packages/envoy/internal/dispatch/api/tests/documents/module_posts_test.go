@@ -109,7 +109,7 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				return apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/comments/"+f.suggest(t, "Background", "Setting")+"/state", map[string]string{"state": "accepted"}, "alice")
 			}},
 			{"PATCH /api/v2/comments/{id}", f.threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v2/comments/"+f.remark(t), map[string]any{"body": "A remark, edited at v2."}, "alice")
+				return apitest.DispatchRequest(t, f.handler, http.MethodPatch, "/api/v2/comments/"+f.remark(t), map[string]any{"body": "A remark, edited at v2.", "words_revision": nil}, "alice")
 			}},
 			{"DELETE /api/v2/comments/{id}", f.threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, f.handler, http.MethodDelete, "/api/v2/comments/"+f.remark(t), nil, "alice")

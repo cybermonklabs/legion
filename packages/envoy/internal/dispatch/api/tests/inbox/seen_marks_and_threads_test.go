@@ -59,7 +59,6 @@ func newSeenRig(t *testing.T) seenRig {
 		seenSessions[countsPublicProject], countsPublicProject, seenSessions[countsPrivateProject], countsPrivateProject)
 	apitest.SeedExec(t, database, "the sessions' people", `insert into session_owners (session_id, login) values ($1, 'carol'), ($2, 'alice')`,
 		seenSessions[countsPublicProject], seenSessions[countsPrivateProject])
-	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	return seenRig{handler: handler, database: database, deps: deps, agentOf: served.AgentOf}
 }
 
@@ -317,7 +316,7 @@ func TestADismissedPagePassesOverAnAgentConversationItsCallerCannotRead(t *testi
 		page := apitest.DecodeBody[apiinbox.MyThreadsV2ForTest](t, response)
 		rows := make([]displaymodel.MyReplyRow, len(page.Items))
 		for index, item := range page.Items {
-			rows[index] = item.MyReplyRow
+			rows[index] = item.MyReplyRowV2.V1()
 		}
 		return threadsOf(rows), page.Total
 	}
@@ -401,7 +400,7 @@ func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing
 		var rows string
 		if err := rig.database.Pool.QueryRow(t.Context(), `
 			select coalesce(string_agg(mark, ' ' order by mark), '') from (
-				select d::text as mark from user_agent_comment_thread_dismissed d where d.login = $1 and d.comment_id = any($2::uuid[])
+				select d::text as mark from user_threads d where d.login = $1 and d.thread_id = any($2::uuid[])
 				union all
 				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
 			) marks`, seenReader, hidden).Scan(&rows); err != nil {
@@ -608,8 +607,7 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 }
 
 var seenMarkTables = []string{
-	"user_threads", "user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
-	"user_agent_read", "user_agent_reply_read", "user_agent_pin",
+	"user_threads", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agents", "user_agent_reply_read",
 }
 
 func (rig seenRig) storedMarks(t *testing.T) map[string]string {

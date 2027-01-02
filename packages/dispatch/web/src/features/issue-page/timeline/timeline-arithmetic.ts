@@ -142,9 +142,11 @@ export function timelineTasks(read: {
   readonly issue_key: string;
   readonly tasks: readonly TimelineTask[];
 }): readonly TimelineTask[] {
+  const keys = new Set(read.tasks.map(timelineTaskId));
   const needOf = (task: TimelineTask, need: string): string => {
+    const local = task.issue_key === undefined ? need : `${task.issue_key}/${need}`;
     const cut = need.indexOf("/");
-    if (cut === -1) return task.issue_key === undefined ? need : `${task.issue_key}/${need}`;
+    if (cut === -1 || keys.has(local)) return local;
     return need.slice(0, cut) === read.issue_key ? need.slice(cut + 1) : need;
   };
   return read.tasks.map((task) => ({
@@ -188,9 +190,13 @@ export function countedRuns(read: IssueTimeline, tasks = timelineTasks(read)): C
     issue_key: issue,
     key,
     label: "",
+    large_pull_request: null,
     needs: [],
     outputs: [],
     runs: [run],
+    sent_back: 0,
+    slow_first_run_hours: null,
+    under_way: !done && run.role !== "plan" && run.started_at !== null,
   });
   const children = read.child_issues;
   return {
@@ -391,6 +397,7 @@ export function idleSince(task: TimelineTask, now: number): number | undefined {
 
 export function taskState(task: TimelineTask, now: number): TaskState {
   if (isDone(task)) return "done";
+  if (task.claim?.state === "under_way") return "under_way";
   return task.runs.some((run) => run.role !== "plan" && (instant(run.started_at) ?? now) <= now)
     ? "under_way"
     : "not_started";
@@ -868,8 +875,16 @@ export function runLanes(spans: readonly Span[]): readonly Lane[] {
   return lanes;
 }
 
+export type AgentRole = TimelineRole | "outside";
+
+/** A time when a session that Legion did not launch was at work. */
+export interface AgentPresence {
+  readonly session: string;
+  readonly span: Span;
+}
+
 export interface AgentSlice extends Span {
-  readonly roles: ReadonlyMap<TimelineRole, number>;
+  readonly roles: ReadonlyMap<AgentRole, number>;
   readonly total: number;
 }
 
@@ -884,17 +899,21 @@ const SLICE = 30 * MINUTE;
 const MOST_SLICES = 160;
 
 interface AgentMoment extends Span {
-  readonly roles: ReadonlyMap<TimelineRole, number>;
+  readonly roles: ReadonlyMap<AgentRole, number>;
   readonly total: number;
 }
 
 interface AgentSpan {
-  readonly role: TimelineRole;
+  readonly role: AgentRole;
   readonly session: string;
   readonly span: Span;
 }
 
-function agentSpans(tasks: readonly TimelineTask[], now: number): readonly AgentSpan[] {
+function agentSpans(
+  tasks: readonly TimelineTask[],
+  now: number,
+  outside: readonly AgentPresence[]
+): readonly AgentSpan[] {
   const spans: AgentSpan[] = [];
   for (const task of tasks) {
     for (const run of task.runs) {
@@ -905,29 +924,40 @@ function agentSpans(tasks: readonly TimelineTask[], now: number): readonly Agent
       }
     }
   }
+  for (const { session, span } of outside) {
+    if (span.to >= span.from) spans.push({ role: "outside", session, span });
+  }
   return spans;
 }
 
-function agentMoments(tasks: readonly TimelineTask[], now: number): readonly AgentMoment[] {
-  const spans = agentSpans(tasks, now);
+function agentMoments(
+  tasks: readonly TimelineTask[],
+  now: number,
+  outside: readonly AgentPresence[]
+): readonly AgentMoment[] {
+  const spans = agentSpans(tasks, now, outside);
   const points = [...new Set(spans.flatMap(({ span }) => [span.from, span.to]))].sort(
     (a, b) => a - b
   );
+  const lasts = (index: number) => (spans[index]?.span.to ?? 0) > (spans[index]?.span.from ?? 0);
   const starts = spans
     .map((_span, index) => index)
+    .filter(lasts)
     .sort(
       (one, other) => (spans[one]?.span.from ?? 0) - (spans[other]?.span.from ?? 0) || one - other
     );
   const ending = new Map<number, number[]>();
+  const single = new Map<number, number[]>();
   for (const [index, { span }] of spans.entries()) {
-    const held = ending.get(span.to);
-    if (held === undefined) ending.set(span.to, [index]);
+    const by = lasts(index) ? ending : single;
+    const held = by.get(span.to);
+    if (held === undefined) by.set(span.to, [index]);
     else held.push(index);
   }
   const active = new Map<string, number[]>();
-  const chosen = new Map<string, TimelineRole>();
-  const roles = new Map<TimelineRole, number>();
-  const count = (role: TimelineRole, step: number) => {
+  const chosen = new Map<string, AgentRole>();
+  const roles = new Map<AgentRole, number>();
+  const count = (role: AgentRole, step: number) => {
     const next = (roles.get(role) ?? 0) + step;
     if (next === 0) roles.delete(role);
     else roles.set(role, next);
@@ -952,28 +982,39 @@ function agentMoments(tasks: readonly TimelineTask[], now: number): readonly Age
       count(after, 1);
     }
   };
+  const enter = (index: number): string => {
+    const session = spans[index]?.session ?? "";
+    const held = active.get(session);
+    if (held === undefined) active.set(session, [index]);
+    else held.push(index);
+    return session;
+  };
+  const leave = (index: number): string => {
+    const session = spans[index]?.session ?? "";
+    const held = active.get(session) ?? [];
+    const at = held.indexOf(index);
+    if (at >= 0) held.splice(at, 1);
+    if (held.length === 0) active.delete(session);
+    return session;
+  };
   const moments: AgentMoment[] = [];
   let next = 0;
   for (const [place, from] of points.entries()) {
     const touched = new Set<string>();
-    for (const index of ending.get(from) ?? []) {
-      const session = spans[index]?.session ?? "";
-      const held = active.get(session) ?? [];
-      const at = held.indexOf(index);
-      if (at >= 0) held.splice(at, 1);
-      if (held.length === 0) active.delete(session);
-      touched.add(session);
-    }
+    for (const index of ending.get(from) ?? []) touched.add(leave(index));
     while (next < starts.length && (spans[starts[next] ?? 0]?.span.from ?? 0) === from) {
-      const index = starts[next] ?? 0;
-      const session = spans[index]?.session ?? "";
-      const held = active.get(session);
-      if (held === undefined) active.set(session, [index]);
-      else held.push(index);
-      touched.add(session);
+      touched.add(enter(starts[next] ?? 0));
       next += 1;
     }
     for (const session of touched) choose(session);
+    const writes = single.get(from) ?? [];
+    if (writes.length > 0) {
+      const writers = new Set(writes.map(enter));
+      for (const session of writers) choose(session);
+      moments.push({ from, roles: new Map(roles), to: from, total: chosen.size });
+      for (const index of writes) leave(index);
+      for (const session of writers) choose(session);
+    }
     const to = points[place + 1];
     if (to !== undefined) moments.push({ from, roles: new Map(roles), to, total: chosen.size });
   }
@@ -984,7 +1025,8 @@ export function agentsAtOnce(
   tasks: readonly TimelineTask[],
   from: number,
   to: number,
-  now: number
+  now: number,
+  outside: readonly AgentPresence[] = []
 ): AgentsAtOnce {
   const open = new Set(
     tasks.flatMap((task) =>
@@ -993,7 +1035,7 @@ export function agentsAtOnce(
       )
     )
   ).size;
-  const moments = agentMoments(tasks, now);
+  const moments = agentMoments(tasks, now, outside);
   const most = moments.reduce((highest, moment) => Math.max(highest, moment.total), open);
   const hours = agentHours(tasks, now);
   if (to <= from) return { hours, most, open, slices: [] };
@@ -1003,16 +1045,19 @@ export function agentsAtOnce(
   let first = 0;
   for (let index = 0; index < count; index += 1) {
     const start = from + index * width;
-    const end = start + width;
-    while (first < moments.length && (moments[first]?.to ?? end) <= start) first += 1;
+    const last = index === count - 1;
+    const end = last ? to : start + width;
+    while (first < moments.length && endsBefore(moments[first], start)) first += 1;
     let highest: AgentMoment | undefined;
     for (let at = first; at < moments.length; at += 1) {
       const moment = moments[at];
-      if (moment === undefined || moment.from >= end) break;
-      if (
-        Math.min(end, moment.to) > Math.max(start, moment.from) &&
-        moment.total > (highest?.total ?? 0)
-      ) {
+      if (moment === undefined || moment.from > end) break;
+      const point = moment.to === moment.from;
+      if (moment.from === end && !(last && point)) break;
+      const inside = point
+        ? moment.from >= start
+        : Math.min(end, moment.to) > Math.max(start, moment.from);
+      if (inside && moment.total > (highest?.total ?? 0)) {
         highest = moment;
       }
     }
@@ -1024,6 +1069,11 @@ export function agentsAtOnce(
     });
   }
   return { hours, most, open, slices };
+}
+
+function endsBefore(moment: AgentMoment | undefined, start: number): boolean {
+  if (moment === undefined) return false;
+  return moment.to < start || (moment.to === start && moment.to > moment.from);
 }
 
 function agentHours(tasks: readonly TimelineTask[], now: number): number {
@@ -1105,16 +1155,22 @@ export function firstZoom(
   return "all";
 }
 
+/** The time a chart shows: from the zoom's reach (or its first time) to its ends, which it cuts at
+ *  the zoom's reach past now once one of them is more than two weeks away; `held` are times it
+ *  always reaches, whatever the cut, and `back`, where given, is the reach in place of the zoom's. */
 export function timeWindow(
   times: readonly number[],
   ends: readonly number[],
   now: number,
-  zoom: Zoom
+  zoom: Zoom,
+  held: readonly number[] = [],
+  back: number | undefined = ZOOM_SPANS[zoom]
 ): Span {
-  const reach = ZOOM_SPANS[zoom];
+  const reach = back;
   const from = reach === undefined ? Math.min(now, ...times) - DAY / 3 : now - reach;
   const end = Math.max(now, ...ends);
-  const future = reach === undefined || end - now <= ZOOM_SPANS.two_weeks ? end : now + reach;
+  const cut = reach === undefined || end - now <= ZOOM_SPANS.two_weeks ? end : now + reach;
+  const future = Math.max(cut, ...held);
   return { from, to: future + (future - from) * 0.03 };
 }
 

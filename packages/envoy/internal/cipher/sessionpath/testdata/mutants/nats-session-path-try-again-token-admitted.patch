@@ -3,12 +3,12 @@
 # must fail: TestATokenThatSaysTryAgainIsNeverAdmitted
 --- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
 +++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-@@ -151,8 +151,6 @@
+@@ -187,8 +187,6 @@
  	programs := l.programs()
  	problem := r.problem(l.Session, stored, l.Actor, programs)
  	switch {
 -	case told == "" && l.Told.Problem != "":
--		return judgement{refused: RefusedGetNewToken, problem: l.Told.Problem}
+-		return judgement{refused: RefusedGetNewToken, problem: l.Told.staysAfterANewToken()}
  	case problem == NotMoved && told == Native:
  		return judgement{refused: RefusedNotMoved, problem: problem}
  	case told != "" && !told.Known(),

@@ -1,0 +1,23 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeValues": {
+        "gatedSteps.*.step": [
+          "decisions"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "removeValues": {
+        "issues.*.gatedSteps.*.step": [
+          "decisions"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

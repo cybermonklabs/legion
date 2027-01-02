@@ -35,29 +35,11 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	routing.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
-	var prerequisitesDone atomic.Bool
-	prerequisitesDone.Store(release == nil)
+func readyzHandler(database *store.Store, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
 	databaseMissing := func(r *http.Request) []string {
-		switch {
-		case database == nil:
+		if database == nil || database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
 			return []string{"database"}
-		case prerequisitesDone.Load():
-			if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
-				return []string{"database"}
-			}
-			return nil
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
-		report, err := readiness.Check(ctx, database.Pool, *release)
-		cancel()
-		switch {
-		case err != nil:
-			return []string{"database"}
-		case !report.Ready():
-			return report.Missing
-		}
-		prerequisitesDone.Store(true)
 		return nil
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +158,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	ticker := time.NewTicker(readinessPollPeriod)
 	defer ticker.Stop()
 	var handler http.Handler
+	var named []string
 	for ctx.Err() == nil {
 		readCtx, cancel := context.WithTimeout(ctx, readinessPollTimeout)
 		var report readiness.Report
@@ -196,6 +179,12 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		cancel()
 		if ctx.Err() != nil {
 			return
+		}
+		if err == nil && !slices.Equal(report.Missing, named) {
+			named = report.Missing
+			if !report.Ready() {
+				slog.Warn("dispatch: waiting for envoy-dispatch migrate", "missing", named)
+			}
 		}
 
 		g.mu.Lock()

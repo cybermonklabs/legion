@@ -17,7 +17,6 @@ import (
 const (
 	PassMovedPostsCopy              = "moved-posts-copy"
 	PassMovedPostWritersCopy        = "moved-post-writers-copy"
-	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
 	PassPersonNodesFill             = "person-nodes-fill"
 	PassParentStatusRepair          = "parent-status-repair"
@@ -69,7 +68,7 @@ func CheckAssets(ctx context.Context, q store.Queryer, dashboardBuild string, as
 		return true, nil
 	}
 	for _, table := range [...]string{"dashboard_builds", "dashboard_build_assets"} {
-		if exists, err := tableExists(ctx, q, table); err != nil || !exists {
+		if exists, err := store.TableStands(ctx, q, "public."+table); err != nil || !exists {
 			return false, err
 		}
 	}
@@ -140,8 +139,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)
 				or exists (select 1 from public.key_fills where table_name = $3 and done_at is null)`,
 			args: []any{PassMovedPostWritersCopy, build.ReleaseBuild, store.MovedPostWritersStep}},
-		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
-			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},
 		{name: PassWorkflowTaskAttemptKeysFill, table: "workflow_task_attempt_keys_fill",
 			query: store.WorkflowTaskAttemptKeysReadySQL},
 		{name: PassPersonNodesFill, table: "release_pass_receipts",
@@ -154,7 +151,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		if pass.skip {
 			continue
 		}
-		ok, err := tableExists(ctx, tx, pass.table)
+		ok, err := store.TableStands(ctx, tx, "public."+pass.table)
 		if err == nil && ok {
 			ok, err = readBool(ctx, tx, pass.query, pass.args...)
 		}
@@ -192,16 +189,6 @@ func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
 		return false, err
 	}
 	return readBool(ctx, q, `select not exists (select 1 from public.projects where owner is null)`)
-}
-
-// A check for a missing table must run as a separate statement: Postgres resolves names before
-// evaluating a query's conditions, and a reference to a missing table would abort the snapshot.
-func tableExists(ctx context.Context, q store.Queryer, table string) (bool, error) {
-	found, err := readBool(ctx, q, `select to_regclass($1) is not null`, "public."+table)
-	if err != nil {
-		return false, fmt.Errorf("check whether %s exists: %w", table, err)
-	}
-	return found, nil
 }
 
 func readBool(ctx context.Context, q store.Queryer, query string, args ...any) (bool, error) {

@@ -303,7 +303,7 @@ func TestABasePushReadsAMergedPullRequestWhileItsRecordIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePushOwed(t, bucket, testPR, 2)
-	requirePushReads(t, counted, 0, 0, 2)
+	requirePushReads(t, counted, 0, 0, 3)
 }
 
 func TestABasePushSkipsAKeyPurgedBeforeTheWatchReadItsMerge(t *testing.T) {

@@ -1,0 +1,15 @@
+# nats-session-path-old-path-refused-under-the-lock: a start that is refused waits for the lock too, so a copy that starts again and again holds up the sign-ins.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAStartThatIsRefusedWaitsForNoSignIn
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -111,9 +111,6 @@
+ 		if ended, err := s.hasOldPathEnded(ctx, tx); err != nil || ended {
+ 			return false, err
+ 		}
+-		if left, err = s.leftOnTheOldPath(ctx, tx); err != nil || len(left) > 0 {
+-			return false, err
+-		}
+ 		if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+ 			return false, fmt.Errorf("sessionpath: bound the wait for the paths: %w", err)
+ 		}

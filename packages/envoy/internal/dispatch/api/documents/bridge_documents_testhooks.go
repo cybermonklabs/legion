@@ -34,13 +34,16 @@ var FileTextExtractorBacklogForTest = (*fileTextExtractor).backlog
 
 var FileTextExtractorFreshForTest = (*fileTextExtractor).fresh
 
-// kept for one release: file-search-roll-repair
 const FileTextRollRetryForTest = fileTextRollRetry
 
 const MaxApprovalVersionForTest = maxApprovalVersion
 
 func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.Clock) *fileTextExtractor {
 	return &fileTextExtractor{database: database, commit: commit, clock: c}
+}
+
+func NewPausedFileTextExtractorForTest(database *store.Store, pause func(context.Context) error, c clock.Clock) *fileTextExtractor {
+	return &fileTextExtractor{database: database, pause: pause, clock: c}
 }
 
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader

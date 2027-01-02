@@ -135,6 +135,7 @@ function rig(
     },
   };
   const controller = createTransportPath({
+    onPath: () => undefined,
     context,
     capabilities: options.capabilities ?? NATIVE_CAPABLE,
     servers: options.servers ?? PATH_SERVERS,
@@ -661,6 +662,7 @@ test("a start that is still open after two minutes is told only once it fails", 
 test.each([
   ["", "try_again", authority, "does not say on which path this session is (try_again)."],
   ["future", "", authority, "does not say on which path this session is."],
+  ["", "old_path_ended", authority, "only a new session gets messages. The session asks again"],
   ["native", "", null, "does not say what this session may see."],
   ["native", "try_again", null, "does not say what this session may see (try_again)."],
 ] as const)(
@@ -877,6 +879,7 @@ test("a session without a path names the trade that failed, and nothing before o
   let failure: Error | undefined;
   const trade = Promise.withResolvers<NatsToken>();
   const controller = createTransportPath({
+    onPath: () => undefined,
     context: undefined,
     capabilities: NATIVE_CAPABLE,
     servers: PATH_SERVERS,

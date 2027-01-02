@@ -61,11 +61,17 @@ type moveStand struct {
 
 func newMoveStand(t *testing.T) *moveStand {
 	t.Helper()
+	return newMoveStandOn(t, func(*pathStand) listenertest.Options { return listenertest.Options{} })
+}
+
+func newMoveStandOn(t *testing.T, listener func(*pathStand) listenertest.Options, observers ...testnats.StaticUser) *moveStand {
+	t.Helper()
 	seed, key := testnats.User(t)
 	s := &moveStand{movers: map[string]*realMover{}}
-	s.pathStand = newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
+	s.pathStand = newPathStandOn(t, storetest.URL(t), pathBuild("7s"),
+		append(observers, testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})...)
 	s.start(t, []string{offersNative}, []string{offersNative})
-	s.oldSide = s.startOldSide(t, seed, listenertest.Options{})
+	s.oldSide = s.startOldSide(t, seed, listener(s.pathStand))
 
 	service := httptest.NewServer(http.HandlerFunc(s.carry))
 	t.Cleanup(service.Close)
@@ -419,7 +425,12 @@ func (m *realMover) atMostOneSide(t *testing.T) {
 
 func (m *realMover) requireNative(t *testing.T) {
 	t.Helper()
-	result, code := m.run(t).end(t)
+	m.requireMoved(t, m.run(t))
+}
+
+func (m *realMover) requireMoved(t *testing.T, r *realRun) {
+	t.Helper()
+	result, code := r.end(t)
 	want := fmt.Sprintf("handed over: native serves %s after %d, change 1\n", m.id, m.confirmed)
 	if code != sessionmove.ExitDone || result != want {
 		t.Fatalf("the move ended with %d and\n%s\nwant %s", code, result, want)

@@ -41,9 +41,8 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	endsFull, endsFailed := o.settleRecordedKeptEnds(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
-	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed || pruneFailed
+	return readFull || endsFull || keepFull, readFailed || endsFailed || keepFailed || pruneFailed
 }
 
 const recordedKeptEndsQuery = `
@@ -390,7 +389,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			fail(held, nil)
 			continue
 		case event == nil:
-			cannot = append(cannot, cannotKeep{held: held, tell: endedFor("the event's row is gone")})
+			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("the event's row is gone")})
 			continue
 		case taken:
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
@@ -458,7 +457,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				fail(item.held, item.forward.failedTry(err))
 				continue
 			}
-			cannot = append(cannot, cannotKeep{held: item.held, tell: endedFor(undeliveredRefused(err))})
+			cannot = append(cannot, cannotKeep{held: item.held, tell: endedInOwnWords(refusedForGood)})
 		case sendEnded:
 			answer, _ := endedForGood(err)
 			cannot = append(cannot, cannotKeep{held: item.held, tell: func(doubt bool, _ string) rolesend.Account {

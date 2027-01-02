@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A thread row of `GET /api/v2/me/inbox`, `GET /api/v2/me/threads` and `GET /api/v1/me/replies`
+  gives `agent_reply`: the newest write by an agent session in the thread that is not deleted, in
+  the fields of `reply`. It is a comment or a message with `kind` `reply`, or the ask itself with
+  `kind` `ask`. It is absent where no session wrote in the thread. So the row of a check-in's
+  thread shows the agent's report after a person answered it.
+time: 2027-01-02T06:03:11Z
+custom:
+  Issue: INFRA-10248

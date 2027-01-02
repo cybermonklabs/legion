@@ -280,7 +280,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
+			values ('block', $1, 'block', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
 		`, node, state)
 	}
 	for _, link := range []struct {
@@ -368,7 +368,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 	insertReference(t, tx, "artifact", specID, "block", notesBlock)
 	insertReference(t, tx, "message", rootMessage, "artifact", notesRef)
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
 	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
 		{"lens", backlinkLens, "person", "person-backlink@example.com"},
 		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},
@@ -707,15 +707,12 @@ var graphViewArms = []graphViewArm{
 	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
 	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
 	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
-	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
-	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
-	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
 	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},

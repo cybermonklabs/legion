@@ -641,7 +641,7 @@ func TestASettlementLeavesTheApprovalOfAnotherRunOrTree(t *testing.T) {
 		"admitted again with a gate, then settled": {false, (*publishedCatchUp).readmit, "INFRA-12", free, free},
 		"admitted again with a gate, held by a start of the new run, then settled": {false, func(c *publishedCatchUp) {
 			c.readmit()
-			c.startOf("INFRA-12", 2, "readmitted_approvals")
+			c.startOf("INFRA-12", 2, "kept_approvals")
 		}, "INFRA-12", "held", "held"},
 		"settled, admitted again with a gate, then told by a start of the new run": {true, func(c *publishedCatchUp) {
 			c.readmit()
@@ -781,7 +781,7 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 				var result func() error
 				ended, confirmed := make(chan error, 1), make(chan error, 1)
 				c.write("hold the approval until the end of the message and the confirmation wait", func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, "select 1 from readmitted_approvals where issue = 'INFRA-12' for update"); err != nil {
+					if _, err := tx.Exec(ctx, "select 1 from kept_approvals where issue = 'INFRA-12' for update"); err != nil {
 						return err
 					}
 					result = end(c, ended)

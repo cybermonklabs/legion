@@ -6,21 +6,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Gate is search upkeep's gate as ReadGate reads it. Until the permanent switch
-// (search_upkeep_switched), while the kept triggers (kepttriggers/drop.sql) stand and a process of a
-// build from before search upkeep runs, marking is off: a write records no mark, and the worker
-// deletes the waiting marks without applying them.
+// Gate is search upkeep's gate as ReadGate reads it: whether search upkeep is activated, and whether
+// the older search upkeep (kepttriggers/drop.sql) stands.
 type Gate struct {
 	On           bool
 	KeptTriggers bool
 
-	older    bool
-	marking  bool
-	canStart bool
+	marking bool
 }
 
 const keptTrigger = `public.search_upkeep_kept_triggers_stand()`
@@ -69,8 +64,7 @@ func LockActiveState(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return active, err
 }
 
-const gateQuery = `select activated_at is not null, marking,
-	older_seen_at is null or older_seen_at <= now() - interval '150 seconds', ` + keptTrigger + `
+const gateQuery = `select activated_at is not null, marking, ` + keptTrigger + `
 	from search_upkeep_state where id`
 
 type gateDB interface {
@@ -97,21 +91,8 @@ func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
 
 func ReadGateInTx(ctx context.Context, tx pgx.Tx) (Gate, error) {
 	var g Gate
-	if err := tx.QueryRow(ctx, gateQuery).Scan(&g.On, &g.marking, &g.canStart, &g.KeptTriggers); err != nil {
+	if err := tx.QueryRow(ctx, gateQuery).Scan(&g.On, &g.marking, &g.KeptTriggers); err != nil {
 		return Gate{}, fmt.Errorf("read search upkeep state: %w", err)
-	}
-	live, err := processes.Live(ctx, tx)
-	if err != nil {
-		return Gate{}, err
-	}
-	for _, p := range live {
-		if !p.SearchUpkeep {
-			g.older = true
-			break
-		}
-	}
-	if g.KeptTriggers && g.older {
-		g.On, g.canStart = false, false
 	}
 	return g, nil
 }

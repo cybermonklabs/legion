@@ -358,7 +358,8 @@ minute that was not stored.
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`notifications.envoy.github_rate.>`, those three forms, and of the other notification subjects only
+the projects' state and worker lanes, `notifications.legion.<token>.state` and `.worker`. A
 `daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
 whose grant the auth service narrows to the account's exchange projects, receives them on
 `_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
@@ -1398,6 +1399,24 @@ What each part is for:
   already runs. Pacing is off unless you set a positive rate. The rate is per daemon and is a
   ceiling, not the rate a wave keeps: each wake waits its turn, then waits a random part of an
   interval. A long wave sustains about two thirds of the configured rate.
+  With pacing on, three reported HTTP 429 or 529 turn ends from at least two claims in one
+  minute hold new admissions and paced wakes. A role already in a turn keeps running.
+  A report comes from the role's launcher or from the plugin of its session,
+  and the daemon counts it only after it has stored the turn that the report ends.
+  Each turn counts once:
+  a retry inside the turn, a second report of the same turn
+  and the prompt result of a turn already reported do not count.
+  The hold ends two minutes after the latest qualifying set of reports or when the daemon
+  restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
+  reports count after a restart.
+  The log line `provider capacity hold began` gives the deadline and the reports behind the hold.
+  The log line `provider capacity hold ended` gives the cause:
+  `deadline`, or `daemon stopped` when the daemon stops during the hold.
+  Each daemon start with pacing on logs that it holds nothing from an earlier process.
+  During a hold, `legion state` prints
+  `provider capacity hold until <deadline>: <n> wakes and <m> admissions held`,
+  then one line for each report behind the hold: its claim, its HTTP status and its time.
+  `legion state --json` gives the same facts in `capacityHold`.
   Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
@@ -1695,6 +1714,25 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
   Claude Code pane presents the file's bearer.
+
+  A person's own daemon under `runtime: tmux` on a Compute Engine box needs three things before
+  the broker registers its panes:
+
+  - The box runs as a fleet service account that `BROKER_VM_SERVICES` lists.
+  - The account's exchange entry, `<account>=<PROJECT>=<person>` in `BROKER_VM_EXCHANGE_ACCOUNTS`,
+    names the Dispatch project and the person it writes for, and `BROKER_PANE_REGISTRARS` lists
+    the same account. The broker answers `403 MACHINE_REFUSED` to a registrar whose entry names
+    no person, since a pane's token acts for that person.
+  - The daemon's environment sets `AGENT_SECRETS_MACHINE_IDENTITY=metadata`, with
+    `AGENT_SECRETS_MACHINE_AUDIENCE` set to the broker's `BROKER_GOOGLE_OIDC_AUDIENCE`, so the
+    daemon presents the box's own Google identity token as the registrar. Without it the daemon
+    holds no machine identity to present, and no pane starts.
+
+  In theorem-labs/agent-infra, one `Fleet` entry in `shared/boxaccounts`, marked
+  `BrokerPrincipal` and with `DispatchPerson` and `DispatchProject`, gives the broker all of these
+  settings: the `broker/` program renders the account into `BROKER_VM_SERVICES`,
+  `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_PANE_REGISTRARS` (theorem-labs/agent-infra#30120).
+
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
@@ -2319,8 +2357,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it
   moves it later. A returned kept place can also move the estimate. A controller's or operator's
   stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
-  Nothing else waits outside a restart, a re-admission or a stale-plugin wave, which is why an
-  ordinary read has no such line.
+  An ordinary read has no such line unless a paced wake is waiting.
   It is what says whether a wave is still going out, and the latest `due` of its paced wakes is
   the pacing's estimate of when the last of that wave goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
@@ -2329,6 +2366,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   moment the oldest of those failures is an hour old, when the daemon launches the claim again; a
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
+
+  While provider capacity holds admissions and paced wakes, `legion state` also shows the
+  deadline, the reports behind the hold and the number of held wakes and admissions.
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
@@ -2633,13 +2673,71 @@ If a pod that no reader can read may hold work that you need, stop and ask the L
 Move nothing while a pod that `legion project release` left stands, and stop and ask the Legion owner how to recover it.
 In a daemon left running, the read of the task roster that the finish asks for can start a claim of such a pod again in the pod it left, where the release reopened the task its phase held: it runs there on its disk.
 
-A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
+A release that stopped short can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
 
-Stop the daemon at once when `legion project release` exits 0.
+A daemon that restarts during a release goes on with that release and starts nothing of the project until the release finishes.
+Run `legion project release` again to follow it to its end.
+
+To keep the project from starting again when the release finishes, [release it while it is paused](#release-a-project-that-stays-paused).
+Where the project is not paused, stop the daemon at once when `legion project release` exits 0.
 The daemon starts the project's work again in this cluster as soon as the release finishes: the task of each claim the release stopped, each start that came due during the release, and the controller.
 Then list the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
 A Sandbox that stands was started after the release finished: start the daemon again on this cluster's configuration, since a daemon process runs one release, and release the project again.
 Once that list finds no Sandbox of the project, no role of the project runs until the daemon starts on the other cluster's configuration.
+
+## Release a project that stays paused
+
+To move a project to another cluster, keep it paused from before the release until the daemon runs on the other cluster's configuration.
+Then no agent starts in the cluster that you empty, and you do not need to stop the daemon the moment the release finishes.
+
+1. One hour before the release, tell each agent of the project to push its work.
+   Do this before the pause, because a pause holds messages to agents.
+   The release reads no workspace and deletes each pod with its disk, so work that an agent did not push is lost.
+
+2. Pause the project, and read the pause's id from the answer:
+
+   ```sh
+   legion project pause --config legion.yaml --operator-token-file operator-token --reason 'the project moves to another cluster'
+   ```
+
+   The pause holds new work only: a running agent goes on with its turn.
+
+3. Release the project, and name that pause:
+
+   ```sh
+   legion project release --config legion.yaml --operator-token-file operator-token --pause 7
+   ```
+
+   The daemon goes on with the release if the command stops or the daemon restarts.
+   Run the same command again to follow the release to its end.
+
+4. List the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
+   Move nothing while one stands.
+
+5. Start the daemon on the other cluster's configuration, and resume the project with `legion project resume`.
+   The daemon starts nothing of the project before that.
+
+`--pause` only checks the pause: without it, a paused project is released too.
+A pause that begins while the release runs also holds the project after the release, until the resume.
+
+The daemon refuses these requests and changes nothing:
+
+- `409 PROJECT_PAUSE_MISMATCH`: the id is not the project's open pause by the operator.
+  The pause has ended, another pause replaced it, it is a pause of another project, or the controller made it.
+
+- `409 PROJECT_RELEASE_ALREADY_RAN`: this daemon process already ran a release, which did not finish under the pause you named, so agents may have started since.
+  Restart the daemon and run the release again.
+
+- `409 PROJECT_RELEASING`, for a resume: the release still runs.
+  Resume the project when the release has finished.
+
+The release waits with no time limit for the unfinished task of a started agent, also after a restart of the daemon.
+The pause and the release hold the messages to that agent, so a task that waits for a message does not end by itself.
+To let the release go on without that task, stop the agent with `legion claims stop`.
+The daemon starts that agent again on its task once the release has finished, or at the resume of a paused project.
+
+A daemon that starts during a release does not probe its worker image.
+Restart the daemon once the release has finished to run that probe.
 
 ## Delete the actor of an issue whose work is saved
 

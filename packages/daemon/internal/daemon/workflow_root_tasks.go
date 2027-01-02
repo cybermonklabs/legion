@@ -51,6 +51,15 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
 		}
+		if stays.Approved > 0 {
+			held, err := w.records.HoldsApproval(ctx, tx, c.Token, d.ID, c.Tree, stays.KeptApproval)
+			if err != nil {
+				return err
+			}
+			if !held {
+				stays.KeptApproval = record.KeptApproval{}
+			}
+		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				continue
@@ -65,7 +74,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			}
 			stays.Decisions = append(stays.Decisions, mark)
 		}
-		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
+		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays.Decisions, stays.KeptApproval)
 		if err != nil {
 			return err
 		}

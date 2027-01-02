@@ -2,10 +2,12 @@ package nodes
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -79,36 +81,12 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 	if !ok {
 		return
 	}
-	link, _ := graphstore.DeclaredLink(input.Kind)
-	switch {
-	case input.Kind == graphstore.TuplePartOf:
-		core.WriteError(w, r, apicode.PointerInput,
-			"this route writes no part_of tuple: a part_of tuple is a node's place under its parent, which moves through its parent route")
-		return
-	case !slices.Contains(pointerKinds, input.Kind):
-		core.WriteError(w, r, apicode.PointerInput, fmt.Sprintf(
-			"kind %q is no pointer this route writes: one of %s", input.Kind, strings.Join(pointerKinds, ", ")))
-		return
-	case input.Action != issuekit.PointerAppend && input.Action != issuekit.PointerRetract && input.Action != issuekit.PointerRetarget:
-		core.WriteError(w, r, apicode.PointerInput, fmt.Sprintf(
-			"action %q is none of %s, %s, %s", input.Action, issuekit.PointerAppend, issuekit.PointerRetract, issuekit.PointerRetarget))
-		return
-	case issuekit.BlankText(input.To):
-		core.WriteError(w, r, apicode.PointerInput, "to is required: the address of the tuple's far end")
-		return
-	case input.Action == issuekit.PointerRetarget && (input.From == nil || issuekit.BlankText(*input.From)):
-		core.WriteError(w, r, apicode.PointerInput, "a retarget names from, the far end the node's tuple is at now, beside to, the far end it moves to")
-		return
-	case input.Action != issuekit.PointerRetarget && input.From != nil:
-		core.WriteError(w, r, apicode.PointerInput, "from goes with a retarget alone: an "+input.Action+" names its far end in to")
+	if err := input.refusal(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	var checks []string
-	if input.Kind == graphstore.TuplePreventedBy && input.Action != issuekit.PointerRetract {
-		checks = append(checks, input.To)
-	}
-	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, reader, key, checks)
+	ctx, key := r.Context(), r.PathValue("key")
+	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, caller.Reader, key, input.checks())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -119,23 +97,71 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	node, nodeEnd, err := findWrittenNode(ctx, tx, reader, key, r.PathValue("id"))
+	change := pointerChange{issue: key, node: r.PathValue("id"), input: input, reader: caller.Reader, recorded: caller.Recorded, unlocked: unlocked}
+	node, nodeEnd, err := findWrittenNode(ctx, tx, change.reader, change.issue, change.node)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if unlocked.Hold(input.To) {
-		s.WriteHandlerError(w, r, graphkit.NodeNotFound(key, input.To))
+	answer, err := change.write(ctx, tx, graphstore.Writing(ctx, tx), at, node, nodeEnd)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (input pointerInput) refusal() error {
+	switch {
+	case input.Kind == graphstore.TuplePartOf:
+		return core.Errorf(apicode.PointerInput,
+			"this route writes no part_of tuple: a part_of tuple is a node's place under its parent, which moves through its parent route")
+	case !slices.Contains(pointerKinds, input.Kind):
+		return core.Errorf(apicode.PointerInput, "kind %q is no pointer this route writes: one of %s", input.Kind, strings.Join(pointerKinds, ", "))
+	case input.Action != issuekit.PointerAppend && input.Action != issuekit.PointerRetract && input.Action != issuekit.PointerRetarget:
+		return core.Errorf(apicode.PointerInput,
+			"action %q is none of %s, %s, %s", input.Action, issuekit.PointerAppend, issuekit.PointerRetract, issuekit.PointerRetarget)
+	case issuekit.BlankText(input.To):
+		return core.Errorf(apicode.PointerInput, "to is required: the address of the tuple's far end")
+	case input.Action == issuekit.PointerRetarget && (input.From == nil || issuekit.BlankText(*input.From)):
+		return core.Errorf(apicode.PointerInput, "a retarget names from, the far end the node's tuple is at now, beside to, the far end it moves to")
+	case input.Action != issuekit.PointerRetarget && input.From != nil:
+		return core.Errorf(apicode.PointerInput, "from goes with a retarget alone: an %s names its far end in to", input.Action)
+	}
+	return nil
+}
+
+func (input pointerInput) checks() []string {
+	if input.Kind == graphstore.TuplePreventedBy && input.Action != issuekit.PointerRetract {
+		return []string{input.To}
+	}
+	return nil
+}
+
+type pointerChange struct {
+	issue, node      string
+	input            pointerInput
+	reader, recorded model.Actor
+	unlocked         issuekit.UnlockedDocuments
+}
+
+func (change pointerChange) write(ctx context.Context, tx pgx.Tx, through graphstore.WriteFunc, at time.Time, node model.GraphNode, nodeEnd graphkit.StoredEnd) (pointerWritten, error) {
+	input, key, reader := change.input, change.issue, change.reader
+	if change.unlocked.Hold(input.To) {
+		return pointerWritten{}, graphkit.NodeNotFound(key, input.To)
 	}
 	to, toEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, input.To)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return pointerWritten{}, err
 	}
+	link, _ := graphstore.DeclaredLink(input.Kind)
 	write := issuekit.ReasoningPointer{Issue: key, Action: input.Action, Pointer: graphstore.Tuple{
 		FromKind: refs.StoredKindOf(nodeEnd.Kind), FromID: nodeEnd.Id, Kind: link, ToKind: toEnd.Kind, ToID: toEnd.Id,
-		At: at, Who: caller.Recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
+		At: at, Who: change.recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}
 	if input.Kind == graphstore.TupleTriggeredBy || input.Kind == graphstore.TupleConstrainedBy {
 		write.FarEnds = []issuekit.NamedEnd{{StoredEnd: toEnd, Address: input.To}}
@@ -144,23 +170,17 @@ func (s *Server) writePointerFrom(w http.ResponseWriter, r *http.Request, input 
 	if input.Action == issuekit.PointerRetarget {
 		from, fromEnd, err := pointerEnd(ctx, tx, reader, key, input.Kind, *input.From)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return pointerWritten{}, err
 		}
 		write.Pointer.ToKind, write.Pointer.ToID = fromEnd.Kind, fromEnd.Id
 		write.ToKind, write.ToID = toEnd.Kind, toEnd.Id
 		answered := graphkit.EndOf(from)
 		answer.From = &answered
 	}
-	if err := issuekit.WriteReasoningPointer(ctx, tx, write); err != nil {
+	if err := issuekit.WriteReasoningPointer(ctx, tx, through, write); err != nil {
 		refusal, _ := issuekit.RefusalNamed(err, issuekit.NamedEnd{StoredEnd: nodeEnd.Stored(), Address: node.Ref},
 			issuekit.NamedEnd{StoredEnd: toEnd, Address: to.Ref})
-		s.WriteHandlerError(w, r, refusal)
-		return
+		return pointerWritten{}, refusal
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }

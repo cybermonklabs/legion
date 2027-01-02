@@ -1224,7 +1224,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     files: [
-      "packages/dispatch/web/src/app.tsx",
+      "packages/dispatch/web/src/app-shell.tsx",
       "packages/dispatch/web/src/features/refs/RefPreview.tsx",
     ],
     reach: "Hover a reference link anywhere, `#ref-preview`",

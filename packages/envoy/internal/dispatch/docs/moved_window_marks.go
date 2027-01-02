@@ -31,7 +31,8 @@ const movedWindowsOwed = `
 	  from comments c
 	  where s.comment_id = any($1::uuid[]) and s.windows_owed_at is null
 	    and c.id = s.comment_id and c.deleted_at is null
-	    and not exists (select from embedding_window_states w where w.kind = 'comment_block' and w.owner_key = 'comment/' || c.id::text)
+	    and not exists (select from embeddings w where w.kind = 'comment_block' and split_part(w.id, '#', 1) = 'comment/' || c.id::text)
+	    and not exists (select from embedding_queue w where w.kind = 'comment_block' and split_part(w.id, '#', 1) = 'comment/' || c.id::text)
 	)
 	update moved_posts_copy set windows_cursor = $2::uuid where windows_cursor = $3::uuid`
 

@@ -303,6 +303,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
+		userAgentsRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
 		RowSecurityInsertPassSQL,
 		RowSecurityDirectPostStampsSQL,
@@ -316,12 +317,24 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
 		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
+		func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
+		rowSecurityClaimPlanEventsSQL,
+		rowSecurityClaimStepEventsSQL,
 	} {
 		text, err := render()
 		if err != nil {
 			t.Fatal(err)
 		}
 		texts = append(texts, text)
+	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		texts = append(texts, migration.Up)
 	}
 	var statements []string
 	for _, text := range texts {

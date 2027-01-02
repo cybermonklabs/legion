@@ -25,12 +25,11 @@ const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
 	core.Deps
-	people               *peoplestore.PgPeopleStore
-	canRevoke            bool
-	issueLeases          duty.Leases
-	retry                time.Duration
-	leaseInterval        time.Duration
-	repairParentStatuses bool
+	people        *peoplestore.PgPeopleStore
+	canRevoke     bool
+	issueLeases   duty.Leases
+	retry         time.Duration
+	leaseInterval time.Duration
 }
 
 type bootRepairJob struct {
@@ -42,7 +41,7 @@ type bootRepairJob struct {
 
 var bootRepairJobs = [...]bootRepairJob{
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
-		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
+		return !deps.ParentStatusRule.On()
 	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
 		if err != nil && ctx.Err() != context.Canceled {
@@ -53,6 +52,15 @@ var bootRepairJobs = [...]bootRepairJob{
 	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		failed, err := retirePlainRefreshTokens(ctx, deps.people, deps.IdentityCache)
 		return err == nil && (failed == 0 || !deps.canRevoke)
+	}},
+	{name: "rewrite-links", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		rewritten, done, err := usecases.RewriteLinks(ctx, deps.Store.Pool, buildCommit)
+		if err == nil && !done {
+			slog.Info("dispatch: the stored links wait until every server serves one build", "build", buildCommit)
+			return false
+		}
+		return logBootRepair(ctx, "dispatch: store the links to GitHub by their usual address", "dispatch: stored the links to GitHub by their usual address",
+			err, "rewritten", rewritten)
 	}},
 	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)

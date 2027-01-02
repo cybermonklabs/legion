@@ -2,6 +2,7 @@ import { DragHandle, IconButton } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
+import type { WriteAnswer } from "../../components/field-arrival";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -13,7 +14,6 @@ import {
 import { PlainText } from "../refs/plain-text";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { plainReferenceNames } from "./description-titles";
-import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {
   NEVER_MOVED,

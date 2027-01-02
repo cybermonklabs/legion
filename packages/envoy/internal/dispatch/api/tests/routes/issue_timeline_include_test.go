@@ -211,6 +211,10 @@ func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T
 		{"such a child keeps its first 200 in plan order and signs_incomplete is true", "signs_incomplete"},
 		{"with null runs and omitted_runs on every child and null folded_agent_spans", "folded_agent_spans"},
 		{"a null span list means the child history could not be read in it", "child_issues"},
+		{"the issue's own early signs share one read budget of 1s", "signs_incomplete"},
+		{"An optional early sign read that fails or runs out of the budget sets signs_incomplete. The timeline keeps earlier results.", "signs_incomplete"},
+		{"A failed count read returns HTTP 500", ""},
+		{"up to 200 visible merges from the last 90 days", ""},
 		{"under a bound of its own of 20s counted from its start", ""},
 	} {
 		if !strings.Contains(description, bound.says) {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -41,8 +42,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -93,8 +94,8 @@ type WriteDestinationResolver func(ctx context.Context, envoy func() context.Con
 // Deps are the API's application dependencies. A module's new field goes in its part, in
 // deps_<module>.go.
 //
-// JoinOpenAPI is the served /api/v2 document with the modules' operations in it, given the one of
-// the server's own rows; nil serves the rows' alone.
+// JoinOpenAPI is the served document of root, /api/v2 or /api/internal, with the modules' operations
+// in it, given the one of the server's own rows; nil serves the rows' alone.
 type Deps struct {
 	ProcessRoles roles.Set
 
@@ -128,7 +129,7 @@ type Deps struct {
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
 	Routes              []Route
 	Reads               func(name string) routing.Read
-	JoinOpenAPI         func(rendered []byte) ([]byte, error)
+	JoinOpenAPI         func(root string, rendered []byte) ([]byte, error)
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -298,7 +299,7 @@ type Deps struct {
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
 	// budget and context bound (inClosureRead), a failed feed's retry (endEventsAfterFailure), a
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
-	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
+	// cutoff is judged against (checkAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
 	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
@@ -315,7 +316,7 @@ type Deps struct {
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
 	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
-	// (parseAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
+	// (checkAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
 	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
 	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
@@ -1517,10 +1518,7 @@ func (MaxBytesDiscarder) Write(value []byte) (int, error) { return len(value), n
 
 func (MaxBytesDiscarder) WriteHeader(int) {}
 
-// actorInput is the body of every route whose only input is who acts.
-type ActorInput struct {
-	Actor *model.Actor `json:"actor"`
-}
+type ActorInput = resource.ActorInput
 
 func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)

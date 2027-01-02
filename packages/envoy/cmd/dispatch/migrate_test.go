@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -25,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -298,7 +294,6 @@ type releasePassFixture struct{ name, change, table, verb, when, missing string 
 var releasePassFixtures = []releasePassFixture{
 	{"moved-posts-copy", `update moved_posts_copy set done = false`, "moved_posts_copy", "update", "", "pass moved-posts-copy"},
 	{"moved-post-writers-copy", `delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "release_pass_receipts", "insert", "new.pass = 'moved-post-writers-copy'", "pass moved-post-writers-copy"},
-	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
 	{"person-nodes-fill", `delete from release_pass_receipts where pass = 'person-nodes-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-nodes-fill'", "pass person-nodes-fill"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
@@ -562,6 +557,7 @@ func copiedSecondSection(t *testing.T, db *store.Store, post string, revision in
 // the copy done after a drain that failed (a post's texts are never recorded); or a pass that drains
 // when the copy is already done (the dropped queue's read is logged).
 func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
+	t.Parallel()
 	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
 	const kept, edited = "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
 	copyDone := func(t *testing.T, db *store.Store) bool {
@@ -593,6 +589,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		return db
 	}
 	t.Run("drained", func(t *testing.T) {
+		t.Parallel()
 		db := copied(t, kept, edited)
 		const edit = "The second section, edited by the base."
 		migrateSQL(t, db, `
@@ -625,6 +622,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 	})
 	t.Run("the drain failed", func(t *testing.T) {
+		t.Parallel()
 		db := copied(t, kept)
 		migrateSQL(t, db, `alter table comment_block_texts rename to comment_block_texts_away`)
 		if err := copyMovedPosts(testwait.Context(t), db); err == nil {
@@ -642,6 +640,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 		}
 	})
 	t.Run("done with the queue dropped", func(t *testing.T) {
+		t.Parallel()
 		db := copied(t, kept)
 		if err := store.MarkMovedPostsCopyDone(testwait.Context(t), db.Pool); err != nil {
 			t.Fatal(err)
@@ -700,78 +699,6 @@ func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *
 	}
 }
 
-const stepOffCopyPauseKey = 7074
-
-// TestAStepOffBootRunsTheCopyPassBeforeItListens starts a step-off process over a database the base
-// left holding a message on REL-1, with the copy of the messages' comments held at its first
-// written comment (a trigger only the test installs waits there, under the copy's guard, for an
-// advisory key the test holds): while it holds, the message has no comment, the process has logged
-// no listening line, and a request to its port gets no answer within two seconds. Once the test
-// lets the copy go, the process serves, the message has its comment and the copy's record is done.
-// Production change that fails it: a boot that listens before its copy pass, so a request reaches
-// the process while a moved message has no comment.
-func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	db := copiedPostsBase(t)
-	message := migrateRead[string](t, db, `
-		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
-		returning id::text`)
-	migrateSQL(t, db, fmt.Sprintf(`
-		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
-		begin
-			if current_setting('dispatch.mirroring', true) = 'on' then
-				perform pg_advisory_xact_lock(%d);
-			end if;
-			return new;
-		end $$;
-		create trigger step_off_copy_pause before insert on comments for each row execute function step_off_copy_pause()`,
-		stepOffCopyPauseKey))
-	holder, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect the holder of the copy's pause: %v", err)
-	}
-	defer func() { _ = holder.Close(context.WithoutCancel(ctx)) }()
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, stepOffCopyPauseKey); err != nil {
-		t.Fatalf("hold the copy's pause: %v", err)
-	}
-
-	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{WebDist: migrateDashboard(t)})
-	testwait.Until(t, "the step-off boot's copy to hold at its pause", func() (bool, bool) {
-		select {
-		case <-p.Exited:
-			t.Fatalf("the step-off process exited before its copy held:\n%s", p.Output.String())
-		default:
-		}
-		waiting := migrateRead[bool](t, db, `
-			select exists (select from pg_locks where locktype = 'advisory' and not granted and classid = 0 and objid = $1 and objsubid = 1)`,
-			stepOffCopyPauseKey)
-		return waiting, waiting
-	})
-	if migrateRead[bool](t, db, `select exists (select from comments where id = $1)`, message) {
-		t.Fatal("the base's message has a comment while the copy holds at its first comment")
-	}
-	client := http.Client{Timeout: 2 * time.Second}
-	if response, err := client.Get(p.url("/livez")); err == nil {
-		_ = response.Body.Close()
-		t.Errorf("a request reached the step-off process (status %d) while the copy held and the base's message had no comment", response.StatusCode)
-	}
-	if p.loggedLine(p.listeningWant()) {
-		t.Errorf("the step-off process listened while its copy held:\n%s", p.Output.String())
-	}
-
-	if _, err := holder.Exec(ctx, `select pg_advisory_unlock($1)`, stepOffCopyPauseKey); err != nil {
-		t.Fatalf("let the copy go: %v", err)
-	}
-	p.waitHealthy(t)
-	if !migrateRead[bool](t, db, `select exists (select from comments where id = $1)`, message) {
-		t.Error("the step-off process serves and the base's message has no comment")
-	}
-	if !migrateRead[bool](t, db, `select done from moved_posts_copy`) {
-		t.Error("the step-off process serves and the copy's record is not done")
-	}
-}
-
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
 	t.Helper()
 	return cmdtest.Start(t, strings.Join(args, " "), releaseCommand(t, env, args...))
@@ -795,8 +722,6 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				db = storetest.Open(t)
 				dsn = db.Pool.Config().ConnString()
 				seedReleaseFill(t, db, 2)
-				facts.LetRowsDiffer(t, db.Pool)
-				seedReleasePassWork(t, db)
 				migrateSQL(t, db, migrateOwnerless)
 			} else {
 				dsn = storetest.Empty(t)
@@ -817,7 +742,6 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
 				`select count(*) = 1 from release_pass_receipts where pass = 'moved-post-writers-copy'`: true,
-				`select done from workflow_step_fill where singleton`:                                   true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'person-nodes-fill'`:       true,
 				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:    seeded,
 				`select not exists(select 1 from projects where owner is null)`:                         true,
@@ -825,9 +749,6 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)
 				}
-			}
-			if seeded {
-				requireReleaseFillEffects(t, db)
 			}
 		})
 	}

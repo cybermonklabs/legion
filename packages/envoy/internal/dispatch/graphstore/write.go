@@ -80,7 +80,17 @@ func WriteEach(ctx context.Context, tx pgx.Tx, writes func(write WriteFunc) erro
 	})
 }
 
+// Writing is the WriteFunc whose every write is a Write of its own in tx, judged by the end it leaves.
+func Writing(ctx context.Context, tx pgx.Tx) WriteFunc {
+	return func(nodes []Node, tuples []Tuple) error { return Write(ctx, tx, nodes, tuples) }
+}
+
 func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
+	return WriteStateThrough(ctx, tx, Writing(ctx, tx), roots, state, at, who)
+}
+
+// WriteStateThrough is WriteState with write making its one write.
+func WriteStateThrough(ctx context.Context, tx pgx.Tx, write WriteFunc, roots []Node, state string, at time.Time, who model.Actor) ([]Node, error) {
 	var nodes []Node
 	if state == StateGone {
 		var err error
@@ -98,7 +108,7 @@ func WriteState(ctx context.Context, tx pgx.Tx, roots []Node, state string, at t
 		each.State, each.Restates, each.KeepsCause, each.Changed = state, false, true, true
 		each.MadeAt, each.MadeBy, each.SourceEvent = at, who, NoEvent
 	}
-	if err := Write(ctx, tx, nodes, nil); err != nil {
+	if err := write(nodes, nil); err != nil {
 		return nil, err
 	}
 	return nodes, nil

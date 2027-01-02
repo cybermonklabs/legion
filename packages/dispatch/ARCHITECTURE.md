@@ -104,6 +104,7 @@ Each concern goes through one module (paths under `web/src/`):
   The followers of an issue or of a document are read in `session_id` order and then sorted newest heartbeat first, because in the server's default order each heartbeat moves a session, so a reading of several pages would seldom count.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
+  Every kind of write is loaded before the kept writes resume, because the resume forgets a kept write whose kind it does not know: `app.tsx` imports `writes.generated.ts`, which `bun run contributions` renders from each `defineWriteKind` and `watchWriteStores` call of a feature.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
@@ -114,7 +115,8 @@ Each concern goes through one module (paths under `web/src/`):
   A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
   A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
   So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
-  `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
+  `retryCanHelp` answers for it, and the alerts and the rows ask it alone, but for an accept: its Retry is an accept too, so it stands only where Accept of a suggestion stands, as said below, and Pending changes offers Discard alone.
+  The alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
   An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
@@ -192,6 +194,19 @@ Each concern goes through one module (paths under `web/src/`):
   A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
   It reads the document's other data again only where that text is another object than the one it opened (`openedText` in `features/doc/ProofDocument.tsx`): TanStack Query keeps the old object where a read answers the same, and a text that changed and came back is a new one.
 
+- Accept of a suggestion: each place offers it only with the sentence that it changes, as the open document reads now (`useOfferedActions` in `features/margin/useCommentActionQueue.ts`), since a person who accepts beside an older text, or beside none, can change words that they have not read.
+  The open document reports those sentences (`features/margin/open-sentences.ts`), and no place reads them from the server, where an answer can be older than the page.
+  The page finds the sentences before the accept and the server finds them again after it, for the command, each in its own code, so `packages/contracts/fixtures/accepted-sentences.json` holds both to the same cases.
+  Where a change begins or ends with white space, the card also shows the sentence beside it, since the accept can join the two.
+  Where the document cannot tell which sentence the change stands in, there is neither the sentence nor Accept.
+  Where it can, a card draws the sentence in each of its views, folded, opened and while the comment is edited, so none of them offers Accept beside nothing.
+  A new text of spaces alone falls away at the start and the end of a block: the accept drops it there (`acceptedSpaces` in `packages/envoy/internal/dispatch/docs/accept.go`), and the page then shows nothing that comes (`atBlockEdge` in `features/margin/open-sentences.ts`), so the two change together.
+  The same holds in a code block, where the accept writes each character and drops only the line breaks at the block's end.
+  While the document's connection is lost, or its marked words are not the ones that the suggestion quotes, the sentence stays and Accept alone goes, so neither moves a card or a button that a reader is about to press.
+  The page compares those words with the quote letter by letter, in the form that Dispatch stores: one space stands for what parts two pieces of text, such as a hard break or the end of a block, and every other space is itself.
+  Where Accept goes, the Retry of a failed accept goes with it, also on a closed issue and while the read of a thread fails.
+  A place with no open document, as a card in the Conversation, offers Reject and a link to the suggestion in its document.
+
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
   A view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
   It keeps its revisions, since the server can still send it a delta computed from them.
@@ -227,7 +242,10 @@ Each concern goes through one module (paths under `web/src/`):
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
 - A long list on a page that scrolls: `components/RowWindow.tsx`, which mounts the rows on the screen and a few beyond them, reads the next page as the reader nears the end, and keeps mounted each row that its list names in `kept`.
+  When rows come, go or change places, the list scrolls the page by as much as the row on the screen that moved least, so a row that leaves for another part of the list does not take the reader with it.
   A Board column names the card that has or last had the focus, so the keys go on from it far off the screen, and the dragged card, so it stays under the pointer while the page scrolls.
+  The Agents page names each row that the reader opened and the item that has the focus.
+  While a fold or a filter hides such a row, the page gives it to the list as `aside`: the list keeps it mounted and hidden, with its draft, and gives it no place.
   Lists that share one scroll, as the Board's columns do, give `sharedScroll` the place where they keep their rows' heights, and none of them then moves the page.
   Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
   The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
@@ -310,7 +328,7 @@ Each concern goes through one module (paths under `web/src/`):
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
   A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
   A press that only reads (`useReadPress`) ends with the promise of its read, answered or not.
-  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
+  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app-shell.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
@@ -341,13 +359,17 @@ Each concern goes through one module (paths under `web/src/`):
   Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
   The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the reader does not see the button: it stands outside the window, or behind the title or the box at the foot.
 
-- Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
+- Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box, its failed action's line or the Retry in that line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
+  The focus on the Accept of a suggestion goes to the card when a change of the document takes Accept away (`features/margin/ThreadCard.tsx`).
   The focus on the Retry of a comment thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 
 - When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
+
+- The margin's cards stand beside their text, but in the sheet at the bottom of a narrower window they stand one below the other, in the order of the text (`CardsBesideText` in `features/margin/card-stack.ts`).
+  That sheet hangs from the window's bottom edge, so its top moves up as its list grows: a card's distance from its text would grow with the height that it causes, and the layout would never settle.
 
 ## Layout
 
@@ -413,6 +435,10 @@ The first script runs `web/src/first-route.ts` before any other module.
 It starts the opened page's own scripts, and on a Markdown page the Markdown engine's scripts, with the same `import()` calls that the router and the engine make later, so each script downloads once.
 It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
 Fetch hints in the page were tried in its place and downloaded each page script twice.
+
+A script that opens another one later holds a list of the scripts to download with it.
+`web/scripts/preload-lists.ts` keeps out of that list each script that the first one imports itself: the browser has it before the first one runs.
+The list counts in the size limit of its page.
 
 `KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only scripts that load later use them: Search, and beside it the pages or, for `answer-status.ts`, the answer card.
 A file that is not in the list goes to the scripts that share it, and those of the pages have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.

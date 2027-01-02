@@ -21,6 +21,7 @@ const (
 	comparesAtMost  = 20_000
 	triesOfCompare  = 2
 	placeIsOld      = 24 * time.Hour
+	newMailLasts    = 15 * time.Minute
 	nativeStores    = "the stores of the native side"
 	theReadService  = "the read service"
 	withoutTheFlag  = ". To go back all the same, use --without-stores"
@@ -149,6 +150,12 @@ func (b *back) before(ctx context.Context, change *native.TransferChange) (log L
 	}
 	if found.unread != nil {
 		unread = append(unread, unreadReason("stores_unread", nativeStores+" cannot be read: ", advice, found.unread))
+	}
+	if mark := found.markOf(stay); !b.WithoutStores && mark != nil {
+		until, now := mark.NewSessionAt.Add(newMailLasts+time.Second-1).Truncate(time.Second), b.Clock.Now()
+		if now.Before(until) {
+			unread = append(unread, Reason{"mail_on_the_way", fmt.Sprintf("fan-out can still bring the mail that waited for this new session. Run the command again at %s%s", timeText(until, now), advice)})
+		}
 	}
 	start, waited := found.start(stay, earlier, found.log.stream())
 	since, err := b.firstUnread(ctx, start, waited)

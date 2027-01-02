@@ -14,7 +14,6 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 	t.Parallel()
 	tx := prefixFixture(t)
 	ctx := context.Background()
-	decisionsRole := "decisions"
 	var at time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
 		t.Fatalf("read the transaction time: %v", err)
@@ -26,7 +25,6 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		ofProject       bool
 		kind            string
 		slug            string
-		role            *string
 		retired         bool
 		versionOffset   *int
 		versionsThrough int
@@ -36,7 +34,6 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		want            bool
 		wantAtCut       bool
 	}{
-		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true, wantAtCut: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true, wantAtCut: true},
 		{name: "a retired document under the decisions document's slug", project: "RETIRED", kind: "doc", slug: RetiredDecisionsSlug, retired: true},
 		{name: "a retired document with a version written at retirement", project: "SAME", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(0), versionsThrough: 1},
@@ -60,10 +57,10 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		}
 		var id string
 		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
-			values ($1, $2, $3, $3, $4, $5, '{"kind":"user","id":"alice"}')
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ($1, $2, $3, $3, $4, '{"kind":"user","id":"alice"}')
 			returning id::text
-		`, owner, c.project, c.slug, c.kind, c.role).Scan(&id); err != nil {
+		`, owner, c.project, c.slug, c.kind).Scan(&id); err != nil {
 			t.Fatalf("%s: store the document: %v", c.name, err)
 		}
 		if c.retired {
@@ -116,43 +113,6 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		var namedAtCut bool
 		if err := tx.QueryRow(ctx, atCut, id, issue).Scan(&namedAtCut); err != nil || namedAtCut != c.wantAtCut {
 			t.Errorf("%s: the past lookup names the document %t (%v), want %t", c.name, namedAtCut, err, c.wantAtCut)
-		}
-	}
-}
-
-func TestDecisionsDocumentOfNamesOneOfTwoThatPlayTheRole(t *testing.T) {
-	t.Parallel()
-	tx := prefixFixture(t)
-	ctx := context.Background()
-	role := "decisions"
-	type document struct {
-		slug, kind string
-		role       *string
-	}
-	holder, roleless := document{"choices", "doc", &role}, document{RetiredDecisionsSlug, "doc", nil}
-	for _, c := range []struct {
-		name         string
-		older, newer document
-		want         string
-	}{
-		{name: "the role is the older", older: holder, newer: roleless, want: "choices"},
-		{name: "the role is the newer", older: roleless, newer: holder, want: RetiredDecisionsSlug},
-		{name: "the older is a file", older: document{RetiredDecisionsSlug, "file", nil}, newer: holder, want: "choices"},
-	} {
-		if _, err := tx.Exec(ctx, `delete from artifacts where issue_key = 'CORE-1'`); err != nil {
-			t.Fatalf("%s: clear the documents: %v", c.name, err)
-		}
-		for age, stored := range []document{c.older, c.newer} {
-			if _, err := tx.Exec(ctx, `
-				insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by, created_at)
-				values ('CORE-1', 'CORE', $1, $1, $2, $3, '{"kind":"user","id":"alice"}', now() + make_interval(hours => $4::int))
-			`, stored.slug, stored.kind, stored.role, age); err != nil {
-				t.Fatalf("%s: store %s: %v", c.name, stored.slug, err)
-			}
-		}
-		var named string
-		if err := tx.QueryRow(ctx, `select a.slug `+DecisionsDocumentOf("$1", false), "CORE-1").Scan(&named); err != nil || named != c.want {
-			t.Errorf("%s: the lookup names %q (%v), want %q", c.name, named, err, c.want)
 		}
 	}
 }

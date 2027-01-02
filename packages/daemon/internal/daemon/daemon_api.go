@@ -105,6 +105,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
 		takeTask = s.taskTaker(workflow)
+		workflow.outsideTaskFits = s.proveOutsideTaskCapability(workflow)
 	}
 	var keeper *controllerKeeper
 	controllerLock := new(sync.Mutex)
@@ -117,12 +118,32 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.opensByCommand(s, workflow, st, controllerLock)
 	}
 
+	releaser := newProjectReleaser(s, st, workflow)
+	if p.carriedRelease != nil {
+		carrying, endCarrying := bootBudget(ctx)
+		err := releaser.carryOn(carrying, *p.carriedRelease, s.claims)
+		endCarrying()
+		if err != nil {
+			return fmt.Errorf("go on with project release %d: %w", p.carriedRelease.ID, err)
+		}
+	}
+
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
+	if pacer := s.supervisor.deps.WakePace.Pacer; pacer != nil {
+		state.capacityHold = pacer.CapacityHold
+	}
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
 		state.childWaits = workflow.admission.SuppressImplicitChildWaits
+		state.capacityHeld = func(since time.Time) int {
+			_, _, pass := workflow.admission.OwedPasses()
+			if pass.Ended.Before(since) {
+				return 0
+			}
+			return pass.CapacityHeld
+		}
 	}
 	var workerStream http.Handler
 	tlsEnabled := cfg.APITLSRequested()
@@ -204,7 +225,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged:   roleHoldersChanged,
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
-		ProjectRelease:       newProjectReleaser(s, st, workflow),
+		ProjectRelease:       releaser,
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
 		ReconcilesTaskIssue:  reconcilesTaskIssue,

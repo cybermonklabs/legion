@@ -1,27 +1,37 @@
-import { issueRing } from "@legion/design/forms";
 import { DisclosureButton } from "@legion/design/ui";
 import { Fragment } from "react";
 import { Link } from "react-router-dom";
 import { statusText } from "../../../lib/issue-status";
 import {
   pageMarkBg,
+  pagePaperBg,
   pageTimelineDocument,
   pageTimelineExpected,
   pageTimelineExpectedLate,
   pageTimelineLate,
 } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
+import { buildInboxPath } from "../../inbox/inbox-route";
 import { actorLabelText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
+import { MilestoneWaitLabels } from "../milestone-wait-labels";
 import { authorText, pageChrome } from "../page-marks";
 import { iso } from "../plan-filter/GanttTimeMarks";
 import { MINUTE } from "../plan-filter/gantt-time";
+import { type CourseLateness, stepLateness } from "./issue-course";
 import { asksForReader, type MilestoneAsk, NeedsYouLink, useReader } from "./milestone-asks";
 import { MilestoneDueControl } from "./milestone-due-control";
-import type { MilestoneStanding } from "./milestone-standing";
-import { childIssueHref, type Frame, RINGS, type RowParts, share } from "./TimelineRows";
+import { compactMilestoneWords } from "./milestone-owner-dates";
+import { milestonePieces, pieceLook } from "./milestone-pieces";
+import { type MilestoneSign, SignGlyph, signLook } from "./milestone-sign";
+import { childIssueHref, type Frame, type RowParts, share } from "./TimelineRows";
 import { hoursWords, instant, type Span } from "./timeline-arithmetic";
-import type { MilestoneItem, MilestoneMember } from "./timeline-milestone-rows";
+import {
+  type MilestoneItem,
+  type MilestoneMember,
+  milestoneRed,
+  stillToDeliver,
+} from "./timeline-milestone-rows";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 const BAR = "absolute top-[13px] block h-3 rounded-xs max-[761px]:top-[3px]";
@@ -33,98 +43,98 @@ const DUE_SHAPE = "rotate-45 rounded-xs border-[1.5px]";
 export const MILESTONE_DUE_LOOK = `${DUE_SHAPE} border-page-ink bg-page-paper`;
 const MILESTONE_LATE_DUE_LOOK = `${DUE_SHAPE} border-page-failed ${pageTimelineLate}`;
 
-function dueDayOf(standing: MilestoneStanding, frame: Frame): string | undefined {
-  return standing.due === undefined ? undefined : frame.day(standing.due - 1);
-}
-
-function lateAfterDue(standing: MilestoneStanding): boolean {
-  return standing.state.kind === "open" || standing.state.kind === "empty";
-}
-
-interface WordPiece {
-  readonly text: string;
-  readonly tone?: "failed" | "quiet";
-}
-
-function certainForecast(
-  item: MilestoneItem
-): { readonly at: number; readonly sooner: boolean } | undefined {
-  const state = item.standing.state;
-  return state.kind === "open" && state.finish?.lateness === "late" ? state.finish : undefined;
-}
-
-function pastDue(item: MilestoneItem, now: number): boolean {
-  const due = item.standing.due;
-  if (due === undefined || !lateAfterDue(item.standing)) return false;
-  return (
-    now >= due ||
-    (item.estimate !== undefined && item.estimate.at >= due) ||
-    certainForecast(item) !== undefined
-  );
-}
-
-export function milestonePieces(item: MilestoneItem, frame: Frame): readonly WordPiece[] {
-  const { estimate, standing } = item;
-  const state = standing.state;
-  if (state.kind === "done") {
-    return [{ text: TIMELINE_WORDS.milestone_done(frame.day(state.at), state.daysLate) }];
-  }
-  if (state.kind === "finished") return [{ text: TIMELINE_WORDS.milestone_finished }];
-  if (
-    state.kind === "empty" &&
-    estimate === undefined &&
-    item.members.length === 0 &&
-    item.membersMore === 0 &&
-    item.waitsFor.length === 0 &&
-    item.waitsMore === 0 &&
-    standing.due === undefined
-  ) {
-    return [{ text: TIMELINE_WORDS.milestone_empty }];
-  }
-  const due = dueDayOf(standing, frame);
-  const lead: WordPiece =
-    due === undefined
-      ? { text: TIMELINE_WORDS.milestone_no_due }
-      : pastDue(item, frame.now)
-        ? { text: TIMELINE_WORDS.milestone_late(due), tone: "failed" }
-        : { text: TIMELINE_WORDS.milestone_due(due) };
-  const forecast = certainForecast(item);
-  const pieces = ((): readonly WordPiece[] => {
-    if (estimate === undefined) return [lead, { text: TIMELINE_WORDS.milestone_no_estimate }];
-    const day = frame.day(estimate.at);
-    if (estimate.at <= frame.now) {
-      return [lead, { text: TIMELINE_WORDS.milestone_expected_passed(day), tone: "failed" }];
-    }
-    const firstAt = estimate.firstAt;
-    return firstAt === undefined || frame.sameDay(firstAt, estimate.at)
-      ? [lead, { text: TIMELINE_WORDS.milestone_expected(day) }]
-      : [
-          lead,
-          { text: TIMELINE_WORDS.milestone_expected_moved(day) },
-          { text: TIMELINE_WORDS.milestone_first_said(frame.day(firstAt)), tone: "quiet" },
-        ];
-  })();
-  return forecast === undefined
-    ? pieces
-    : [
-        ...pieces,
-        {
-          text: TIMELINE_WORDS.milestone_forecast_late(frame.day(forecast.at), forecast.sooner),
-          tone: "failed",
-        },
-      ];
-}
-
-export function milestoneWords(item: MilestoneItem, frame: Frame): string {
-  return milestonePieces(item, frame)
-    .map((piece) => piece.text)
-    .join("");
-}
-
-const TONES = { failed: "whitespace-nowrap text-page-failed", quiet: "text-page-quiet" } as const;
-
 function askPath(ask: MilestoneAsk): string {
   return buildIssuePath({ id: ask.id, key: ask.issue_key, kind: "ask" });
+}
+
+/** Where a question asked of the reader opens from a pane in the Inbox: its own row there. */
+function inboxAskPath(ask: MilestoneAsk): string {
+  return buildInboxPath({ item: ask.id });
+}
+
+/** The words a milestone's row in a pane says beside its bar. */
+const PANE_FACT_WORDS = {
+  blocked: "Blocked",
+  waiting_on_you: "Waiting on you",
+  late: (day: string) => `Late: due ${day}`,
+  late_expected: (day: string) => `Late: ${day}`,
+  likely_late: (day: string) => `Likely late: ${day}`,
+} as const;
+
+/** How far past a bar's end, in px, the words after it need the track to reach; nearer the
+ *  track's end they stand before the bar's end. */
+const PANE_FACTS_ROOM = 160;
+
+/** A milestone's lateness in a pane by the rule of the issue's course (`stepLateness`), from the
+ *  owner's dates alone, so that the track, the row and the pane's head say the same. */
+function paneLateness(item: MilestoneItem, now: number): CourseLateness | undefined {
+  if (item.standing.state.kind === "done") return undefined;
+  return stepLateness({ due: item.standing.due, expected: item.estimate?.at }, now);
+}
+
+/** A milestone's words in a pane, right after its bar's end on its track, and only for what needs
+ *  the reader: "Waiting on you" while it waits for a question asked of the reader, as a link that
+ *  opens the question in the Inbox; "Late" or "Likely late" with its day, in red; "Blocked". Near
+ *  the track's end they stand before the bar's end. The row's dates stay for a screen reader
+ *  (`compactMilestoneWords`), and its open details say them. */
+function CompactFacts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
+  const { sign, spans, standing } = item;
+  const asks = asksForReader(item.milestone, standing, useReader());
+  const { words } = compactMilestoneWords(item, frame.now, frame.day);
+  const lateness = paneLateness(item, frame.now);
+  const blocked = sign.kind === "blocked";
+  const heard = <span className="sr-only">{words}</span>;
+  if (asks.length === 0 && lateness === undefined && !blocked) return heard;
+  const end = Math.max(
+    ...[spans.expected?.to, spans.worked?.to, standing.due].flatMap((at) => at ?? [])
+  );
+  const place = Number.isFinite(end) ? Math.min(100, Math.max(0, share(frame.axis, end))) : 0;
+  const before = ((100 - place) / 100) * frame.room < PANE_FACTS_ROOM;
+  const lateDay = item.estimate?.at ?? standing.due;
+  const firstAsk = asks[0];
+  return (
+    <>
+      {heard}
+      <span
+        className={`pointer-events-auto absolute top-1/2 inline-flex -translate-y-1/2 items-center gap-2 px-1 whitespace-nowrap ${pagePaperBg}`}
+        data-timeline-milestone-facts=""
+        style={before ? { right: `${100 - place}%` } : { left: `${place}%` }}
+        {...pageChrome}
+      >
+        {firstAsk === undefined ? null : (
+          <Link
+            aria-label={TIMELINE_WORDS.needs_you_title(firstAsk.title)}
+            className={`font-semibold text-page-step underline-offset-2 hover:underline ${focusVisibleRing}`}
+            data-timeline-milestone-needs-you={firstAsk.id}
+            tabIndex={-1}
+            to={inboxAskPath(firstAsk)}
+          >
+            {PANE_FACT_WORDS.waiting_on_you}
+          </Link>
+        )}
+        {lateness === undefined || lateDay === undefined ? null : (
+          <span
+            className="font-semibold text-page-failed"
+            data-timeline-milestone-late={lateness === "late" ? "late" : "likely-late"}
+          >
+            {lateness === "likely_late"
+              ? PANE_FACT_WORDS.likely_late(frame.day(lateDay))
+              : standing.due === undefined
+                ? PANE_FACT_WORDS.late_expected(frame.day(lateDay))
+                : PANE_FACT_WORDS.late(frame.day(standing.due - 1))}
+          </span>
+        )}
+        {blocked ? (
+          <span
+            className={`font-semibold ${signLook(sign).tone}`}
+            data-timeline-milestone-blocked=""
+          >
+            {PANE_FACT_WORDS.blocked}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
 }
 
 function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
@@ -149,7 +159,9 @@ function Facts({ frame, item }: { frame: Frame; item: MilestoneItem }) {
         return (
           <Fragment key={piece.text}>
             {piece.text.slice(0, piece.text.length - words.length)}
-            <span className={TONES[piece.tone]}>{words}</span>
+            <span aria-hidden={piece.silent} className={pieceLook(piece, item.sign)}>
+              {words}
+            </span>
           </Fragment>
         );
       })}
@@ -202,6 +214,16 @@ function Question({ ask, tabbable }: { ask: MilestoneAsk; tabbable: boolean }) {
   );
 }
 
+/** A blocked milestone's whole note in a pane's opened row, where the row's facts cut it; who
+ *  marked it blocked and when follow in its status lines (`StatusLines`). */
+function BlockedNote({ sign }: { sign: Extract<MilestoneSign, { by: "owner" }> }) {
+  return (
+    <span className={`block ${signLook(sign).tone}`} data-timeline-milestone-blocked-note="">
+      {TIMELINE_WORDS.milestone_blocked(sign.note)}
+    </span>
+  );
+}
+
 function Details({
   frame,
   item,
@@ -212,7 +234,6 @@ function Details({
   tabbable: boolean;
 }) {
   const { estimate, milestone, standing } = item;
-  const state = standing.state;
   const setAt = instant(milestone.due_date_set_at);
   return (
     <div
@@ -220,6 +241,9 @@ function Details({
       data-timeline-milestone-details=""
       {...pageChrome}
     >
+      {frame.compact && item.sign.kind === "blocked" && item.sign.by === "owner" ? (
+        <BlockedNote sign={item.sign} />
+      ) : null}
       <span className="block">
         {TIMELINE_WORDS.milestone_tasks(standing.done, standing.found.length + standing.unseen)}
         {standing.unseen > 0 ? TIMELINE_WORDS.milestone_unseen(standing.unseen) : null}
@@ -235,20 +259,17 @@ function Details({
           : null}
         .
       </span>
-      {state.kind === "open" && state.finish !== undefined ? (
+      {item.waitsForIssues.length === 0 && item.waitsMore === 0 ? null : (
         <span className="block">
-          {TIMELINE_WORDS.milestone_tasks_point(
-            frame.day(state.finish.at),
-            state.finish.unestimated + state.finish.undated,
-            state.finish.sooner
-          )}
-        </span>
-      ) : null}
-      {item.waitsFor.length === 0 && item.waitsMore === 0 ? null : (
-        <span className="block">
-          {TIMELINE_WORDS.milestone_waits_more(item.waitsFor, item.waitsMore)}
+          {TIMELINE_WORDS.milestone_waits_more(item.waitsForIssues, item.waitsMore)}
         </span>
       )}
+      <MilestoneWaitLabels
+        sameIssue={item.waitsForMilestones}
+        tabbable={tabbable}
+        waits={milestone.waits_for}
+      />
+      <StatusLines frame={frame} sign={item.sign} />
       {estimate?.setBy === undefined || estimate.setAt === undefined ? null : (
         <span className="block">
           {TIMELINE_WORDS.milestone_estimate_set_by(
@@ -257,7 +278,7 @@ function Details({
           )}
         </span>
       )}
-      {frame.closed ? null : (
+      {frame.closed || frame.compact ? null : (
         <MilestoneDueControl issueKey={frame.issueKey} milestone={milestone} tabbable={tabbable} />
       )}
       {milestone.due_date_by === null || setAt === undefined ? null : (
@@ -296,6 +317,29 @@ function Details({
         </span>
       )}
     </div>
+  );
+}
+
+function StatusLines({ frame, sign }: { frame: Frame; sign: MilestoneSign }) {
+  if (sign.kind === "done" || sign.by !== "owner") return null;
+  const { found, setAt, setBy } = sign;
+  return (
+    <>
+      {setBy === undefined || setAt === undefined ? null : (
+        <span className="block" data-timeline-milestone-status-by="">
+          {TIMELINE_WORDS.milestone_status_set_by(
+            sign.kind,
+            actorLabelText(setBy),
+            frame.day(setAt)
+          )}
+        </span>
+      )}
+      {found.from === "nothing" || found.kind === sign.kind ? null : (
+        <span className="block" data-timeline-milestone-found="">
+          {TIMELINE_WORDS.milestone_found(found.from, found.kind)}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -338,7 +382,8 @@ function Piece({
   return (
     <span
       aria-hidden="true"
-      className={`${BAR} ${look}`}
+      // A bar that goes on past the axis's end has no end line there.
+      className={`${BAR} ${look} ${span.to > frame.axis.to ? "rounded-r-none border-r-0" : ""}`}
       data-from={iso(span.from)}
       data-plan-actual=""
       data-timeline-milestone-part={mark}
@@ -350,7 +395,7 @@ function Piece({
 
 function Bar({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   const { standing, spans } = item;
-  const due = lateAfterDue(standing) ? standing.due : undefined;
+  const due = stillToDeliver(standing) ? standing.due : undefined;
   const [worked, workedLate] = parts(spans.worked, due);
   const [expected, expectedLate] = parts(spans.expected, due);
   return (
@@ -374,7 +419,7 @@ function Diamond({ frame, item }: { frame: Frame; item: MilestoneItem }) {
   if (due === undefined) return null;
   const place = share(frame.axis, due);
   if (place < 0 || place > 100) return null;
-  const late = pastDue(item, frame.now);
+  const late = milestoneRed(item, frame.now).late;
   const day = frame.day(due - 1);
   return (
     <>
@@ -418,11 +463,30 @@ export function milestoneParts({
   open: boolean;
 }): RowParts {
   const { milestone, sign } = item;
-  const [ring, tone] = RINGS[sign];
   return {
     details: open ? <Details frame={frame} item={item} tabbable={focused} /> : null,
-    facts: <Facts frame={frame} item={item} />,
-    label: (
+    facts: frame.compact ? (
+      <CompactFacts frame={frame} item={item} />
+    ) : (
+      <Facts frame={frame} item={item} />
+    ),
+    label: frame.compact ? (
+      <span className="block min-w-0" data-timeline-milestone-name="" {...pageChrome}>
+        <DisclosureButton dense onClick={onToggle} open={open} tabIndex={-1} title={milestone.name}>
+          <span
+            className={`min-w-0 ${
+              open
+                ? "break-words"
+                : "truncate max-[761px]:line-clamp-2 max-[761px]:whitespace-normal"
+            }`}
+          >
+            <SignGlyph sign={sign} />
+            <span className="sr-only">{`${signLook(sign).state}: `}</span>
+            {milestone.name}
+          </span>
+        </DisclosureButton>
+      </span>
+    ) : (
       <span
         className="min-w-0 text-sm font-semibold"
         data-timeline-milestone-name=""
@@ -430,15 +494,8 @@ export function milestoneParts({
       >
         <DisclosureButton dense onClick={onToggle} open={open} tabIndex={-1}>
           <span className="min-w-0">
-            <svg
-              aria-hidden="true"
-              className={`mr-2 inline-block size-[15px] align-[-2px] ${tone}`}
-              data-timeline-milestone-state={sign}
-              viewBox="0 0 16 16"
-            >
-              {issueRing(ring)}
-            </svg>
-            <span className="sr-only">{`${TIMELINE_WORDS.states[sign]}: `}</span>
+            <SignGlyph sign={sign} />
+            <span className="sr-only">{`${signLook(sign).state}: `}</span>
             {milestone.name}
           </span>
         </DisclosureButton>
@@ -478,7 +535,7 @@ export function milestoneKeyEntries(
     at !== undefined && at >= frame.axis.from && at <= frame.axis.to;
   const afterDue = items.some((item) => {
     const due = item.standing.due;
-    if (!lateAfterDue(item.standing) || due === undefined) return false;
+    if (!stillToDeliver(item.standing) || due === undefined) return false;
     return [item.spans.worked, item.spans.expected].some(
       (span) => span !== undefined && span.to > due && onAxis(Math.max(due, span.from))
     );

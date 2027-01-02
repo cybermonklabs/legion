@@ -46,11 +46,11 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 		}
 		return Repository{}, ErrRepositoryUnreadable
 	}
-	if len(answer.Errors) != 0 {
-		return Repository{}, fmt.Errorf("GitHub could not answer repository authority")
-	}
 	if answer.Data.Repository.ID <= 0 {
 		return Repository{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
+	}
+	if len(answer.Errors) != 0 {
+		return Repository{}, fmt.Errorf("GitHub could not answer repository authority")
 	}
 	return Repository{ID: answer.Data.Repository.ID, Visibility: answer.Data.Repository.Visibility}, nil
 }

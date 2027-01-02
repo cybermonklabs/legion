@@ -262,7 +262,7 @@ func (c *publishedCatchUp) losesTheAnswer() {
 
 func (c *publishedCatchUp) startHolds() record.DeliveryHold {
 	c.t.Helper()
-	return c.startOf("INFRA-12", 1, "parked_decisions", "readmitted_approvals")
+	return c.startOf("INFRA-12", 1, "parked_decisions", "kept_approvals")
 }
 
 func (c *publishedCatchUp) startOf(root string, generation int, tables ...string) record.DeliveryHold {

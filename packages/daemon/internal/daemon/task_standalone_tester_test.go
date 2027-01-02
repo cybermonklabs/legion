@@ -61,7 +61,7 @@ func TestAPrerequisiteTesterRetriesItselfBeforeItsImplementationStarts(t *testin
 The revision passes the independent check.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#preflight role="tester" workspace="worktree"}
 Check the prerequisite at the main revision before any implementation.
@@ -99,16 +99,15 @@ Test the implementation.
 			retried, again.start, again.worker.session, again.message)
 	}
 	requireTaskNotStarted(r, readTypedPlan(t, client, r.key), "work")
-	r.person(http.MethodPost, "/api/v1/results/"+failedResult+"/retract",
-		map[string]string{"reason": "The first run lacked the prerequisite the retry added."}, http.StatusCreated, nil)
+	r.person(http.MethodPut, "/api/v2/results/"+failedResult+"/state",
+		map[string]string{"state": "retracted", "reason": "The first run lacked the prerequisite the retry added."}, http.StatusOK, nil)
 	recordAttestationCheck(r, base, "pass")
 	awaitAttestationCheck(r, client, base, "yes", "")
 	passed := again.submit(t, client, report.Facts{Summary: "Preflight passed once the prerequisite was added.", Commit: base, Body: "{}"})
 	again.worker.endTurn()
 
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
-	view = readTypedPlan(t, client, r.key)
-	requireAttestationResult(t, view, "preflight", passed)
+	view = awaitAttestationResult(r, client, "preflight", passed)
 	requireAttestationInputs(t, view, work.start.Run, []dispatch.WorkflowInput{{Attempt: passed.Run}})
 	if !strings.Contains(work.message, passed.Summary) {
 		t.Fatalf("the implementation's prompt lacks the preflight's report %s: %q", passed.ID, work.message)
@@ -132,8 +131,7 @@ Test the implementation.
 	recordAttestationCheck(r, tester.placement.Revision, "fail")
 	awaitAttestationCheck(r, client, tester.placement.Revision, "no", "fail")
 	fix := awaitTaskReturn(r, client, "work", failedTest)
-	view = readTypedPlan(t, client, r.key)
-	requireAttestationResult(t, view, "preflight", passed)
+	view = awaitAttestationResult(r, client, "preflight", passed)
 	if old := attestationAttempt(t, view, implemented.Run); old.PassStands {
 		t.Fatalf("the failed implementation counted as done: %+v", old)
 	}

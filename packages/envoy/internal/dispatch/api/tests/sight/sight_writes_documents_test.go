@@ -43,7 +43,7 @@ func (w *sightWalk) verify() {
 	}
 	testserver.AwaitSettled(w.t, w.tour.Database, document)
 	apitest.WriteHead(w.t, w.tour.Database, "acme/visible", 70, apitest.FormerB, "open", visible)
-	if _, err := w.tour.Database.Pool.Exec(w.t.Context(), `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ('acme/visible', 70, $1, now())`, apitest.HeadCommit); err != nil {
+	if _, err := w.tour.Database.Pool.Exec(w.t.Context(), `select pull_request_commit_left('acme/visible', 70, $1, now(), now())`, apitest.HeadCommit); err != nil {
 		w.t.Errorf("seed the former head of the visible issue's pull request: %v", err)
 	}
 	recorded := w.send(w.hiddenAgent, sightWrite{step: "a result of the visible check on the hidden child",
@@ -221,6 +221,12 @@ func (w *sightWalk) documents(writer sightCaller) {
 			} else {
 				ask("that lens proposed", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateProposed})
 				ask("that lens settled", put, nodes+"/state", on+apitest.NodePath(address, "state"), map[string]any{"state": graphstore.StateSettled})
+				operations, state := v+"/issues/{key}/node-operations", map[string]any{"op": "state", "node": address, "state": graphstore.StateOvertaken}
+				ask("that lens overtaken by an operation", post, operations, on+"/node-operations", map[string]any{"ops": []map[string]any{state}})
+				if hiddenLens != "" {
+					pair("that lens laid to a hidden lens by an operation", post, operations, on+"/node-operations", map[string]any{"ops": []map[string]any{
+						{"op": "pointers", "node": address, "kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens}}})
+				}
 			}
 			if hiddenLens != "" {
 				pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})

@@ -3,7 +3,7 @@ import type { WriteRecipients } from "./dispatch-api.generated";
 import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { lazySchema } from "./lazy-schema";
-import { GATED_STEPS } from "./legion-roles";
+import { DESIGN_GATE_STEPS } from "./legion-roles";
 
 type SettingBase = {
   readonly scope: "project" | "deployment";
@@ -21,7 +21,11 @@ export type DispatchSetting =
       readonly field: string;
       readonly readOnlyReason: string;
     })
-  | (WritableSetting & { readonly shape: "source"; readonly field: string })
+  | (WritableSetting & {
+      readonly shape: "source";
+      readonly list: "sources";
+      readonly field: string;
+    })
   | (WritableSetting & {
       readonly shape: "boolean";
       readonly field: string;
@@ -104,15 +108,6 @@ export const DISPATCH_SETTINGS = {
     write: "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
-    noContentOnDelete: true,
-  },
-  "spec-sources": {
-    scope: "project",
-    read: "/api/v1/projects/{key}/spec-sources",
-    write: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    shape: "source",
-    field: "branch",
-    sessionQuery: "unset",
     noContentOnDelete: true,
   },
   "new-issue": {
@@ -307,7 +302,7 @@ export const ExternalLinkSchema = /* @__PURE__ */ lazySchema("ExternalLinkSchema
 
 export type ExternalLink = z.output<typeof ExternalLinkSchema>;
 
-export type GatedStep = (typeof GATED_STEPS)[number];
+export type GatedStep = (typeof DESIGN_GATE_STEPS)[number];
 
 export const ProjectSchema = /* @__PURE__ */ lazySchema("ProjectSchema", () =>
   z
@@ -315,8 +310,7 @@ export const ProjectSchema = /* @__PURE__ */ lazySchema("ProjectSchema", () =>
       key: z.string(),
       name: z.string(),
       open_asks: z.number().int().optional(),
-      // kept for one release: contract-read-side
-      gated_steps: z.array(z.enum(GATED_STEPS)).optional(),
+      gated_steps: z.array(z.enum(DESIGN_GATE_STEPS)).optional(),
       default_repo: z.string().optional(),
       proven_sessions: z.boolean(),
       rank_revision: z.number().int().nonnegative().optional(),
@@ -357,7 +351,6 @@ export const ArchitectureSourceSchema = /* @__PURE__ */ lazySchema("Architecture
       project: z.string(),
       repo: z.string(),
       branch: z.string(),
-      enabled: z.boolean(),
       created_by: ActorSchema,
       created_at: z.string(),
       last_sync_at: z.string().nullable(),
@@ -393,7 +386,18 @@ export type ProjectDefaultAssigneeUpdatedEventPayload = z.output<
 
 export const ArchitectureSourceUpdatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "ArchitectureSourceUpdatedEventPayloadSchema",
-  () => z.strictObject({ source: ArchitectureSourceSchema, deleted: z.boolean() }).readonly()
+  () =>
+    z
+      .strictObject({
+        source: z
+          .strictObject({
+            ...ArchitectureSourceSchema.unwrap().shape,
+            enabled: z.boolean().optional(),
+          })
+          .readonly(),
+        deleted: z.boolean(),
+      })
+      .readonly()
 );
 
 export type ArchitectureSourceUpdatedEventPayload = z.output<

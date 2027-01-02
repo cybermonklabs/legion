@@ -161,7 +161,7 @@ type IssueReadV2 struct {
 	PlanNeededBy         *[]model.IssuePlanNeed           `json:"plan_needed_by,omitempty"`
 	CommentCount         *int                             `json:"comment_count,omitempty"`
 	Artifacts            []documentkit.ArtifactV2         `json:"artifacts,omitzero"`
-	Progress             *model.IssueProgress             `json:"progress,omitempty"`
+	Progress             *model.IssueProgressV2           `json:"progress,omitempty"`
 	OpenAsks             *[]displaymodel.AskV2            `json:"open_asks,omitempty"`
 	Children             *[]model.IssueChild              `json:"children,omitempty"`
 	DesignGates          *[]core.IssueDesignGate          `json:"design_gates,omitempty"`
@@ -281,7 +281,7 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
-	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
+	issuekit.Of(s.Server).AnswerIssueCreate(w, r, core.V2Body[issuekit.CreateIssueInput](r))
 }
 
 func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
@@ -461,17 +461,17 @@ func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
-func (s *Server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (tasks []model.StepTask, ok bool) {
+func (s *Server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request, includeClaimPlan bool) (model.IssueSteps, bool) {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
-		return nil, false
+		return model.IssueSteps{}, false
 	}
-	read, err := s.ReadIssueSteps(r.Context(), key)
+	read, err := s.readIssueSteps(r.Context(), key, includeClaimPlan)
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return nil, false
+		return model.IssueSteps{}, false
 	}
-	return read.Tasks, true
+	return read, true
 }
 
 func (s *Server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
@@ -479,19 +479,28 @@ func (s *Server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	var shape core.ReadShape
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
-	tasks, ok := s.readIssueStepTasksV2(w, r)
+	read, ok := s.readIssueStepTasksV2(w, r, false)
 	if !ok {
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(StepRecordsOf(tasks), query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(StepRecordsOf(read.Tasks), query.PageQuery))
+}
+
+type pageOfStepTask struct {
+	core.Page[model.StepTask]
+	ClaimTasks []model.StepTask `json:"claim_tasks,omitempty" nullable:"false" description:"The current ordinary claim outline on the first page, on issues without a Legion plan."`
 }
 
 func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
-	tasks, ok := s.readIssueStepTasksV2(w, r)
+	query := core.V2Query[issueStepTasksV2Query](r).PageQuery
+	read, ok := s.readIssueStepTasksV2(w, r, query.Offset == 0)
 	if !ok {
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, pageOfStepTask{
+		Page:       core.PageOf(read.Tasks, query),
+		ClaimTasks: read.ClaimTasks,
+	})
 }
 
 func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {
@@ -624,7 +633,11 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := core.V2Body[core.PlanRecordInput](r)
+	body, err := s.readDocumentTasks(r.Context(), r.PathValue("key"), core.V2Body[core.PlanRecordInput](r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
 		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
 			return task.Text == ""

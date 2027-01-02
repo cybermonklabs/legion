@@ -13,10 +13,10 @@ body: |-
   reads resolve such a post for the person scope and the sessions of its conversation, a successor
   the listener confirms among them, and none of its blocks. A direct post's events take the
   session's lane, and its `comment.created` and `comment.answered` and every `comment.withdrawn`
-  are quiet. Each build's fleet announcement records that it reads no message table. A step-off
-  server builds the direct posts' indexes by session, by broadcast and by root, and the graph
-  census's index of the comments naming no node, after it starts serving; `backfill-graph-store`
-  builds them before it runs.
+  are quiet. Each build's fleet announcement records that it reads no message table. The newest
+  baseline holds the direct posts' indexes by session, by broadcast and by root, and the graph
+  census's index of the comments naming no node, so no server builds them; `backfill-graph-store`
+  refuses to run while the census's index is absent or invalid.
 time: 2026-12-21T10:00:00Z
 custom:
   Issue: INFRA-9373

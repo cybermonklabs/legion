@@ -139,6 +139,56 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
+func TestEachRoleGetsTheSeparatePodRequestForm(t *testing.T) {
+	t.Parallel()
+	const request = "SEPARATE-POD <ISSUE> <task> <reason>"
+	want := []string{
+		"Use this request only when you have evidence that your own assigned work needs more memory than this pod can provide.",
+		"The memory guard stopping a command needed for your task",
+		"your assigned workload causing the container to run out of memory",
+		"the task naming a build that exceeds the pod's memory limit",
+		"A container-wide out-of-memory notice can describe another role's workload.",
+		"Before your next work action, write `" + request + "` once on a line of its own.",
+		"Start at the beginning of the line, without a list marker, quote mark, indent or code fence.",
+		"Give this issue's key, the plan task's ID and the reason the assigned work needs more memory.",
+		"Omit the line when the work fits.",
+		"Continue your work in the assigned environment, following the deployment's instructions for any work that needs more memory.",
+	}
+	for _, byCommand := range []bool{false, true} {
+		for _, review := range reviews {
+			t.Run(fmt.Sprintf("%s/by-command=%t", review, byCommand), func(t *testing.T) {
+				composer, err := NewFor(t.TempDir(), Options{Review: review, TaskByCommand: byCommand})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range composeRows {
+					if byCommand && !claim.ByCommand(row.role) {
+						continue
+					}
+					t.Run(row.name, func(t *testing.T) {
+						parts, err := composer.Compose(row.role, row.isRoot)
+						if err != nil || len(parts.RolePromptPaths) != 1 {
+							t.Fatalf("compose = %q, %v; want the one assembled text", parts.RolePromptPaths, err)
+						}
+						body, err := os.ReadFile(parts.RolePromptPaths[0])
+						if err != nil {
+							t.Fatal(err)
+						}
+						if count := strings.Count(string(body), request); count != 1 {
+							t.Errorf("the composed prompt gives the separate-pod request form %d times, want one", count)
+						}
+						for _, instruction := range want {
+							if !strings.Contains(string(body), instruction) {
+								t.Errorf("the composed prompt omits %q", instruction)
+							}
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
 func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)

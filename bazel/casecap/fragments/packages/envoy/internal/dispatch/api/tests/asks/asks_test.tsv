@@ -97,7 +97,6 @@
 ["TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt"]	300
 ["TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges"]	300
 ["TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField"]	300
-["TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues"]	300
 ["TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted"]	300
 ["TestAnAnswerRecordsTheAgentsAndRolesItsTextNames"]	300
 ["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300
@@ -160,7 +159,6 @@
 ["TestAskSnoozeSurfacesOnTheSnoozersInboxOnly"]	300
 ["TestBlockAskIndexedAfterEditKeepsTheWritingActor"]	300
 ["TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores"]	300
-["TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments"]	300
 ["TestChangingBlockAskReplacesTheAnswerItsTextAnswers"]	300
 ["TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn"]	300
 ["TestCommentTurnRequiresAnAskReply"]	300

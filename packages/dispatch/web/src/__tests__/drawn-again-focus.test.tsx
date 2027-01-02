@@ -29,7 +29,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 
 /**
- * The shell hides a page under its one Suspense fallback while a route's code loads (`app.tsx`)
+ * The shell hides a page under its Suspense fallback while a route's code loads (`app-shell.tsx`)
  * and draws the same tree again where the reader comes back to it, so the page is never mounted
  * again and the browser has dropped the focus of what it held
  * (`features/issue-page/drawing.tsx`).
@@ -47,6 +47,7 @@ function Steer(): null {
 
 let stubs: { mockRestore(): void }[] = [];
 let holdInboxCode: (() => void) | undefined;
+const originalMatchMedia = window.matchMedia;
 
 afterEach(async () => {
   await act(async () => holdInboxCode?.());
@@ -54,6 +55,7 @@ afterEach(async () => {
   cleanup();
   for (const stub of stubs) stub.mockRestore();
   stubs = [];
+  window.matchMedia = originalMatchMedia;
 });
 
 function focusedRow(): string | null {
@@ -93,17 +95,23 @@ function shellAt(
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
-  api.listMyReplies = async () => ({ as_of: "", limit: 0, offset: 0, rows: [], total: 0 });
-  api.getCredentialPending = async () => null;
-  api.getMyState = async () => ({});
-  api.getMyAgentState = async () => ({});
-  api.listAgents = async () => [];
-  api.listProjects = async () => [];
-  api.listIssues = async () => [];
   const inboxCode = Promise.withResolvers<void>();
   holdInboxCode = inboxCode.resolve;
   stubs = [
+    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+    spyOn(api, "getCredentialPending").mockResolvedValue(null),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listIssues").mockResolvedValue([]),
     ...stubReads(),
     spyOn(ROUTE_LOADERS, holds).mockImplementation(async () => {
       await inboxCode.promise;

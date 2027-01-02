@@ -85,7 +85,6 @@ It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoi
 A second listener serves them in every case, under the machine id that it shares with Dispatch, and no session registers at it: the broker lets only the listener beside Dispatch serve them.
 The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
-That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
 The two sessions, `dintents-a` and `dintents-b`, register through `POST /v1/interests/subscribe` asking for their own consumers, and the driver stands in for both:
 it answers each relay frame on `notifications.envoy.deliver.<session>` `received` and then `done`, as a plugin does, answers the send route's connection probe, and counts the copies each consumer was handed.
@@ -119,9 +118,9 @@ Each item below names a case and how it is driven, then what each session's cons
 
   one copy for `dintents-a`, none for `dintents-b`, and the attempt settles `sent`: the create answers that, or `pending` once it has waited one second for the relay, and the message then reads `sent`
 
-- `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message to the retained listening socket while the server waits at admission
+- `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message while the server waits at admission, and again on each `503` until the server is ready
 
-  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); no `dispatch-outbox` row stands in `duty_holds` when the server starts, the log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered this server process` (one queue writes both lines, in the order the server logged them), and neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's own row stands in `server_processes`; after the registration the hold's row and its line appear, the second create's attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
+  no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); no `dispatch-outbox` row stands in `duty_holds` when the server starts, the log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered this server process` (one queue writes both lines, in the order the server logged them), and neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's own row stands in `server_processes`; after the registration the hold's row and its line appear, the second create, refused with `503` at least once, is taken and its attempt settles `sent`, and `dintents-a` gets one copy of each message, `dintents-b` none.
   The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
   The case judges what it read inside the window before the create's answer:
   a hold taken there fails it with `the outbox took the publisher hold before registration` (`… took the publisher hold and tried to send before registration` when the message from before the restart also arrived), and an early copy alone with `the outbox tried to send before registration`
@@ -181,11 +180,10 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
 
-The three below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
-Dispatch's `ENVOY_URL` is then a proxy of the driver's.
-It passes on the read of who holds a role, and refuses and records every other request.
-Each of the three fails where the proxy recorded one, and where a message of Dispatch's lies on `notifications.agent.`, the subject of the listener's send route.
-They send nothing to a role, so the role service does not run.
+The four below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
+Dispatch's `ENVOY_URL` is then a server of the driver's that refuses and records every request.
+Each of the four fails where it recorded one, and where a message of Dispatch's to a session lies on `notifications.agent.`, the subject of the listener's send route.
+Only the last sends to a role, so the role service runs for it alone.
 
 - `native-running` — `dintents-running` follows an issue; the person sends it a direct message, mentions it on `DIN-1`, and comments on the issue that it follows
 
@@ -200,6 +198,10 @@ They send nothing to a role, so the role service does not run.
   one copy for `dintents-member`, none for `dintents-outside`
 
   The driver issues both tokens itself and serves the listener the route that says what a token holds ([`lib/scoped-sessions.ts`](../lib/scoped-sessions.ts)), since the run's broker has no sign-in for a person
+
+- `native-role` — `dintents-aside`, which takes only the mode `aside`, holds `dintents-aside-role`; the person sends the role a message in the mode `aside`, and one in the mode `steer`
+
+  one copy of the first for `dintents-aside`; the second reads `failed` with the name of the holder, which Dispatch read from the role service, and the stream holds none
 
 A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.

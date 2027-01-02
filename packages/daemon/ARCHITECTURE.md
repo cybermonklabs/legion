@@ -39,12 +39,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi, Claude Code or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
+- Envoy's own program (`envoy-agent`) runs beside an Oh My Pi or Codex agent that the launcher runs through ACP: it registers the session, holds the role and delivers the messages.
   The daemon orders it, and turns the receiving of the plugin inside the agent off, only when the role has its own login at Envoy, its environment names no server of Envoy's native path, and the launcher's hello says `envoyProgram`.
-  Otherwise the plugin of Oh My Pi or Claude Code receives: exactly one of the two does, so that no message is lost or comes twice.
-  For Claude Code the hello must also say `envoyCommand`: the image has the commands `envoy` and `dispatch`, with which the agent then sends.
-  Such a start gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server.
-  The worker image puts the plugin's skills beside the skills of each role for Claude Code and Codex, because an agent without the plugin gets them from nowhere else.
+  Otherwise the plugin of Oh My Pi receives: exactly one of the two does, so that no message is lost or comes twice.
   Codex has no plugin that receives, so the daemon refuses its start there, or waits for a pod of the newest worker image.
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
@@ -114,7 +111,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 
-- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer, and how many of them and of the waits hold the launch open.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -134,7 +131,14 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
+- Provider refusals affect scheduling only after the daemon has stored the authenticated turn that they end: the launcher's turn end, or the turn outcome in the claim's row for a claim that reports through its plugin or worker stream.
+  Each stored turn counts once, whichever of the plugin's report and the prompt result stores it first.
+  A daemon restart ends the in-memory hold; the stored turns still prevent replays from counting twice.
+  The same hold orders both paced wakes and admission writes, without stopping work that already runs.
+  An admission write whose commit reply is lost keeps its place in that order until the store says whether it committed.
+
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
+  A declared wait that is not over counts there as a report does, because the daemon would otherwise start the next agent at once, and that launch ends the wait.
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
   While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
@@ -178,12 +182,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Only a request to the model is work: the journal saves with the first request of a turn that the model was asked, and a turn that asked nothing, such as a command that Claude Code answers itself, lifts no stop, settles no debt and counts as no try.
   A program that cannot say when it asks the model, such as Codex or Oh My Pi, has each of its turns counted as asking it from its start.
 
-- After a model error that a new try can clear, the launcher tries again by itself, as many times in a row as its order says, and the end of the failed turn after that says that it was the last try (`lastTry`).
-  After an error that no new try clears, such as a bad request, a conversation that is too long or a refusal of the content by the model, the first failed turn is the last try.
-  The daemon decides the claim with that end, once, also when the launcher sends the end again.
-  An error that the next message would meet too fails the claim of each role with the cause `provider_error`, as it does for an agent that the launcher does not run.
-  New tries that ran out and a refusal of the content end a worker as exhausted, and an architect keeps its process, so its next message gets a new try.
-
 - When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
   No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so when no turn runs and nothing else starts one, the launcher starts one turn that points to all unread messages.
@@ -221,9 +219,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
-  Its sender can still send it into a turn that runs and has asked the model, and when that turn fails without it, the stop holds it as before.
-  Before the first request of a turn to the model, the message waits for that request, and is refused when the turn ends without one.
-  While the turn of a command has not asked the model, such as a command that the program answers itself, the message is refused at once.
+  Its sender can still send it into a turn that runs and has asked the model, and when that turn fails without it, the stop holds it as before; a turn that has not asked the model yet, such as a command that the program answers itself, is no such turn.
   Oh My Pi keeps a message that the model did not read and gives it to the model with the next prompt, whoever sends that, so there the clients see that the message is waiting, the stop holds it until that prompt, and a repeat does not go in.
   When the program ends first, the message is gone, and it is dropped as above.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
@@ -232,7 +228,6 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
   For Claude Code and Codex that is the ID that the program gives the message.
   Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
-  Where it names only the cursor behind a message, the launcher finds its ID in the row that this cursor names, with one look into the conversation for each start, and a message without a cursor has no writer.
   It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
   So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
   Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
@@ -342,15 +337,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
-- Three cases can cost an issue its place for one slot.
+- An issue can lose its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.
-  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  After a read that failed or took too long, it goes by the order that the daemon has.
+  An issue that goes to `todo` is in the line once its listing is done, and that listing waits for the one that runs before it.
+  The two reads of the order add at most twice `listingOrderLimit`, however many issues wait, because one listing takes all of them.
   A slot that comes free in that time can go to an issue below it.
   An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
 
-- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
-  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass, if its listing records it in that time.
+  The listing is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  If the listing waits for the order too, the owed pass can end first and give the slot to an issue below it, which is the same cost as above.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
@@ -726,7 +724,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
   On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
   A start that the wake pacing holds says at that moment whether it is the issue's own retro (`supervise.TaskStart`), and a close before its turn then leaves its machine in memory until the turn is spent.
-  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds (`keepWaitingRetro` in `internal/daemon/task_launch.go`).
+  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds, or as soon as a read shows the retro withdrawn (`keepWaitingRetro` and `letWithdrawnRetrosGo` in `internal/daemon/task_launch.go`).
+  That read takes the over mark of the withdrawn retro's claim again, because a close that could not read it leaves the claim counted among those that wait for the issue's pod.
   Whichever launch builds the issue's next pod gives a slot to each retro whose launch is open then, so one round serves them all (`OpenRetroClaims` in `internal/store/tree_lifecycle.go`).
   The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
 
@@ -739,7 +738,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - `internal/core` holds pure decisions.
   A transition reads no clock, database, network or random source and starts no goroutine.
   The packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
-  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
+  Test files are outside that rule, and so is the test helper `core/lean/leanlink`, which imports `internal/testwait`.
+  `core/lean` holds no decisions: it holds the tools for the Lean copies of the cores, and depends on none of them.
 
 - `internal/corerun` applies each core event under its subject's lock, commits the next state with the effects in one transaction and delivers declared wait points through the `corerun.Core` interface.
   The cores define the decisions.
@@ -766,13 +766,31 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  The root architect's ready launch and a recovered handout queue one tree catch-up per launch and issue generation.
+  An answered wait queues its own catch-up once for that entry.
+  The workflow records each notice key in the transaction that queues the notice, not when supervision records readiness.
+  A restored launch without a notice key can receive another catch-up.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
+
+- A worker stream belongs to one launch generation.
+  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close, holds the current launch's registration deadline while it waits, and runs that deadline from the lock-out's end.
+  The daemon passes its shared `internal/fleetalert` writer to the stream so a lock-out that needs a person writes one durable alert per claim.
+  `internal/store` archives replaced boot-token hashes with their generations; `internal/api` resolves them so a stale shim is told to stop even after a daemon restart.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
   The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
   The answer engine runs no role: it names its one file with `--config`.
+
+- The store holds each open decision about a conversation that is not saved (`internal/daemon/unsaved_conversation.go`).
+  The daemon waits once after a failed save, so that it can tell the controller of many failures together, and then decides once whom to tell.
+  The count that starts the wait commits the failure with its run, its time and its error, so the decision needs no later report from a launcher.
+  They are in the key of a `processed_events` row, and PostgreSQL limits the size of a key, so the error is redacted and cut.
+  The row ends in the transaction of its decision, or of the save that makes the decision needless; a failure that the hour between two notices holds back stays open.
+  A daemon that starts takes up the open decisions of its project before it reads what the launchers told it, so a failure that is also reported again waits once.
+  It waits longer than a launcher's longest pause between two tries to connect (`shimwire.LauncherReconnectCap`), since a launcher can still tell of a save.
+  A run that no launcher has reported since the start can have ended after a save that nobody told, so the notice about it says only what the daemon knew before the restart.
 
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
@@ -799,9 +817,23 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its `held` list shows each held outbox row, its kind, issue, claim where present, and the seconds it has waited.
   The `waitsOn` list can show pending stops left by an earlier daemon.
   The daemon logs `pause: the project is paused` with the pause, who paused and the reason.
-  Against a daemon process that has run no release, `legion project release` answers 409 `PROJECT_PAUSED` during Pause, including a dry run, without recording a release or deleting a pod.
-  The refusal names the pause that stands.
-  A daemon process that has already run a release answers with the view of that release instead, paused or not.
+  `legion project release` runs during Pause, and a pause can begin during a release.
+  Neither ends the other, and a pause that begins during a release stops no role that the release waits for.
+
+- A project release holds the project's starts until it finishes, also across a restart of the daemon.
+  A boot that finds the newest release unfinished holds the starts before it restores the first claim, and then goes on with that release under its id, its bound and its recorded result (`carryOn`, `internal/daemon/projectrelease.go`).
+  It stops the claims that still run and takes each Sandbox that stands, those the release had left included.
+  A Sandbox that the result names and the cluster no longer holds counts as deleted, except where the boot read a claim of it as running before the daemon watched the cluster: the result then names it as left, and so does a later boot of the same release.
+  Such a boot makes no image probe, because the probe makes a pod of the project.
+  A boot ends only a release that has finished, or one that a newer release followed.
+  While a release runs, Resume answers 409 `PROJECT_RELEASING` and the pause stands.
+  Neither a release's finish nor a boot ends the pause, so a project that the operator paused before its release finished starts nothing until Resume.
+  `legion project release --pause <id>` starts the release only if that pause is the operator's open pause.
+  Otherwise it answers 409 `PROJECT_PAUSE_MISMATCH` and records, stops and deletes nothing.
+  A controller's pause does not match, because it lets the controller start in the cluster that the release empties.
+  The release's start and Resume each run under the exclusive tree lock, so the one that commits second reads the other.
+  A daemon process runs one release, and answers each later request with that release, paused or not.
+  A request that names a pause under which that release did not finish is answered 409 `PROJECT_RELEASE_ALREADY_RAN` instead, because the agents that the release stopped may run again.
 
 - On upgrade, a pending `pause_stop` row from an earlier daemon is cancelled without stopping the role.
   The daemon logs `outbox pause stop ended its stop row` for such a row, with its cancellation.
@@ -1343,6 +1375,37 @@ Where the disk lacks entries of that list and the transcript there holds no word
   At the stored notice of a catch-up, its row and each copy of it lose what they claim, and none of them is sent after the mark: such a send would tell a decision that stays owed.
   A late report of the listener about it queues no copy either.
   An `expired` stored notice still queues a catch-up for what is owed and no queued one names, since after `stored` nothing else has to.
+
+- A root can owe its architect the approval of each design step at once, and `kept_approvals` keeps a row for each.
+  A message names one approval: the first in the order of `record.DesignSteps` that the step's gate lets the daemon tell now.
+  So the transaction that queues a start which names one, or that settles a catch-up which named one, also queues the catch-up for the next (`CatchUpOnTheNextApproval` in `internal/workflow/parked_decision.go`): nothing else has to come for the architect to hear it.
+  Each message holds, tells and gives back the approval of its own step, document and versions alone.
+  A start tells an approval only while its task holds the row, because its confirmation deletes what the task holds: an admission during the turn can have ended the approval, or kept the same one for the next run.
+
+- An earlier release keeps one approval of a root, in `readmitted_approvals`, and a rollback to it runs no migration back.
+  So the trigger `kept_approvals_old_table` keeps one approval there: the spec's, or the criteria's where the spec's is not owed.
+  It takes a lock for the root first (`pg.KeyKeptApprovals`), since of two writers at one time the second would otherwise not see the first one's row, and would put the criteria's over the spec's.
+  The trigger leaves out what a foreign key writes, because an earlier release also deletes rows of `outbox` and `issues`, and a row from before the rollback must not replace an approval that it kept since.
+  At its start the daemon takes over what an earlier release wrote (`record.TakeOverKeptApprovals`): a row of the old table replaces the one of its root and step, and an approval that only the new table has stands.
+  An earlier release forgets the approval that a task names once the store takes the task back, so the first start after it ran also gives an unconfirmed task its approval back.
+  That one replaces another approval of its step: an earlier release leaves the new table as it is, so a row there can be older.
+  Every other row stays and is told again, because an earlier release has room for one approval of a root, and marks a step whose approval it forgets like one that it decided on.
+  A mark of each boot says whether an earlier release ran last: without it, every start would owe again what the daemon has told since.
+  Each start also queues a catch-up for a root that is owed an approval which no message names and which its gate lets the daemon tell now, because nothing else has to come for it.
+
+- A task can hold an approval that it does not name.
+  A newer approval can replace the one that a waiting task names, and an earlier release moves what a replaced task held to the task after it, because it compares the versions alone.
+  So the confirmation of an architect's task first gives back each approval that the task does not name, and queues a catch-up for it, in one transaction.
+  The turn that reads a start's task tells what the task names, so where the daemon takes the task back, for example after a provider error, all of it is owed again and the task holds it.
+  The claim store owes the decisions again (`putBackARetakenConfirmation` in `internal/store/kept_decisions.go`).
+  `keptTaskStore` in `internal/daemon/kept_task_store.go` wraps that store and owes the approval again, because the rules for an approval need the design gates, which neither the claim store nor the supervisor reads.
+  An approval comes back only by the rules of a catch-up that nobody read: its gate or a later admission can have spent it during the turn.
+  A task launch that takes over an architect's queued start replaces its text with a brief that tells nothing kept, and leaves the task without a run.
+  So the first write of a launched task without a run gives back what the start held, the decisions included, and queues the catch-up for it.
+  The import of a task workflow can write a launch on a queued start too, and that start keeps its text, its run and what it holds.
+  A task that is retired before a turn did it leaves what it held with no message, so the transaction that retires it also queues the catch-up for what can be told now: the operator's own task can take its place, and no other event follows that one.
+  What the retirement gives back is what the stored task says, so the supervisor retires a task that it took back only once the store has taken it back too.
+  While that write fails the task stays, and whoever asked for the retirement asks again.
 
 - An answer that does not come, cannot be read, says `unavailable` or is an error that refuses nothing never means that nobody holds a role.
   On it the daemon waits and asks again: it clears no session, parks no decision, starts no agent and ends no message.

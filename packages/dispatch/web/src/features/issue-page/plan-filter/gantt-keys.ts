@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import { useKeymap } from "../../../hooks/keymap";
-import { moveToRow, treeEnterKey, useTreeEntry } from "../useTreeKeymap";
+import { moveToRow, treeEnterKey, useTreeEntry } from "../tree-entry";
 import type { GanttBars } from "./gantt-rows";
 
 /**
@@ -71,7 +71,6 @@ export function useGanttKeys({
       when: () => reading() && items().length > 0,
     },
     {
-      // Up from the page itself goes to the first row, as down does.
       effect: "moves the reader",
       id: "tree-previous",
       keys: ["k", "ArrowUp"],
@@ -109,10 +108,6 @@ export function useGanttKeys({
       when: () => at(items()) !== -1,
     },
     {
-      // The links and runs of a row are in no tab order of their own and the chart is one tab
-      // stop, so a key reaches them; Enter on the link it left the focus on is the browser's
-      // own. The stop is focused as the outline's f focuses one, letting the browser bring it on
-      // screen, so a row the reader scrolled away does not keep its stop off screen.
       effect: "moves the reader",
       id: "tree-link",
       keys: "f",
@@ -144,7 +139,6 @@ export function useGanttKeys({
       when: () => items().includes(document.activeElement as HTMLElement),
     },
     {
-      // chart, once the page has taken Escape for itself, which comes first in the key table's
       effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",

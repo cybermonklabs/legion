@@ -34,7 +34,7 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 		}
 	}
 	// The preceding build uses owner-lock protocol 1 but does not register a run shape.
-	const register = `insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1::uuid, '{fingerprint}', 1)`
+	const register = `insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version) values ($1::uuid, '{fingerprint}', 1, 25)`
 	const instance = "00000000-0000-4000-8000-0000000000b2"
 
 	seed := func(t *testing.T, run, followUp string) {

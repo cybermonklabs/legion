@@ -48,6 +48,10 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return provisionBucket(js, replicas, topology.PrivateProjectsBucket)
 }
 
+func ProvisionWebhookRedelivery(js natsgo.JetStreamContext, replicas int) error {
+	return provisionBucket(js, replicas, topology.WebhookRedeliveryBucket)
+}
+
 // ProvisionDispatchEndpoints makes the buckets that a listener with ENVOY_DISPATCH_ENDPOINTS=on and a Dispatch
 // with DISPATCH_SESSION_DELIVERY=envoy need: the private projects and the presence records.
 func ProvisionDispatchEndpoints(js natsgo.JetStreamContext, replicas int) error {
