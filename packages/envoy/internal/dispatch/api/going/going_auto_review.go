@@ -124,7 +124,7 @@ func goingRowEvents(row goingplan.Row, call goingapi.Call, login string, look go
 		if status, _ := text("status"); status == "done" {
 			kind = "issue.closed"
 		}
-		updated := issueEvent(row.Issue, kind, map[string]any{"changes": changes})
+		updated := issueEvent(row.Issue, kind, map[string]any{"changes": changes, "changed": row.Fields})
 		if _, set := arguments["route"]; set {
 			route, _ := text("route")
 			updated.routeSet = &route
