@@ -10,6 +10,7 @@ use incremental::message::{
     Answer, Asked, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
+use incremental::reason::{Excluded, Gap, NotUsed};
 use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Record, Since, Store, Used, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
@@ -133,6 +134,71 @@ fn a_unit_that_takes_too_long_fails_and_the_others_go_on() {
     let ends = run(&scratch, program("slow", 3), 3).unwrap();
     assert!(ends[0].1.is_good() && ends[1].1.is_good(), "{ends:?}");
     assert!(matches!(&ends[2].1, End::Failed(_, word) if word.contains("300 ms")), "{ends:?}");
+}
+
+/// `b` writes over `x` while `a` runs, which wrote `x` itself and then reads it. So `a` has the text of `b`, and no question of its
+/// record says so. Where `b` comes to its end, the engine hears that it changed `x`. Here it does not: the plug-in fails, or says
+/// that `b` did not run to its end, or `b` takes too long and its process is ended. In the control `a` says that it did not look.
+#[test]
+fn a_unit_that_looked_at_its_own_place_beside_one_that_broke_off_is_for_the_next_run() {
+    for how in ["fails", "not_run", "too_long"] {
+        for looks in [" looks", ""] {
+            let scratch = Scratch::new();
+            let first = run(&scratch, program(&format!("{how}{looks}"), 2), 2).map_err(|error| error.to_string());
+            match (how, &first) {
+                ("fails", Err(error)) => assert!(error.contains("b broke the plug-in"), "{error}"),
+                ("not_run", Ok(ends)) => assert!(matches!(&ends[1].1, End::CannotRun(_)), "{ends:?}"),
+                ("too_long", Ok(ends)) => assert!(matches!(&ends[1].1, End::Failed(_, why) if why.contains("1000 ms"))),
+                _ => panic!("{how}: {first:?}"),
+            }
+            let word = format!("{:?}", scratch.store().records("a")[0].outputs["word"]);
+            assert!(word.contains("\"b\""), "{how}: a did not read what b wrote, but {word}");
+            let ends = run(&scratch, program(&format!("alone{looks}"), 2), 2).unwrap();
+            let raced = |why: &Excluded| matches!(&why.kind, NotUsed::Incomplete(Gap::Raced { path, unit, .. }) if path == "x" && unit == "b");
+            match &ends[..] {
+                [(_, End::Ran(Why::Excluded(why), _))] if !looks.is_empty() && raced(why) => {
+                    assert!(why.why.contains("b ran beside it and did not come to its end"), "{}", why.why);
+                }
+                [(_, end)] if looks.is_empty() && *end == KEPT => {}
+                _ => panic!("{how}{looks}: {ends:?}"),
+            }
+        }
+    }
+}
+
+/// A unit that holds is asked to run and fails, so the same gave a result once and none now. The result of before is then used no
+/// more, however that run goes on: to its end, or the unit leaves the list of the plug-in, or the plug-in breaks and nobody can ask
+/// it any more. The controls keep it: the unit gives a result again, or something changed that it asks.
+#[test]
+fn a_result_goes_once_its_unit_failed_with_nothing_changed_however_the_run_ends() {
+    for (behaves, error, is_kept) in [
+        ("forced fails", None, false),
+        ("forced leaves", None, false),
+        ("forced breaks", Some("b broke the plug-in"), false),
+        ("forced breaks after an edit", Some("b broke the plug-in"), true),
+        ("forced gives", None, true),
+    ] {
+        let scratch = Scratch::new();
+        let go = |behaves: &str, is_forced: bool| -> incremental::Result<BTreeMap<String, End>> {
+            let mut plugin = Program::start(program(behaves, 1), scratch.path(""))?;
+            let world = World::new(scratch.path(""));
+            let mut engine = Engine::new(world, scratch.store(), Some(&mut plugin), Maker::default())?;
+            if is_forced {
+                engine.force(["a".to_owned()]);
+            }
+            drive(&mut engine, &[], 1)
+        };
+        assert!(matches!(go("forced gives", false).unwrap()["a"], End::Ran(Why::NoRecord, _)));
+        assert_eq!(go("forced gives", false).unwrap()["a"], KEPT);
+        let forced = go(behaves, true).map_err(|error| error.to_string());
+        assert_eq!(forced.as_ref().err().is_some(), error.is_some(), "{behaves}: {forced:?}");
+        assert!(error.is_none_or(|error| forced.unwrap_err().contains(error)), "{behaves}");
+        for path in ["a-left", "x"] {
+            let _ = fs::remove_file(scratch.path(path));
+        }
+        let end = go("forced gives", false).unwrap().remove("a").unwrap();
+        assert_eq!(end == KEPT, is_kept, "{behaves}: {end:?}");
+    }
 }
 
 #[test]

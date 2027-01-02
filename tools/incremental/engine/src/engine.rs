@@ -202,6 +202,9 @@ pub struct Engine<'a> {
     abilities: Abilities,
     /// How many units this run started as their record lacks an ability, by what a version without it could do wrong.
     once_more: BTreeMap<String, usize>,
+    /// The units that were asked to run though a result of them held, and failed ([`Engine::take_back`]). Not read from how the
+    /// units ended: one that the plug-in lists no more has no end, and a run that breaks off has none of any.
+    failed_anew: BTreeMap<String, Unit>,
     today: Today,
     /// Whether units run that the plug-in of this engine does not run, so that nobody hears when one ends.
     others_run: bool,
@@ -813,6 +816,7 @@ impl<'a> Engine<'a> {
             maker: Rc::new(maker),
             abilities,
             once_more: BTreeMap::new(),
+            failed_anew: BTreeMap::new(),
             today,
             others_run: false,
             given: Vec::new(),
@@ -1142,6 +1146,7 @@ impl<'a> Engine<'a> {
         self.made_otherwise.clear();
         self.later.clear();
         self.once_more.clear();
+        self.failed_anew.clear();
         self.disturbed.clear();
         self.was_disturbed.clear();
         self.starts_anew.clear();
@@ -6236,14 +6241,14 @@ impl<'a> Engine<'a> {
     /// Writes the records of the units that ended, though their request did not. The plug-in cannot be asked again whether
     /// its own known questions have the same answers, so a record with one of them is not complete. The host's record
     /// holds no answers of the host's own, so the next run makes that stage once more.
+    /// What still ran has no end that anybody hears, and can have changed what one of these looked at ([`Races::breaks_off`]).
     pub fn rescue(&mut self) -> Result<()> {
+        self.break_off(&self.races.running());
         for (_, (mut ran, outputs, used)) in std::mem::take(&mut self.ran) {
             if matches!(ran.ended, Ended::NotRun | Ended::Again) {
                 continue;
             }
-    /// What still ran has no end that anybody hears, and can have changed what one of these looked at ([`Races::breaks_off`]).
             if let Some(record) = self.took_over_record(&mut ran, &outputs) {
-        self.break_off(&self.races.running());
                 self.keep_later(record);
             } else if let Ok(record) = self.record(ran, outputs, used, &mut SharedLists::new(), None) {
                 self.keep_later(record);
@@ -6260,12 +6265,12 @@ impl<'a> Engine<'a> {
         self.moved();
         let ended: Vec<String> = open.iter().filter(|unit| self.ran.contains_key(*unit)).cloned().collect();
         let open: Vec<String> = open.into_iter().filter(|unit| !self.ran.contains_key(unit)).collect();
+        self.break_off(&open);
         self.did_not_start(open.iter().map(String::as_str));
         self.finish(ended, true)?;
         self.shared.clear();
         Ok(open)
     }
-        self.break_off(&open);
 
     /// Takes what was said of the units that run.
     pub fn hear(&mut self, event: Event) -> Result<Heard> {
@@ -6519,11 +6524,6 @@ impl<'a> Engine<'a> {
         Ok(Heard::Ended { unit, ended, word })
     }
 
-    /// Takes back that the record of this unit has all that it rests on, since another one changed what it looked at. Its run may
-    /// be over for long, and its record written: then one that says so takes its place.
-    fn strike(&mut self, raced: Raced) {
-        let Raced { unit, other, path, broke_off } = raced;
-        let root = self.world.root();
     /// These units were ended in the middle, or nobody hears of their end.
     fn break_off(&mut self, units: &[String]) {
         for unit in units {
@@ -6531,6 +6531,11 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Takes back that the record of this unit has all that it rests on, since another one changed what it looked at. Its run may
+    /// be over for long, and its record written: then one that says so takes its place.
+    fn strike(&mut self, raced: Raced) {
+        let Raced { unit, other, path, broke_off } = raced;
+        let root = self.world.root();
         let path = root
             .canonicalize()
             .ok()
@@ -6670,12 +6675,11 @@ impl<'a> Engine<'a> {
     /// answers gave a result once and none now, and nothing says which of the two is right. So the next run starts the unit, and
     /// a result of that one is kept as any other. Where something changed since the unit was decided, its run can have failed for
     /// that, and the records stay.
-    pub(crate) fn take_back(&mut self, failed: &BTreeSet<&str>) -> Result<()> {
-        if failed.is_empty() {
+    pub(crate) fn take_back(&mut self) -> Result<()> {
+        if self.failed_anew.is_empty() {
             return Ok(());
         }
-        let of_run = self.listed.values().flat_map(|(_, units)| units.iter());
-        let units: Vec<Unit> = of_run.filter(|unit| failed.contains(unit.unit.as_str())).cloned().collect();
+        let units: Vec<Unit> = self.failed_anew.values().cloned().collect();
         self.flush()?;
         self.turn += 1;
         let at = self.begin_looks()?;
@@ -6700,13 +6704,57 @@ impl<'a> Engine<'a> {
                 is_withdrawn = true;
             }
             if is_withdrawn {
-                let unit = candidate.unit;
-                crate::aside::tell(&format!(
-                    "{unit}: it failed with nothing changed since a run that gave a result. That result is not used again"
-                ));
+                tell_taken_back(candidate.unit);
             }
         }
+        self.failed_anew.clear();
         Ok(())
+    }
+
+    /// [`Engine::take_back`] where the run ends with an error, so that nobody can ask the plug-in any more. Each result of such a
+    /// unit goes of which the engine itself finds nothing changed: one too many costs a run, and one that stays would be
+    /// used against a failure that the next run knows nothing of.
+    pub(crate) fn take_back_unasked(&mut self) -> Result<()> {
+        let units = std::mem::take(&mut self.failed_anew);
+        if units.is_empty() {
+            return Ok(());
+        }
+        self.begin_looks()?;
+        let withdrawn = self.store.withdrawn()?;
+        let facts = &self.store.facts;
+        let is_changed = |note: &NoteNo| {
+            let Note { question, answer, .. } = facts.notes.get(*note);
+            let question = facts.questions.get(*question);
+            World::answers(question) && self.world.answer(question).as_ref() != Some(answer)
+        };
+        let holds = |record: &Record| {
+            record.ended == Ended::Done
+                && self.excluded(record, &withdrawn).is_none()
+                && !record.notes.iter().flat_map(|list| list.iter()).any(is_changed)
+        };
+        let of =
+            |unit: &String| self.store.each(unit).filter(|record| holds(record)).cloned().collect::<Vec<Rc<Record>>>();
+        let found: Vec<(&String, Vec<Rc<Record>>)> = units.keys().map(|unit| (unit, of(unit))).collect();
+        for (unit, records) in found.iter().filter(|(_, records)| !records.is_empty()) {
+            for record in records {
+                self.withdraw(
+                    record,
+                    "it ran again and failed, and the run ended before anybody could ask what changed",
+                )?;
+            }
+            tell_taken_back(unit);
+        }
+        Ok(())
+    }
+
+    /// Notes that this unit, which was asked to run though a result of it held, failed.
+    pub(crate) fn failed_anew(&mut self, unit: &Unit) {
+        self.failed_anew.insert(unit.unit.clone(), unit.clone());
+    }
+
+    /// Notes that this unit gave a result after all in this run.
+    pub(crate) fn gave_a_result(&mut self, unit: &str) {
+        self.failed_anew.remove(unit);
     }
 
     fn told(&mut self, asked: Asked) -> Result<Told> {
@@ -7889,4 +7937,11 @@ impl Writes<'_> {
         });
         around.chain(ups)
     }
+}
+
+/// Says that a result of this unit is withdrawn ([`Engine::take_back`]).
+fn tell_taken_back(unit: &str) {
+    crate::aside::tell(&format!(
+        "{unit}: it failed with nothing changed since a run that gave a result. That result is not used again"
+    ));
 }

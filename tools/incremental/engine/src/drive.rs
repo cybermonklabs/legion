@@ -58,12 +58,11 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
     engine.begin_run();
     let ends = pass(engine, wanted, jobs).and_then(|ends| {
         engine.note_struck()?;
-        let failed = ends.iter().filter(|(_, end)| {
-            // This is the reason only where a record held as the unit was decided.
-            matches!(end, End::Failed(Why::Excluded(why), _) if why.kind == NotUsed::Asked)
-        });
-        engine.take_back(&failed.map(|(unit, _)| unit.as_str()).collect())?;
+        engine.take_back()?;
         Ok(ends)
+    });
+    let ends = ends.inspect_err(|_| {
+        let _ = engine.take_back_unasked();
     });
     // Also where the run ends with an error: what ended before that has its result.
     let is_said = engine.end_run();
@@ -1289,8 +1288,17 @@ impl<'a, 'b> Drive<'a, 'b> {
         // One that stays failed did nothing, so nobody else is decided again for it.
         let stays = self.stays_failed(&unit.unit).is_some();
         match end {
-            End::Failed(..) => drop(self.failed.insert(unit.unit.clone(), end.clone())),
-            End::Ran(..) => drop(self.failed.remove(&unit.unit)),
+            End::Failed(ref why, _) => {
+                // This is the reason only where a record held as the unit was decided.
+                if matches!(why, Why::Excluded(why) if why.kind == NotUsed::Asked) {
+                    self.engine.failed_anew(unit);
+                }
+                self.failed.insert(unit.unit.clone(), end.clone());
+            }
+            End::Ran(..) => {
+                self.engine.gave_a_result(&unit.unit);
+                self.failed.remove(&unit.unit);
+            }
             _ => {}
         }
         let before = self.settled.remove(&unit.unit);
