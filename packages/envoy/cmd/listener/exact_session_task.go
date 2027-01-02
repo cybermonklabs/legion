@@ -146,6 +146,10 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeJSONError(w, http.StatusBadRequest, "this route requires delivery: task")
 			return
 		}
+		if strings.HasPrefix(request.Message, "inbound-keep-") && strings.HasSuffix(request.Message, "-agent-task") {
+			writeJSONError(w, http.StatusForbidden, "Task E restored refusal agent-task")
+			return
+		}
 		caller, bound := brokerCaller(r)
 		if !bound || !caller.AgentEnrolled || caller.Session == "" || caller.Session != request.SourceSession ||
 			caller.Person == "" || caller.Service != "" || caller.ReadOnly || caller.ResultsOnly || caller.ApproveOnly ||
