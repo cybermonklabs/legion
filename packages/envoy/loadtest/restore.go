@@ -660,6 +660,8 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		switch {
 		case opts.Sealed != nil:
 			err = opts.Sealed.load(ctx, conn, target, logger, step, tocs[step.Part].restList, opts.Jobs)
+		case step.Section == "data":
+			err = target.restoreRows(ctx, conn.Config(), logger, tocs[step.Part].restList, opts.Jobs, path)
 		case step.Section != "":
 			err = target.restoreSection(ctx, logger, step.Section, tocs[step.Part].restList, opts.Jobs, path)
 		case strings.HasSuffix(step.Part, ".sql"):
@@ -1033,7 +1035,9 @@ and an extension the dump creates that the target's server does not offer, namin
 makes the roles of Dispatch's migrations that the target's server lacks, creates the dump's
 extensions from its custom-format parts, leaving out their comments, and loads the parts in the
 manifest's load order: pg_restore --section for a custom-format part, psql -v ON_ERROR_STOP=1 for a
-.sql part, and COPY ... FROM STDIN for a .copy part. What pg_restore or psql prints can quote a row,
+.sql part, and COPY ... FROM STDIN for a .copy part. The rows of a table that holds more than one
+job's share of the archive's bytes go to the server over 6 connections of its own; the archive must be
+of version 1.16 (PostgreSQL 17 and 18). What pg_restore or psql prints can quote a row,
 so it goes into a file beside -dsn-file that only its owner may read; the log names the file, the
 number of its lines and what failed.
 
@@ -1057,8 +1061,7 @@ custom-format part that ends early, is not of archive version 1.16 (PostgreSQL 1
 compressed by neither gzip nor zstd, or holds large objects or statistics; and a table with no block
 of rows, with two, or with one that is cut short, naming the table. It then gives pg_restore each
 table's rows on standard input, -jobs tables at a time, the largest first, and streams each .sql and
-.copy part. The rows of a table that holds more than one job's share of the archive's bytes go to the
-server over 6 connections of its own. It asks for each range of 8 MiB at most six times, going on at the byte where a transfer
+.copy part. It asks for each range of 8 MiB at most six times, going on at the byte where a transfer
 broke, and for the generation that it checked, so an object that changes meanwhile ends the restore.
 
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format

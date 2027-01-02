@@ -81,9 +81,9 @@ func writeRestoreOutputManifest(t *testing.T, dir string, load []dumpLoadStep) {
 
 // runRestoreOutput runs loadgen restore of dir and returns what it printed, its error, and the
 // directory of its -dsn-file.
-func runRestoreOutput(t *testing.T, dir string) (string, error, string) {
+func runRestoreOutput(t *testing.T, dir string, args ...string) (string, error, string) {
 	t.Helper()
-	return runRestoreOutputWith(t, "-dump", dir, "-dump-prefix", "dumps/test/")
+	return runRestoreOutputWith(t, append([]string{"-dump", dir, "-dump-prefix", "dumps/test/"}, args...)...)
 }
 
 func runRestoreOutputWith(t *testing.T, args ...string) (string, error, string) {
@@ -112,7 +112,8 @@ func runRestoreOutputWith(t *testing.T, args ...string) (string, error, string) 
 // TestTheRestorePrintsNoRowThatAServerRefuses: where the target refuses a row, neither the restore's
 // log nor its error holds the row's text, and they name what failed. The output of pg_restore and of
 // psql, which quotes the row, is whole in a file beside -dsn-file that only its owner may read, and
-// the log names that file.
+// the log names that file. Rows that the restore itself hands to the server, a .copy part's and those of a
+// table that goes over several sessions, are in no such file, and the error wraps the server's.
 //
 //nolint:paralleltest // it replaces os.Stderr, where loadgen restore logs.
 func TestTheRestorePrintsNoRowThatAServerRefuses(t *testing.T) {
@@ -124,12 +125,15 @@ func TestTheRestorePrintsNoRowThatAServerRefuses(t *testing.T) {
 		body    string
 		log     string
 		err     string
+		jobs    string
+		code    string
 	}{
-		{"pg_restore", dumpLoadStep{Part: "items.pgdump", Section: "data"}, "", "at TABLE DATA public items", "load step 1 (items.pgdump --section=data)"},
-		{"psql", dumpLoadStep{Part: "items.sql"}, "select 1;\nselect '" + restoreOutputRow + "'::integer;\n", "at line 4 of the script (SQLSTATE 22P02)", "load step 1 (items.sql)"},
-		{"", dumpLoadStep{Part: "items.copy", Table: "items", Columns: []string{"id", "title"}}, "a-planted-title\tfirst\n", "", "load step 1 (items.copy): database error (SQLSTATE 22P02) at COPY items, line 1, column id"},
+		{"pg_restore", dumpLoadStep{Part: "items.pgdump", Section: "data"}, "", "at TABLE DATA public items", "load step 1 (items.pgdump --section=data)", "1", ""},
+		{"", dumpLoadStep{Part: "items.pgdump", Section: "data"}, "", "", "load step 1 (items.pgdump --section=data): TABLE DATA public items: database error (SQLSTATE 23514)", "8", "23514"},
+		{"psql", dumpLoadStep{Part: "items.sql"}, "select 1;\nselect '" + restoreOutputRow + "'::integer;\n", "at line 4 of the script (SQLSTATE 22P02)", "load step 1 (items.sql)", "1", ""},
+		{"", dumpLoadStep{Part: "items.copy", Table: "items", Columns: []string{"id", "title"}}, "a-planted-title\tfirst\n", "", "load step 1 (items.copy): database error (SQLSTATE 22P02) at COPY items, line 1, column id", "1", "22P02"},
 	} {
-		t.Run(tc.step.Part+tc.step.Section, func(t *testing.T) {
+		t.Run(tc.step.Part+tc.step.Section+tc.jobs, func(t *testing.T) {
 			if tc.body != "" {
 				part := filepath.Join(dir, tc.step.Part)
 				if err := os.WriteFile(part, []byte(tc.body), 0o600); err != nil {
@@ -138,7 +142,7 @@ func TestTheRestorePrintsNoRowThatAServerRefuses(t *testing.T) {
 				t.Cleanup(func() { _ = os.Remove(part) })
 			}
 			writeRestoreOutputManifest(t, dir, []dumpLoadStep{structure, tc.step})
-			printed, err, work := runRestoreOutput(t, dir)
+			printed, err, work := runRestoreOutput(t, dir, "-jobs", tc.jobs)
 			if err == nil {
 				t.Fatal("the restore loaded a row that the target refuses")
 			}
@@ -156,8 +160,8 @@ func TestTheRestorePrintsNoRowThatAServerRefuses(t *testing.T) {
 			}
 			if tc.program == "" {
 				var server *pgconn.PgError
-				if !errors.As(err, &server) || server.Code != "22P02" {
-					t.Errorf("the restore's error wraps the server's error %v; want SQLSTATE 22P02", server)
+				if !errors.As(err, &server) || server.Code != tc.code {
+					t.Errorf("the restore's error wraps the server's error %v; want SQLSTATE %s", server, tc.code)
 				}
 				return
 			}
