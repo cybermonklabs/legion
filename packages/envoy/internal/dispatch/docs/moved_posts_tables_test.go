@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -91,12 +92,9 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	reconcileRefsForms(t, blockIndexProcess(t, database, ""))
 	log := slog.New(slog.DiscardHandler)
 	for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
-		job := database.NewTableCopyJob(name, copied, log, clock.Real(), 0)
-		for more := true; more; {
-			var err error
-			if more, err = job.Step(t.Context()); err != nil {
-				t.Fatalf("the job of %s: %v", name, err)
-			}
+		steps := tablecopytest.Of(t, database.Pool, name, func() tablecopytest.Job { return database.NewTableCopyJob(name, copied, log, clock.Real(), 0) })
+		if err := steps.Run(t.Context()); err != nil {
+			t.Fatalf("the job of %s: %v", name, err)
 		}
 		read("the comparison of "+name, []string{"true"}, `select (compared_at is not null)::text from table_copies where copy = $1`, name)
 		read("what stands open in "+name, nil, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1`, name)
@@ -159,12 +157,11 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 		t.Helper()
 		movedExec(t, database.Pool, `update table_copies set compared_at = null`)
 		for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
-			job := database.NewTableCopyJob(name, copied, log, clock.Real(), time.Nanosecond)
-			for more := true; more; {
-				var err error
-				if more, err = job.Step(ctx); err != nil {
-					t.Fatalf("%s: the job of %s: %v", when, name, err)
-				}
+			steps := tablecopytest.Of(t, database.Pool, name, func() tablecopytest.Job {
+				return database.NewTableCopyJob(name, copied, log, clock.Real(), time.Nanosecond)
+			})
+			if err := steps.Run(ctx); err != nil {
+				t.Fatalf("%s: the job of %s: %v", when, name, err)
 			}
 		}
 		if open := rows(`select concat_ws(' ', copy, kind, id, why, detail) from table_copy_open order by 1`); len(open) > 0 {

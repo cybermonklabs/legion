@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -57,12 +58,9 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	apitest.DrainSearchItems(t, ctx, rig.Database)
 	quiet := slog.New(slog.DiscardHandler)
 	for name, copier := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(quiet), refs.TextEditionsCopy: &refs.TextEditions{}} {
-		job := rig.Database.NewTableCopyJob(name, copier, quiet, clock.Real(), 0)
-		for more := true; more; {
-			var err error
-			if more, err = job.Step(ctx); err != nil {
-				t.Fatalf("the job of %s: %v", name, err)
-			}
+		steps := tablecopytest.Of(t, rig.Database.Pool, name, func() tablecopytest.Job { return rig.Database.NewTableCopyJob(name, copier, quiet, clock.Real(), 0) })
+		if err := steps.Run(ctx); err != nil {
+			t.Fatalf("the job of %s: %v", name, err)
 		}
 		var copied, compared bool
 		if err := rig.Database.Pool.QueryRow(ctx, `select copied_at is not null, compared_at is not null from table_copies where copy = $1`, name).Scan(&copied, &compared); err != nil || !copied || !compared {
