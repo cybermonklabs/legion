@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1956,7 +1957,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 			return err
 		}
 		if !slices.ContainsFunc(ends, func(got report.StepRecord) bool {
-			return got.ID == stepID && got.Agent == step.Agent && got.Generation == int64(step.Generation) &&
+			return got.ID == stepID && got.Agent == step.Agent && store.StoredGeneration(got) == step.Generation &&
 				got.EndedAt != nil && got.EndedAt.Equal(*step.EndedAt)
 		}) {
 			return fmt.Errorf("IssueStepEnds(%s) did not return the end of step %s", issueKey, stepID)
