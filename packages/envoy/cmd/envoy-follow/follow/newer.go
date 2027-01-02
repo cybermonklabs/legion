@@ -42,7 +42,8 @@ func (n *newerCopy) letsPost(ctx context.Context, isOwn bool) bool {
 		isNewer, _ := n.runs(ctx, wordCountsFor)
 		return !isNewer
 	}
-	return n.isAbsent(ctx)
+	isNewer, isFresh := n.runs(ctx, 0)
+	return !isNewer && (isFresh || n.isWithout.Load())
 }
 
 func (n *newerCopy) isAbsent(ctx context.Context) bool {
@@ -100,7 +101,7 @@ func (n *newerCopy) hears(isNewer, isFresh, isNeeded bool) {
 	case !now.Before(n.lackAt):
 		n.lackAt = now.Add(saidAgainAt)
 		n.isWithout.Store(true)
-		n.say("Envoy does not say whether a newer copy of this program runs. Until it does, messages can be missing without a gap: the command leaves " +
-			"its list of topics as it is, and hands on no gap that Envoy brings and no message of another topic than its own")
+		n.say("Envoy does not say whether a newer copy of this program runs. Until it does, messages can be missing without a gap, " +
+			"and the command leaves its list of topics as it is")
 	}
 }

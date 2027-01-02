@@ -134,7 +134,8 @@ type SavedList struct {
 //
 // SignedInElsewhere comes with List, and says that another process of this session has signed in since this one took in
 // the list before. A topic that stands in both can have been off the list in between, and then its messages of that time
-// did not come. The first list of a process never says it.
+// did not come. The first list of a process never says it. Where the answer to this process's own sign-in was lost, the
+// next list can say it all the same.
 //
 // Gap is a gap that came with the answer to a list. The host tells of it for each Save that has one, also if it has
 // heard of the same gap before.
