@@ -113,7 +113,7 @@ export async function streamGoingAnswer(
   onFrame: (frame: ShortGoingEvent) => void,
   signal: AbortSignal
 ): Promise<void> {
-  const path = `/api/v2/going-requests/${encodeURIComponent(id)}/stream`;
+  const path = `/api/v2/assistant-runs/${encodeURIComponent(id)}`;
   let after = "0";
   let fruitless = 0;
   for (;;) {

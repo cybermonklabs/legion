@@ -23,7 +23,8 @@ for (const [name, text] of [
       page.on("request", (request) => {
         if (
           request.method() === "POST" &&
-          new URL(request.url()).pathname === "/api/v2/going-runs"
+          new URL(request.url()).pathname === "/api/v2/assistant-runs" &&
+          request.postDataJSON().kind === "run"
         ) {
           writes.push(request.url());
         }
@@ -36,7 +37,7 @@ for (const [name, text] of [
           },
         })
       );
-      await page.route("**/api/v2/going-requests", (route) =>
+      await page.route("**/api/v2/assistant-runs", (route) =>
         route.fulfill({
           status: 201,
           json: {
@@ -46,7 +47,7 @@ for (const [name, text] of [
         })
       );
       const resumed: (string | undefined)[] = [];
-      await page.route("**/api/v2/going-requests/*/stream", (route) => {
+      await page.route("**/api/v2/assistant-runs/*", (route) => {
         const after = route.request().headers()["last-event-id"];
         resumed.push(after);
         const frame = (sequence: number, part: string) =>

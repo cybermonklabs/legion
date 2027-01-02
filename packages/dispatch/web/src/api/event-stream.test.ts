@@ -12,7 +12,7 @@ function decodeAll(pieces: readonly string[]): StreamEvent[] {
 }
 
 const rewritePath = "/api/v2/asks/a/rewrite";
-const goingPath = "/api/v2/going-requests/r1/stream";
+const goingPath = "/api/v2/assistant-runs/r1";
 
 const draftFrames =
   'id: 1\nevent: draft\ndata: {"body":"Ship "}\n\n' +

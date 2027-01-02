@@ -141,11 +141,11 @@ seed() {
       "$(jq -cnS --arg p "$premortem" --arg c "$check" '{lens: $p, prevented_by: [$c]}')" \
       '{lens, prevented_by}'
 
-    request "cookie:$first" POST /api/v2/going-requests "$(jq -cn --arg p "$project" --arg w "$run_word" \
-      '{words: "Which run changed the comment, \($w)?", project: $p}')"
+    request "cookie:$first" POST /api/v2/assistant-runs "$(jq -cn --arg p "$project" --arg w "$run_word" \
+      '{kind: "question", words: "Which run changed the comment, \($w)?", project: $p}')"
     want_status 201 "$section" "$first asks the command bar one question"
     run_id="$(jq -er '.id' "$work/body")" || fail "$section" "ask the command bar" "no id: $(body)"
-    pass "$section" "$first's run $run_id is live until $(jq -r '.ends_at' "$work/body")"
+    pass "$section" "$first's run $run_id is live until $(jq -r '.question.ends_at' "$work/body")"
     request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body" "$run_id"
     want_status 201 "$section" "$first writes a public comment on $key under her run, named in the Dispatch-Going-Run header"
   else

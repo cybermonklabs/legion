@@ -189,8 +189,6 @@ const CHANGES: Readonly<Record<string, Send>> = {
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
   "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>
     api.denyCredentialRecord("record-1", { code: "ABCD-1234" }, bounds),
-  "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>
-    api.cancelGoingRequest("going-1", "stopped", bounds),
   "PUT /api/v2/members/{}": (api, bounds) =>
     api.putMember("bob@example.com", { member_kind: "full" }, bounds),
   "PUT /api/v2/projects/{}/access": (api, bounds) =>

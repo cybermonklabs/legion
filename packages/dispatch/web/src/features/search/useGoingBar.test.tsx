@@ -5,7 +5,7 @@ import { AnswerNotKeptError, ApiError, api, NetworkError } from "../../api/clien
 import { type CardTrial, useGoingBar } from "./useGoingBar";
 
 const lost = () =>
-  new NetworkError("/api/v2/going-requests/going-1/cancellation", new TypeError("Failed to fetch"));
+  new NetworkError("/api/v2/assistant-runs/going-1", new TypeError("Failed to fetch"));
 
 test.each([
   ["it was made", () => new ApiError(409, { code: "KEY_COMMITTED", error: "made" }), undefined],

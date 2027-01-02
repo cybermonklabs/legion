@@ -1832,12 +1832,20 @@ export class DispatchApiClient {
     return this.read("/api/v1/going/capability", {});
   }
 
-  createGoingRequest(input: Body<"/api/v2/going-requests", "post">, bounds: WriteBounds) {
-    return this.post("/api/v2/going-requests", {}, input, bounds);
+  createGoingRequest(
+    question: Omit<Body<"/api/v2/assistant-runs", "post">, "kind">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v2/assistant-runs", {}, { ...question, kind: "question" }, bounds);
   }
 
   cancelGoingRequest(id: string, reason: "stopped" | "superseded", bounds: WriteBounds) {
-    return this.put("/api/v2/going-requests/{id}/cancellation", { id }, { reason }, bounds);
+    return this.patch(
+      "/api/v2/assistant-runs/{id}",
+      { id },
+      { reason, state: "withdrawn" },
+      bounds
+    );
   }
 
   relatedItems(project: string, title: string, options: { signal?: AbortSignal } = {}) {

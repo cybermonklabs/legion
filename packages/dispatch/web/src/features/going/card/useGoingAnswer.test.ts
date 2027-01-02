@@ -98,7 +98,7 @@ test("the card reads its run's stream from the first frame and hands on each fra
     new AbortController().signal
   );
   expect(frames).toEqual(["text", "item", "end"]);
-  expect(opens).toEqual([{ lastEventId: "0", path: "/api/v2/going-requests/run%201/stream" }]);
+  expect(opens).toEqual([{ lastEventId: "0", path: "/api/v2/assistant-runs/run%201" }]);
   spy.mockRestore();
 });
 

@@ -74,7 +74,7 @@ test("delaying the card stream by six seconds breaks the first-word assertion", 
   try {
     const page = await session.newPage();
     let holdStream = false;
-    await page.route(/\/api\/v2\/going-requests\/[^/]+\/stream$/u, async (route) => {
+    await page.route(/\/api\/v2\/assistant-runs\/[^/]+$/u, async (route) => {
       if (holdStream && route.request().method() === "GET") await sleep(6_000);
       await route.continue();
     });

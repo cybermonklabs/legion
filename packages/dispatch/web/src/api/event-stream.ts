@@ -61,7 +61,7 @@ export async function readEventStream(
   signal: AbortSignal,
   lastEventId?: string
 ): Promise<"end" | "gone"> {
-  const going = /^\/api\/v2\/going-requests\/[^/]+\/stream$/.test(path);
+  const going = /^\/api\/v2\/assistant-runs\/[^/]+$/.test(path);
   let body: ReadableStream<Uint8Array> | null;
   try {
     const response = await (going

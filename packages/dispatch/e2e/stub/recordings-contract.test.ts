@@ -1034,8 +1034,8 @@ describe("every committed recording answers what the generated contract declares
 
   test("a recorded /api/v2 write is held to its contract as an /api/v1 one is", () => {
     const cancelled = answered(
-      "PUT",
-      `${recordedOrigin}/api/v2/going-requests/one/cancellation`,
+      "PATCH",
+      `${recordedOrigin}/api/v2/assistant-runs/one`,
       200,
       {}
     );
