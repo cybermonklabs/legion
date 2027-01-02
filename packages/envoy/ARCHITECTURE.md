@@ -5413,8 +5413,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
-- A listener of every project reads the holders of several roles in one answer, by the batched direct get `$JS.API.DIRECT.GET.KV_envoy_roles`, which `CLIENTS` imports from the account that holds the bucket.
-  The request's subject names no role, so `natsgrant.Edge` leaves it out, and an edge listener reads one holder at a time.
+- The listener that the sessions of every project register at reads the holders of several roles in one answer, by the batched direct get `$JS.API.DIRECT.GET.KV_envoy_roles`, which `CLIENTS` imports from the account that holds the bucket.
+  The request's subject names no role, so `natsgrant.Edge` leaves it out.
+  `natsgrant.DispatchListener` has no need of it, since no session registers there.
+  Both of these listeners read one holder at a time.
 
 - The tool that moves a session between message paths sits alone in `MOVETOOL`, an account without JetStream that imports each call of its grant on a store (`natsgrant.SessionMove`) under its own name from the account that holds the store, and `$JS.API.INFO`, which the verifier requires there and the grant does not hold.
   Its request to the read service, and the answer, cross into no other account yet, so an end by a move needs a hub with one account.
