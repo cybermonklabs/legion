@@ -220,3 +220,22 @@ func TestAWriteThatAnotherProcessPassedGoesAfterIt(t *testing.T) {
 		})
 	}
 }
+
+func TestARemovalThatWaitedTakesOffThePersonAddedMeanwhile(t *testing.T) {
+	t.Parallel()
+	const person = "reader@example.com"
+	database := storetest.Open(t)
+	process := newTurnProcess(t, database, "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	testserver.SeedMember(t, database, core.Deps{}, person, string(model.MemberRestricted), "")
+	added := process.sendHeld(t, accessOf(http.MethodPut, person))
+	removal := process.send(t, accessOf(http.MethodDelete, person))
+	if place := process.awaitPlaces(t, "the removal to answer or to wait", removal); place.InMemory != 1 {
+		t.Fatalf("the removal is not in memory while its project is busy: %s", place)
+	}
+	added.holds.release()
+	requireTurnsSucceed(t, added, removal)
+	if listed := apitest.CountRows(t, database, `select count(*) from project_access where principal = $1`, person); listed != 0 {
+		t.Error("the person is still on the project's list")
+	}
+}
