@@ -68,7 +68,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/access/person?person=alice",
+    "request": "GET /api/internal/access/person?person=alice",
     "status": 200,
     "body": {
       "as_of": "2000-01-01T00:00:00Z",
@@ -78,7 +78,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/PRIV/membership",
+    "request": "GET /api/internal/projects/PRIV/membership",
     "status": 200,
     "body": {
       "member_kind": "none",
@@ -92,7 +92,7 @@
   },
   {
     "caller": "project-access",
-    "request": "GET /api/v2/projects/BRK/membership",
+    "request": "GET /api/internal/projects/BRK/membership",
     "status": 200,
     "body": {
       "member_kind": "none",
