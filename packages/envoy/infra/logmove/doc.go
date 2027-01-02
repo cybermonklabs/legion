@@ -24,7 +24,8 @@
 //     refused, so it has none until the switch.
 //   - A mirror hears nothing of a last message that is gone, nor of a message that a program deletes by a
 //     call. So a mirror is complete too where the old store has no message past its last number, and at the
-//     switch the subjects that the old store has no message of any more are deleted from it.
+//     switch the subjects that the old store has no message of any more are deleted from it. The old store's leader
+//     is asked for each of them first, and where there are more than a thousand such messages the mirror is made anew.
 //   - The server sets a reader to a number, except one that started at the newest message. That one is made
 //     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
 //   - A reader's server counts the messages still to read from its own copy of the store, which can be behind, and

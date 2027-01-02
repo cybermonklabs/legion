@@ -315,6 +315,9 @@ func (m *Move) ready(ctx context.Context, pairs []*pair) error {
 				return fmt.Errorf("the mirror is %d numbers behind", behind)
 			}
 		}
+		if p.new.State.Messages > p.old.State.Messages+fewMessages {
+			return p.stale(p.new.State.Messages - p.old.State.Messages)
+		}
 		copies := int(p.new.Config.number("num_replicas"))
 		if copies != p.copies() && !p.short() {
 			return errors.New("the mirror has one copy: make the copy first")
@@ -446,11 +449,29 @@ func (m *Move) settle(ctx context.Context, p *pair) error {
 		}
 	}
 	if p.old.State.Messages == 0 && p.new.State.LastSeq < p.old.State.LastSeq {
-		return purge(ctx, p.To, p.Stream, settings{"seq": p.old.State.LastSeq + 1})
+		return m.empty(ctx, p)
 	}
 	if p.new.State.Messages > p.old.State.Messages {
 		return m.dropLeftovers(ctx, p)
 	}
+	return nil
+}
+
+func (m *Move) empty(ctx context.Context, p *pair) error {
+	if p.new.State.Messages > fewMessages {
+		return p.stale(p.new.State.Messages)
+	}
+	holds, err := holdsPast(ctx, m.Old, p.Stream, 0)
+	if err != nil {
+		return err
+	}
+	if holds {
+		return errors.New("the old store says that it is empty and has a message")
+	}
+	if err := purge(ctx, p.To, p.Stream, settings{"seq": p.old.State.LastSeq + 1}); err != nil {
+		return err
+	}
+	m.Say("%s: purged from the mirror %d messages, since the old store is empty", p.Stream, p.new.State.Messages)
 	return nil
 }
 
@@ -463,15 +484,34 @@ func (m *Move) dropLeftovers(ctx context.Context, p *pair) error {
 	if err != nil {
 		return err
 	}
-	for subject := range there {
-		if here[subject] > 0 {
-			continue
+	var gone []string
+	var messages uint64
+	for subject, n := range there {
+		if here[subject] == 0 {
+			gone, messages = append(gone, subject), messages+n
+		}
+	}
+	if messages > fewMessages {
+		return p.stale(messages)
+	}
+	for _, subject := range gone {
+		last, err := readMessage(ctx, m.Old, p.Stream, settings{"last_by_subj": subject})
+		if err != nil {
+			return err
+		}
+		if last != nil {
+			return fmt.Errorf("the old store does not list %s and has its message number %d", subject, last.Seq)
 		}
 		if err := purge(ctx, p.To, p.Stream, settings{"filter": subject}); err != nil {
 			return err
 		}
 	}
+	m.Say("%s: purged from the mirror %d messages of %d subjects that the old store has no message of any more", p.Stream, messages, len(gone))
 	return nil
+}
+
+func (p *pair) stale(messages uint64) error {
+	return fmt.Errorf("the mirror holds %d messages that the old store does not have any more, and a switch purges %d at most: make the mirror anew with copy --again %s", messages, fewMessages, p.Stream)
 }
 
 func (m *Move) promote(ctx context.Context, p *pair) error {

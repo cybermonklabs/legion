@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -216,6 +217,33 @@ func TestAReaderThatIsNotKnownYetIsAskedAgain(t *testing.T) {
 	_, going = c.next()
 	require.False(t, going)
 	require.NoError(t, c.failed)
+}
+
+// Programs deleted more messages of the log after the copy than a switch purges. It says so before it changes
+// anything, and goes through once the mirror is made anew.
+func TestAMirrorWithManyDeletedMessagesIsMadeAnew(t *testing.T) {
+	s := startHubs(t).scene(t)
+	group, ctx := errgroup.WithContext(t.Context())
+	group.SetLimit(32)
+	for n := range fewMessages + 1 {
+		group.Go(func() error {
+			asked, cancel := context.WithTimeout(ctx, askWait)
+			defer cancel()
+			_, err := s.oldAt.RequestWithContext(asked, fmt.Sprintf("log.%s.gone.%d", s.tag, n), nil)
+			return err
+		})
+	}
+	require.NoError(t, group.Wait())
+	s.fill(100)
+	m := s.move(&life{})
+	require.NoError(t, m.Copy(t.Context(), ""))
+	require.NoError(t, purge(t.Context(), s.oldAt, s.name("LOG"), settings{"filter": "log." + s.tag + ".gone.>"}))
+	err := m.Switch(t.Context())
+	require.ErrorContains(t, err, "nothing is changed")
+	require.ErrorContains(t, err, "copy --again "+s.name("LOG"))
+	require.NoError(t, m.Copy(t.Context(), s.name("LOG")))
+	require.NoError(t, m.Switch(t.Context()))
+	s.requireOnTheNewServers()
 }
 
 type behind struct {
