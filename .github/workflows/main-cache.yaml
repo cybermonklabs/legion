@@ -823,6 +823,7 @@ jobs:
           fi
           bazel_flags=(--config=ci --remote_download_minimal
             --flaky_test_attempts=1
+            --nozip_undeclared_test_outputs
             --package_path=%workspace%
             --nobuild_runfile_links
             --skip_incompatible_explicit_targets

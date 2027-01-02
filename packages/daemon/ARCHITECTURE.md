@@ -114,7 +114,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One function says that a wait is over (`whyOver`), from the files, the journal and the time at the moment of each use, and nothing keeps its answer.
   The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
 
-- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+- When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer, and how many of them and of the waits hold the launch open.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
@@ -131,10 +131,15 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
+  A disk that ends with its pod takes the journal with it, so the daemon stores with the claim which process ran the turn that the agent owes (`SessionRun.OwedTurnGeneration`): it owes one from the turn's first request to the model, until that turn ends or somebody stops the turn, the claim or its work.
+  A task that leaves its agent, such as a cancelled one, ends the owed turn of a process that served it, unless the agent still has another open task.
+  A project release, a pause and the end of the pod leave the owed turn, and the start order of the next run says so (`cutTurn`).
+  A journal that knows the conversation decides alone and ignores that word; one that does not, as on a new disk, goes on with the turn.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
 - A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
+  A declared wait that is not over counts there as a report does, because the daemon would otherwise start the next agent at once, and that launch ends the wait.
   This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
   An answer that can still change holds no launch open, because the next agent has to repair what it names.
   While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
@@ -342,15 +347,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
   A Dispatch without the route has no order to give, so there the daemon writes no warning.
 
-- Three cases can cost an issue its place for one slot.
+- An issue can lose its place for one slot.
   Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
   A slot that comes free between the read of the order and the transaction goes by the order that was read.
-  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  After a read that failed or took too long, it goes by the order that the daemon has.
+  An issue that goes to `todo` is in the line once its listing is done, and that listing waits for the one that runs before it.
+  The two reads of the order add at most twice `listingOrderLimit`, however many issues wait, because one listing takes all of them.
   A slot that comes free in that time can go to an issue below it.
   An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
 
-- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
-  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass, if its listing records it in that time.
+  The listing is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  If the listing waits for the order too, the owed pass can end first and give the slot to an issue below it, which is the same cost as above.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
@@ -592,6 +600,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent that was started for a task is given that task in its first turn too, because its first words order it to start the task.
   Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
   No decision about an agent in its turn starts, stops or replaces a process.
+  A review task always waits for the end of the turn, because it starts a new process.
   After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
@@ -766,6 +775,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  The root architect's ready launch and a recovered handout queue one tree catch-up per launch and issue generation.
+  An answered wait queues its own catch-up once for that entry.
+  The workflow records each notice key in the transaction that queues the notice, not when supervision records readiness.
+  A restored launch without a notice key can receive another catch-up.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
@@ -773,6 +786,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
   The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
   The answer engine runs no role: it names its one file with `--config`.
+
+- The store holds each open decision about a conversation that is not saved (`internal/daemon/unsaved_conversation.go`).
+  The daemon waits once after a failed save, so that it can tell the controller of many failures together, and then decides once whom to tell.
+  The count that starts the wait commits the failure with its run, its time and its error, so the decision needs no later report from a launcher.
+  They are in the key of a `processed_events` row, and PostgreSQL limits the size of a key, so the error is redacted and cut.
+  The row ends in the transaction of its decision, or of the save that makes the decision needless; a failure that the hour between two notices holds back stays open.
+  A daemon that starts takes up the open decisions of its project before it reads what the launchers told it, so a failure that is also reported again waits once.
+  It waits longer than a launcher's longest pause between two tries to connect (`shimwire.LauncherReconnectCap`), since a launcher can still tell of a save.
+  A run that no launcher has reported since the start can have ended after a save that nobody told, so the notice about it says only what the daemon knew before the restart.
 
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
@@ -979,6 +1001,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
+
+- A Claude Code launch that names no claim takes no ownership, and its session confirms a host record once the record is on local disk, which can be before the keeper's next save.
+  So before the agent starts, its keeper syncs the directories on the path of each file that it restores or keeps, up to the session's root, the file's own directory included, after the rename where it writes the file; a restore with a claim syncs none, since that launch confirms each record against the session database.
+  The root is the role's `XDG_STATE_HOME` where that is absolute, is not `/` and holds `CLAUDE_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`; a restore that makes the root or directories above it also syncs the directory that holds each directory that it made, `/` included.
+  Where the keeper keeps the session in the session database, such a launch whose `CLAUDE_CONFIG_DIR` is `/` is refused, and so is a file that is not below the root; a directory that the restore cannot open or sync fails the start.
+  Where the root or a directory above it was already there, the directory that holds it is not synced, even where an earlier start made it and failed before its syncs.
+  The launcher takes no lock on the path: the rename and the last sync reach the file's directory through one walk of the path, and every other sync looks its directory up by path again.
+  A restore that writes the saved transcript first removes the transcript's local source list, so such a restore that fails after the removal leaves the list removed.
+  It syncs a kept file's directories, not its bytes: its own restores sync the bytes that they write, and the host-record writer syncs the records that it reads, and each append, before it confirms them.
 
 - The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
   The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.

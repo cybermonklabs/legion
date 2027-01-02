@@ -62,29 +62,14 @@ func checkCoverage(log io.Writer, source []pgmigrate.Migration, baseline pgmigra
 }
 
 func checkDeclared(source []pgmigrate.Migration, baseline pgmigrate.Migration, cut int, lists declarations) []finding {
+	older, isLater := pgmigrate.NewestBaseline(source)
 	var newer []pgmigrate.Migration
-	if older, ok := pgmigrate.NewestBaseline(source); ok {
+	holdsCovered := true
+	if isLater {
 		newer = filesBetween(source, older, baseline)
+		holdsCovered = !slices.ContainsFunc(older.Baseline.Covers, func(c pgmigrate.Covered) bool { return !holdsVersion(source, c.Version) })
 	}
 	roles, held := rolesMadeBy(baseline, lists.guards), pgmigrate.Statements(baseline.SQL)
-	asked := func(files []pgmigrate.Migration) (declared, revokes []string, problems []error) {
-		declared, err := guardStatements(files, cut, lists.guards)
-		if err != nil {
-			problems = append(problems, err)
-		}
-		if revokes, err = plainRevokes(files, cut, lists.all(), roles); err != nil {
-			problems = append(problems, err)
-		}
-		return declared, revokes, problems
-	}
-	maker := func(statement string) string {
-		for _, m := range source {
-			if declared, revokes, _ := asked([]pgmigrate.Migration{m}); slices.Contains(declared, statement) || slices.Contains(revokes, statement) {
-				return m.Name
-			}
-		}
-		return "the source commit"
-	}
 	var findings []finding
 	reported := map[string]bool{}
 	report := func(what, text string) {
@@ -93,23 +78,36 @@ func checkDeclared(source []pgmigrate.Migration, baseline pgmigrate.Migration, c
 			findings = append(findings, finding{"coverage", text})
 		}
 	}
-	for _, files := range [][]pgmigrate.Migration{newer, source} {
-		declared, revokes, problems := asked(files)
-		for _, problem := range problems {
-			report(problem.Error(), problem.Error())
-		}
-		for _, statement := range slices.Concat(declared, revokes) {
-			if slices.Contains(held, statement) || reported[statement] {
-				continue
-			}
-			file := maker(statement)
-			text := fmt.Sprintf("the baseline does not repeat a statement of %s whose work no dump carries: %s", file, statement)
-			if slices.ContainsFunc(newer, func(m pgmigrate.Migration) bool { return m.Name == file }) && !slices.Contains(declared, statement) {
-				text += fmt.Sprintf("\nA file with a higher number can take the object away. The newest baseline covers that file, so a new database runs %s after it. "+
-					"Add the statement to the list guards of %s. In the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, add the file to the list files, and after roles in the call of declaredForNothing", file, choicesPath)
-			}
-			report(statement, text)
+	lacks := func(r repeat, advice string) {
+		if !slices.Contains(held, r.statement) {
+			report(r.statement, fmt.Sprintf("the baseline does not repeat a statement of %s whose work no dump carries: %s%s", r.file, r.statement, advice))
 		}
 	}
+	judge := func(files []pgmigrate.Migration, takesRights bool, advice func(file string) string) {
+		for _, g := range lists.guards {
+			declared, err := guardStatements(files, cut, []guard{g})
+			if err != nil {
+				report(err.Error(), err.Error())
+			}
+			for _, statement := range declared {
+				lacks(repeat{g.file, statement}, "")
+			}
+		}
+		if !takesRights {
+			return
+		}
+		revokes, err := plainRevokes(files, cut, lists.all(), roles)
+		if err != nil {
+			report(err.Error(), err.Error())
+		}
+		for _, r := range revokes {
+			lacks(r, advice(r.file))
+		}
+	}
+	judge(newer, true, func(file string) string {
+		return fmt.Sprintf("\nA file with a higher number can take the object away. The newest baseline covers that file, so a new database runs %s after it. "+
+			"Add the statement to the list guards of %s. In the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, add the file to the list files, and after roles in the call of declaredForNothing", file, choicesPath)
+	})
+	judge(source, holdsCovered, func(string) string { return "" })
 	return findings
 }

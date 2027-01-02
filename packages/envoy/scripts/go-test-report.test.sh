@@ -37,7 +37,7 @@ passed=$work/passed.jsonl
   echo 'forced-order.sh: a line that is no event'
   event pass example.com/a ''
 } > "$passed"
-first=$'\t<testsuite errors="0" failures="0" skipped="0" tests="2" name="example.com/a.TestOne">
+first=$'\t<testsuite errors="0" failures="0" skipped="0" tests="2" time="1.5" name="example.com/a.TestOne">
 \t\t<testcase classname="a" name="TestOne" time="1.5"></testcase>
 \t\t<testcase classname="a" name="TestOne/sub" time="1.5"></testcase>
 \t</testsuite>'
@@ -60,18 +60,18 @@ other=$work/other.jsonl
   event pass example.com/b TestOne
   event fail example.com/b ''
 } > "$other"
-second=$'\t<testsuite errors="1" failures="0" skipped="0" tests="1" name="example.com/b.TestFour">
+second=$'\t<testsuite errors="1" failures="0" skipped="0" tests="1" time="0" name="example.com/b.TestFour">
 \t\t<testcase classname="b" name="TestFour" time="0"><error message="The test started and did not end">panic
 </error></testcase>
 \t</testsuite>
-\t<testsuite errors="0" failures="0" skipped="0" tests="1" name="example.com/b.TestOne">
+\t<testsuite errors="0" failures="0" skipped="0" tests="1" time="1.5" name="example.com/b.TestOne">
 \t\t<testcase classname="b" name="TestOne" time="1.5"></testcase>
 \t</testsuite>
-\t<testsuite errors="0" failures="0" skipped="1" tests="1" name="example.com/b.TestThree">
+\t<testsuite errors="0" failures="0" skipped="1" tests="1" time="1.5" name="example.com/b.TestThree">
 \t\t<testcase classname="b" name="TestThree" time="1.5"><skipped message="Skipped">no server
 </skipped></testcase>
 \t</testsuite>
-\t<testsuite errors="0" failures="1" skipped="0" tests="1" name="example.com/b.TestTwo">
+\t<testsuite errors="0" failures="1" skipped="0" tests="1" time="1.5" name="example.com/b.TestTwo">
 \t\t<testcase classname="b" name="TestTwo" time="1.5"><failure message="Failed">first line
 a &lt;b&gt; &amp; &quot;c&quot;\xef\xbf\xbd\xef\xbf\xbd
 </failure></testcase>
@@ -103,11 +103,11 @@ printf '%s\n' \
   '{"Action":"output","Package":"example.com/r","Test":"TestCut","Output":"panic\n"}' \
   '{"Action":"fail","Package":"example.com/r"}' > "$repeated"
 check runs-of-one-test-where-an-earlier-run-failed-or-the-last-did-not-end $'<testsuites>
-\t<testsuite errors="0" failures="1" skipped="0" tests="1" name="example.com/r.TestAgain">
+\t<testsuite errors="0" failures="1" skipped="0" tests="1" time="2.5" name="example.com/r.TestAgain">
 \t\t<testcase classname="r" name="TestAgain" time="2.5"><failure message="Failed">run 1
 </failure></testcase>
 \t</testsuite>
-\t<testsuite errors="1" failures="0" skipped="0" tests="1" name="example.com/r.TestCut">
+\t<testsuite errors="1" failures="0" skipped="0" tests="1" time="0.5" name="example.com/r.TestCut">
 \t\t<testcase classname="r" name="TestCut" time="0.5"><error message="The test started and did not end">panic
 </error></testcase>
 \t</testsuite>
@@ -122,11 +122,26 @@ printf '%s\n' \
   '{"Action":"pass","Package":"example.com/s","Test":"TestSkipOnce","Elapsed":0.5}' \
   '{"Action":"pass","Package":"example.com/s","Elapsed":2}' > "$skipped_once"
 check runs-of-one-test-where-an-earlier-run-skipped-and-the-last-passed $'<testsuites>
-\t<testsuite errors="0" failures="0" skipped="1" tests="1" name="example.com/s.TestSkipOnce">
+\t<testsuite errors="0" failures="0" skipped="1" tests="1" time="1.5" name="example.com/s.TestSkipOnce">
 \t\t<testcase classname="s" name="TestSkipOnce" time="1.5"><skipped message="Skipped">no server in run 1
 </skipped></testcase>
 \t</testsuite>
 </testsuites>' 0 "$skipped_once"
+
+cut_parent=$work/cut-parent.jsonl
+printf '%s\n' \
+  '{"Action":"run","Package":"example.com/p","Test":"TestParent"}' \
+  '{"Action":"run","Package":"example.com/p","Test":"TestParent/sub"}' \
+  '{"Action":"pass","Package":"example.com/p","Test":"TestParent/sub","Elapsed":2}' \
+  '{"Action":"output","Package":"example.com/p","Test":"TestParent","Output":"panic\n"}' \
+  '{"Action":"fail","Package":"example.com/p"}' > "$cut_parent"
+check a-suite-takes-the-time-of-its-longest-case $'<testsuites>
+\t<testsuite errors="1" failures="0" skipped="0" tests="2" time="2" name="example.com/p.TestParent">
+\t\t<testcase classname="p" name="TestParent" time="0"><error message="The test started and did not end">panic
+</error></testcase>
+\t\t<testcase classname="p" name="TestParent/sub" time="2"></testcase>
+\t</testsuite>
+</testsuites>' 1 "$cut_parent"
 
 if env -u XML_OUTPUT_FILE bash "$script" 0 "$passed" > "$work/unset.out" 2>&1 && [ ! -s "$work/unset.out" ]; then
   echo 'PASS: a run outside Bazel writes no report'
