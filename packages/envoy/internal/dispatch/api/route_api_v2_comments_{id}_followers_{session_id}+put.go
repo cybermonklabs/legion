@@ -20,8 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"token, unlike a browser's sign-in, is refused one that now acts for another person, and every Legion daemon's session, known or not (403 " +
 			"ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another " +
 			"session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a " +
-			"session that wrote in the thread and has not left it since follows it already, and its how stays writer. A session " +
-			"that the caller may not see, which that list leaves out, is answered with an empty title. Following " +
+			"session that wrote in the thread and has not left it since follows it already, and its how stays writer. Following " +
 			"a thread the session already follows answers the same and writes nothing. 404 COMMENT_NOT_FOUND, once the " +
 			"follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, " +
 			"unless its token is held to that project; 409 ASK_THREAD for a comment in an ask's thread: follow the ask; 409 " +

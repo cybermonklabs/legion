@@ -170,19 +170,13 @@ type Thread struct {
 type Threads struct {
 	Replies   *Replies
 	ids       []string
-	histories func() map[string]*asks.History
-	of        map[string]*asks.History
+	histories func() map[string]asks.History
+	of        map[string]asks.History
 	routes    Routes
 }
 
 // Of is what followed the ask with the id.
-func (t *Threads) Of(id string) Thread {
-	thread := Thread{Replies: t.Replies.Of(id)}
-	if history := t.of[id]; history != nil {
-		thread.History = *history
-	}
-	return thread
-}
+func (t *Threads) Of(id string) Thread { return Thread{History: t.of[id], Replies: t.Replies.Of(id)} }
 
 // GiveReach gives the reach of a thread who holds the role of its route now. It can ask the listener,
 // so no transaction is open by then.
@@ -273,13 +267,6 @@ type Completing struct {
 
 func (a *Asks) completeThreads(ctx context.Context, tx store.Tx, completing Completing, threads *Threads, show Showing) (err error) {
 	threads.of = threads.histories()
-	followers := make([]*[]model.AskFollower, 0, len(threads.of))
-	for _, history := range threads.of {
-		followers = append(followers, &history.Followers)
-	}
-	if err := a.Server.LeaveOutHiddenFollowers(ctx, tx, completing.Viewer, followers...); err != nil {
-		return err
-	}
 	completing.At = func(int) string { return "" }
 	var routed []string
 	if _, past := asof.CutFrom(ctx); past && show.ThreadAt != nil {

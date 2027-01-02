@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,12 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ThreadRootless(commentID string) error {
@@ -29,17 +25,33 @@ func ThreadRootless(commentID string) error {
 		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth)
 }
 
-func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool, at time.Time, command model.Event) error {
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) (err error) {
-		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
-			err = graphstore.QueueSessionRecorded(b, sessionID, command.Actor, at, command.ID)
-		})
-		graphstore.QueueWrite(b, nil, []graphstore.Tuple{
-			graphstore.FollowedBy(graphstore.KindComment, root, sessionID, follow, command.Actor, at, command.ID),
-		})
-		return err
-	})
+// SetThreadFollow stores that a session follows a thread, or left it, and answers whether it did. It
+// stores nothing where that is so already, with the comments of the session counted: a session that
+// wrote in the thread follows it with no link, and a comment after a leave ends the leave. The
+// trigger comment_thread_follows_link turns the stored row into the session's next link, and takes
+// who and why from the session's last event in the thread. So the caller appends that event, and then
+// runs linkThreadFollow: at the commit the link would come too late for a read of the followers in
+// the same transaction.
+func SetThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, follow bool) (bool, error) {
+	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
+		return false, err
+	}
+	if follow && state.Following() || !follow && state.LeaveStands() {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into comment_thread_follows (comment_id, session_id, follows, since)
+		values ($1, $2, $3, clock_timestamp())
+		on conflict (comment_id, session_id) do update set follows = excluded.follows, since = excluded.since
+	`, root, sessionID, follow); err != nil {
+		return false, fmt.Errorf("record session %s's place in the thread of comment %s: %w", sessionID, root, err)
+	}
+	return true, nil
+}
+
+func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string) error {
+	if _, err := tx.Exec(ctx, `set constraints comment_thread_follows_link immediate`); err != nil {
 		return fmt.Errorf("link session %s to the thread of comment %s: %w", sessionID, root, err)
 	}
 	return nil
@@ -47,7 +59,7 @@ func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fo
 
 type CommentThreadFollower struct {
 	SessionID string `json:"session_id"`
-	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none, or where the caller may not see the session."`
+	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none."`
 	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v2/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
 }
 
@@ -135,49 +147,7 @@ var (
 	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
 )
 
-// ReadCommentThreadFollowers reads the sessions that a person's reply in the thread of root reaches, of those that the
-// caller of ctx sees.
 func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
-	followers, err := threadFollowersUnchecked(ctx, q, root)
-	if err != nil {
-		return nil, err
-	}
-	sessions := followingSessions(followers)
-	hidden, err := s.SessionHidden(ctx, q, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read which followers of the thread of comment %s the caller sees: %w", root, err)
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, slices.DeleteFunc(sessions, hidden))
-	if err != nil {
-		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
-	}
-	followers = slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return hidden(follower.SessionID) })
-	for index := range followers {
-		followers[index].Title = titles[followers[index].SessionID]
-	}
-	return followers, nil
-}
-
-// ReadCommentThreadFollower reads how session follows the thread of root, also where the caller of ctx does not see the
-// session. Its title is empty then. It fails for a session that the thread does not reach.
-func (s *Server) ReadCommentThreadFollower(ctx context.Context, q core.Queryer, root, session string) (CommentThreadFollower, error) {
-	followers, err := threadFollowersUnchecked(ctx, q, root)
-	if err != nil {
-		return CommentThreadFollower{}, err
-	}
-	index := slices.IndexFunc(followers, func(follower CommentThreadFollower) bool { return follower.SessionID == session })
-	if index < 0 {
-		return CommentThreadFollower{}, fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", session, root)
-	}
-	titles, err := s.SeenSessionTitles(ctx, q, []string{session})
-	if err != nil {
-		return CommentThreadFollower{}, fmt.Errorf("read the title of session %s: %w", session, err)
-	}
-	followers[index].Title = titles[session]
-	return followers[index], nil
-}
-
-func threadFollowersUnchecked(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
 	followers := []CommentThreadFollower{}
 	left := map[string]bool{}
 	var issueKey, claimant string
@@ -215,7 +185,15 @@ func threadFollowersUnchecked(ctx context.Context, q core.Queryer, root string) 
 			return nil, err
 		}
 	}
-	return slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return left[follower.SessionID] }), nil
+	followers = slices.DeleteFunc(followers, func(follower CommentThreadFollower) bool { return left[follower.SessionID] })
+	titles, err := s.SeenSessionTitles(ctx, q, followingSessions(followers))
+	if err != nil {
+		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
+	}
+	for index := range followers {
+		followers[index].Title = titles[followers[index].SessionID]
+	}
+	return followers, nil
 }
 
 func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers []CommentThreadFollower) ([]CommentThreadFollower, error) {
@@ -297,12 +275,12 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 			return false
 		}
 	}
-	state, err := conversationkit.ReadThreadFollowState(ctx, tx, root, sessionID)
+	changed, err := SetThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	if !state.Changes(follow) {
+	if !changed {
 		if read != nil {
 			if err := read(ctx, tx, root, sessionID, ""); err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -319,7 +297,7 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err == nil {
-		err = linkThreadFollow(ctx, tx, root, sessionID, follow, state.At, event)
+		err = linkThreadFollow(ctx, tx, root, sessionID)
 	}
 	if err == nil && read != nil {
 		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))

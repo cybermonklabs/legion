@@ -508,8 +508,6 @@ in it since, is not listed, whichever way it followed. One rule of delivery is n
 an issue a session claims, a person's comment does not reach a session the thread's document alone
 credits, which the list still names as `document`. The claim holder, the session the issue is
 routed to and a session a reply mentions are reached by their own rules, and are not listed.
-The list also leaves out a session that you may not see, such as an agent that works in a private
-project that is hidden from you. A reply still reaches that session.
 `dispatch followers --issue <KEY>` prints the sessions subscribed to the issue's topics, each with
 the state the Envoy listener holds for it. A session with an open request to end its subscription
 stays in the list, marked `(unsubscribe requested)`, for as long as Envoy knows the session.

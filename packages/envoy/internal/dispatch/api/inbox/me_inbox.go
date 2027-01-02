@@ -396,13 +396,6 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]In
 		}
 		shown[index], reads[index].Thread = read, thread
 	}
-	followers := make([]*[]model.AskFollower, len(reads))
-	for index := range reads {
-		followers[index] = &reads[index].Thread.Followers
-	}
-	if err := s.LeaveOutHiddenFollowers(ctx, s.Deps.Store.Pool, followers...); err != nil {
-		return nil, nil, err
-	}
 	if err := conversationkit.LoadCommentAttemptTimes(ctx, s.Deps.Store.Pool, failed); err != nil {
 		return nil, nil, err
 	}
