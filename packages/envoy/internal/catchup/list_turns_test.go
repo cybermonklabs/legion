@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,16 +208,29 @@ func TestTheNewestSignInGoesFirst(t *testing.T) {
 //nolint:paralleltest // it reads every goroutine of the process (signInsThatWaitForAPlace), and one of another test would count as its own.
 func TestSignInsAboveTheirPaceGetInAllTheTime(t *testing.T) {
 	const atOnce, eachSecond, seconds, stretches = 2, 3, 4, 5
-	var begun atomic.Int64
+	var begun sync.Mutex
+	var ends []time.Time
 	with := &fakeCalls{}
 	b := startBench(t, benchWith{calls: with, prepare: func(s *catchup.Service) {
 		s.LimitSignIns(catchup.ListRoom{AtOnce: atOnce, Calls: 64, Bytes: 1 << 20})
 	}})
 	with.list = func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
 		stored := b.clock.After(seconds * time.Second)
-		begun.Add(1)
+		begun.Lock()
+		ends = append(ends, b.clock.Now().Add(seconds*time.Second))
+		begun.Unlock()
 		<-stored
 		return listNone, nil
+	}
+	listsBegun := func() (all, over int) {
+		begun.Lock()
+		defer begun.Unlock()
+		for _, end := range ends {
+			if !end.After(b.clock.Now()) {
+				over++
+			}
+		}
+		return len(ends), over
 	}
 	sent := 0
 	atRest := func() {
@@ -225,8 +239,9 @@ func TestSignInsAboveTheirPaceGetInAllTheTime(t *testing.T) {
 			held, _ := b.service.ListsHeld()
 			places, _ := b.service.ListPlaces()
 			waiting := signInsThatWaitForAPlace()
-			return fmt.Sprintf("%d sent, %d held, %d waiting, %d places, %d begun, %d through, %d cut, %d refused", sent, held, waiting, places, begun.Load(), through, cut, refused),
-				sent == held+through+cut+refused && held == waiting+places && int(begun.Load()) == through+cut+places
+			all, over := listsBegun()
+			return fmt.Sprintf("%d sent, %d held, %d waiting, %d places, %d begun, %d of them over, %d through, %d cut, %d refused", sent, held, waiting, places, all, over, through, cut, refused),
+				sent == held+through+cut+refused && held == waiting+places && all == through+cut+places && over <= through+cut
 		})
 	}
 	for stretch := range stretches {

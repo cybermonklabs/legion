@@ -519,7 +519,7 @@ func TestAGuardedOrLandedUpdateIsRelayedAsItsHeadAlone(t *testing.T) {
 	if err != nil || len(ranges) == 0 {
 		t.Fatalf("the guarded update has no inserted ranges: %v", err)
 	}
-	if _, _, err := pair.taskA.persistence.AppendGuardedUpdate(testwait.Context(t), pair.artifactID, update); err != nil {
+	if _, _, err := pair.taskA.persistence.AppendGuardedUpdate(testwait.Context(t), pair.artifactID, BrowserUpdate{Update: update}); err != nil {
 		t.Fatalf("append the guarded update: %v", err)
 	}
 	guarded := decodeRelay(t, testwait.Receive(t, "the guarded append's head", relays))
