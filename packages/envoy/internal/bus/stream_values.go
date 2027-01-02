@@ -328,6 +328,44 @@ func ReachedSequence(ctx context.Context, api JetStreamAPI, stream string, seq u
 	return held, isReached, nil
 }
 
+// MessageAt reads message seq of stream at the stream's leader. Its error is nats.ErrMsgNotFound where the
+// leader returns none (LeaderReturnedNoMessage). An answer can name another number, which the caller checks.
+// A jetstream.Stream would ask any copy of a stream that allows direct gets, and a copy can lag.
+func MessageAt(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (*jetstream.RawStreamMsg, error) {
+	return readMessage(ctx, api, stream, struct {
+		Seq uint64 `json:"seq"`
+	}{seq})
+}
+
+// NewestMessage reads the newest message under filter as MessageAt does. An answer can name a subject
+// outside filter, which the caller checks.
+func NewestMessage(ctx context.Context, api JetStreamAPI, stream, filter string) (*jetstream.RawStreamMsg, error) {
+	return readMessage(ctx, api, stream, lastStoredMessageRequest{LastFor: filter})
+}
+
+func readMessage(ctx context.Context, api JetStreamAPI, stream string, request any) (*jetstream.RawStreamMsg, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), body)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := readStoredMessage[storedAnswer](stream, answer.Data)
+	eventline.APIError("readMessage", "STREAM.MSG.GET", err)
+	if err != nil {
+		return nil, err
+	}
+	message := &jetstream.RawStreamMsg{Subject: stored.Subject, Sequence: stored.Sequence, Data: stored.Data, Time: stored.Time}
+	if len(stored.Header) > 0 {
+		if message.Header, err = nats.DecodeHeadersMsg(stored.Header); err != nil {
+			return nil, fmt.Errorf("bus: read the header of message %d of stream %s: %w", stored.Sequence, stream, err)
+		}
+	}
+	return message, nil
+}
+
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()

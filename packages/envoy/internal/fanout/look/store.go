@@ -25,8 +25,8 @@ func (s *StreamLeader) Info(ctx context.Context) (logread.Info, error) {
 // Get reads a message by its exact number at the leader, without a consumer. The message names no log. It
 // gives nats.ErrMsgNotFound only where the leader's state holds none at seq.
 func (s *StreamLeader) Get(ctx context.Context, seq uint64) (route.Message, error) {
-	return s.one(ctx, fmt.Sprintf("message %d", seq), func(ctx context.Context, reads nats.JetStreamContext) (*nats.RawStreamMsg, error) {
-		return reads.GetMsg(s.stream, seq, nats.Context(ctx))
+	return s.one(ctx, fmt.Sprintf("message %d", seq), func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+		return bus.MessageAt(ctx, s.api(), s.stream, seq)
 	}, func(m route.Message) bool { return m.Seq == seq }, func(ctx context.Context) (bool, error) { return bus.HoldsSequence(ctx, s.api(), s.stream, seq) })
 }
 

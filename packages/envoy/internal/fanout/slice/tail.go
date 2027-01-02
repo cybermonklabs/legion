@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -50,8 +50,8 @@ func (c *core) mailFrom(in *reading, next *uint64) error {
 	}
 	for *next <= store.last {
 		first := *next
-		read := make([]*nats.RawStreamMsg, min(mailReads, store.last-first+1))
-		take := func(raw *nats.RawStreamMsg) { read[raw.Sequence-first] = raw }
+		read := make([]*jetstream.RawStreamMsg, min(mailReads, store.last-first+1))
+		take := func(raw *jetstream.RawStreamMsg) { read[raw.Sequence-first] = raw }
 		missing, err := c.entries.once(ctx, numbers(first, first+uint64(len(read))-1), take)
 		if err == nil {
 			err = c.entries.again(ctx, missing, take)
@@ -84,7 +84,7 @@ type mailEntry struct {
 	damaged error
 }
 
-func (c *core) mailAt(ctx context.Context, raw *nats.RawStreamMsg) (mailEntry, error) {
+func (c *core) mailAt(ctx context.Context, raw *jetstream.RawStreamMsg) (mailEntry, error) {
 	if raw == nil {
 		return mailEntry{}, nil
 	}
@@ -204,7 +204,7 @@ func (c *core) holdOver() {
 	})
 }
 
-func resultOf(raw *nats.RawStreamMsg) (copywrite.Result, error) {
+func resultOf(raw *jetstream.RawStreamMsg) (copywrite.Result, error) {
 	header, err := native.ParseCopyHeader(raw.Header)
 	if err != nil {
 		return copywrite.Result{}, err

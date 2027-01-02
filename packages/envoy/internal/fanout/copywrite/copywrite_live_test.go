@@ -363,10 +363,7 @@ func TestAReadGoesOverTheConnectionThatTheHandleHasThen(t *testing.T) {
 	c, m := copyFor("session", strings.Repeat("a", 64), 1)
 	stored := send(t, w, c, m).Answer.Seq
 	handle := &moved{JetStream: js, conn: testnats.Connect(t, js.Conn().ConnectedUrl())}
-	mail, err := NewMailboxes(handle, "ENVOY_MAILBOXES", 5*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mail := NewMailboxes(handle, "ENVOY_MAILBOXES", 5*time.Second)
 	handle.conn.Close()
 	if _, err := mail.Newest(t.Context(), "session"); !unanswered.Is(err) {
 		t.Errorf("a read on a connection that has closed: %v, want an error that is asked again", err)

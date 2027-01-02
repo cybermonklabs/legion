@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -182,10 +183,7 @@ func (s *lossOf) readInfo(ctx context.Context) error {
 
 func (l *losses) readCopies(ctx context.Context) error {
 	m := l.mailboxes
-	mail, err := copywrite.NewMailboxes(l.d.Mailboxes, native.MailboxStream, l.d.Mailboxes.Options().DefaultTimeout)
-	if err != nil {
-		return err
-	}
+	mail := copywrite.NewMailboxes(l.d.Mailboxes, native.MailboxStream, l.d.Mailboxes.Options().DefaultTimeout)
 	for seq := m.info.Last; seq > 0 && seq >= m.info.First; seq-- {
 		raw, err := mail.At(ctx, seq)
 		if unread := errors.Is(err, bus.ErrUnreadableSubject); unread || errors.Is(err, nats.ErrMsgNotFound) {
@@ -326,7 +324,7 @@ func (l *losses) logWhole(ctx context.Context, s *lossOf) error {
 	if err != nil {
 		return err
 	}
-	if err := l.newestEntries(ctx, l.mailboxes.info.Last, func(raw *nats.RawStreamMsg) bool {
+	if err := l.newestEntries(ctx, l.mailboxes.info.Last, func(raw *jetstream.RawStreamMsg) bool {
 		r, err := resultOf(raw)
 		if err == nil {
 			named = append(named, knownOf(namedBy(r, raw.Data, log.ID()))...)
@@ -503,8 +501,8 @@ func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
 // copy can be of a session that was behind alone, and of two that count alike the one stored last counts. A copy under a
 // log that the present one does not name counts as of the log's first message.
 func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
-	var own []*nats.RawStreamMsg
-	if err := l.newestEntries(ctx, min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last), func(raw *nats.RawStreamMsg) bool {
+	var own []*jetstream.RawStreamMsg
+	if err := l.newestEntries(ctx, min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last), func(raw *jetstream.RawStreamMsg) bool {
 		name, ok := mailboxSession(raw.Subject)
 		ok = ok && topology.FanoutSliceOf(name) == l.cfg.Slice
 		if ok {
@@ -514,7 +512,7 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 	}); err != nil {
 		return 0, err
 	}
-	slices.SortFunc(own, func(a, b *nats.RawStreamMsg) int { return cmp.Compare(b.Sequence, a.Sequence) })
+	slices.SortFunc(own, func(a, b *jetstream.RawStreamMsg) int { return cmp.Compare(b.Sequence, a.Sequence) })
 	var highest uint64
 	var late time.Duration
 	found := false
@@ -537,16 +535,13 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 
 // newestEntries gives take the entries of the mailboxes up to last, the newest first by the hundred, until it has
 // counted wholeCopies of them.
-func (l *losses) newestEntries(ctx context.Context, last uint64, take func(*nats.RawStreamMsg) bool) error {
-	mail, err := newEntries(l.d.Mailboxes, l.cfg.Slice)
-	if err != nil {
-		return err
-	}
+func (l *losses) newestEntries(ctx context.Context, last uint64, take func(*jetstream.RawStreamMsg) bool) error {
+	mail := newEntries(l.d.Mailboxes, l.cfg.Slice)
 	counted := 0
 	floor := max(l.mailboxes.info.First, last-min(last, wholeReads)+1)
 	for counted < wholeCopies && last >= floor {
 		first := max(floor, last-min(last, wholeCopies)+1)
-		if _, err := mail.once(ctx, numbers(first, last), func(raw *nats.RawStreamMsg) {
+		if _, err := mail.once(ctx, numbers(first, last), func(raw *jetstream.RawStreamMsg) {
 			if take(raw) {
 				counted++
 			}

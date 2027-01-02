@@ -43,10 +43,6 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 	before := conn.LastError()
 	prefix := apiPrefix(js.Options())
 	info := prefix + "STREAM.INFO." + presenceStream
-	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
-	if err != nil {
-		return nil, last, failure(op, err, nil, nil)
-	}
 	entries = []PresenceEntry{}
 	var unread []string
 	for {
@@ -59,7 +55,7 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) (e
 				return entries, last, listedUnread(op, subject)
 			}
 		}
-		messages, err := leaderMessages(ctx, legacy, subjects)
+		messages, err := leaderMessages(ctx, js, subjects)
 		if err != nil {
 			return entries, last, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}
@@ -89,7 +85,7 @@ func listedUnread(op, subject string) error {
 	return &Outage{Op: op, Err: fmt.Errorf("the stream's leader lists %s and reads no message of it: %w", strings.TrimPrefix(subject, keyPrefix), nats.ErrMsgNotFound)}
 }
 
-func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
+func entryOf(message *jetstream.RawStreamMsg) (entry PresenceEntry, ok bool) {
 	_, id, ok := processOf(message.Subject)
 	if !ok || removed(message) {
 		return PresenceEntry{}, false
@@ -101,7 +97,7 @@ func entryOf(message *nats.RawStreamMsg) (entry PresenceEntry, ok bool) {
 	return entry, true
 }
 
-func removed(message *nats.RawStreamMsg) bool {
+func removed(message *jetstream.RawStreamMsg) bool {
 	return message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != ""
 }
 
@@ -115,8 +111,9 @@ func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context
 
 const leaderGetsInFlight = 32
 
-func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects []string) ([]*nats.RawStreamMsg, error) {
-	messages := make([]*nats.RawStreamMsg, len(subjects))
+func leaderMessages(ctx context.Context, js jetstream.JetStream, subjects []string) ([]*jetstream.RawStreamMsg, error) {
+	api := bus.JetStreamAPI{Requests: js.Conn(), Prefix: apiPrefix(js.Options())}
+	messages := make([]*jetstream.RawStreamMsg, len(subjects))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var (
@@ -136,9 +133,8 @@ func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects 
 		go func() {
 			defer gets.Done()
 			for i := range next {
-				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-					message, err := legacy.GetLastMsg(presenceStream, subjects[i], nats.Context(ctx))
-					eventline.APIError("leaderMessages", "STREAM.MSG.GET", err)
+				message, err := bus.AskLeader(ctx, func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+					message, err := bus.NewestMessage(ctx, api, presenceStream, subjects[i])
 					if err != nil {
 						return nil, err
 					}

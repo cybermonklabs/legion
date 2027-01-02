@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
 --- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
 +++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
-@@ -45,7 +45,7 @@
- func (m Mailboxes) Newest(ctx context.Context, session string) (*nats.RawStreamMsg, error) {
- 	return m.read(ctx, "the newest entry of "+session, func(ctx context.Context) (*nats.RawStreamMsg, error) {
- 		return m.reads.GetLastMsg(m.stream, mailbox(session)+"*", nats.Context(ctx))
--	}, func(found *nats.RawStreamMsg) bool { return inMailbox(found, session) }, func(leader bus.JetStreamAPI) (bool, error) {
-+	}, func(found *nats.RawStreamMsg) bool { return found != nil }, func(leader bus.JetStreamAPI) (bool, error) {
+@@ -52,7 +52,7 @@
+ func (m Mailboxes) Newest(ctx context.Context, session string) (*jetstream.RawStreamMsg, error) {
+ 	return m.read(ctx, "the newest entry of "+session, func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+ 		return m.reads.newestMessage(ctx, m.stream, mailbox(session)+"*")
+-	}, func(found *jetstream.RawStreamMsg) bool { return inMailbox(found, session) }, func(leader bus.JetStreamAPI) (bool, error) {
++	}, func(found *jetstream.RawStreamMsg) bool { return found != nil }, func(leader bus.JetStreamAPI) (bool, error) {
  		subjects, err := bus.ListSubjects(ctx, leader, m.stream, mailbox(session)+"*")
  		return len(subjects) > 0, err
  	})

@@ -126,10 +126,7 @@ func TestANumberAboveTheEndOfTheLeadersMailboxesIsNotMissing(t *testing.T) {
 	rig := newRig(t)
 	rig.servedOnce(1)
 	session := rig.name(0)
-	e, err := newEntries(rig.js, rig.slice)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := newEntries(rig.js, rig.slice)
 	next := rig.lastOf(native.MailboxStream) + 1
 	if raw, err := e.at(rig.ctx, next); err == nil || errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("a number above the leader's last one reads as %v (%v), want no answer", raw, err)
@@ -162,10 +159,7 @@ func TestWhatNobodyCanReadAboveASessionsPlaceCountsAsUnread(t *testing.T) {
 	}
 	rig.drop(native.MailboxStream, below[1])
 	above[2] = rig.storedGap(sessions[2], above[2]+100, told)
-	e, err := newEntries(rig.damaged("below", below[0]), rig.slice)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := newEntries(rig.damaged("below", below[0]), rig.slice)
 	w := &wakes{c: &core{entries: e}}
 	for _, c := range []struct {
 		what            string

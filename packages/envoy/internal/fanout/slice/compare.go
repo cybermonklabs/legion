@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -102,7 +103,7 @@ func (s *Start) readCopies(ctx context.Context, slice int, d Takeover) error {
 		}
 		s.copiesRead = store.last
 	}
-	take := func(raw *nats.RawStreamMsg) {
+	take := func(raw *jetstream.RawStreamMsg) {
 		if name, ok := mailboxSession(raw.Subject); ok && topology.FanoutSliceOf(name) == slice {
 			if r, err := resultOf(raw); err == nil {
 				s.copies = append(s.copies, namedBy(r, raw.Data, s.Stores.Log.ID())...)

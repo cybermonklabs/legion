@@ -17,22 +17,22 @@ import (
 )
 
 type checkedReads struct {
-	nats.JetStreamContext
+	entryReads
 	before func() error
 }
 
-func (r checkedReads) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (r checkedReads) newestMessage(ctx context.Context, stream, filter string) (*jetstream.RawStreamMsg, error) {
 	if err := r.before(); err != nil {
 		return nil, err
 	}
-	return r.JetStreamContext.GetLastMsg(stream, subject, opts...)
+	return r.entryReads.newestMessage(ctx, stream, filter)
 }
 
-func (r checkedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (r checkedReads) messageAt(ctx context.Context, stream string, seq uint64) (*jetstream.RawStreamMsg, error) {
 	if err := r.before(); err != nil {
 		return nil, err
 	}
-	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+	return r.entryReads.messageAt(ctx, stream, seq)
 }
 
 func TestACopyWaitsForAsLongAsNoServerAnswers(t *testing.T) {
@@ -49,7 +49,7 @@ func TestACopyWaitsForAsLongAsNoServerAnswers(t *testing.T) {
 	}}
 	w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
 	defer closeWriter(t, w)
-	w.mail.reads = checkedReads{reads, func() error {
+	w.mail.reads = checkedReads{w.mail.reads, func() error {
 		switch lookups.Add(1) {
 		case 1, 2, 3:
 			return nats.ErrNoResponders
@@ -72,7 +72,7 @@ func TestACopyWaitsForAsLongAsNoServerAnswers(t *testing.T) {
 }
 
 func TestEachReadBehindACopyHasItsOwnLimit(t *testing.T) {
-	js, reads := clusterWriter(t)
+	js, _ := clusterWriter(t)
 	earlier := New(js, Config{MailboxID: "mailbox"})
 	for seq := range uint64(4) {
 		c, m := copyFor("session", strings.Repeat("a", 64), seq+1)
@@ -84,7 +84,7 @@ func TestEachReadBehindACopyHasItsOwnLimit(t *testing.T) {
 	const limit = time.Second
 	w := New(js, Config{MailboxID: "mailbox", RequestTimeout: limit})
 	defer closeWriter(t, w)
-	w.mail.reads = checkedReads{reads, func() error { time.Sleep(limit * 2 / 5); return nil }}
+	w.mail.reads = checkedReads{w.mail.reads, func() error { time.Sleep(limit * 2 / 5); return nil }}
 	c, m := copyFor("session", strings.Repeat("a", 64), 5)
 	if got := send(t, w, c, m); got.Answer.Outcome != Stored || got.Before != 4 {
 		t.Fatalf("a copy behind four that are each read in under half the limit: %+v, want it stored after them", got)

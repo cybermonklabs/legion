@@ -49,9 +49,9 @@ type entries struct {
 	stands  map[uint64]bool
 }
 
-func newEntries(js jetstream.JetStream, slice int) (*entries, error) {
-	mail, err := copywrite.NewMailboxes(js, native.MailboxStream, js.Options().DefaultTimeout)
-	return &entries{js: js, mail: mail, slice: slice, step: requestTimeout, missing: make(map[uint64]bool), stands: make(map[uint64]bool)}, err
+func newEntries(js jetstream.JetStream, slice int) *entries {
+	mail := copywrite.NewMailboxes(js, native.MailboxStream, js.Options().DefaultTimeout)
+	return &entries{js: js, mail: mail, slice: slice, step: requestTimeout, missing: make(map[uint64]bool), stands: make(map[uint64]bool)}
 }
 
 func notGiven(err error) bool {
@@ -141,7 +141,7 @@ func (e *entries) givenOut(seq uint64) {
 	}
 }
 
-func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*nats.RawStreamMsg)) (missing []uint64, err error) {
+func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*jetstream.RawStreamMsg)) (missing []uint64, err error) {
 	var mu sync.Mutex
 	gets, at := errgroup.WithContext(ctx)
 	gets.SetLimit(mailReads)
@@ -180,7 +180,7 @@ func (e *entries) once(ctx context.Context, seqs iter.Seq[uint64], take func(*na
 	return missing, err
 }
 
-func (e *entries) again(ctx context.Context, missing []uint64, take func(*nats.RawStreamMsg)) error {
+func (e *entries) again(ctx context.Context, missing []uint64, take func(*jetstream.RawStreamMsg)) error {
 	for try := 1; len(missing) > 0; try++ {
 		if try == missingTries {
 			return e.judgeMissing(ctx, missing)
@@ -196,9 +196,9 @@ func (e *entries) again(ctx context.Context, missing []uint64, take func(*nats.R
 	return nil
 }
 
-func (e *entries) at(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error) {
-	var found *nats.RawStreamMsg
-	take := func(raw *nats.RawStreamMsg) { found = raw }
+func (e *entries) at(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
+	var found *jetstream.RawStreamMsg
+	take := func(raw *jetstream.RawStreamMsg) { found = raw }
 	missing, err := e.once(ctx, numbers(seq, seq), take)
 	if err == nil && len(missing) > 0 {
 		store, stateErr := e.store(ctx)
@@ -217,9 +217,9 @@ func (e *entries) at(ctx context.Context, seq uint64) (*nats.RawStreamMsg, error
 	return nil, nats.ErrMsgNotFound
 }
 
-func (e *entries) floor(ctx context.Context, newest *nats.RawStreamMsg, read map[uint64]*nats.RawStreamMsg) (floor *copywrite.Result, err error) {
+func (e *entries) floor(ctx context.Context, newest *jetstream.RawStreamMsg, read map[uint64]*jetstream.RawStreamMsg) (floor *copywrite.Result, err error) {
 	var unread error
-	floor, err = copywrite.Floor(newest, func(seq uint64) (*nats.RawStreamMsg, error) {
+	floor, err = copywrite.Floor(newest, func(seq uint64) (*jetstream.RawStreamMsg, error) {
 		if entry := read[seq]; entry != nil {
 			return entry, nil
 		}
@@ -236,7 +236,7 @@ func (e *entries) floor(ctx context.Context, newest *nats.RawStreamMsg, read map
 	return floor, err
 }
 
-func (e *entries) newest(ctx context.Context, session string) (*nats.RawStreamMsg, error) {
+func (e *entries) newest(ctx context.Context, session string) (*jetstream.RawStreamMsg, error) {
 	for try := 1; ; try++ {
 		raw, err := e.mail.Newest(ctx, session)
 		if !errors.Is(err, bus.ErrUnreadableSubject) {
@@ -252,7 +252,7 @@ func (e *entries) newest(ctx context.Context, session string) (*nats.RawStreamMs
 	}
 }
 
-func (e *entries) newestOf(ctx context.Context, session string, seqs []uint64) (*nats.RawStreamMsg, error) {
+func (e *entries) newestOf(ctx context.Context, session string, seqs []uint64) (*jetstream.RawStreamMsg, error) {
 	slices.Sort(seqs)
 	for _, seq := range slices.Backward(slices.Compact(seqs)) {
 		if seq == 0 {
@@ -273,7 +273,7 @@ func (e *entries) newestOf(ctx context.Context, session string, seqs []uint64) (
 	return nil, nats.ErrMsgNotFound
 }
 
-func (e *entries) parses(ctx context.Context, raw *nats.RawStreamMsg) bool {
+func (e *entries) parses(ctx context.Context, raw *jetstream.RawStreamMsg) bool {
 	_, err := resultOf(raw)
 	if err != nil {
 		e.judgedMissing(ctx, raw.Sequence, err)

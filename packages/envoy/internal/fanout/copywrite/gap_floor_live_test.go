@@ -83,12 +83,12 @@ func TestNoNumberGapKeepsTheQualifyingCopyFloor(t *testing.T) {
 
 func TestFloorGivesNoNumberWhereTheChainBreaks(t *testing.T) {
 	const own, other = native.SessionMailboxPrefix + "session.context", native.SessionMailboxPrefix + "other.context"
-	entry := func(subject string, seq, before, logSeq uint64, kind string) *nats.RawStreamMsg {
+	entry := func(subject string, seq, before, logSeq uint64, kind string) *jetstream.RawStreamMsg {
 		lines, err := native.CopyHeader{MailboxID: "mailbox", MailboxBefore: before, LogID: "log", LogSeq: logSeq, ListSeq: 1, MessageID: strings.Repeat("b", 64), Kind: kind, LogTime: 1, Change: 1}.Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &nats.RawStreamMsg{Subject: subject, Sequence: seq, Header: nats.Header(lines), Time: time.Unix(1, 0)}
+		return &jetstream.RawStreamMsg{Subject: subject, Sequence: seq, Header: nats.Header(lines), Time: time.Unix(1, 0)}
 	}
 	word, message := native.SessionMailCopyKindProjectRemoved, native.SessionMailCopyKindMessage
 	unreadable := entry(own, 5, 0, 20, message)
@@ -97,7 +97,7 @@ func TestFloorGivesNoNumberWhereTheChainBreaks(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		before  uint64
-		below   *nats.RawStreamMsg
+		below   *jetstream.RawStreamMsg
 		err     error
 		want    uint64
 		refused bool
@@ -109,7 +109,7 @@ func TestFloorGivesNoNumberWhereTheChainBreaks(t *testing.T) {
 		{"an entry of another session", 5, entry(other, 5, 0, 20, message), nil, 0, true},
 		{"the entry itself", 9, nil, nats.ErrMsgNotFound, 0, true},
 	} {
-		floor, err := Floor(entry(own, 9, tc.before, 10, word), func(uint64) (*nats.RawStreamMsg, error) { return tc.below, tc.err })
+		floor, err := Floor(entry(own, 9, tc.before, 10, word), func(uint64) (*jetstream.RawStreamMsg, error) { return tc.below, tc.err })
 		if (err != nil) != tc.refused || tc.err == refused && !errors.Is(err, refused) {
 			t.Errorf("below the newest entry stands %s: %v, want an error %t", tc.name, err, tc.refused)
 			continue

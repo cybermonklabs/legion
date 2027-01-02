@@ -113,7 +113,7 @@ func sessionIDOf(subject string) string {
 // asks again too while the leader lists a key that the copy holds no message of: each copy drops a
 // record that is past the bucket's age on a timer of its own. So a key that has no message in what it
 // returns has left the stream.
-func caughtUpMessages(ctx context.Context, conn *nats.Conn, info, directGet string, subjects []string, listedTo uint64) ([]*nats.RawStreamMsg, error) {
+func caughtUpMessages(ctx context.Context, conn *nats.Conn, info, directGet string, subjects []string, listedTo uint64) ([]*jetstream.RawStreamMsg, error) {
 	for pause := firstBehindPause; ; pause = min(2*pause, lastBehindPause) {
 		messages, upTo, err := lastMessages(ctx, conn, directGet, subjects)
 		var behind error
@@ -155,7 +155,7 @@ func caughtUpMessages(ctx context.Context, conn *nats.Conn, info, directGet stri
 // end. The end's count of pending messages is of those that the server did not send, so only the
 // sequence that each answer names as the one before it shows a loss. A key that has left was never
 // sent, and breaks no such chain.
-func lastMessages(ctx context.Context, conn *nats.Conn, request string, subjects []string) (messages []*nats.RawStreamMsg, upTo uint64, err error) {
+func lastMessages(ctx context.Context, conn *nats.Conn, request string, subjects []string) (messages []*jetstream.RawStreamMsg, upTo uint64, err error) {
 	body, err := json.Marshal(struct {
 		MultiLast []string `json:"multi_last"`
 	}{subjects})
@@ -172,7 +172,7 @@ func lastMessages(ctx context.Context, conn *nats.Conn, request string, subjects
 	if err := conn.PublishRequest(request, inbox, body); err != nil {
 		return nil, 0, err
 	}
-	messages = make([]*nats.RawStreamMsg, 0, len(subjects))
+	messages = make([]*jetstream.RawStreamMsg, 0, len(subjects))
 	var last uint64
 	for {
 		var answer *nats.Msg
@@ -229,7 +229,7 @@ func batchEnd(header nats.Header, received int, last uint64) (upTo uint64, err e
 	return 0, fmt.Errorf("the batch ended after %d messages with the status %s %s", received, status, description)
 }
 
-func storedMessage(answer *nats.Msg) (*nats.RawStreamMsg, error) {
+func storedMessage(answer *nats.Msg) (*jetstream.RawStreamMsg, error) {
 	sequence, err := serverNumber(answer.Header, jetstream.SequenceHeader)
 	if err != nil {
 		return nil, err
@@ -238,7 +238,7 @@ func storedMessage(answer *nats.Msg) (*nats.RawStreamMsg, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read a message's %s: %w", jetstream.TimeStampHeaer, err)
 	}
-	return &nats.RawStreamMsg{
+	return &jetstream.RawStreamMsg{
 		Subject: appendedByServer(answer.Header, jetstream.SubjectHeader), Sequence: sequence,
 		Header: answer.Header, Data: answer.Data, Time: stored,
 	}, nil

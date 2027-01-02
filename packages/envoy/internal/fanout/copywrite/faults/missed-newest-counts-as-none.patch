@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/mailboxes.go b/packages/envoy/internal/fanout/copywrite/mailboxes.go
 --- a/packages/envoy/internal/fanout/copywrite/mailboxes.go
 +++ b/packages/envoy/internal/fanout/copywrite/mailboxes.go
-@@ -47,7 +47,7 @@
- 		return m.reads.GetLastMsg(m.stream, mailbox(session)+"*", nats.Context(ctx))
- 	}, func(found *nats.RawStreamMsg) bool { return inMailbox(found, session) }, func(leader bus.JetStreamAPI) (bool, error) {
+@@ -54,7 +54,7 @@
+ 		return m.reads.newestMessage(ctx, m.stream, mailbox(session)+"*")
+ 	}, func(found *jetstream.RawStreamMsg) bool { return inMailbox(found, session) }, func(leader bus.JetStreamAPI) (bool, error) {
  		subjects, err := bus.ListSubjects(ctx, leader, m.stream, mailbox(session)+"*")
 -		return len(subjects) > 0, err
 +		return len(subjects) < 0, err

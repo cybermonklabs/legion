@@ -41,14 +41,9 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream, key string) 
 	defer cancel()
 	conn := js.Conn()
 	before := conn.LastError()
-	prefix := apiPrefix(js.Options())
-	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
+	messages, err := leaderMessages(ctx, js, []string{keyPrefix + key})
 	if err != nil {
-		return ServiceRecord{}, failure(op, err, nil, nil)
-	}
-	messages, err := leaderMessages(ctx, legacy, []string{keyPrefix + key})
-	if err != nil {
-		return ServiceRecord{}, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+		return ServiceRecord{}, failure(op, err, conn, before, apiPrefix(js.Options())+"STREAM.MSG.GET."+presenceStream)
 	}
 	return serviceRecord(op, messages[0])
 }
@@ -70,11 +65,8 @@ var (
 func LastServiceRecord(ctx context.Context, conn *nats.Conn, key string) (ServiceRecord, error) {
 	op := "read the last record " + key
 	before := conn.LastError()
-	js, err := conn.JetStream()
-	if err != nil {
-		return ServiceRecord{}, failure(op, err, nil, nil)
-	}
-	message, err := js.GetLastMsg(presenceStream, keyPrefix+key, nats.DirectGet(), nats.Context(ctx))
+	directGet := jetstream.DefaultAPIPrefix + "DIRECT.GET." + presenceStream + "." + keyPrefix + key
+	message, err := directMessage(ctx, conn, directGet)
 	eventline.APIError("LastServiceRecord", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrNoResponders) {
 		return ServiceRecord{}, &Outage{Op: op, Err: whatTheBucketLacks(ctx, conn, key)}
@@ -83,9 +75,24 @@ func LastServiceRecord(ctx context.Context, conn *nats.Conn, key string) (Servic
 		err = bus.RefuseOutside(keyPrefix+key, message.Subject)
 	}
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-		return ServiceRecord{}, failure(op, err, conn, before, jetstream.DefaultAPIPrefix+"DIRECT.GET."+presenceStream+"."+keyPrefix+key)
+		return ServiceRecord{}, failure(op, err, conn, before, directGet)
 	}
 	return serviceRecord(op, message)
+}
+
+func directMessage(ctx context.Context, conn *nats.Conn, request string) (*jetstream.RawStreamMsg, error) {
+	answer, err := conn.RequestWithContext(ctx, request, nil)
+	if err != nil {
+		return nil, err
+	}
+	if answer.Header.Get(jetstream.StreamHeader) != "" {
+		return storedMessage(answer)
+	}
+	status := answer.Header.Get("Status")
+	if status == "404" {
+		return nil, nats.ErrMsgNotFound
+	}
+	return nil, fmt.Errorf("the direct get ended with the status %s %s", status, answer.Header.Get("Description"))
 }
 
 // WriteServiceRecord writes the record under key so that it rests on last, the record that a read gave,
@@ -115,7 +122,7 @@ func whatTheBucketLacks(ctx context.Context, conn *nats.Conn, key string) error 
 	return err
 }
 
-func serviceRecord(op string, message *nats.RawStreamMsg) (ServiceRecord, error) {
+func serviceRecord(op string, message *jetstream.RawStreamMsg) (ServiceRecord, error) {
 	if message == nil {
 		return ServiceRecord{}, nil
 	}

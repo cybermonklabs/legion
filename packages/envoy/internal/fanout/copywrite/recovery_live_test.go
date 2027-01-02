@@ -94,10 +94,10 @@ func TestLostAnswerRaisesThroughInterveningCopies(t *testing.T) {
 	closeWriter(t, w)
 }
 
-type withoutConditions struct{ nats.JetStreamContext }
+type withoutConditions struct{ entryReads }
 
-func (j withoutConditions) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	raw, err := j.JetStreamContext.GetLastMsg(stream, subject, opts...)
+func (j withoutConditions) newestMessage(ctx context.Context, stream, filter string) (*jetstream.RawStreamMsg, error) {
+	raw, err := j.entryReads.newestMessage(ctx, stream, filter)
 	if err == nil {
 		raw.Header.Del(jetstream.ExpectedLastSubjSeqHeader)
 		raw.Header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
@@ -119,7 +119,7 @@ func TestLostGapAnswerFindsOwnCopyWithoutTransportHeaders(t *testing.T) {
 				return ack, err
 			}
 			w := New(transport, Config{MailboxID: "mailbox", QuietOpen: 1})
-			w.mail.reads = withoutConditions{JetStreamContext: reads}
+			w.mail.reads = withoutConditions{entryReads: w.mail.reads}
 			defer closeWriter(t, w)
 			c, m := copyFor(reason, strings.Repeat("a", 64), 1)
 			c.Kind, c.ListSeq = native.SessionLiveGap, 0
@@ -355,7 +355,7 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 			defer closeWriter(t, w)
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
-			w.mail.reads = checkedReads{reads, func() error {
+			w.mail.reads = checkedReads{w.mail.reads, func() error {
 				if n := lookups.Add(1); n >= tc.missed && n < tc.missed+tc.times {
 					return tc.miss
 				}
@@ -418,7 +418,7 @@ func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
 			w.mail.leader.Requests = &firstAnswer{Requester: w.mail.leader.Requests, answer: fmt.Sprintf(info, tc.stream, tc.first, tc.last, tc.others)}
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
-			w.mail.reads = checkedReads{reads, func() error {
+			w.mail.reads = checkedReads{w.mail.reads, func() error {
 				if lookups.Add(1) == 1 {
 					return nats.ErrMsgNotFound
 				}
@@ -436,23 +436,23 @@ func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
 }
 
 type crossedReads struct {
-	nats.JetStreamContext
-	other *nats.RawStreamMsg
+	entryReads
+	other *jetstream.RawStreamMsg
 	asked atomic.Int32
 }
 
-func (r *crossedReads) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (r *crossedReads) newestMessage(ctx context.Context, stream, filter string) (*jetstream.RawStreamMsg, error) {
 	if r.asked.Add(1) == 1 {
 		return r.other, nil
 	}
-	return r.JetStreamContext.GetLastMsg(stream, subject, opts...)
+	return r.entryReads.newestMessage(ctx, stream, filter)
 }
 
-func (r *crossedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (r *crossedReads) messageAt(ctx context.Context, stream string, seq uint64) (*jetstream.RawStreamMsg, error) {
 	if r.asked.Add(1) == 1 {
 		return r.other, nil
 	}
-	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+	return r.entryReads.messageAt(ctx, stream, seq)
 }
 
 func TestAWriteThatGetsAnotherWritesAnswerIsSettled(t *testing.T) {
@@ -494,7 +494,7 @@ func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
 	}{{"the read of the known entry", false}, {"the read of the newest entry after a lost answer", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
-			other, err := reads.GetMsg("ENVOY_MAILBOXES", store(t, js, "other", gap)[1])
+			other, err := present{js: js}.messageAt(t.Context(), "ENVOY_MAILBOXES", store(t, js, "other", gap)[1])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -506,7 +506,7 @@ func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
 			if !tc.lost {
 				w.Known("session", store(t, js, "session", gap)[1], 0)
 			}
-			crossed := &crossedReads{JetStreamContext: reads, other: other}
+			crossed := &crossedReads{entryReads: w.mail.reads, other: other}
 			w.mail.reads = crossed
 			c, m := gap()
 			got := send(t, w, c, m)
@@ -518,7 +518,7 @@ func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
 }
 
 func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
-	js, reads := clusterWriter(t)
+	js, _ := clusterWriter(t)
 	stood := store(t, js, "session", messageUnder("log", 10, 1), messageUnder("log", 11, 1))
 	newest := stood[2]
 	for _, c := range []struct {
@@ -532,7 +532,7 @@ func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
 			defer closeWriter(t, w)
 			w.Known("session", stood[1], 0)
 			var asked atomic.Int32
-			w.mail.reads = checkedReads{reads, func() error {
+			w.mail.reads = checkedReads{w.mail.reads, func() error {
 				if asked.Add(1) <= c.refusals {
 					return nats.ErrMsgNotFound
 				}
@@ -548,21 +548,21 @@ func TestACopyGoesBehindAnEntryThatTheLeaderNeverGivesOut(t *testing.T) {
 }
 
 type readsWithout struct {
-	nats.JetStreamContext
+	entryReads
 	seq uint64
 }
 
-func (r readsWithout) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+func (r readsWithout) messageAt(ctx context.Context, stream string, seq uint64) (*jetstream.RawStreamMsg, error) {
 	if seq == r.seq {
 		return nil, nats.ErrMsgNotFound
 	}
-	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+	return r.entryReads.messageAt(ctx, stream, seq)
 }
 
 type readsWithoutHeader struct{ readsWithout }
 
-func (r readsWithoutHeader) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	raw, err := r.JetStreamContext.GetMsg(stream, seq, opts...)
+func (r readsWithoutHeader) messageAt(ctx context.Context, stream string, seq uint64) (*jetstream.RawStreamMsg, error) {
+	raw, err := r.entryReads.messageAt(ctx, stream, seq)
 	if err == nil && seq == r.seq {
 		raw.Header = nil
 	}
@@ -570,10 +570,10 @@ func (r readsWithoutHeader) GetMsg(stream string, seq uint64, opts ...nats.JSOpt
 }
 
 func TestAWordGoesPastADamagedEntryOfTheLogBefore(t *testing.T) {
-	js, reads := clusterWriter(t)
+	js, _ := clusterWriter(t)
 	stood := store(t, js, "session", messageUnder("log-before", 10, 1), messageUnder("log-before", 11, 1), messageUnder("log-before", 12, 1))
-	known, without := stood[3], readsWithout{reads, stood[2]}
-	for n, damaged := range []nats.JetStreamContext{without, readsWithoutHeader{without}} {
+	known, without := stood[3], readsWithout{present{js: js}, stood[2]}
+	for n, damaged := range []entryReads{without, readsWithoutHeader{without}} {
 		w := New(js, Config{MailboxID: "mailbox"})
 		defer closeWriter(t, w)
 		w.mail.reads = damaged
@@ -593,7 +593,7 @@ func TestAWordGoesPastADamagedEntryOfTheLogBefore(t *testing.T) {
 }
 
 func TestACopyWhoseAnswerIsLostStillNamesTheDamagedEntryBeforeIt(t *testing.T) {
-	js, reads := clusterWriter(t)
+	js, _ := clusterWriter(t)
 	stood := store(t, js, "session", messageUnder("log", 10, 1), messageUnder("log", 11, 1))
 	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 		ack, err := js.PublishMsg(ctx, msg, opts...)
@@ -603,7 +603,7 @@ func TestACopyWhoseAnswerIsLostStillNamesTheDamagedEntryBeforeIt(t *testing.T) {
 		return ack, err
 	}}, Config{MailboxID: "mailbox"})
 	defer closeWriter(t, w)
-	w.mail.reads = readsWithout{reads, stood[2]}
+	w.mail.reads = readsWithout{w.mail.reads, stood[2]}
 	w.Known("session", stood[1], 0)
 	c, m := messageUnder("log", 12, 1)()
 	got := send(t, w, c, m)
@@ -622,7 +622,7 @@ func TestANewestEntryThatOneReadMissesIsReadAgain(t *testing.T) {
 	defer closeWriter(t, w)
 	w.Known("session", stood[1], 0)
 	var lookups atomic.Int32
-	w.mail.reads = checkedReads{reads, func() error {
+	w.mail.reads = checkedReads{w.mail.reads, func() error {
 		if lookups.Add(1) == 1 {
 			return nats.ErrMsgNotFound
 		}

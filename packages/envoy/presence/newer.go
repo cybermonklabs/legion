@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -44,12 +43,8 @@ func NewerProcess(ctx context.Context, js jetstream.JetStream, sid, own string, 
 		return "", nil
 	}
 	slices.SortFunc(newer, func(a, b string) int { return strings.Compare(ids[b], ids[a]) })
-	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
-	if err != nil {
-		return "", failure(op, err, nil, nil)
-	}
 	for some := range slices.Chunk(newer, leaderGetsInFlight) {
-		messages, err := leaderMessages(ctx, legacy, some)
+		messages, err := leaderMessages(ctx, js, some)
 		if err != nil {
 			return "", failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 		}

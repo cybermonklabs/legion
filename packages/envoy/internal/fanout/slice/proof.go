@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/look"
@@ -196,7 +197,7 @@ func (p *proof) tells(gap native.FanoutGap, change uint64) bool {
 type reach struct{ above, known, place, gapsFrom uint64 }
 
 type walk struct {
-	entries map[uint64]*nats.RawStreamMsg
+	entries map[uint64]*jetstream.RawStreamMsg
 	read    []copywrite.Result
 	served  bool
 	older   []standingGap
@@ -222,7 +223,7 @@ func (c *core) bound(logID string) uint64 {
 	return through
 }
 
-func (c *core) down(ctx context.Context, newest *nats.RawStreamMsg, to reach) (walk, error) {
+func (c *core) down(ctx context.Context, newest *jetstream.RawStreamMsg, to reach) (walk, error) {
 	s, err := c.downToProof(ctx, newest, to)
 	if err != nil || to.gapsFrom == 0 || len(s.read) == 0 {
 		return s, err
@@ -246,8 +247,8 @@ func (c *core) down(ctx context.Context, newest *nats.RawStreamMsg, to reach) (w
 	return s, nil
 }
 
-func (c *core) downToProof(ctx context.Context, newest *nats.RawStreamMsg, to reach) (walk, error) {
-	s := walk{entries: make(map[uint64]*nats.RawStreamMsg)}
+func (c *core) downToProof(ctx context.Context, newest *jetstream.RawStreamMsg, to reach) (walk, error) {
+	s := walk{entries: make(map[uint64]*jetstream.RawStreamMsg)}
 	mailbox := newest.Subject[:strings.LastIndex(newest.Subject, ".")+1]
 	for raw := newest; ; {
 		r, err := resultOf(raw)
