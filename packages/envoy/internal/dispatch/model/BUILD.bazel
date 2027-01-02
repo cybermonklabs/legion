@@ -118,3 +118,9 @@ go_test_part(
     ],
     data = ["//packages/contracts:check_state_contract"],
 )
+
+filegroup(
+    name = "event_payload_recordings_for_listener",
+    srcs = [":event_payload_recordings"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
