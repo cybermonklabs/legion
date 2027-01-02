@@ -1171,7 +1171,7 @@ describe("DispatchClient's writes", () => {
       [
         (dispatch: DispatchClient) =>
           dispatch.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
-        "http://dispatch.test/api/v2/markdown-file-round-trips",
+        "http://dispatch.test/api/v2/markdown-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],

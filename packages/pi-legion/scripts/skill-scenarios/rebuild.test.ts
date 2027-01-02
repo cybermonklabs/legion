@@ -1836,7 +1836,16 @@ function planningDocument(id: string, key: string, name: string, kind: string) {
     ref_key: `${key}/${artifactSlug(name)}`,
     created_by: planningActor,
     primary: kind === "doc",
-    versions: [{ number: 1, created_at: planningStart, token: `sha256:${"b".repeat(64)}` }],
+    versions: [
+      {
+        number: 1,
+        named: false,
+        summary: null,
+        authors: [planningActor],
+        created_at: planningStart,
+        token: `sha256:${"b".repeat(64)}`,
+      },
+    ],
     created_at: planningStart,
     updated_at: planningStart,
   };

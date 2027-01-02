@@ -2423,7 +2423,6 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   artifact: "artifact",
   projectArtifact: "artifact",
   deleteArtifact: "artifact-delete",
-  restoreArtifact: "artifact-restore",
   markdownRoundTrip: "artifact",
   fileRoundTrip: "artifact",
   docEdit: "doc-edit",

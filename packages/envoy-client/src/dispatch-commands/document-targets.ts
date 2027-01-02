@@ -1,4 +1,6 @@
-import type { Artifact, ArtifactBlock } from "@legion/contracts";
+import type { Artifact } from "@legion/contracts";
+import type { ArtifactBlock, Version } from "@legion/contracts/dispatch-api-v2";
+import { actorText } from "../actor-text";
 import { commandLine } from "../dispatch-command";
 import {
   type AsOfRead,
@@ -17,8 +19,9 @@ import {
   type ResolvedArtifact,
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
+import { LINE_BREAK } from "./line-break";
 import { normalizeUUID } from "./refs";
-import { newestVersion, versionsOf } from "./uploaded-file";
+import { latestVersionOf } from "./uploaded-file";
 
 function artifactByReference(
   artifacts: readonly DocumentArtifact[],
@@ -94,7 +97,7 @@ function listedDocument(artifact: DocumentArtifact): FoundDocument {
 }
 
 async function readOneDocument(
-  answer: (read: DocumentRead) => Promise<Artifact>,
+  answer: (read: DocumentRead) => Promise<DocumentArtifact>,
   read: AsOfRead,
   ambiguousIsNone = false
 ): Promise<FoundDocument | undefined> {
@@ -107,7 +110,7 @@ async function readOneDocument(
       retired = true;
     },
   };
-  let artifact: Artifact;
+  let artifact: DocumentArtifact;
   try {
     artifact = await answer(documentRead);
   } catch (error) {
@@ -607,9 +610,38 @@ export function approvalLine(
   }
 }
 
+const LISTED_VERSIONS = 5;
+
+function versionLine({ number, created_at, authors, summary }: Version): string {
+  const writers = (authors ?? []).map(actorText).join(" and ");
+  const [first = "", ...rest] = (summary ?? "").trim().split(LINE_BREAK);
+  const said = rest.length === 0 ? first : `${first} …`;
+  return `- v${number} at ${created_at}${writers === "" ? "" : ` by ${writers}`}${said === "" ? "" : `: ${said}`}`;
+}
+
+export async function versionLines(
+  client: DispatchClient,
+  artifact: Pick<Artifact, "id">,
+  ref: string
+): Promise<string[]> {
+  const { versions, total } = await client.newestArtifactVersions(artifact.id, LISTED_VERSIONS);
+  const count = `Versions: ${total}`;
+  if (versions.length === 0) return [count];
+  const older =
+    total > versions.length
+      ? `; GET /api/v2/artifacts/${artifact.id}/versions?sort=-number&offset=${versions.length} lists the older ones`
+      : "";
+  return [
+    count,
+    "Newest versions:",
+    ...versions.map(versionLine),
+    `Read another with ${commandLine("dispatch_doc_read", { ref })} --version <n>${older}.`,
+  ];
+}
+
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = newestVersion(versionsOf(artifact) ?? [])?.number ?? 0;
+  const latest = latestVersionOf(artifact) ?? 0;
   const saved =
     latest === 0
       ? ""

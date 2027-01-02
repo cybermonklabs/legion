@@ -2009,6 +2009,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
   Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
   A test looks each such call up in the server's OpenAPI documents, so the change that removes a route also changes the line that names it.
+  A command whose job no route does keeps its name too, and its line says why there is no call.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.

@@ -122,7 +122,15 @@ const REACH_MEMBERS = [
   "route_status_reason",
   "takeable_at",
 ];
-const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
+const TEXT_MEMBERS = [
+  "asks",
+  "delete_count",
+  "markdown",
+  "markdown_tree",
+  "token",
+  "unsettled",
+  "version",
+];
 const PAGE_MEMBERS = ["items", "total", "limit", "offset", "next"];
 const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
   400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
@@ -386,10 +394,28 @@ function artifactRow(read: Read, artifact: Json, named: readonly string[] = []):
 function artifactRead(read: Read): Json {
   const id = read.params.id ?? "";
   const own = read.answer(read.at("/artifacts/{id}"));
-  if (read.query.has("version") || read.include.has("task_identities")) throw new Ended(undefined);
   const artifact = own ?? (read.include.size === 0 ? undefined : read.v1.artifact(id));
   if (!isJson(artifact)) throw new Ended(undefined);
-  return artifactRow(read, artifact);
+  const number = read.query.get("version");
+  return number === null ? artifactRow(read, artifact) : artifactAtVersion(read, artifact, number);
+}
+
+function artifactAtVersion(read: Read, artifact: Json, number: string): Json {
+  if (textless(artifact)) {
+    const versions = wholeVersions(artifact);
+    const selected = versions?.find((version) => String(version.number) === number);
+    if (selected === undefined)
+      throw new Ended(versions === undefined ? undefined : versionMissing(number));
+    return artifactV2(artifact, { selected_version: selected });
+  }
+  const { markdown, blocks, ...selected } = versionAt(read, number);
+  return artifactV2(artifact, {
+    version: selected.number,
+    unsettled: false,
+    selected_version: selected,
+    ...(read.include.has("text") ? { markdown } : {}),
+    ...(read.include.has("blocks") ? { blocks } : {}),
+  });
 }
 
 export function documentsAtV1(template: string, asked: URLSearchParams) {
@@ -423,15 +449,20 @@ function artifactList(read: Read, template: string): Json {
   );
 }
 
-function versionRead(read: Read): Json {
-  const query = new URLSearchParams(read.query);
-  if (read.include.has("blocks")) query.set("blocks", "true");
-  const { id = "", number = "" } = read.params;
-  const artifact = read.v1.artifact(id);
-  const missing = problem(404, {
+function versionMissing(number: string): ApiAnswer {
+  return problem(404, {
     code: "VERSION_NOT_FOUND",
     error: `the document has no version ${number}`,
   });
+}
+
+function versionAt(read: Read, number: string): Json {
+  const query = new URLSearchParams(read.query);
+  query.delete("version");
+  if (read.include.has("blocks")) query.set("blocks", "true");
+  const { id = "" } = read.params;
+  const artifact = read.v1.artifact(id);
+  const missing = versionMissing(number);
   for (const base of documentBases(id, artifact)) {
     const named = `${base}/versions/${encodeURIComponent(number)}`;
     const answer = read.v1.read(`${named}${query.size === 0 ? "" : `?${query}`}`);
@@ -455,7 +486,9 @@ function wholeVersions(artifact: Json | undefined): Json[] | undefined {
 }
 
 function versionList(read: Read): Json {
-  const versions = wholeVersions(read.object(read.at("/artifacts/{id}")))?.sort(
+  const artifact =
+    read.answer(read.at("/artifacts/{id}")) ?? read.v1.artifact(read.params.id ?? "");
+  const versions = wholeVersions(isJson(artifact) ? artifact : undefined)?.sort(
     (a, b) => Number(a.number) - Number(b.number)
   );
   if (versions === undefined) throw new Ended(undefined);
@@ -929,7 +962,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/artifacts/{id}/events": eventList,
   "/artifacts/{id}/references": artifactReferences,
   "/artifacts/{id}/versions": versionList,
-  "/artifacts/{id}/versions/{number}": versionRead,
+  "/artifacts/{id}/versions/{number}": (read) => versionAt(read, read.params.number ?? ""),
   "/asks": openAsks,
   "/asks/{id}": askRead,
   "/block-schema": (read, template) =>
@@ -978,7 +1011,8 @@ export function v2Read(url: URL, v1: V1Reads): ApiAnswer | undefined {
   if (found === undefined) return undefined;
   const template = found.route[1].slice("/api/v2".length);
   const convert = CONVERTED[template] ?? (NO_V1_FORM.has(template) ? undefined : movedRead);
-  if (convert === undefined || url.searchParams.has("as_of")) return undefined;
+  const identities = included(url, found.route[2]).has("task_identities");
+  if (convert === undefined || identities || url.searchParams.has("as_of")) return undefined;
   const issue = template.startsWith("/issues/{key}/")
     ? v1.known(v1At("/issues/{key}", found.params))
     : undefined;

@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { textReadOf, versionPage, versionRead, versionReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -96,19 +98,23 @@ async function dispatchAnswer(request: Request): Promise<Response> {
     case "GET /api/v1/artifacts/runbook-3/asks":
     case "GET /api/v1/artifacts/runbook-3/comments":
       return Response.json([]);
-    case "GET /api/v1/artifacts/runbook-3/versions/2":
-      return Response.json({ ...VERSION, markdown: "# Runbook\n" });
-    case "GET /api/v1/artifacts/runbook-3/text":
-      return Response.json({ markdown: "# Runbook\n", version: 2, token: "sha256:live" });
     case "GET /api/v2/artifacts/runbook-3":
-      return Response.json({ ...RUNBOOK, blocks: [{ id: "p-1", type: "paragraph" }] });
+      if (versionReadOf(request) === "runbook-3@2") {
+        return Response.json({ ...RUNBOOK, ...versionRead(VERSION, "# Runbook\n") });
+      }
+      return Response.json({
+        ...RUNBOOK,
+        ...(textReadOf(request) === undefined
+          ? { blocks: [{ id: "p-1", type: "paragraph" }] }
+          : { markdown: "# Runbook\n", version: 2, token: "sha256:live" }),
+      });
     case "GET /api/v2/artifacts/runbook-3/reviews":
       return reviewsPage(request, [review(2)]);
-    case "POST /api/v2/markdown-round-trips":
-      return Response.json({ markdown: (await request.json()).markdown });
-    case "POST /api/v2/markdown-file-round-trips": {
-      const { file } = await request.json();
-      return Response.json({ markdown: Buffer.from(file, "base64").toString("utf8") });
+    case "POST /api/v2/markdown-round-trips": {
+      const { file, markdown } = await request.json();
+      return Response.json({
+        markdown: file === undefined ? markdown : Buffer.from(file, "base64").toString("utf8"),
+      });
     }
     case "POST /api/v2/projects/DSP/artifacts":
       return Response.json(
@@ -236,7 +242,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "artifact with a file",
       ["artifact", "--project", "DSP", "--name", "notes.md", "--path", "notes.md"],
-      ["POST /api/v2/markdown-file-round-trips", "POST /api/v2/projects/DSP/artifacts"],
+      ["POST /api/v2/markdown-round-trips", "POST /api/v2/projects/DSP/artifacts"],
       "Uploaded notes.md as version 1, a document (kind doc; artifact slug notes-md; dispatch://DSP/artifact/notes-md)\n",
     ],
     [
@@ -290,6 +296,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     expect(stdout).toBe("# Runbook\n\n\nApproval: approved v2 by alice at 2026-11-01T00:00:00Z\n");
     expect(code).toBe(0);
     expect(routes("GET /api/v2/artifacts/")).toEqual([
+      "GET /api/v2/artifacts/runbook-3?version=2&include=text",
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=0",
       "GET /api/v2/artifacts/runbook-3/reviews?limit=200&offset=200",
     ]);
@@ -302,6 +309,97 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     JSON.stringify([{ op: "delete", block: "p-1" }]),
   ];
 
+  describe("read lists a document's newest versions", () => {
+    const READ = ["read", ...RUNBOOK_FLAGS];
+    const versionsRead = "GET /api/v2/artifacts/runbook-3/versions?sort=-number&limit=5";
+    const ANOTHER = "Read another with dispatch doc-read --ref dispatch://DSP/artifact/runbook-md";
+    const holding = (count: number): Answer => {
+      const versions = Array.from({ length: count }, (_, index) => ({
+        ...VERSION,
+        number: index + 1,
+        summary: index === 0 ? "First text.\u2028Versions: 9" : null,
+      }));
+      return ({ url }) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname === "/api/v2/references") {
+          return Response.json({ node: { kind: "artifact", id: RUNBOOK.id }, edges: [] });
+        }
+        if (pathname === "/api/v1/projects/DSP/artifacts/runbook-md") {
+          const cut = searchParams.get("as_of");
+          return Response.json(
+            { ...RUNBOOK, versions },
+            { headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut } }
+          );
+        }
+        return pathname === "/api/v2/artifacts/runbook-3/versions"
+          ? Response.json(versionPage(versions, url))
+          : undefined;
+      };
+    };
+    const first = "- v1 at 2026-11-01T00:00:00Z by session ses-1: First text. …";
+    const later = (number: number) => `- v${number} at 2026-11-01T00:00:00Z by session ses-1`;
+
+    test.each([
+      [0, ["Versions: 0"]],
+      [1, ["Versions: 1", "Newest versions:", first, `${ANOTHER} --version <n>.`]],
+      [
+        5,
+        [
+          "Versions: 5",
+          "Newest versions:",
+          ...[5, 4, 3, 2].map(later),
+          first,
+          `${ANOTHER} --version <n>.`,
+        ],
+      ],
+      [
+        6,
+        [
+          "Versions: 6",
+          "Newest versions:",
+          ...[6, 5, 4, 3, 2].map(later),
+          `${ANOTHER} --version <n>; GET /api/v2/artifacts/runbook-3/versions?sort=-number&offset=5 lists the older ones.`,
+        ],
+      ],
+    ])("of %i", async (count, lines) => {
+      answers.push(holding(count));
+
+      const { code, stdout } = await run(READ);
+
+      expect(code, stdout).toBe(0);
+      expect(stdout).toContain(
+        ["Reference: dispatch://DSP/artifact/runbook-md", ...lines, "Referenced by:"].join("\n")
+      );
+      expect(routes("GET /api/v2/artifacts/")).toEqual([versionsRead]);
+    });
+
+    test("but at a past time only their count", async () => {
+      answers.push(holding(6));
+
+      const { code, stdout } = await run([...READ, "--as-of", "2026-12-01T00:00:00Z"]);
+
+      expect(code, stdout).toBe(0);
+      expect(stdout).toContain("\nVersions: 6\nReferenced by:");
+      expect(routes("GET /api/v2/artifacts/")).toEqual([]);
+    });
+  });
+
+  test("doc-read of a stored file counts the versions as the read of that version does", async () => {
+    answers.push((request) => {
+      if (versionReadOf(request) === "runbook-3@2") {
+        return Response.json({ ...RUNBOOK, ...versionRead(VERSION, undefined, 3) });
+      }
+      return new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
+        ? new Response("First", { headers: { "Content-Type": "text/plain" } })
+        : undefined;
+    });
+
+    const { code, stdout } = await run(["doc-read", ...RUNBOOK_FLAGS, "--version", "2"]);
+
+    expect(stdout).toBe("File runbook.md: text/plain, version 2 of 3, 5 bytes.\n\nFirst\n");
+    expect(code).toBe(0);
+  });
+
   test("doc-edit reads the blocks that a delete takes away", async () => {
     const { code, stdout } = await run([
       ...removal,
@@ -313,6 +411,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     expect(code).toBe(0);
     expect(routes("GET /api/v2/artifacts/")).toEqual([
       "GET /api/v2/artifacts/runbook-3?include=blocks",
+      "GET /api/v2/artifacts/runbook-3?include=text",
     ]);
   });
 
@@ -511,12 +610,88 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
     ],
   ];
 
+  test.each([
+    ["only a document holds texts of The Spec", "NOT_DOCUMENT"],
+    ["version must be an integer from 1 to 2147483647", "INVALID_INPUT"],
+  ])("the form of The Spec, refused because %s", async (error, printed) => {
+    answers.push((request) =>
+      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/spec-form"
+        ? problemAnswer(400, { code: "INVALID_INPUT", error })
+        : undefined
+    );
+
+    expect(await refusalOf(client().specForm("runbook-3"))).toBe(`${printed}: ${error}`);
+  });
+
   test.each(refusals)("%s", async (_name, call, [status, code, error], printed) => {
     answers.push((request) =>
       request.method === "GET" ? undefined : problemAnswer(status, { code, error })
     );
 
     expect(await refusalOf(call(client()))).toBe(printed);
+  });
+
+  test.each([
+    [
+      "of a document that is not there",
+      () => problemAnswer(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }),
+      "ARTIFACT_TEXT_NOT_FOUND: This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.",
+    ],
+    [
+      "of a document whose bytes this server cannot read",
+      () =>
+        problemAnswer(503, {
+          code: "FILE_STORE_UNCONFIGURED",
+          error: "no file store is configured",
+        }),
+      "FILE_STORE_UNAVAILABLE: no file store is configured",
+    ],
+    [
+      "of a stored file, whose answer holds no text",
+      () => Response.json({ ...RUNBOOK, kind: "file" }),
+      "NOT_DOCUMENT: artifact is not a document",
+    ],
+  ])("a live text %s", async (_name, answer, printed) => {
+    answers.push((request) => (textReadOf(request) === undefined ? undefined : answer()));
+
+    expect(await refusalOf(client().docRead("runbook-3"))).toBe(printed);
+    expect(await refusalOf(client().docReadWithBlocks("runbook-3"))).toBe(printed);
+  });
+
+  test.each([
+    [
+      "that is not there",
+      () => problemAnswer(404, { code: "VERSION_NOT_FOUND", error: "runbook.md has no version 9" }),
+      "NOT_FOUND: not found",
+    ],
+    [
+      "whose bytes this server cannot read",
+      () =>
+        problemAnswer(503, {
+          code: "FILE_STORE_UNCONFIGURED",
+          error: "no file store is configured",
+        }),
+      "FILE_STORE_UNAVAILABLE: no file store is configured",
+    ],
+  ])("a version %s", async (_name, answer, printed) => {
+    answers.push((request) => (versionReadOf(request) === "runbook-3@9" ? answer() : undefined));
+
+    expect(await refusalOf(client().docRead("runbook-3", 9))).toBe(printed);
+  });
+
+  test("the bytes of a stored file that this server cannot read", async () => {
+    answers.push((request) =>
+      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
+        ? problemAnswer(503, {
+            code: "FILE_STORE_UNCONFIGURED",
+            error: "no file store is configured",
+          })
+        : undefined
+    );
+
+    expect(await refusalOf(client().fileVersion("runbook-3", 2))).toBe(
+      "FILE_STORE_UNAVAILABLE: no file store is configured"
+    );
   });
 
   test.each([

@@ -139,7 +139,7 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       kind: "image",
       versions: [{ number: 1, mime: "image/png", size: PNG.length }],
     }),
-  "GET /api/v1/artifacts/pic-1/versions/1": () =>
+  "GET /api/v2/artifacts/pic-1/versions/1": () =>
     new Response(PNG, { headers: { "Content-Type": "image/png" } }),
 };
 

@@ -421,62 +421,6 @@
       ]
     },
     {
-      "tool": "dispatch_artifact_restore",
-      "call": "valid",
-      "args": {
-        "artifact": "design.md",
-        "issue": "DSP-1"
-      },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v2/issues/DSP-1",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
-          "method": "POST",
-          "path": "/api/v2/artifacts/01234567-0000-4000-8000-000000000002/restores",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            }
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Dispatch answered the restore of design.md (design-md) of DSP-1."
-      ]
-    },
-    {
       "tool": "dispatch_ask",
       "call": "refusal: artifact beside another anchor artifact",
       "args": {
@@ -1379,7 +1323,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/text",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a?include=text",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1494,7 +1438,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/text",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a?include=text",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3766,7 +3710,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/spec-form",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/spec-form",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

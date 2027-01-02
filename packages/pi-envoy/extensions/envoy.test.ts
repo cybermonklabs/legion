@@ -880,7 +880,7 @@ describe("the live view's stop", () => {
             versions: [{ mime: "image/png", number: 1, size: png.length }],
           });
         }
-        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+        if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
           reading.resolve();
           return picture.promise;
         }
@@ -19288,7 +19288,7 @@ describe("envoy OMP extension", () => {
                   versions: [{ mime: "image/png", number: 1, size: png.length }],
                 });
               }
-              if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+              if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
                 requested.resolve();
                 return picture.promise as unknown as Response;
               }
@@ -19430,7 +19430,7 @@ describe("envoy OMP extension", () => {
                 versions: [{ mime: "image/png", number: 1, size: png.length }],
               });
             }
-            if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+            if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
               return new Response(png, { headers: { "Content-Type": "image/png" } });
             }
             return undefined;
@@ -21337,7 +21337,7 @@ describe("envoy OMP extension", () => {
               versions: [{ mime: "image/png", number: 1, size: png.length }],
             });
           }
-          if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+          if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
             requested.resolve();
             return picture.promise as unknown as Response;
           }
@@ -24374,7 +24374,7 @@ describe("envoy OMP extension", () => {
             versions: [{ number: 1, mime: "image/png", size: png.length }],
           });
         }
-        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+        if (url.pathname === `/api/v2/artifacts/${slug}-id/versions/1`) {
           return new Response(png, { headers: { "Content-Type": "image/png" } });
         }
         return undefined;
@@ -24522,7 +24522,7 @@ describe("envoy OMP extension", () => {
           const { agent, fixture } = await bootDirectSession(slug, {
             accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
             dispatch: ((url: URL) => {
-              if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
+              if (url.pathname !== `/api/v2/artifacts/${slug}-id/versions/1`) return routes(url);
               requested.resolve();
               return picture.promise as unknown as Response;
             }) as (url: URL) => Response | undefined,
@@ -24576,7 +24576,7 @@ describe("envoy OMP extension", () => {
         });
       const { agent, fixture } = await bootDirectSession(slug, {
         dispatch: ((url: URL) => {
-          if (live === moved || url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) {
+          if (live === moved || url.pathname !== `/api/v2/artifacts/${slug}-id/versions/1`) {
             return routes(url);
           }
           requested.resolve();
@@ -24687,7 +24687,7 @@ describe("envoy OMP extension", () => {
         const { agent, fixture } = await bootDirectSession(slug, {
           accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
           dispatch: ((url: URL) => {
-            if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
+            if (url.pathname !== `/api/v2/artifacts/${slug}-id/versions/1`) return routes(url);
             requested.resolve();
             return picture.promise as unknown as Response;
           }) as (url: URL) => Response | undefined,

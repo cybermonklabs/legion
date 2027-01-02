@@ -818,7 +818,7 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
       await ask("POST", api === "v1" ? "/markdown/round-trip" : "/markdown-round-trips", {
         markdown: "# Plan",
       });
-      await ask("POST", api === "v1" ? "/markdown/file-round-trip" : "/markdown-file-round-trips", {
+      await ask("POST", api === "v1" ? "/markdown/file-round-trip" : "/markdown-round-trips", {
         file: Buffer.from("# Plan").toString("base64"),
       });
       await ask("GET", "/artifacts/art-21/versions/2");

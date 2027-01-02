@@ -1,5 +1,5 @@
 import type { Artifact, Ask, Comment } from "@legion/contracts";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import type { AsOfRead, DispatchClient, DocumentArtifact } from "../dispatch-http";
 import { documentLabel, documentTopicOf, issueTopic, type OwnerTopic } from "../dispatch-owner";
 import { ownerSubscribeLine } from "../dispatch-subscribe";
 import { type WriteRecipientRow, writeRecipientsRow } from "../dispatch-write-rows";
@@ -69,7 +69,7 @@ export async function askOwnerDetails(
 
 export type CommentOwner =
   | { readonly kind: "issue"; readonly issue: string }
-  | { readonly kind: "document"; readonly artifact: Artifact }
+  | { readonly kind: "document"; readonly artifact: DocumentArtifact }
   | { readonly kind: "direct" };
 
 export async function ownerOfComment(

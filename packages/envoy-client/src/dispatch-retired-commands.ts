@@ -16,7 +16,16 @@ interface RetiredWrite {
   readonly rule?: string;
 }
 
-export type RetiredCommand = RetiredRead | RetiredWrite;
+export type RetiredCall = RetiredRead | RetiredWrite;
+
+interface RetiredWithNoCall {
+  readonly name: string;
+  readonly path?: undefined;
+  readonly method?: undefined;
+  readonly why: string;
+}
+
+export type RetiredCommand = RetiredCall | RetiredWithNoCall;
 
 const ISSUE = "/api/v2/issues/DSP-1";
 const SPEC = "dispatch://DSP-1/spec";
@@ -36,6 +45,14 @@ const GONE_RULE =
   "Only a person can move a lens, finding, risk or constraint to gone; its author can mark it overtaken instead.";
 
 const RETIRED_COMMANDS: readonly RetiredCommand[] = [
+  {
+    name: "artifact-restore",
+    why: "Dispatch does not restore documents, so no call does this job.",
+  },
+  {
+    name: "premortem-convert",
+    why: "Nothing replaces it, because the old pre-mortem documents are converted already.",
+  },
   {
     name: "lens",
     method: "POST",
@@ -92,21 +109,6 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     rule: MOVE_RULE,
   },
   { name: "proposed", path: `${ISSUE}/nodes?state=proposed` },
-  {
-    name: "premortem-convert",
-    method: "POST",
-    path: "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert",
-    body: {
-      prevented_by: [
-        {
-          risk: 1,
-          checks: ["dispatch://DSP-1/artifact/verification-md#b-k1"],
-          reason: "k1 fails a slice that ships nothing a user sees.",
-        },
-      ],
-      dry_run: false,
-    },
-  },
 ];
 
 export function retiredCommand(name: string): RetiredCommand | undefined {
@@ -114,7 +116,7 @@ export function retiredCommand(name: string): RetiredCommand | undefined {
 }
 
 export function retiredCommandCall(
-  command: RetiredCommand,
+  command: RetiredCall,
   session: string | undefined
 ): Record<string, unknown> {
   const { path, method } = command;

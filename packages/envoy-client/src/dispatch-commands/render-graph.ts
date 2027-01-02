@@ -201,7 +201,7 @@ export type BlockNode = Pick<
 export function blockLines(
   node: BlockNode,
   ref: ParsedDispatchRef,
-  typed?: ArtifactBlock | undefined,
+  typed?: Pick<ArtifactBlock, "type" | "attributes"> | undefined,
   noun = "Block"
 ): string[] {
   const unit = ref.item === undefined ? "version" : "revision";

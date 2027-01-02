@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The list of actions that a going agent can take (`GET /api/v2/going-actions`) no longer holds `dispatch_artifact_restore`, because the `dispatch` command has no `artifact-restore`.
+  `POST /api/v2/artifacts/{id}/restores` answers as it did.
+time: 2027-01-02T03:00:00Z
+custom:
+  Issue: INFRA-10464

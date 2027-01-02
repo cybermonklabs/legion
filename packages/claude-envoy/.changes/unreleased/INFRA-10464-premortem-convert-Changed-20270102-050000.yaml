@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The line of `dispatch premortem-convert`, a command that is gone, no longer shows a call. It says that nothing replaces the command, because the old pre-mortem documents are converted already.
+  The Codex CLI plugin's `dispatch` tool gives the same line.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10464

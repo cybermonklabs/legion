@@ -710,8 +710,6 @@ row_restore_live() {
       restore_refused "$as" "$version" "$doc_id" "a live document"
     done
   done
-  refused_cli "dispatch artifact-restore of a live document exits non-zero naming RESTORE_NOT_AVAILABLE" \
-    RESTORE_NOT_AVAILABLE artifact-restore --issue "$key" --artifact "$doc_slug"
   stays "$doc_id" "the live document after the refused restores"
   no_restored "$doc_id" "the live document"
 }
@@ -727,8 +725,6 @@ row_restore_marked() {
   for version in v1 v2; do
     restore_refused person "$version" "$doc_id" "a marked document"
   done
-  refused_cli "dispatch artifact-restore of a marked document exits non-zero naming RESTORE_NOT_AVAILABLE" \
-    RESTORE_NOT_AVAILABLE artifact-restore --issue "$key" --artifact "$doc_slug"
   marks "$doc_id"
   [[ "$answer" == "$mark" ]] || fail "$row" "the mark stands as it stood" "it reads $answer, was $mark"
   pass "$row" "the mark stands as it stood: $mark"

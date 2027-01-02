@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { textReadOf, versionPage } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
@@ -252,17 +253,16 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
   if (request.method === "GET" && pathname === "/api/v1/projects/DSP/artifacts") {
     return Response.json(held.map(artifactOf));
   }
-  const detail = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)$/);
-  if (request.method === "GET" && detail?.[1] !== undefined) {
-    const artifact = held.find((candidate) => candidate.id === detail[1]);
-    return artifact === undefined
-      ? refusal(404, "ARTIFACT_NOT_FOUND", "not found")
-      : Response.json(artifactOf(artifact));
+  const listedVersions = pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions$/);
+  if (request.method === "GET" && listedVersions !== null) {
+    const artifact = held.find((candidate) => candidate.id === listedVersions[1]);
+    if (artifact === undefined) return refusal(404, "ARTIFACT_NOT_FOUND", "not found");
+    return Response.json(versionPage(artifactOf(artifact).versions, url));
   }
   if (request.method === "POST" && pathname === "/api/v2/markdown-round-trips") {
     return Response.json({ markdown: (await request.json()).markdown });
   }
-  if (request.method === "GET" && pathname.endsWith("/text")) {
+  if (request.method === "GET" && textReadOf(url) !== undefined) {
     return Response.json({
       markdown: "# Plan\n",
       token: "sha256:live",
@@ -281,7 +281,7 @@ const answerDispatch = async (input: string | URL | Request, init?: RequestInit)
       open_asks: [],
     });
   }
-  const read = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/(\d+)$/);
+  const read = pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions\/(\d+)$/);
   if (request.method === "GET" && read !== null) {
     const version = held.find((artifact) => artifact.id === read[1])?.versions[Number(read[2]) - 1];
     if (version === undefined) return refusal(404, "NOT_FOUND", "no version");
@@ -429,7 +429,7 @@ describe("dispatch artifact under a name the owner holds", () => {
       expect(refused.code, refused.stdout).toBe(2);
       expect(refused.stdout).toContain(`project DSP already holds ${name}`);
       expect(
-        requests.filter((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))
+        requests.filter((request) => /^GET \/api\/v2\/artifacts\/[^/]+\/versions\?/.test(request))
       ).toHaveLength(1);
       requests.length = 0;
       const forced = await run([
@@ -444,7 +444,7 @@ describe("dispatch artifact under a name the owner holds", () => {
       expect(forced.code, forced.stdout).toBe(0);
       expect(forced.stdout).toContain("as version 2");
       expect(
-        requests.filter((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))
+        requests.filter((request) => /^GET \/api\/v2\/artifacts\/[^/]+\/versions\?/.test(request))
       ).toEqual([]);
     }
   );
@@ -483,7 +483,7 @@ describe("dispatch artifact under a name the owner holds", () => {
     expect(requests).toEqual([
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=0",
       "GET /api/v2/projects/DSP/artifacts?issue=none&reference=shared&limit=200&offset=199",
-      "GET /api/v1/artifacts/slug-holder",
+      "GET /api/v2/artifacts/slug-holder/versions?sort=-number&limit=1",
     ]);
   });
 
@@ -548,9 +548,9 @@ describe("dispatch artifact under a name the owner holds", () => {
     expect(result.code, result.stdout).toBe(0);
     expect(result.stdout).toContain("Uploaded new.md as version 1");
     expect(held.find((artifact) => artifact.name === "new.md")?.versions).toHaveLength(1);
-    expect(requests.some((request) => /^GET \/api\/v1\/artifacts\/[^/]+$/.test(request))).toBe(
-      false
-    );
+    expect(
+      requests.some((request) => /^GET \/api\/v2\/artifacts\/[^/]+\/versions\?/.test(request))
+    ).toBe(false);
   });
 
   test.each([

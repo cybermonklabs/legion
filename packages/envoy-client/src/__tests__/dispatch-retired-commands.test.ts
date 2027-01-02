@@ -26,9 +26,14 @@ const REMOVED: Readonly<Record<string, string>> = {
   state: `PUT ${NODES}/{id}/state`,
   settle: `PUT ${NODES}/{id}/state`,
   proposed: `GET ${NODES}`,
-  "premortem-convert": "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 };
 const names = Object.keys(REMOVED);
+
+const ENDED: Readonly<Record<string, string>> = {
+  "artifact-restore": "Dispatch does not restore documents, so no call does this job.",
+  "premortem-convert":
+    "Nothing replaces it, because the old pre-mortem documents are converted already.",
+};
 
 const noFiles = {
   readText: (path: string): string => {
@@ -100,6 +105,28 @@ const KINDS = /\b(?:lens|finding|risk|constraint)\b/g;
 function beforeCall(output: string): string {
   return output.slice(0, output.indexOf("With your own values"));
 }
+
+describe("a command that went with no call in its place", () => {
+  test.each(Object.entries(ENDED))(
+    "%s is refused with exit 2 and one line that says why, before any request",
+    async (name, why) => {
+      const line = `dispatch ${name} was not called: this command is gone. ${why}\n`;
+      const callers: Readonly<Record<string, string>>[] = [
+        AGENT,
+        {},
+        { DISPATCH_HOST: "omp" },
+        { DISPATCH_HOST: "emacs" },
+      ];
+      for (const caller of callers) {
+        for (const rest of [[], ["--help"], ["--issue", "DSP-1", "--artifact", "design.md"]]) {
+          const ran = await dispatch([name, ...rest], caller);
+          expect(ran).toEqual({ code: 2, output: line, sent: [] });
+        }
+      }
+      expect(cliRefusals(line)).toEqual([{ line: line.trimEnd(), command: name }]);
+    }
+  );
+});
 
 describe("a command that went", () => {
   test.each(names)("%s is refused with exit 2 and one line, before any request", async (name) => {
@@ -263,7 +290,7 @@ describe("a command that went", () => {
     const help = commandsHelp(hostlessTools);
     const unknown = (await dispatch(["no-such-command"], AGENT)).output;
     const routes = WRITE_ROUTES.flatMap(({ commands }) => commands);
-    for (const name of names) {
+    for (const name of [...names, ...Object.keys(ENDED)]) {
       expect(help).not.toMatch(new RegExp(`^  ${name}\\b`, "m"));
       expect(unknown.split(/[,:\s]+/)).not.toContain(name);
       expect(routes).not.toContain(name);

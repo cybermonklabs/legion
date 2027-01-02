@@ -352,13 +352,17 @@ function answerFor(
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
-      return response({ ...artifactBody("spec.md"), blocks: [] });
+      return response({
+        ...artifactBody("spec.md"),
+        ...(query.get("include") === "text"
+          ? { markdown: "# Spec\n", version: 1 }
+          : { blocks: [] }),
+      });
     if (rest === "" && method === "GET")
       return response(
         segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
       );
     if (rest === "" && method === "DELETE") return new Response(null, { status: 204 });
-    if (rest === "restores") return response({ ...artifactBody("design.md"), id: OTHER_UUID });
     if (rest === "" && method === "PATCH") {
       const sent = typeof body === "string" ? (JSON.parse(body) as { name?: unknown }) : {};
       return response({
@@ -367,7 +371,6 @@ function answerFor(
         name: typeof sent.name === "string" ? sent.name : "",
       });
     }
-    if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
     if (rest === "spec-form") {
       return response({
@@ -606,7 +609,6 @@ const writeCommands = [
   "dispatch_deploy",
   "dispatch_artifact",
   "dispatch_artifact_delete",
-  "dispatch_artifact_restore",
   "dispatch_artifact_rename",
   "dispatch_handoff_write",
   "dispatch_requirement",
