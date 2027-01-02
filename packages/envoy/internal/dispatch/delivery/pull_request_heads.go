@@ -1161,29 +1161,17 @@ func lockNamedPullHeads(ctx context.Context, tx pgx.Tx, repositories []string, n
 	for i, repository := range repositories {
 		args[i] = store.PullRequestHeadLockArg(repository, numbers[i])
 	}
-	if err := store.LockAdvisories(ctx, tx, store.PullRequestHeadAdvisoryKey, args); err != nil {
+	var storedRepositoryIDs, storedPullIDs []int64
+	if err := store.LockAdvisoriesAndRead(ctx, tx, store.PullRequestHeadAdvisoryKey, args, `
+		select coalesce(array_agg(stored.pull_repository_id), '{}'), coalesce(array_agg(stored.pull_request_id), '{}')
+		from (select distinct h.pull_repository_id, h.pull_request_id
+			from unnest($1::text[], $2::int[]) as named(repo, number)
+			join pull_request_heads h on lower(h.repo) = lower(named.repo) and h.number = named.number
+			where h.pull_repository_id > 0 and h.pull_request_id > 0) stored`,
+		[]any{repositories, numbers}, &storedRepositoryIDs, &storedPullIDs); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `
-		select distinct h.pull_repository_id, h.pull_request_id
-		from unnest($1::text[], $2::int[]) as named(repo, number)
-		join pull_request_heads h on lower(h.repo) = lower(named.repo) and h.number = named.number
-		where h.pull_repository_id > 0 and h.pull_request_id > 0`, repositories, numbers)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var repositoryID, pullID int64
-		if err := rows.Scan(&repositoryID, &pullID); err != nil {
-			rows.Close()
-			return err
-		}
-		repositoryIDs = append(repositoryIDs, repositoryID)
-		pullIDs = append(pullIDs, pullID)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
+	repositoryIDs, pullIDs = append(repositoryIDs, storedRepositoryIDs...), append(pullIDs, storedPullIDs...)
 	return store.LockAdvisories(ctx, tx, advisorystore.PullRequestHeadIdentityAdvisoryKey,
 		advisorystore.PullRequestHeadIdentityArgs(repositoryIDs, pullIDs))
 }

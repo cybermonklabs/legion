@@ -246,8 +246,8 @@ func (p *Pool) TurnLimits() TurnLimits {
 //
 // opening is what the write does up to its last owner's lock. It reads what tells the owner, and
 // takes locks through this package's functions (LockOwner, LockOwners, LockOwnerAndRead,
-// LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesShared,
-// LockAdvisoryTimed, LockDependencyGraph, LockDependencyTrees, LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
+// LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesAndRead,
+// LockAdvisoriesShared, LockAdvisoryTimed, LockDependencyGraph, LockDependencyTrees, LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
 // BeginInTurn rolls the transaction back, waits with no connection, and runs opening again in a new
 // one. So opening does nothing outside its transaction, and returns the error of a lock as it got
 // it, wrapped or not.
@@ -686,6 +686,19 @@ func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
 // it waits for, it takes in the order of their keys.
 func LockAdvisories(ctx context.Context, tx pgx.Tx, key string, args []string) error {
 	return lockAdvisories(ctx, tx, advisoriesOf(key, args), turnExclusive, true)
+}
+
+// LockAdvisoriesAndRead takes the locks as LockAdvisories does and then scans the one row of read into
+// dest. While BeginInTurn opens the transaction, both go in one round trip.
+func LockAdvisoriesAndRead(ctx context.Context, tx pgx.Tx, key string, args []string, read string, readArgs []any, dest ...any) error {
+	locks := advisoriesOf(key, args)
+	if turn := openingTurn(tx); turn != nil && len(locks) != 0 {
+		return turn.take(ctx, tx, locks, turnExclusive, true, &guardedRead{sql: read, args: readArgs, dest: dest})
+	}
+	if err := lockAdvisories(ctx, tx, locks, turnExclusive, true); err != nil {
+		return err
+	}
+	return tx.QueryRow(ctx, read, readArgs...).Scan(dest...)
 }
 
 // LockAdvisoriesShared takes the locks as LockAdvisories does, and stands beside each other write that
