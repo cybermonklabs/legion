@@ -139,8 +139,18 @@ var ErrNoTryLeft = errors.New("the change had its tries")
 // claim goes on from there. A try after the first of a change not yet done tells the run's reader,
 // whose person sees that Dispatch tries the change again. A change not done that had its
 // agentwire.RowTries tries is not counted again: CountTry answers ErrNoTryLeft, and the change is not
-// sent. The caller holds the live run lock.
-func CountTry(ctx context.Context, tx pgx.Tx, run string, plan, row int) (int, error) {
+// sent. A send of another tool or other arguments than the row's is no try of its change: CountTry
+// counts nothing and answers 0, and the send is refused as not approved. The caller holds the live
+// run lock.
+func CountTry(ctx context.Context, tx pgx.Tx, run string, plan, row int, tool string, arguments json.RawMessage) (int, error) {
+	var change storedChange
+	if err := tx.QueryRow(ctx, `select change from going_plan_rows
+		where run_id = $1::uuid and plan = $2 and row = $3`, run, plan, row).Scan(&change); err != nil {
+		return 0, err
+	}
+	if change.Tool != tool || !SameValue(change.Arguments, arguments) {
+		return 0, nil
+	}
 	var tries int
 	var state string
 	err := tx.QueryRow(ctx, `update going_plan_rows set tries = tries + 1

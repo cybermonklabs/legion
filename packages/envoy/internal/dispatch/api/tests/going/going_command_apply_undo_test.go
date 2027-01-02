@@ -395,6 +395,9 @@ func TestAnApprovedRowRunsOnlyAsItWasApproved(t *testing.T) {
 		apitest.E4IssueTitle(t, w.Alice, crew, "", "Crew rota")
 		apitest.E4IssueTitle(t, w.Alice, bystander, "", "Maintenance schedule")
 	}
+	if tries := w.ReadPlan(t, path).Rows[1].Tries; tries != 0 {
+		t.Fatalf("approved row %d, refused as not approved 3 times, reads %d tries of its change; want 0, as it was not sent", next.Row, tries)
+	}
 
 	runAsApproved(next)
 	apitest.E4IssueTitle(t, w.Alice, crew, "", "Winter rota")
