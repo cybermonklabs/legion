@@ -365,12 +365,10 @@ func appears(t *testing.T, database *store.Store, key, parent string) {
 		from cast(split_part($1, '-', 2) as int) n`, key, parent)
 }
 
-//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+//nolint:paralleltest // it installs the process's default log.
 func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
+	logged := apitest.CaptureLog(t)
 	rig := newDependencyRig(t)
-	limits := rig.Database.Pool.TurnLimits()
-	limits.GiveWay = -1
-	rig.Database.Pool.SetTurnLimitsForTest(limits)
 	roles := planting("issue", "second", "third", "fourth").then(func(roles dependencyRoles) {
 		roles.set("issue root", `status = 'done', closed_at = now()`)
 	})(t, rig, "REPAIRS")
@@ -381,7 +379,8 @@ func TestTheBootRepairReopensOnceTheTreeIsFree(t *testing.T) {
 		moving(t, rig.Database))
 	apitest.WantStatus(t, "the repair", answer, http.StatusNoContent)
 	requireStatusOf(t, roles, "issue root", "in_progress")
-	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 0`, `envoy_dispatch_tree_lock_conflicts_total 0`, `envoy_dispatch_tree_lock_trees_count 1`)
+	requireSeries(t, rig, `envoy_dispatch_tree_lock_rounds_repeated_total 2`, `envoy_dispatch_tree_lock_conflicts_total 1`, `envoy_dispatch_tree_lock_trees_count 2`)
+	wantConflictLogged(t, logged.String(), "parent-status-repair", "its issue trees changed in each round", "rounds=3")
 }
 
 func (roles dependencyRoles) comingKey() string {
