@@ -124,6 +124,10 @@ type Config struct {
 	// is listed.
 	ServicesByAccount map[string]string
 	NATSAudience      string
+	// RolesDecide is a broker whose role front enforces (identity.Shared.RolesDecide): a machine's
+	// exchange is held to its service-<name> role beside its entry (machineHeldToRoles). It is no
+	// setting.
+	RolesDecide bool
 }
 
 type Provider struct {
@@ -207,7 +211,7 @@ func (p *Provider) Listings() []exchange.Listing {
 func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	switch trade.TokenType {
 	case SubjectTokenType:
-		return p.machine(trade.Subject, trade.Session, trade.Projects)
+		return p.machine(trade.Context, trade.Subject, trade.Session, trade.Projects)
 	case PersonTokenType:
 		return p.person(trade.Subject, trade.Actor, trade.Session, trade.Projects)
 	}

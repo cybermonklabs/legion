@@ -1,14 +1,16 @@
 package google
 
 import (
+	"context"
 	"fmt"
 	"path"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-func (p *Provider) machine(token map[string]any, session string, projects []string) (exchange.Claims, error) {
+func (p *Provider) machine(ctx context.Context, token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	identity := ReadIdentity(token)
 	if identity.Account == "" {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", exchange.ErrClaimMissing)
@@ -22,6 +24,11 @@ func (p *Provider) machine(token map[string]any, session string, projects []stri
 	}
 	if err := allowedMachine(entry, identity); err != nil {
 		return exchange.Claims{}, err
+	}
+	if p.config.RolesDecide {
+		if err := machineHeldToRoles(ctx, identity.Account, entry); err != nil {
+			return exchange.Claims{}, err
+		}
 	}
 	name, err := exchange.ResolveSession(entry.Session, session, identity.Account)
 	if err != nil {
@@ -40,6 +47,32 @@ func (p *Provider) machine(token map[string]any, session string, projects []stri
 		return exchange.Claims{}, err
 	}
 	return claims, nil
+}
+
+// machineHeldToRoles is machine's check under an enforcing role front (Config.RolesDecide), beside
+// account's entry, which still stands, so both must admit the machine: the role front's subject
+// headers of its token, which the API put on ctx (identity.FrontRolesOf), must name the one
+// service-<name> role of the entry's service (identity.FrontRoles.Service). An entry that gives
+// the token a person or a job's projects (BROKER_VM_EXCHANGE_ACCOUNTS,
+// BROKER_VM_EXCHANGE_JOB_ACCOUNTS) is refused, since no role gives a VM's token more than its
+// service. A request with no reading of the headers is refused (identity.ErrNoFrontReading), and
+// so is a header the front refused.
+func machineHeldToRoles(ctx context.Context, account string, entry GoogleEntry) error {
+	front, read := identity.FrontRolesOf(ctx)
+	if !read {
+		return fmt.Errorf("%w: the token exchange of %s", identity.ErrNoFrontReading, account)
+	}
+	service, err := front.Service(account)
+	if err != nil {
+		return err
+	}
+	if service != entry.Service {
+		return fmt.Errorf("%w: BROKER_VM_SERVICES gives %s the service %s, and the role front names it in the group of the service %s", identity.ErrRoleRefused, account, entry.Service, service)
+	}
+	if entry.Person != "" || entry.Job.Listed() {
+		return fmt.Errorf("%w: the entry of %s gives its token a person or a job's projects, and under an enforcing role front a VM's token is its service's alone", identity.ErrRoleRefused, account)
+	}
+	return nil
 }
 
 func allowedMachine(entry GoogleEntry, identity Identity) error {

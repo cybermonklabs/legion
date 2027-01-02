@@ -48,12 +48,16 @@ func (s *Service) VerifyServiceToken(ctx context.Context, token string) (Service
 	return s.verifyKubernetes(ctx, token, claims)
 }
 
+// VerifyServiceCaller verifies a service's own token for a service route. Under an enforcing role
+// front, which ctx carries (identity.FrontRolesOf), the account's service is its one service-<name>
+// role in BROKER_SERVICE_LOGINS' place (loginService), and a person's pod's account with no such
+// role is ErrPersonAccount, as one that list does not name is under any other.
 func (s *Service) VerifyServiceCaller(ctx context.Context, token string) (ServiceAccount, error) {
 	claims, err := s.verifyAccountToken(ctx, token)
 	if err != nil {
 		return ServiceAccount{}, err
 	}
-	if _, listed := s.Enroll.ServiceLogins[claims.Subject]; !listed && s.Enroll.Persons.Rostered(claims.Issuer, claims.Subject) {
+	if _, listed, _ := s.loginService(ctx, claims); !listed && s.Enroll.Persons.Rostered(claims.Issuer, claims.Subject) {
 		return ServiceAccount{}, ErrPersonAccount
 	}
 	return s.verifyKubernetes(ctx, token, claims)
@@ -95,10 +99,15 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 
 func (s *Service) verifyKubernetes(ctx context.Context, token string, claims identity.AccountClaims) (ServiceAccount, error) {
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
-	login, listed := s.Enroll.ServiceLogins[claims.Subject]
+	service, listed, refused := s.loginService(ctx, claims)
+	if listed && refused != nil {
+		return ServiceAccount{}, refused
+	}
 	if !listed {
 		person, err := s.Enroll.Persons.PersonOfPod(ctx, token, identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer})
 		switch {
+		case (errors.Is(err, podperson.ErrNotRostered) || errors.Is(err, podperson.ErrNotBoundToPod)) && refused != nil:
+			return ServiceAccount{}, refused
 		case errors.Is(err, podperson.ErrNotRostered), errors.Is(err, podperson.ErrNotBoundToPod):
 			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS: %w", ErrAccountNotListed, claims.Subject, err)
 		case errors.Is(err, podperson.ErrPodGone):
@@ -111,13 +120,32 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 			Person: person,
 		}, nil
 	}
-	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {
-		return ServiceAccount{}, fmt.Errorf("%w: %s's BROKER_SERVICE_LOGINS entry does not name the issuer %q, which signed this token", ErrAccountNotListed, claims.Subject, claims.Issuer)
-	}
 	return ServiceAccount{
-		AccountClaims: claims, Service: login.Service, Host: namespace + "/" + name,
-		Person: s.Enroll.PersonOf(claims.Issuer, login.Service, claims.Subject, ""),
+		AccountClaims: claims, Service: service, Host: namespace + "/" + name,
+		Person: s.Enroll.PersonOf(claims.Issuer, service, claims.Subject, ""),
 	}, nil
+}
+
+// loginService is the service claims' account logs in as, and whether one names it: its
+// BROKER_SERVICE_LOGINS entry's, refused ErrAccountNotListed where that entry does not name the
+// issuer that signed the token, or, under an enforcing role front that ctx carries
+// (identity.FrontRolesOf), its one service-<name> role (identity.FrontRoles.Service), whatever that
+// list names, from any issuer BROKER_K8S_OIDC_ISSUER names, since the front's role is of the exact
+// issuer and subject. Under enforce an account with no such role, or a header the front refused,
+// is named by none, and the refusal says why, for a caller that is no person's pod to answer.
+func (s *Service) loginService(ctx context.Context, claims identity.AccountClaims) (service string, listed bool, refused error) {
+	if front, enforced := identity.FrontRolesOf(ctx); enforced {
+		service, err := front.Service(claims.Subject)
+		return service, err == nil, err
+	}
+	login, found := s.Enroll.ServiceLogins[claims.Subject]
+	switch {
+	case !found:
+		return "", false, nil
+	case !oidc.NamesIssuer(login.Issuers, claims.Issuer):
+		return "", true, fmt.Errorf("%w: %s's BROKER_SERVICE_LOGINS entry does not name the issuer %q, which signed this token", ErrAccountNotListed, claims.Subject, claims.Issuer)
+	}
+	return login.Service, true, nil
 }
 
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {

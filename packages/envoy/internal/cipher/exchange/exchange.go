@@ -104,6 +104,10 @@ type Claims struct {
 	CI                          *oauthwire.CIRun
 	Lifetime                    time.Duration
 	PriorRegistrationAnnotation string
+	// OwnerOf is the project whose owner in Dispatch the token acts for, which the exchange asks
+	// Dispatch and writes as Person in Service's place: a pod whose exchange-<project> role gives
+	// it its scope under an enforcing role front, whose entry's person decides nothing.
+	OwnerOf string
 }
 
 type Reservation struct {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
@@ -158,10 +159,16 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // An account no entry lists is a person's pod's where the broker's decision says so (personPod):
 // ctx is the request's and raw the token as the request carried it, which that decision has the
 // pod's cluster review.
+//
+// Under an enforcing role front (Config.RolesDecide) no entry decides anything: rolePod answers
+// from the role front's headers of the token instead.
 func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	read, err := ReadPodToken(token)
 	if err != nil {
 		return exchange.Claims{}, err
+	}
+	if p.config.RolesDecide {
+		return p.rolePod(ctx, raw, token, read, session, projects)
 	}
 	account, uid := read.Subject, read.PodUID
 	listing, err := p.podEntry(account, uid)
@@ -200,6 +207,179 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		claims.Instance = uid
 	}
 	return claims, nil
+}
+
+// rolePod is pod's answer under an enforcing role front (Config.RolesDecide), which reads no
+// entry: the role front's headers of the subject token, which the API put on ctx
+// (identity.FrontRolesOf), decide what an entry decides under a front that does not enforce. A
+// request that carries no reading of them is refused (identity.ErrNoFrontReading).
+//
+// A token bound to no pod is refused first, as pod refuses it. A roles header the front sent
+// twice or malformed is refused. A pod whose roles header is missing or names none of the roles
+// read-only, jobs-<project> and exchange-<project> is a person's pod's where the broker's
+// decision says so (personPod, needing no role), and is otherwise refused, since such an account
+// names no person. A token of an issuer the exchange does not take is refused
+// (exchange.ErrIssuerNotNamed): the issuer is the one whose keys verified the token. Then the
+// principal header must name the pod's workload, or the trade is refused. Roles of two of the
+// three kinds, and two exchange-<project> roles, are refused as well (identity.ErrRoleRefused):
+//
+//   - read-only: the claims of a token that writes nothing, whose Service is the one
+//     service-<name> role (identity.FrontRoles.Service) and which names no project, under the
+//     one session the principal gives (identity.FrontRoles.PrincipalSession).
+//   - jobs-<project>: a token over those projects, jobs-public naming the public word
+//     (exchange.ParseJobProjects), acting as the account, under the one session the principal
+//     gives.
+//   - exchange-<project> with pod-register: that project's Legion daemon, under the one session
+//     oauthwire.LegionDaemonSessionPrefix + the project, with legion-status
+//     (exchange.Claims.LegionStatus), acting for the project's owner in Dispatch
+//     (exchange.Claims.OwnerOf, which the exchange asks).
+//   - exchange-<project> alone: a pod of that project acting for its owner, under the session
+//     its trade names, held to its pod's registration (Instance, the pod uid).
+//
+// A session the trade names must be the one the principal or the daemon's project gives, where
+// one does (exchange.FixedSessions.Resolve). IssueCreate is the issue-create role's beside
+// jobs-<project> or exchange-<project>.
+func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any, read PodToken, session string, projects []string) (exchange.Claims, error) {
+	account, uid := read.Subject, read.PodUID
+	if err := podBound(account, uid); err != nil {
+		return exchange.Claims{}, err
+	}
+	front, enforced := identity.FrontRolesOf(ctx)
+	if !enforced {
+		return exchange.Claims{}, fmt.Errorf("%w: the token exchange of %s", identity.ErrNoFrontReading, account)
+	}
+	if errors.Is(front.Err, rolefront.ErrRepeated) || errors.Is(front.Err, rolefront.ErrMalformed) {
+		return exchange.Claims{}, front.Refused()
+	}
+	issuer, taken := p.tradeIssuer(token)
+	scope, err := podScope(front, account)
+	if errors.Is(err, errNoScopeRole) && taken && p.config.PersonPods != nil && p.config.PersonPods.Rostered(issuer, account) {
+		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
+	}
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	if !taken {
+		return exchange.Claims{}, fmt.Errorf("%w: %s presented a token of %q, an issuer the exchange does not take", exchange.ErrIssuerNotNamed, account, issuer)
+	}
+	fixed, err := front.PrincipalSession(account)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	claims := exchange.Claims{Principal: Principal(account)}
+	switch {
+	case scope.daemon:
+		fixed = oauthwire.LegionDaemonSessionPrefix + scope.owned
+	case scope.owned != "":
+		fixed, claims.Instance = "", uid
+	}
+	if claims.Session, err = exchange.FixedSessions(fixed).Resolve(session, account); err != nil {
+		return exchange.Claims{}, err
+	}
+	switch {
+	case scope.readOnly:
+		if len(projects) > 0 {
+			return exchange.Claims{}, fmt.Errorf("%w: %s reads as a service and names no person, and the request named %s",
+				exchange.ErrProjectsNoPerson, account, oauthwire.JoinProjects(projects))
+		}
+		service, err := front.Service(account)
+		if err != nil {
+			return exchange.Claims{}, err
+		}
+		claims.Service, claims.Scope = service, exchange.ProjectScopeNone
+		return claims, nil
+	case scope.jobs:
+		if err := claims.Grant(account, account, "", "", scope.job, projects); err != nil {
+			return exchange.Claims{}, err
+		}
+	default:
+		if err := claims.Grant(account, account, "", scope.owned, exchange.JobProjects{}, projects); err != nil {
+			return exchange.Claims{}, err
+		}
+		claims.OwnerOf, claims.LegionStatus = scope.owned, scope.daemon
+	}
+	claims.IssueCreate = front.Roles.Holds(identity.IssueCreateRole)
+	return claims, nil
+}
+
+// errNoScopeRole is podScope's refusal of roles of none of the kinds that give a pod's token its
+// scope, a missing roles header among them.
+var errNoScopeRole = fmt.Errorf("%w: it holds none of the roles %s, %s<project> and %s<project> that give a pod's token its scope",
+	identity.ErrRoleRefused, identity.ReadOnlyRole, identity.JobsRolePrefix, identity.ExchangeRolePrefix)
+
+type podRoles struct {
+	readOnly, jobs, daemon bool
+	job                    exchange.JobProjects
+	owned                  string
+}
+
+// podScope reads the scope front's roles give account's pod (rolePod), refused as errNoScopeRole
+// for a missing roles header or roles of no kind, and as identity.ErrRoleRefused for roles of two
+// kinds and two exchange-<project> roles.
+func podScope(front identity.FrontRoles, account string) (podRoles, error) {
+	if errors.Is(front.Err, rolefront.ErrMissing) {
+		return podRoles{}, fmt.Errorf("%w: %s: %w", errNoScopeRole, account, front.Err)
+	}
+	if refused := front.Refused(); refused != nil {
+		return podRoles{}, refused
+	}
+	owned, err := front.Projects(identity.ExchangeRolePrefix)
+	if err != nil {
+		return podRoles{}, err
+	}
+	job, jobs, err := jobRoles(front)
+	if err != nil {
+		return podRoles{}, err
+	}
+	scope := podRoles{readOnly: front.Roles.Holds(identity.ReadOnlyRole), jobs: jobs, job: job}
+	switch kinds := boolCount(scope.readOnly, jobs, len(owned) > 0); {
+	case kinds == 0:
+		return podRoles{}, fmt.Errorf("%w: %s", errNoScopeRole, account)
+	case kinds > 1:
+		return podRoles{}, fmt.Errorf("%w: %s holds roles of two of %s, %s<project> and %s<project>, and a pod's token takes its scope from one",
+			identity.ErrRoleRefused, account, identity.ReadOnlyRole, identity.JobsRolePrefix, identity.ExchangeRolePrefix)
+	case len(owned) > 1:
+		return podRoles{}, fmt.Errorf("%w: %s holds the roles of the projects %s, and a pod's token acts for one project's owner",
+			identity.ErrRoleRefused, account, oauthwire.JoinProjects(owned))
+	case len(owned) == 1:
+		scope.owned, scope.daemon = owned[0], front.Roles.Holds(identity.PodRegisterRole)
+	}
+	return scope, nil
+}
+
+// jobRoles is the job list of front's jobs-<project> roles, jobs-public naming the public word
+// (exchange.ParseJobProjects: one project alone, or the public word and the private projects), and
+// whether it holds any; a set that is no job list is refused as identity.ErrRoleRefused.
+func jobRoles(front identity.FrontRoles) (exchange.JobProjects, bool, error) {
+	rests := front.Roles.Named(identity.JobsRolePrefix)
+	if len(rests) == 0 {
+		return exchange.JobProjects{}, false, nil
+	}
+	var words []string
+	if slices.Contains(rests, oauthwire.ProjectScopePublic) {
+		words = append(words, oauthwire.ProjectScopePublic)
+	}
+	for _, rest := range rests {
+		if rest != oauthwire.ProjectScopePublic {
+			words = append(words, strings.ToUpper(rest))
+		}
+	}
+	job, err := exchange.ParseJobProjects(strings.Join(words, ","))
+	if err != nil {
+		return exchange.JobProjects{}, false, fmt.Errorf("%w: the roles %s%s give no job list: %w",
+			identity.ErrRoleRefused, identity.JobsRolePrefix, strings.Join(rests, ", "+identity.JobsRolePrefix), err)
+	}
+	return job, true, nil
+}
+
+func boolCount(values ...bool) int {
+	count := 0
+	for _, value := range values {
+		if value {
+			count++
+		}
+	}
+	return count
 }
 
 // personPod answers the trade of a pod that no entry lists, unlisted being podEntry's refusal of
@@ -329,12 +509,27 @@ func (l podListing) namesIssuer(account, issuer string, taken bool) error {
 // registration recorded of the token it verified (oauthstore.PodEvidence), read as that issuer's
 // current name (oidc.IssuerName), so a renamed issuer keeps the registrations it proved and a
 // name moved to another URL takes none of them.
+//
+// Under an enforcing role front (Config.RolesDecide) no entry is read: an issuer
+// BROKER_K8S_OIDC_ISSUER still holds, and BROKER_EXCHANGE_K8S_ISSUER names where it names any, is
+// named, and any other is refused (exchange.ErrIssuerNotNamed), as rolePod refuses a token of an
+// issuer the exchange does not take.
 func (p *Provider) IssuerNamed(account, issuer string) error {
+	name, held := oidc.IssuerName(p.config.Issuers, &issuer)
+	if p.config.RolesDecide {
+		taken := held
+		if exchangeIssuers := p.config.ExchangeIssuers; held && len(exchangeIssuers) > 0 {
+			_, taken = oidc.IssuerName(exchangeIssuers, &issuer)
+		}
+		if !taken {
+			return fmt.Errorf("%w: %s's registered token is of %q, an issuer the exchange does not take", exchange.ErrIssuerNotNamed, account, issuer)
+		}
+		return nil
+	}
 	listing, err := p.listing(account)
 	if err != nil {
 		return err
 	}
-	name, held := oidc.IssuerName(p.config.Issuers, &issuer)
 	if !held {
 		name = issuer
 	}
@@ -347,10 +542,20 @@ func (p *Provider) IssuerNamed(account, issuer string) error {
 // order, in these words, because they are this one helper: a registrar and the exchange that
 // reads its row refuse the same pods for the same reasons, which Registration's doc promises.
 func (p *Provider) podEntry(account, uid string) (podListing, error) {
-	if uid == "" {
-		return podListing{}, fmt.Errorf("%w: %s presented a token bound to no pod, which proves only that the account exists", exchange.ErrNoPodBinding, account)
+	if err := podBound(account, uid); err != nil {
+		return podListing{}, err
 	}
 	return p.listing(account)
+}
+
+// podBound refuses, as exchange.ErrNoPodBinding, a token of account bound to no pod (uid ""),
+// which proves only that the account exists: podEntry's first refusal, and rolePod's and
+// Registration's under an enforcing role front.
+func podBound(account, uid string) error {
+	if uid == "" {
+		return fmt.Errorf("%w: %s presented a token bound to no pod, which proves only that the account exists", exchange.ErrNoPodBinding, account)
+	}
+	return nil
 }
 
 // listing is the entry that lists account, an account entry or a read entry, and
@@ -375,7 +580,18 @@ func (p *Provider) listing(account string) (podListing, error) {
 // belongs to the account, which only the claim on the name answers (oauthstore.Store.BindSession),
 // and whether the entry names the issuer of a token: pod decides that on the token the pod
 // exchanges, and IssuerNamed on the registered token's issuer when a daemon delegates for it.
+//
+// Under an enforcing role front (Config.RolesDecide) no entry is read: it refuses a token bound to
+// no pod and a session no registration may name (identity.RegisteredSessionRefusal), and the
+// registration route holds the pod's roles to the registrar's (the API's registerPodSession), so
+// a pod whose roles fix its session is refused there.
 func (p *Provider) Registration(account, podUID, session string) error {
+	if p.config.RolesDecide {
+		if err := podBound(account, podUID); err != nil {
+			return err
+		}
+		return identity.RegisteredSessionRefusal(account, session)
+	}
 	listing, err := p.podEntry(account, podUID)
 	if err != nil {
 		return err

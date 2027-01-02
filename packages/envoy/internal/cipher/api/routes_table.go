@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type routeAuth int
@@ -140,6 +141,11 @@ type Account struct {
 	// since one name, legion-daemond, is every project's daemon, and each may name only its own
 	// project's repositories.
 	Repositories []string
+	// app is the caller name whose row of appOperations and whose BROKER_GITHUB_APP_OPERATIONS
+	// binding this caller's App operations take: its own name where that name holds
+	// githubAppOperations (AccountFor), the name its strongest App role gives under an enforcing
+	// role front (roleAccount), and "" for a caller that makes none.
+	app string
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares
@@ -200,12 +206,75 @@ func AccountFor(name string) (Account, bool) {
 	if !known {
 		return Account{}, false
 	}
-	return Account{Name: name, powers: powers}, true
+	account := Account{Name: name, powers: powers}
+	if _, makes := appOperations[name]; makes {
+		account.app = name
+	}
+	return account, true
 }
 
 // KnownCallers is every caller name the broker knows, sorted, so a refusal can name them all.
 func KnownCallers() []string {
 	return slices.Sorted(maps.Keys(accountPowers))
+}
+
+// rolePowers is, for a broker whose role front enforces (Deps.RoleFront), the power each role of
+// the front's header gives its caller, in place of the name BROKER_API_ACCOUNTS gives its account:
+// introspect reads tokens back, session-serve says which session a listener is about to serve,
+// decision-relay relays a person's decisions, grant-log reads the grant log, group-set tells the
+// broker each group's members, and github-app and github-app-read make App operations (roleApps
+// says which). Each role gives one power, so the front's group of it (BROKER_ROLE_GROUP) grants
+// that authority alone, and a caller holds the powers of every role it holds. Where
+// accountPowers gives one name several powers, as dispatch's, the caller is a member of each of
+// those roles' groups. A role this table does not know gives nothing.
+var rolePowers = map[string]power{
+	"decision-relay":  relaysDecisions,
+	"github-app":      githubAppOperations,
+	"github-app-read": githubAppOperations,
+	"grant-log":       readsGrantLog,
+	"group-set":       setsGroups,
+	"introspect":      readsTokensBack,
+	"session-serve":   servesSessions,
+}
+
+// roleApps is, strongest first, each role that gives githubAppOperations and the caller name whose
+// row of appOperations and whose BROKER_GITHUB_APP_OPERATIONS binding its operations then take:
+// github-app Dispatch's, every operation, and github-app-read the daemons', the four reads alone.
+// A caller holding both takes github-app's, whose operations hold the other's.
+var roleApps = []struct{ role, app string }{{"github-app", "dispatch"}, {"github-app-read", "legion-daemond"}}
+
+// roleAccount is the caller a broker whose role front enforces answers for a caller whose own
+// token verified as address and whose request's header gives roles: named address, which a
+// handler logs when it acts, with the powers its roles give (rolePowers) and the App binding of
+// its strongest App role (roleApps). It names no issuers, since the front has verified the caller,
+// and no repositories, which roleCaller takes from the caller's BROKER_API_ACCOUNTS entry.
+func roleAccount(address string, roles rolefront.Roles) Account {
+	account := Account{Name: address}
+	for role, granted := range rolePowers {
+		if roles.Holds(role) {
+			account.powers |= granted
+		}
+	}
+	for _, row := range roleApps {
+		if roles.Holds(row.role) {
+			account.app = row.app
+			break
+		}
+	}
+	return account
+}
+
+// rolesGiving is every role of rolePowers that gives needs, sorted: the roles a refusal of a
+// caller that holds none of them names.
+func rolesGiving(needs power) []string {
+	var roles []string
+	for role, granted := range rolePowers {
+		if needs != noPower && granted&needs == needs {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	return roles
 }
 
 // routeHandler is a handler together with the authentication its signature needs, and, for a
@@ -672,7 +741,7 @@ func routes() []apiRoute {
 		// from — the body's approver, or a body naming none — it is the same 404 NOT_FOUND as an id
 		// no record has, and while Dispatch cannot say whether the person may see it, 503
 		// PROJECT_ACCESS_UNAVAILABLE.
-		{http.MethodPost, "/v1/credential-requests/{record}/approve", accountAuth(relaysDecisions, (*server).approveRecord)},
+		{http.MethodPost, "/v1/credential-requests/{record}/approve", accountScopedAuth(relaysDecisions, (*server).approveRecord)},
 		// Deny a pending machine login as the named person, who must type its code, on the
 		// caller's word and behind the same authentication and the same power as approve. A
 		// service's login a broker from before token logins opened is denied by anyone signed in
@@ -684,7 +753,7 @@ func routes() []apiRoute {
 		// private project hides it from, as for an id no record has, 503 PROJECT_ACCESS_UNAVAILABLE
 		// while Dispatch cannot answer for it, and otherwise 403 JUDGE_DECIDES or 403
 		// DECIDE_ON_BROKER_PAGE naming the page where a person signed in to the broker denies it.
-		{http.MethodPost, "/v1/credential-requests/{record}/deny", accountAuth(relaysDecisions, (*server).denyRecord)},
+		{http.MethodPost, "/v1/credential-requests/{record}/deny", accountScopedAuth(relaysDecisions, (*server).denyRecord)},
 		// Dismiss an expired credential request, a secret request or a machine login whose deadline
 		// passed before anybody decided it, as the named person, for good: it leaves every list
 		// that asks for expired records, the person's own and, for a shared request, everybody's.
@@ -703,7 +772,7 @@ func routes() []apiRoute {
 		// dismissal decides nothing and releases nothing.
 		{http.MethodPost, "/v1/credential-requests/{record}/dismiss", accountAuth(relaysDecisions, (*server).dismissRecord)},
 		// Find a pending machine login by the confirmation code its machine shows.
-		{http.MethodPost, "/v1/machine-logins/lookup", accountAuth(relaysDecisions, (*server).lookupMachineLogin)},
+		{http.MethodPost, "/v1/machine-logins/lookup", accountScopedAuth(relaysDecisions, (*server).lookupMachineLogin)},
 		// List the machine logins the named person may revoke, every service's, such as the Legion
 		// daemon's, whoever approved it, the person's own machines', and the logins of the person's
 		// own pods, that are not revoked and are unexpired or expired with a session still running,

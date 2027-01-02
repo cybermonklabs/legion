@@ -158,6 +158,9 @@ func rateLimitedRefusal(every time.Duration) *oauth.Refusal {
 // endpoint's is. That refusal and a form that does not parse (readOAuthForm) come before anything
 // reads which grant the request is, so neither writes the registered-session delegation's refusal
 // line: the provider writes it for each delegation it refuses (oauth's writeDelegationError).
+// Under an enforcing role front the request carries the roles and principal the front's subject
+// headers give its subject token (withSubjectRoles), from which a pod's token exchange takes its
+// scope, person, session and issuer in place of the exchange's account lists.
 func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if !s.tokenAllows(r) {
 		oauth.WriteRefusal(w, &oauth.Refusal{
@@ -170,7 +173,7 @@ func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if !readOAuthForm(w, r) {
 		return
 	}
-	s.deps.OAuth.Token(w, s.atPublicURL(r), s.deps.TokenHooks)
+	s.deps.OAuth.Token(w, s.atPublicURL(s.withSubjectRoles(r)), s.deps.TokenHooks)
 }
 
 // maxOAuthFormBytes caps an OAuth route's form body: a device authorization or token request is

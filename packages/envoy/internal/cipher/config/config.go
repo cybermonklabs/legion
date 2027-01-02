@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type Config struct {
@@ -225,6 +226,78 @@ type Config struct {
 	// account, each answering its caller, that caller's powers and, for a Kubernetes caller, the
 	// names of its issuers. Unset, no caller reaches those routes.
 	APIAccounts map[identity.Account]api.Account
+	// BROKER_ROLE_FRONT, BROKER_ROLE_GROUP, BROKER_ROLE_PRINCIPAL_PREFIX: the Envoy and Open Policy
+	// Agent front before the
+	// broker. The front verifies each caller's identity token, removes every copy of the
+	// X-Theorem-Roles, X-Theorem-Principal, X-Theorem-Subject-Roles and X-Theorem-Subject-Principal
+	// headers the client sent, and sets X-Theorem-Roles to the addresses of the front's groups that
+	// hold the caller, separated by commas, and X-Theorem-Principal to the caller's principal, one
+	// lowercase <name>@<project>.iam.gserviceaccount.com address. On the routes whose body carries
+	// the token a decision judges (POST /v1/oauth/token, POST /v1/launcher-credentials/token, POST
+	// /v1/enrollments and POST /v1/oauth/exchange/pod-sessions) it verifies that token too and sets
+	// the two subject headers to its groups and principal in the same forms. BROKER_ROLE_FRONT is
+	// off, the default when unset, or enforce; BROKER_ROLE_GROUP is the address of a role's group
+	// with {role} where the role goes, such as access-broker-{role}@example.com, one lowercase
+	// address with {role} once before the @, required under enforce. BROKER_ROLE_PRINCIPAL_PREFIX
+	// is the lowercase start of every workload principal's name (the deployment's, such as wp-),
+	// required under enforce: a pod's session name is the rest of its principal's name, and a
+	// principal outside the prefix keeps its whole local part. Off, the broker reads none of those
+	// headers, and a copy a client sends changes nothing.
+	//
+	// Under enforce the headers decide what the account lists decide while it is off:
+	//
+	//   - The powers of a caller of the routes BROKER_API_ACCOUNTS gives powers, from its own
+	//     X-Theorem-Roles: introspect (reading a token back), session-serve (the listener's word
+	//     that it is about to serve a session), decision-relay (relaying a person's decisions and
+	//     ending a broker token), grant-log (GET /v1/grant-log), group-set (PUT /v1/groups),
+	//     github-app (every App operation, under the dispatch binding of
+	//     BROKER_GITHUB_APP_OPERATIONS) and github-app-read (the four reads of the App, under the
+	//     legion-daemond binding). A request to one of those routes that carries no such header,
+	//     carries it twice or names an entry that is no address is 403 ROLE_HEADER_REFUSED, and a
+	//     caller in none of the groups a route needs is 403 ROLE_REQUIRED, naming them.
+	//   - Who may register a pod's session name (POST /v1/oauth/exchange/pod-sessions): a caller
+	//     whose X-Theorem-Roles names pod-register, in place of BROKER_POD_REGISTRARS' registrars;
+	//     the pod's subject roles must name exactly one exchange-<project> role, which the
+	//     registrar's roles name too, and none of read-only, jobs-<project> and pod-register, whose
+	//     pods' sessions are fixed (409 SESSION_FIXED). The pairs of BROKER_POD_REGISTRARS and
+	//     BROKER_POD_ENROLLMENT_REGISTRARS still hold each registrar to the accounts they name.
+	//   - The service of a service's token login and of its service routes: the one
+	//     service-<name> role of the token's roles, in place of BROKER_SERVICE_LOGINS; none or two
+	//     are refused.
+	//   - A Kubernetes pod's token exchange, from the subject headers, in place of
+	//     BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS and
+	//     BROKER_EXCHANGE_ISSUE_CREATE_PODS, none of which is read: read-only gives a token that
+	//     reads as the pod's one service-<name> role; jobs-<project> (jobs-public for the public
+	//     projects) a job's token over those projects; exchange-<project> a token acting for the
+	//     owner Dispatch names of that project, refused while Dispatch cannot say; issue-create
+	//     beside either of the last two lets the token create issues. Roles of two of those kinds,
+	//     or two exchange-<project> roles, are refused, and so is a pod with none unless it is a
+	//     person's pod, which the roster decides. The token's issuer is the issuer whose keys
+	//     verified it, any issuer of BROKER_K8S_OIDC_ISSUER. The session name comes from
+	//     X-Theorem-Subject-Principal: the rest of its name after BROKER_ROLE_PRINCIPAL_PREFIX, or
+	//     its whole local part outside that prefix, is the one session of a read-only or
+	//     jobs-<project> pod, which needs no registration. A pod whose roles name pod-register beside
+	//     one exchange-<project> role is that project's Legion daemon, whose one session is
+	//     legion-daemon:<PROJECT>, and whose token carries the legion-status right. Any other
+	//     exchange-<project> pod trades under the session it names, held to its pod's
+	//     registration. A missing, repeated or malformed principal is refused.
+	//   - A pod's enrollment (POST /v1/enrollments) is held to its subject roles beside the lists,
+	//     which still stand: the pod's one service-<name> role must be the service BROKER_SERVICES
+	//     binds its account to, and its exchange-<project> and jobs-<project> roles must cover the
+	//     projects the exchange's entry maps its account to; an entry's person must be the owner
+	//     Dispatch names of the entry's project.
+	//   - A VM's token exchange is held to its subject service-<name> role beside its
+	//     BROKER_VM_SERVICES entry, which must name the same service, and a VM entry that gives a
+	//     person or a job's projects is refused.
+	//
+	// The broker never falls back to a list. BROKER_API_ACCOUNTS, BROKER_POD_REGISTRARS,
+	// BROKER_SERVICE_LOGINS and the exchange lists are still read under enforce and refuse the boot
+	// as they do while it is off; BROKER_GITHUB_APP_REPOSITORIES still narrows the App operations
+	// of an account it names. The routes a person's sign-in, a session's or a machine credential's
+	// proof or the NATS settings authenticate read no header. A value of BROKER_ROLE_FRONT other
+	// than off or enforce, and a BROKER_ROLE_GROUP of another form, refuse the boot naming the
+	// setting. Group addresses are the deployment's, so the broker holds none of its own.
+	RoleFront rolefront.Front
 	// BROKER_EXCHANGE_INTROSPECTORS: the listed callers (BROKER_API_ACCOUNTS) that alone read back
 	// the tokens an exchange entry mints, as whitespace-separated
 	// <account>=<API account>[,<API account>…] entries, each account written as
@@ -3545,6 +3618,9 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
+	if cfg.RoleFront, err = rolefront.Load(getenv, "BROKER_ROLE_FRONT", "BROKER_ROLE_GROUP", "BROKER_ROLE_PRINCIPAL_PREFIX"); err != nil {
+		return Config{}, err
+	}
 	callers, err := parseAPIAccounts("BROKER_API_ACCOUNTS", getenv("BROKER_API_ACCOUNTS"), cfg.Identity)
 	if err != nil {
 		return Config{}, err
@@ -3625,7 +3701,7 @@ func Load(getenv func(string) string) (Config, error) {
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile, RolesDecide: cfg.RoleFront.Enforced()}
 	if err := cfg.Identity.WithShared(shared).Check(); err != nil {
 		return Config{}, err
 	}

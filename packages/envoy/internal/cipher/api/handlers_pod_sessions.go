@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 // thumbprintShape is an RFC 7638 SHA-256 thumbprint as a registrar sends it: 32 bytes,
@@ -78,8 +80,9 @@ type podSessionResponse struct {
 // a second pod uid registered for the same name, so a successor is never refused what its
 // predecessor held.
 //
-// The refusals come in this order: the body; the pod token; the list (403
-// POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
+// The refusals come in this order: the role front's of the registrar, under enforce
+// (refuseNoRegistrarRole); the body; the pod token; the role front's of the pod, under enforce
+// (refusePodOutsideRegistrar); the list (403 POD_REGISTRAR_NOT_LISTED); the caller's own pod (403 POD_CALLER_IS_THE_POD); the thumbprint
 // (400 THUMBPRINT_INVALID, then 400 THUMBPRINT_REQUIRED for an OIDC workload's token); the
 // generation (400 GENERATION_INVALID); the policy's; and then the store's (409
 // SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR, then 409 GENERATION_SUPERSEDED).
@@ -181,6 +184,9 @@ type podSessionResponse struct {
 // connections, so the instance the session moved away from is refused before the new one can
 // trade.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
+	if s.refuseNoRegistrarRole(w, r, registrar) {
+		return
+	}
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
@@ -195,6 +201,9 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 		return
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_INVALID", "the pod's ServiceAccount token does not verify")
+		return
+	}
+	if s.refusePodOutsideRegistrar(w, r, registrar, claims.Subject) {
 		return
 	}
 	if !s.deps.PodRegistrars.Lists(registrar.Subject, claims.Subject) {
@@ -279,6 +288,67 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 		}
 		writeJSON(w, http.StatusOK, podSessionResponse{PodUID: claims.PodUID, Session: body.Session, Thumbprint: stored.JKT, Generation: stored.Generation, ExpiresAt: stored.ExpiresAt})
 	}
+}
+
+// refuseNoRegistrarRole is registerPodSession's first step under an enforcing role front: a
+// request whose header the front did not set is 403 ROLE_HEADER_REFUSED (server.roles), and a
+// registrar whose header names no group of identity.PodRegisterRole is 403 ROLE_REQUIRED, naming
+// that group, each before the body is read. The front then decides who is a registrar, as
+// BROKER_POD_REGISTRARS does while it is off; the pairs of that list still hold each registrar to
+// the pod accounts it names, and refusePodOutsideRegistrar holds the pod to the registrar's
+// project. It writes nothing and reports false with the front off.
+func (s *server) refuseNoRegistrarRole(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) bool {
+	if !s.deps.RoleFront.Enforced() {
+		return false
+	}
+	roles, ok := s.roles(w, r)
+	if !ok {
+		return true
+	}
+	if !roles.Holds(identity.PodRegisterRole) {
+		writeError(w, http.StatusForbidden, "ROLE_REQUIRED", fmt.Sprintf("%s is not in the group %s, which registers a pod's session", registrar.Subject, s.deps.RoleFront.Group(identity.PodRegisterRole)))
+		return true
+	}
+	return false
+}
+
+// refusePodOutsideRegistrar is registerPodSession's role check of the pod, account, under an
+// enforcing role front, beside BROKER_POD_REGISTRARS' pairs, which still stand: the role front's
+// subject headers of the registration's token must name it in the group of exactly one
+// exchange-<project> role, which the registrar's own header names too, and in no group of
+// read-only, jobs-<project> or pod-register, whose pods' tokens all name the one session their
+// roles fix (the Kubernetes provider's rolePod) and are registered for none. It answers 403
+// ROLE_HEADER_REFUSED for a subject header the front refused, 409 SESSION_FIXED for a pod whose
+// roles fix its session and 403 ROLE_REQUIRED for any other pod, so a registrar registers the pods
+// of its own project alone, whose sessions a delegation then acts for. It writes nothing and
+// reports false with the front off.
+func (s *server) refusePodOutsideRegistrar(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount, account string) bool {
+	front := s.deps.RoleFront
+	if !front.Enforced() {
+		return false
+	}
+	own, ok := s.roles(w, r)
+	if !ok {
+		return true
+	}
+	pod := identity.ReadFrontRoles(front, r.Header, rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader)
+	if pod.Err != nil {
+		writeError(w, http.StatusForbidden, "ROLE_HEADER_REFUSED", pod.Err.Error())
+		return true
+	}
+	if pod.Roles.Holds(identity.ReadOnlyRole) || pod.Roles.Holds(identity.PodRegisterRole) || len(pod.Roles.Named(identity.JobsRolePrefix)) > 0 {
+		writeError(w, http.StatusConflict, "SESSION_FIXED",
+			fmt.Sprintf("%s's roles fix the session its tokens name, so its pods are registered for no name", account))
+		return true
+	}
+	projects, registrars := pod.Roles.Named(identity.ExchangeRolePrefix), own.Named(identity.ExchangeRolePrefix)
+	if len(projects) != 1 || !slices.Contains(registrars, projects[0]) {
+		writeError(w, http.StatusForbidden, "ROLE_REQUIRED",
+			fmt.Sprintf("%s registers the pods of its own %s<project> roles (%s), and the role front names %s in the groups of %s",
+				registrar.Subject, identity.ExchangeRolePrefix, strings.Join(registrars, ", "), account, strings.Join(projects, ", ")))
+		return true
+	}
+	return false
 }
 
 // podSessionToken verifies a registration's token, raw, and answers its claims and, for a token of
