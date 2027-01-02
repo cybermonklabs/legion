@@ -716,7 +716,7 @@ async function main() {
           target.dispatch,
           "/api/v2/issues",
           "POST",
-          { title, spec, project: target.project, repo: target.repo, parent: v.parent },
+        { title, spec, project: target.project, repo: target.repo, parent: v.parent, force: true },
           { "X-Dispatch-User": person }
         ).then((issue) => `Created ${issue.key}: `)
       : await cli(
