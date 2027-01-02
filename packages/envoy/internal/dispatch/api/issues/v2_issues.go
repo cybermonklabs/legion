@@ -633,20 +633,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	stands := func(kept *model.DecisionKeep) bool {
-		if kept == nil {
-			return false
-		}
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		return apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor))
-	}
-	if stands(decision.Kept) {
-		routing.WriteJSON(w, http.StatusOK, *decision.Kept)
-		return
-	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, stands)
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
