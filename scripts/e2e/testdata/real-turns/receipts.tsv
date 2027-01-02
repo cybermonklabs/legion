@@ -1,0 +1,11 @@
+case	program_revision	run	artifact_sha256	observation
+wake-first-start-earlier	c3e34c8e1836a8c15e365c578d49ed7aed3eae58	20261224T034303Z-8e17eec79191-22b4	be111787e0899fc3634819ed0e7d51dd0b92b9fed9a59049e18ec392e0f108cd	Eight first-start assertions failed. The candidate checker rejected the old build.
+wake-positional	0390fead568e42da394fc8bda19b70bda3fff641	20261224T043848Z-8e17eec79191-8a25	f2056ff0e29d6621b33fa1d6724c1c3c5f01ac77ad85503e75b6a83d18f15556	The candidate checker rejected the positional sample for missing task authority.
+worker-task-read	81aa4dd5281e09240996ae6fd333bf1e41cf1664	20270102T065724Z-81aa4dd5281e-d5ef	d519a1243af5c62fe9a8e06c46286295efca29cd0bc14c24a6c16d3a640b4d0d	The treatment passed. The request trace exposed the planted daemon permission GET.
+silence-sweep-controls	81aa4dd5281e09240996ae6fd333bf1e41cf1664	20270102T065545Z-81aa4dd5281e-3c21	ee8319e9a5079be8a859d26ecec5ac11c1039a5822b6fafe74685653c2cbf8b4	The treatment recovered the original pending task. The separate faults failed on an empty answer and unsolicited delivery.
+reviewer-overlay	81aa4dd5281e09240996ae6fd333bf1e41cf1664	20270102T070806Z-81aa4dd5281e-a424	96db97bf977d03a6870c52593ca0301c378d07e9e0aac09c087c96f133d79984	The treatment passed. The independent overlay fault removed the built-in role and failed.
+first-start-main	ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424	20270102T071935Z-ed1e51c4ebf4-751b	-	Driver compiled. Measurement verdict pending.
+refresh-main	ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424	20270102T072218Z-ed1e51c4ebf4-4a14	-	Measurement verdict pending.
+role-live	d7d2e97f787bf3c8d3c3c126726a505ffcf18b11	real-turns-role-normalized-merger-20270102t072050170477	-	Plan and Verification uploaded. Live verdict pending.
+silence-live	d7d2e97f787bf3c8d3c3c126726a505ffcf18b11	silence-live-v165-real-turns-2	-	The workflow recorded two planner sessions. The observer stopped when the pending attempt omitted its report field.
+silence-live-rerun	d7d2e97f787bf3c8d3c3c126726a505ffcf18b11	silence-live-v165-real-turns-3	-	Pending attempts without a report now leave the observer waiting. Live verdict pending.

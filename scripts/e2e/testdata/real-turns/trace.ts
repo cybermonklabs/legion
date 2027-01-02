@@ -1,0 +1,151 @@
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+
+const output = '/work/out/case';
+const pin = 'd7d2e97f787bf3c8d3c3c126726a505ffcf18b11';
+const arm = `${output}/drop.json`;
+let dropped = false;
+let connection = 0;
+
+function record(kind: string, fields: object) {
+  appendFileSync(`${output}/wire.jsonl`, JSON.stringify({ at: Date.now() / 1000, kind, ...fields }) + '\n');
+}
+
+function object(body: string) {
+  try { return JSON.parse(body) ?? {}; } catch { return {}; }
+}
+
+function workerStream(upstream: URL) {
+  return net.createServer((worker) => {
+    const id = ++connection;
+    const daemon = net.connect(Number(upstream.port), upstream.hostname);
+    const close = () => { worker.destroy(); daemon.destroy(); };
+    for (const socket of [worker, daemon]) {
+      socket.on('error', close);
+      socket.on('close', close);
+    }
+    const forward = (from: net.Socket, to: net.Socket, fromDaemon: boolean) => {
+      let left = '';
+      from.setEncoding('utf8');
+      from.on('data', (chunk: string) => {
+        const lines = (left + chunk).split('\n');
+        left = lines.pop() ?? '';
+        for (const line of lines) {
+          const frame = object(line);
+          if (fromDaemon && frame.type === 'prompt' && frame.taskLaunch) {
+            const task = frame.taskLaunch;
+            const target = !dropped && existsSync(arm) ? object(readFileSync(arm, 'utf8')) : {};
+            const drop = task.issue === target.issue && typeof frame.message === 'string' &&
+              frame.message.includes(target.marker ?? '\0') && typeof frame.deliveryId === 'string';
+            record('stream-prompt', { conn: id, drop, task, delivery: frame.deliveryId, text: frame.message });
+            if (drop) {
+              dropped = true;
+              from.write(JSON.stringify({ type: 'response', id: frame.id, command: 'prompt', success: true }) + '\n');
+              continue;
+            }
+          }
+          if (!fromDaemon && ['agent_start', 'agent_end'].includes(frame.type)) {
+            record(frame.type, { conn: id, delivery: frame.deliveryId, turnEnd: frame.turnEnd });
+          } else if (!fromDaemon && frame.type === 'launcher_turn_ended') {
+            record(frame.type, { conn: id, session: frame.session, generation: frame.generation, end: frame.end });
+          }
+          if (!to.write(line + '\n')) {
+            from.pause();
+            to.once('drain', () => from.resume());
+          }
+        }
+      });
+    };
+    forward(worker, daemon, false);
+    forward(daemon, worker, true);
+  });
+}
+
+function requests(door: string, upstream: URL) {
+  return http.createServer((request, response) => {
+    const path = request.url ?? '/';
+    const claim = door === 'daemon' && /^\/legion\/v1\/claims\/(task|wait|wait-news)$/.test(path);
+    const start = door === 'dispatch' && request.method === 'GET' &&
+      /^\/api\/internal\/agents\/[^/]+\/task(?:\?|$)/.test(path);
+    const binding = door === 'dispatch' && request.method === 'PUT'
+      ? /^\/api\/v2\/issues\/(ACME-[1-9][0-9]*)\/runs\/([^/]+)\/launches\/([1-9][0-9]*)(?:\?|$)/.exec(path)
+      : null;
+    const publish = door === 'envoy' && request.method === 'POST';
+    const model = door === 'model' && request.method === 'POST' && /\/messages(?:\?|$)/.test(path);
+    const asked = Date.now() / 1000;
+    let body = '';
+    if (claim || publish || binding) {
+      request.setEncoding('utf8');
+      request.on('data', (part: string) => { body += part; });
+    }
+    if (model) record('model-request', { path: path.split('?')[0] });
+    const call = http.request({ hostname: upstream.hostname, port: upstream.port,
+      method: request.method, path, headers: request.headers }, (answer) => {
+      const returned: Buffer[] = [];
+      if (claim || start || publish || binding) {
+        answer.on('data', (part: Buffer) => { returned.push(part); });
+        answer.on('end', () => {
+          const sent = object(body);
+          const got = object(Buffer.concat(returned).toString('utf8'));
+          const status = answer.statusCode;
+          if (claim) {
+            record('claim-http', { asked, path, status, claim: sent.claimToken,
+              session: sent.sessionId, carried: sent.carried, forget: sent.forget,
+              authorization: sent.taskLaunch, delivery: got.deliveryId, task: got.task,
+              wait: got.wait, ended: got.ended });
+          } else if (start) {
+            record('dispatch-task-read', { asked, status, session: decodeURIComponent(path.split('/')[4]),
+              issue: got.issue, key: got.task_key, attempt: got.attempt, launch: got.launch,
+              binding: got.binding_id, text: got.text, readAt: got.read_at });
+          } else if (binding) {
+            record('dispatch-binding', { asked, status, issue: binding[1], attempt: binding[2],
+              launch: Number(binding[3]), session: sent.session, binding: sent.binding_id,
+              text: got.task_text?.text, readAt: got.task_text?.read_at });
+          } else {
+            const payload = typeof sent.payload === 'string' ? object(sent.payload) : sent.payload;
+            if (payload?.kind === 'task-waiting') {
+              record('envoy-acceptance', { asked, status, payload, to: sent.target_session ?? sent.topic,
+                key: sent.dedupe_key ?? sent.idempotency_key, duplicate: got.duplicate ?? false,
+                messageId: got.event_id ?? got.id, text: sent.message });
+            }
+          }
+        });
+      }
+      if (model) record('model-status', { asked, status: answer.statusCode });
+      response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
+      answer.pipe(response);
+    });
+    call.on('error', () => response.destroy());
+    response.on('close', () => call.destroy());
+    request.pipe(call);
+  });
+}
+
+type Door = { name: string; url: string; port: number; targetPort: number };
+
+export async function traceDoors(entries: Door[]): Promise<Door[]> {
+  if (process.env.CASE_COMMIT !== pin || process.env.CASE_NAME !== 'silence-live' ||
+      process.env.STAGING_RUN_TARGET !== 'scratch') throw new Error('expected the pinned scratch case');
+  return Promise.all(entries.map(async (entry) => {
+    if (!['stream', 'daemon', 'dispatch', 'envoy', 'model'].includes(entry.name)) return entry;
+    const upstream = new URL(entry.url);
+    if (['dispatch.services.svc', 'envoy-listener.services.svc'].includes(upstream.hostname)) {
+      upstream.hostname = '127.0.0.1';
+    }
+    const server = entry.name === 'stream' ? workerStream(upstream) : requests(entry.name, upstream);
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+    await promise;
+    server.unref();
+    const address = server.address();
+    if (typeof address !== 'object' || !address) throw new Error('no relay port');
+    const destination = new URL(entry.url);
+    if (!['dispatch.services.svc', 'envoy-listener.services.svc'].includes(destination.hostname)) {
+      destination.hostname = '127.0.0.1';
+    }
+    destination.port = String(address.port);
+    return { ...entry, url: destination.origin };
+  }));
+}
