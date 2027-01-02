@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,27 +283,35 @@ func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 
 func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	t.Helper()
+	keys, err := route.QuerySchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, sorts := keys.Field("sort"); !sorts {
+		return route.Orders[0].Fixed
+	}
 	query, err := core.CompileV2Query(route.Query)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sort, sorts := query.Field("sort")
-	if !sorts {
-		return route.Orders[0].Fixed
+	sort, _ := query.Field("sort")
+	asked := sort.Fallback.Interface().(core.QuerySort)
+	if !route.HumaReads {
+		request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
+		if err != nil {
+			t.Fatalf("GET %s without a query: %v", route.Pattern, err)
+		}
+		decoded, _ := core.DecodedV2(request)
+		asked = reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort)
 	}
-	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
-	if err != nil {
-		t.Fatalf("GET %s without a query: %v", route.Pattern, err)
-	}
-	decoded, _ := core.DecodedV2(request)
-	order, named := routing.OrderNamed(route.Orders, reflect.ValueOf(decoded.Query).FieldByIndex(sort.Index).Interface().(core.QuerySort))
+	order, named := routing.OrderNamed(route.Orders, asked)
 	return named && order.Fixed
 }
 
 // TestEachDeclaredListIsReadWholeByItsNextPages holds each list of /api/v2, which is each GET whose
 // decoded query declares limit, and each case of an address with cases, named by the address and the
 // case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
-// backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
+// backwards, or in its one order where it takes no sort, one row to a page, by each page's next as it stands, while its rows join, leave and
 // change between two pages (pageFaults). It offers an order that no change moves, and is read in such
 // an order where the query names none.
 //
@@ -349,11 +358,20 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		if own := slices.Contains(listsWithACursorOfTheirOwn, name); own != (route.OwnPage != nil) {
 			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", name, route.OwnPage != nil, own)
 		}
+		query, err := route.QuerySchema()
+		if err != nil {
+			t.Fatalf("GET %s: %v", name, err)
+		}
+		_, sorts := query.Field("sort")
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
-				for _, sort := range []string{order.Name, "-" + order.Name} {
+				ways := []string{order.Name, "-" + order.Name}
+				if !sorts {
+					ways = []string{""}
+				}
+				for _, sort := range ways {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
 						t.Errorf("GET %s, sort=%s: %s", name, sort, fault)
 					}
@@ -385,7 +403,7 @@ const readBeforeTheChange = 3
 func pageFaults(list pagedList, sort string, fixed bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	descending := sort[0] == '-'
+	descending := strings.HasPrefix(sort, "-")
 
 	list.seed()
 	whole, total, err := list.page(list.send, sort, 100)
@@ -476,8 +494,16 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	return ids, answer, nil
 }
 
+func (list pagedList) pageOf(sort string, limit int) string {
+	query := url.Values{"limit": {strconv.Itoa(limit)}}
+	if sort != "" {
+		query.Set("sort", sort)
+	}
+	return apitest.WithQuery(list.target, query.Encode())
+}
+
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
+	ids, answer, err := list.read(send, list.pageOf(sort, limit))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
@@ -486,7 +512,7 @@ func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort st
 
 func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 	var read []string
-	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
+	target := list.pageOf(sort, 1)
 	for pages := 1; pages <= 50; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {
