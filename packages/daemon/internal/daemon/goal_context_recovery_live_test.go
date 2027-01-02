@@ -379,7 +379,7 @@ func (r *goalContextRecovery) approve(want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.person(http.MethodPost, dispatchReviews(r.spec), dispatchApproval(), &review)
 	if review.Version != want || review.State != "approved" {
 		r.t.Fatalf("spec approval = %+v, want approved version %d", review, want)
 	}

@@ -391,7 +391,7 @@ Review the work and fail it, naming it, where it is wrong.
 The default branch contains the published document.
 :::
 `, control))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(verification), dispatchApproval(), http.StatusCreated, nil)
 	document := r.repo.Commit(t, "main", map[string]string{"document.md": "An independent document check\n"}, "publish the checked document")
 	r.git.Run(r.repo.Dir(), "git", "cat-file", "-e", document+":document.md")
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{

@@ -764,7 +764,7 @@ func (r *versionNewsLive) requestApproval(architect *versionNewsClaimant, tree *
 	var opened struct {
 		Ask *versionNewsApproval `json:"ask"`
 	}
-	r.dispatchAgent(http.MethodPost, "/api/v1/artifacts/"+tree.spec+"/approval-requests", body, http.StatusCreated, &opened)
+	r.dispatchAgent(http.MethodPost, "/api/v2/artifacts/"+tree.spec+"/approval-requests", body, http.StatusCreated, &opened)
 	if opened.Ask == nil {
 		r.fail("the approval request of %s's spec opened no ask", tree.root().key)
 	}
@@ -777,11 +777,11 @@ func (r *versionNewsLive) approve(artifact string, want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.dispatchAs(versionNewsPerson, http.MethodPost, dispatchReviews(artifact), dispatchApproval(), &review)
 	if review.Version != want || review.State != "approved" {
 		r.fail("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}
-	r.note("POST /api/v1/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
+	r.note("POST %s as %s: approved version %d", dispatchReviews(artifact), versionNewsPerson, want)
 }
 
 func (r *versionNewsLive) openTree(tree *versionNewsTree) {

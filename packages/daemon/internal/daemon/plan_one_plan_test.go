@@ -191,7 +191,7 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(spec), dispatchApproval(), http.StatusCreated, nil)
 	r.worker(claim.RoleArchitect)
 	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, r.key, record.DesignStepSpec, spec, version); err != nil {
 		r.t.Fatal(err)

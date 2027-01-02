@@ -572,7 +572,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		failed = f.failedLaunchBeforeHandover(source.Key)
 	}
 	question := "Can we remove the original compatibility seam?"
-	status, questionBody := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks",
+	status, questionBody := dispatchAnswerAs(t, f.board.base, http.MethodPost, dispatchAsks(source.Key),
 		map[string]any{"question": question}, asPerson)
 	if status != http.StatusCreated {
 		t.Fatalf("create the original pending question: HTTP %d %s", status, questionBody)

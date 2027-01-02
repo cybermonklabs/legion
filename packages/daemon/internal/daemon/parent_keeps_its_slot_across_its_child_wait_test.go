@@ -388,8 +388,8 @@ func (r *parentWaitRig) verification(issue, check string) {
 	if uploaded.Artifact.ID == "" {
 		r.t.Fatalf("Dispatch uploaded the verification of %s without an id", issue)
 	}
-	status, answer := dispatchAnswerWith(r.t, r.board.base, http.MethodPost, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/reviews",
-		map[string]any{"state": "approved"}, signedInAsThePerson)
+	status, answer := dispatchAnswerWith(r.t, r.board.base, http.MethodPost, dispatchReviews(uploaded.Artifact.ID),
+		dispatchApproval(), signedInAsThePerson)
 	if status != http.StatusCreated {
 		r.t.Fatalf("the person's approval of the verification of %s = %d %s", issue, status, answer)
 	}

@@ -1617,7 +1617,7 @@ func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
 
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPost, dispatchReviews(issue.spec), dispatchApproval(), http.StatusCreated, nil)
 	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})

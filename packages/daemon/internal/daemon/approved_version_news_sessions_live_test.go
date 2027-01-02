@@ -628,13 +628,13 @@ func (r *sessionsRun) version2(artifact string) (bool, string) {
 
 func (r *sessionsRun) approvalAsks(key string) []string {
 	r.t.Helper()
-	var asks []struct {
+	var asks dispatchRows[struct {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`
-	}
-	r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, http.StatusOK, &asks)
+	}]
+	r.dispatchAgent(http.MethodGet, dispatchAsks(key)+"?limit=200", nil, http.StatusOK, &asks)
 	var approvals []string
-	for _, ask := range asks {
+	for _, ask := range asks.Items {
 		if ask.Kind == "approval" {
 			approvals = append(approvals, ask.ID)
 		}
@@ -667,7 +667,7 @@ func (r *sessionsRun) approve(artifact string, want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.dispatchAs(http.MethodPost, dispatchReviews(artifact), dispatchApproval(), &review)
 	if review.Version != want || review.State != "approved" {
 		r.t.Fatalf("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}

@@ -294,7 +294,7 @@ func joinedChecksAttestTheirNamedInputs(t *testing.T, order []string) {
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(verification), dispatchApproval(), http.StatusCreated, nil)
 	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#a role="implementer" merges="false" workspace="worktree"}
 Implement A.
@@ -617,7 +617,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 Both inputs work together in the joined tree.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(verification), dispatchApproval(), http.StatusCreated, nil)
 	planBlock := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	inputs := planBlock + "a " + planBlock + "b"
 	if control == "early-start" {
@@ -1763,7 +1763,7 @@ func approveAttestationCheck(r *tasksRig) {
 The implementation passes on its reported revision.
 :::
 `, attestationCheck))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(id), dispatchApproval(), http.StatusCreated, nil)
 }
 
 func recordAttestationCheck(r *tasksRig, head, verdict string) string {

@@ -61,7 +61,7 @@ func TestAPrerequisiteTesterRetriesItselfBeforeItsImplementationStarts(t *testin
 The revision passes the independent check.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(verification), dispatchApproval(), http.StatusCreated, nil)
 	block := "dispatch://" + r.key + "/artifact/plan-md#b-"
 	artifact := r.document("plan.md", fmt.Sprintf(`:::plan_task{#preflight role="tester" workspace="worktree"}
 Check the prerequisite at the main revision before any implementation.

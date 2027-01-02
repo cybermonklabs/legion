@@ -137,6 +137,22 @@ func dispatchCallAs(t *testing.T, baseURL, method, path string, body, into any, 
 	}
 }
 
+type dispatchRows[T any] struct {
+	Items []T `json:"items"`
+}
+
+func dispatchReviews(artifact string) string { return "/api/v2/artifacts/" + artifact + "/reviews" }
+
+func dispatchApproval() map[string]any { return map[string]any{"state": "approved"} }
+
+func dispatchAsks(issue string) string { return "/api/v2/issues/" + issue + "/asks" }
+
+func dispatchAskState(ask string) string { return "/api/v2/asks/" + ask + "/state" }
+
+func dispatchAnswer(selected string) map[string]any {
+	return map[string]any{"state": "answered", "selected": []string{selected}, "expected_edited_at": nil}
+}
+
 type scratchActor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -510,8 +526,8 @@ func (r *personHandoverRig) comment(key, body string) {
 
 func (r *personHandoverRig) approveDocument(artifactID string, credential func(*http.Request)) (int, []byte, scratchReview) {
 	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
-		map[string]any{"state": "approved"}, credential)
+	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, dispatchReviews(artifactID),
+		dispatchApproval(), credential)
 	var review scratchReview
 	if status == http.StatusCreated {
 		if err := json.Unmarshal(answer, &review); err != nil {
@@ -551,9 +567,9 @@ func (r *personHandoverRig) mintPersonalToken(name string, scopes ...string) str
 
 func (r *personHandoverRig) reviews(artifactID string) []scratchReview {
 	r.t.Helper()
-	var listed []scratchReview
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, &listed)
-	return listed
+	var listed dispatchRows[scratchReview]
+	dispatchCall(r.t, r.baseURL, http.MethodGet, dispatchReviews(artifactID), nil, &listed)
+	return listed.Items
 }
 
 func (r *personHandoverRig) editDocument(artifactID string, ops ...map[string]string) int {
@@ -671,9 +687,9 @@ type scratchAsk struct {
 
 func (r *personHandoverRig) asks(key string) []scratchAsk {
 	r.t.Helper()
-	var asks []scratchAsk
-	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
-	return asks
+	var asks dispatchRows[scratchAsk]
+	dispatchCall(r.t, r.baseURL, http.MethodGet, dispatchAsks(key)+"?limit=200", nil, &asks)
+	return asks.Items
 }
 
 func (r *personHandoverRig) processed(source, id string) bool {
@@ -698,13 +714,13 @@ func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	r.t.Helper()
 	var found string
 	testwait.Eventually(r.t, "Dispatch to index the ask block "+blockID+" of "+key, func() bool {
-		var asks []struct {
+		var asks dispatchRows[struct {
 			ID      string  `json:"id"`
 			BlockID *string `json:"block_id"`
 			State   string  `json:"state"`
-		}
-		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
-		for _, ask := range asks {
+		}]
+		dispatchCall(r.t, r.baseURL, http.MethodGet, dispatchAsks(key)+"?limit=200", nil, &asks)
+		for _, ask := range asks.Items {
 			if ask.BlockID != nil && *ask.BlockID == blockID && ask.State == "open" {
 				found = ask.ID
 				return true
@@ -717,8 +733,7 @@ func (r *personHandoverRig) blockAsk(key, blockID string) string {
 
 func (r *personHandoverRig) answerBlock(askID, selected string) {
 	r.t.Helper()
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
-		map[string]any{"selected": []string{selected}, "expected_edited_at": nil}, nil)
+	dispatchCall(r.t, r.baseURL, http.MethodPut, dispatchAskState(askID), dispatchAnswer(selected), nil)
 }
 
 func (r *personHandoverRig) addReading(key, artifactID, blockID, reading string) int {

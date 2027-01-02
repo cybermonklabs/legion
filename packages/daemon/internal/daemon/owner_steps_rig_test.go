@@ -214,7 +214,7 @@ func (r *ownerStepsRig) openGate(first phase.Phase) {
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(spec), dispatchApproval(), http.StatusCreated, nil)
 	r.worker(claim.RoleArchitect)
 	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, r.key, record.DesignStepSpec, spec, 1); err != nil {
 		r.t.Fatal(err)

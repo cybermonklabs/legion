@@ -308,7 +308,7 @@ func (r *statesProof) writeChecks(key, checks string) (document string) {
 
 func (r *statesProof) approveDocuments(key, checks string) {
 	for _, document := range []string{r.dispatch.issue(key).PrimaryArtifactID, checks} {
-		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+document+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+		r.dispatch.user(http.MethodPost, dispatchReviews(document), dispatchApproval(), http.StatusCreated, nil)
 	}
 }
 

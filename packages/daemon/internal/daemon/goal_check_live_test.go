@@ -355,7 +355,7 @@ func (r *goalLive) stage(clean bool) {
 		time.Sleep(goalLiveHoldGap)
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.child, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(r.spec), dispatchApproval(), http.StatusCreated, nil)
 	approvedAt := time.Now().UTC()
 	r.planBefore = goalLivePlanText(r.key, r.key, tasks)
 	checksum := goalLiveTask{id: "checksum", serves: "r-checksum", body: "Write the completed export's checksum in a sidecar file."}
@@ -1620,7 +1620,7 @@ func (r *goalLive) approveChangedSpec() int {
 		Version int
 		State   string
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, &reviewed)
+	r.person(http.MethodPost, dispatchReviews(r.spec), dispatchApproval(), http.StatusCreated, &reviewed)
 	if reviewed.Version != 2 || reviewed.State != "approved" {
 		r.t.Fatalf("concurrent approval: %+v", reviewed)
 	}

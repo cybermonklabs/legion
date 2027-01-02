@@ -198,7 +198,7 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				"POST /legion/v1/claims/ready (registered architect)",
 				"POST /legion/v1/gates/register (issue " + parent.Key + ", artifact " + parent.PrimaryArtifactID + ", version 1)",
 			}
-			approval := "POST /api/v1/artifacts/" + parent.PrimaryArtifactID + "/reviews (state approved, person smoke)"
+			approval := "POST " + dispatchReviews(parent.PrimaryArtifactID) + " (state approved, person smoke)"
 			if form == "held-parent" {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)

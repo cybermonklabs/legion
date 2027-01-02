@@ -42,8 +42,8 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]string{
 		"name": "verification.md", "content": ":::check{#d1 when=\"default_branch\"}\nThe default branch carries the document.\n:::\n",
 	}, &uploaded, asSession)
-	if status, answer := dispatchAnswerWith(t, r.board.base, http.MethodPost, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/reviews",
-		map[string]any{"state": "approved"}, signedInAsThePerson); status != http.StatusCreated {
+	if status, answer := dispatchAnswerWith(t, r.board.base, http.MethodPost, dispatchReviews(uploaded.Artifact.ID),
+		dispatchApproval(), signedInAsThePerson); status != http.StatusCreated {
 		t.Fatalf("premise: the person's approval of the verification of %s: HTTP %d %s", r.issue, status, answer)
 	}
 	result := func(verdict, observed string) {

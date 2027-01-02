@@ -265,7 +265,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	}
 	if requestV3 {
 		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost,
-			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+			"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			withSessionActor(t, map[string]any{"summary": "Review the requirement to read three records."}), asSession)
 		if status != http.StatusCreated {
 			t.Fatalf("open the explicit Spec v3 request: HTTP %d %s", status, answer)

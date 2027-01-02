@@ -157,7 +157,7 @@ func (r *stepRecordsRig) approvedIssueIn(title, parent string) (createdIssue, st
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(created.PrimaryArtifactID), dispatchApproval(), http.StatusCreated, nil)
 	return created.createdIssue, created.PrimaryArtifactID
 }
 

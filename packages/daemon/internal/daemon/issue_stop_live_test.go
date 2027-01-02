@@ -46,7 +46,7 @@ func implementedThenReviewed(issue string) string {
 func (r *ownerStepsRig) openTaskGate() {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(spec), dispatchApproval(), http.StatusCreated, nil)
 }
 
 func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role, from int) claim.Token {

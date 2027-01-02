@@ -361,12 +361,12 @@ func (r *dispatchBrokerRig) call(method, path string, person bool, body any, wan
 
 func (r *dispatchBrokerRig) askID(issue, question string) string {
 	r.t.Helper()
-	var asks []struct {
+	var asks dispatchRows[struct {
 		ID       string `json:"id"`
 		Question string `json:"question"`
-	}
-	r.call(http.MethodGet, "/api/v1/issues/"+issue+"/asks?state=all", false, nil, http.StatusOK, &asks)
-	for _, ask := range asks {
+	}]
+	r.call(http.MethodGet, dispatchAsks(issue)+"?limit=200", false, nil, http.StatusOK, &asks)
+	for _, ask := range asks.Items {
 		if strings.HasPrefix(ask.Question, question) {
 			return ask.ID
 		}

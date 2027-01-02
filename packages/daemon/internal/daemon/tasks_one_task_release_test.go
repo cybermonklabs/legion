@@ -279,7 +279,7 @@ func TestAnImportedTesterEndsItsOwnAttemptAndStartsTheReviewer(t *testing.T) {
 Verify the change the earlier release left on the issue branch.
 :::
 `)
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, dispatchReviews(verification), dispatchApproval(), http.StatusCreated, nil)
 	facts := report.Facts{Summary: "Tested the retained change.", Verdict: "pass", Commit: head, Body: "{}"}
 	receipt := submitTypedPlanReport(t, client, tester, start, facts)
 	decided := readTypedPlan(t, client, r.key)

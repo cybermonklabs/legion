@@ -78,7 +78,7 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 			r.t.Fatalf("Dispatch made issue %s, want %s", issue.Key, key)
 		}
 		if approve {
-			r.person(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+			r.person(http.MethodPost, dispatchReviews(issue.PrimaryArtifactID), dispatchApproval(), http.StatusCreated, nil)
 		}
 		changes := map[string]any{"status": status}
 		if key == r.key || key == file.Parent || key == file.RootIssue {

@@ -33,7 +33,7 @@ func v87ApprovedIssue(r *stepRecordsRig, title string) (createdIssue, string) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, &review)
+	r.person(http.MethodPost, dispatchReviews(created.PrimaryArtifactID), dispatchApproval(), http.StatusCreated, &review)
 	if review.Version != 1 || review.State != "approved" {
 		r.t.Fatalf("the person's review of the spec of %s = %s at version %d, want approved at version 1", created.Key, review.State, review.Version)
 	}

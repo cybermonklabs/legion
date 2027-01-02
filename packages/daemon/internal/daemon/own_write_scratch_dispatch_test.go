@@ -50,7 +50,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	baseURL := board.base
 	pool := isolatedOutboxPool(t)
 	issue := createScratchDispatchIssue(t, baseURL)
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPost, dispatchAsks(issue), map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()

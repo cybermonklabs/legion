@@ -187,14 +187,14 @@ func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {
 		basisDispatchEventHandled(t, r.cfg.NatsURLs[0], r.cfg.Project, r.key, events[at])
 	}
 	handled("artifact.version")
-	var reviews []scratchReview
-	r.person(http.MethodGet, "/api/v1/artifacts/"+spec+"/reviews", nil, http.StatusOK, &reviews)
-	if len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
+	var reviews dispatchRows[scratchReview]
+	r.person(http.MethodGet, dispatchReviews(spec), nil, http.StatusOK, &reviews)
+	if len(reviews.Items) != 1 || reviews.Items[0].Version != 1 || reviews.Items[0].State != "approved" {
 		t.Fatalf("the later draft must remain unapproved while the first approval stands: %+v", reviews)
 	}
 	assertRunning("the later unapproved draft")
 	var approved scratchReview
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, &approved)
+	r.person(http.MethodPost, dispatchReviews(spec), dispatchApproval(), http.StatusCreated, &approved)
 	if approved.Version != 2 || approved.State != "approved" {
 		t.Fatalf("the later approval did not approve Spec v2: %+v", approved)
 	}

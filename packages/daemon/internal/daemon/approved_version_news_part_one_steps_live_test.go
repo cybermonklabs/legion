@@ -188,13 +188,13 @@ func (r *versionNewsLive) a3() {
 	r.openTree(implementing)
 
 	key := implementing.root().key
-	var asks []struct {
+	var asks dispatchRows[struct {
 		ID      string  `json:"id"`
 		BlockID *string `json:"block_id"`
-	}
-	r.dispatchAs(versionNewsPerson, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
+	}]
+	r.dispatchAs(versionNewsPerson, http.MethodGet, dispatchAsks(key)+"?limit=200", nil, &asks)
 	wave := ""
-	for _, ask := range asks {
+	for _, ask := range asks.Items {
 		if ask.BlockID != nil && *ask.BlockID == "wave" {
 			wave = ask.ID
 		}
@@ -203,8 +203,8 @@ func (r *versionNewsLive) a3() {
 		r.fail("Dispatch lists no ask of the ask block wave on %s: %+v", key, asks)
 	}
 	mark := time.Now()
-	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/asks/"+wave+"/answer", map[string]any{"selected": []string{"Two"}, "expected_edited_at": nil}, nil)
-	r.note("POST /api/v1/asks/%s/answer as %s: Two", wave, versionNewsPerson)
+	r.dispatchAs(versionNewsPerson, http.MethodPut, dispatchAskState(wave), dispatchAnswer("Two"), nil)
+	r.note("PUT %s as %s: Two", dispatchAskState(wave), versionNewsPerson)
 	r.awaitSteps(implementing, "the answer's version of "+key+"'s spec approved in the daemon's gate", func(views map[record.DesignStep]api.GatedStepView) bool {
 		view := views[record.DesignStepSpec]
 		return view.CurrentVersion == 2 && view.Status == api.GatedStepApproved
