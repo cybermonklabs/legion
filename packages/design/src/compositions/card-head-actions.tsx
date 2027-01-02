@@ -89,9 +89,10 @@ function SnoozePlace({
   const tooltips = useTooltipsOn();
   const { hint, list, press, says, until, word } = snooze;
   const place = useRef<HTMLSpanElement>(null);
+  const pressed = useRef(false);
   const leftWithFocus = useRef(false);
   const [noteFocus] = useState(() => (button: HTMLButtonElement) => () => {
-    leftWithFocus.current = button === document.activeElement;
+    leftWithFocus.current = pressed.current && button === document.activeElement;
   });
   const picks = list !== undefined;
   useLayoutEffect(() => {
@@ -159,7 +160,13 @@ function SnoozePlace({
             className={`${GHOST} ${TIGHT_SQUARE} bg-badge-info-raised text-filter-active-ink`}
             data-design-dense=""
             data-design-focus=""
-            onClick={press.onPress}
+            onBlur={() => {
+              pressed.current = false;
+            }}
+            onClick={(event) => {
+              pressed.current = true;
+              press.onPress(event);
+            }}
             onKeyDown={pressOnce()}
             ref={noteFocus}
             title={tooltips ? hint : undefined}

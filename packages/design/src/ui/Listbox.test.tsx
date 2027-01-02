@@ -290,7 +290,7 @@ test("the status line is drawn empty before it takes its words, also where it op
   watch.observe(document.body, { childList: true, subtree: true });
   const view = render(<ListboxStatus>No labels</ListboxStatus>);
   try {
-    expect((await screen.findByText("No labels")).closest("[role='status']")).not.toBeNull();
+    expect((await screen.findByText("No labels")).closest("[aria-live='polite']")).not.toBeNull();
     for (const change of watch.takeRecords())
       for (const node of change.addedNodes)
         drawn.push(`${node.nodeName} ${(node as Element).getAttribute("role")}`);

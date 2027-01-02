@@ -110,7 +110,7 @@ export function ListboxStatus({ children }: { readonly children: string | undefi
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   return (
-    <div role="status">
+    <div aria-atomic="true" aria-live="polite">
       {children === undefined || !mounted ? null : <ListboxNote>{children}</ListboxNote>}
     </div>
   );

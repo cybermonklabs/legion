@@ -162,7 +162,7 @@ const LIMITS: readonly {
   },
   {
     rule: "a snoozed head keeps the snooze's date, and drops it below",
-    rem: 36,
+    rem: 48,
     query: "&snooze=cleared",
     drawn: async (card, full) => {
       await expect(
