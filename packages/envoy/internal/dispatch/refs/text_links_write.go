@@ -20,10 +20,12 @@ const isWholeTextLink = `r.from_kind = any(array[p.from_kind]) and r.from_id = a
 		  and (r.kind, r.to_kind, r.to_id) <= ('mentions', p.to_kind, p.to_id)
 		  and (r.to_id || '') = p.to_id`
 
-const namedTextLinks = `with p as materialized (
+func namedTextLinks(arrays, columns string) string {
+	return `with p as materialized (
 			select $1::text as from_kind, $2::uuid as from_id, named.*
-			from unnest($3::text[], $4::text[], $5::text[], $6::text[]) as named (block_id, kind, to_kind, to_id)
+			from unnest($3::text[], $4::text[], $5::text[], $6::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
 		)`
+}
 
 func queueDroppedTextLinks(b *store.WriteBatch, kind, id string, dropped []blockPair) {
 	if len(dropped) == 0 {
@@ -31,32 +33,40 @@ func queueDroppedTextLinks(b *store.WriteBatch, kind, id string, dropped []block
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(dropped)
 	b.Queue(fmt.Sprintf("delete the links that the blocks of %s %s dropped", kind, id), `
-		`+namedTextLinks+`
+		`+namedTextLinks("", "")+`
 		delete from text_links r using p where `+isNamedTextLink+`
 	`, kind, id, blockIDs, kinds, toKinds, toIDs)
 }
 
-// queueItemTextLinks adds the links of pairs that the text does not hold yet, and takes away the row of the whole text
-// for each target that a block names now. inherits gives such a link the time and the event of that row, for a text
-// whose blocks nobody has indexed before.
-func queueItemTextLinks(b *store.WriteBatch, kind, id string, pairs []blockPair, at time.Time, inherits bool) {
-	if len(pairs) == 0 {
+// queueTextLinks adds the links that the text does not hold yet, and takes away the row of the whole text for each
+// target that a block names now. inherits gives such a link the time and the event of that row, for a text whose blocks
+// nobody has indexed before.
+func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []indexedLink, inherits bool) {
+	if len(links) == 0 {
 		return
+	}
+	pairs := make([]blockPair, len(links))
+	createdAts := make([]time.Time, len(links))
+	sourceSeqs, sourceEvents := make([]*int64, len(links)), make([]*int64, len(links))
+	for position, link := range links {
+		pairs[position], createdAts[position] = link.blockPair, link.createdAt
+		sourceSeqs[position], sourceEvents[position] = link.sourceSeq, link.sourceEvent
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
 	b.Queue(fmt.Sprintf("record the links of the blocks of %s %s", kind, id), `
-		`+namedTextLinks+`,
+		`+namedTextLinks(", $7::timestamptz[], $8::bigint[], $9::bigint[]", ", created_at, source_seq, source_event")+`,
 		whole as (
 			delete from text_links r using (select distinct from_kind, from_id, to_kind, to_id from p) p
 			where `+isWholeTextLink+`
 			returning r.to_kind, r.to_id, r.created_at, r.source_seq, r.source_event
 		)
-		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, source_seq, source_event)
-		select p.from_kind, p.from_id, p.block_id, p.kind, p.to_kind, p.to_id, coalesce(w.created_at, $7), w.source_seq, w.source_event
-		from p left join whole w on $8::boolean and w.to_kind = p.to_kind and w.to_id = p.to_id
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at, source_seq, source_event)
+		select p.from_kind, p.from_id, p.block_id, p.kind, p.to_kind, p.to_id, $10,
+		       coalesce(w.created_at, p.created_at), coalesce(w.source_seq, p.source_seq), coalesce(w.source_event, p.source_event)
+		from p left join whole w on $11::boolean and w.to_kind = p.to_kind and w.to_id = p.to_id
 		where not exists (select from text_links r where `+isNamedTextLink+`)
 		on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do nothing
-	`, kind, id, blockIDs, kinds, toKinds, toIDs, at, inherits)
+	`, kind, id, blockIDs, kinds, toKinds, toIDs, createdAts, sourceSeqs, sourceEvents, version, inherits)
 }
 
 const isHeldByTheText = `h.from_kind = $1 and h.from_id = $2::uuid and h.to_kind = %[1]s.to_kind and h.to_id = (%[1]s.to_id collate "C")`
@@ -78,14 +88,29 @@ var settleWholeTextLinksStatement = `
 		on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do nothing
 	`
 
-// stampTextLinksStatement gives the links that a write has made the event of that write. references.published only
-// publishes a version, so the event of the version is what made its links.
+// takesTheEvent gives a link the event e of the write that made it. references.published only publishes a version, so the
+// event of the version is what made its links.
+const takesTheEvent = `source_seq = e.id, source_event = nullif(case when e.type = 'references.published'
+			then coalesce((e.payload ->> 'version_event_id')::bigint, 0) else e.id end, 0)`
+
 func stampTextLinksStatement(event string) string {
 	return `
-		update text_links l set source_seq = e.id, source_event = nullif(case when e.type = 'references.published'
-			then coalesce((e.payload ->> 'version_event_id')::bigint, 0) else e.id end, 0)
+		update text_links l set ` + takesTheEvent + `
 		from events e
 		where e.id = ` + event + ` and l.from_kind = $1 and l.from_id = $2::uuid and l.source_seq is null`
+}
+
+func queueNamedTextLinksStamp(b *store.WriteBatch, kind, id string, pairs []blockPair) {
+	if len(pairs) == 0 {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
+	b.Queue(fmt.Sprintf("give the links that a batch added to %s %s its event", kind, id), `
+		`+namedTextLinks("", "")+`
+		update text_links r set `+takesTheEvent+`
+		from p, events e
+		where e.id = `+store.LatestEventID+` and `+isNamedTextLink+` and r.source_seq is null
+	`, kind, id, blockIDs, kinds, toKinds, toIDs)
 }
 
 // isLinkOfTheQuestion is for the link h of the question $2. The question is a part of its own, beside its options and its

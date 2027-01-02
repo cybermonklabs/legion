@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -156,4 +157,35 @@ func TestTextLinksWriter(t *testing.T) {
 			t.Errorf("the save left the text open: %q", open)
 		}
 	})
+}
+
+func TestTextLinksWriterOfADocument(t *testing.T) {
+	t.Parallel()
+	document := newParentDocument(t, parentDatabase(t), "WRITER", "spec")
+	require := func(when string, want ...string) {
+		t.Helper()
+		got := linesIn(t, document.database.Pool, `
+			select concat_ws(' ', block_id, kind, to_id, coalesce(created_version::text, '-'), coalesce(source_seq::text, '-'), coalesce(source_event::text, '-'))
+			from text_links where from_id = $1::uuid order by 1`, document.artifact)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, text_links holds %q, want %q", when, got, want)
+		}
+	}
+	one := document.writeBatched(t, 1, citingPart("a", "paragraph", "CORE-2"), citingPart("b", "paragraph", "CORE-2"), citingPart("c", "requirement", "CORE-3"))
+	first := fmt.Sprintf("%d %[1]d", one.record.event)
+	require("before a pass indexes its blocks", " mentions CORE-2 - "+first, " mentions CORE-3 - "+first)
+	one.index(t, 100, 0)
+	require("after the first index", "a mentions CORE-2 1 "+first, "b mentions CORE-2 1 "+first, "c mentions CORE-3 1 "+first)
+
+	two := document.writeBatched(t, 2, citingPart("a", "paragraph", "CORE-2"), citingPart("c", "requirement", "CORE-3"),
+		citingPart("d", "paragraph", "CORE-4"), citingPart("e", "paragraph", "CORE-3"))
+	second := fmt.Sprintf("%d %[1]d", two.record.event)
+	require("after a version whose blocks wait for a pass",
+		" mentions CORE-4 - "+second, "a mentions CORE-2 1 "+first, "b mentions CORE-2 1 "+first, "c mentions CORE-3 1 "+first)
+	published := two.lastBatch(t, two.prepare(t))
+	require("after the late index", "a mentions CORE-2 1 "+first, "c mentions CORE-3 1 "+first,
+		"d mentions CORE-4 2 "+second, fmt.Sprintf("e mentions CORE-3 2 %d %d", published, two.record.event))
+
+	document.inTransaction(t, "forget the document", func(ctx context.Context, tx pgx.Tx) error { return ForgetDocument(ctx, tx, document.artifact) })
+	require("after the document is removed")
 }

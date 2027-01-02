@@ -40,7 +40,7 @@ type blockChoice struct {
 	rows    map[string]struct{}
 	pairs   []blockPair
 	deleted map[string]struct{}
-	dropped map[blockPairKey]struct{}
+	dropped map[blockPair]struct{}
 }
 
 func (v VersionBlocks) nodes() versionNodes {
@@ -63,7 +63,7 @@ func (c *blockChoice) deletes(blockID string) bool {
 	return chosen
 }
 
-func (c *blockChoice) drops(link blockPairKey) bool {
+func (c *blockChoice) drops(link blockPair) bool {
 	if c == nil {
 		return true
 	}
@@ -85,7 +85,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	if !index.stand.admits(version.Number, rule) || older && indexedLater {
 		return BlockIndexing{}, false, nil
 	}
-	cited, err := documentRefs(ctx, q, version.ArtifactID)
+	whole, err := wholeTextLinks(ctx, q, version.ArtifactID)
 	if err != nil {
 		return BlockIndexing{}, false, err
 	}
@@ -109,7 +109,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 			recorded[id] = batch.Newest
 		}
 	}
-	choice, due := chooseBatch(index, version, cited, recorded, batch)
+	choice, due := chooseBatch(index, version, whole, recorded, batch)
 	if !due {
 		return BlockIndexing{}, false, nil
 	}
@@ -117,7 +117,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	indexing := BlockIndexing{
 		artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At,
 		form: form, rule: rule, publicationSeq: version.PublicationSeq,
-		won: true, part: true, batch: &choice, namesSurvivingRows: index.stand.owed || index.stand.stale(),
+		won: true, part: true, batch: &choice,
 	}
 	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, now)
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
@@ -128,7 +128,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	// wait, or of the whole version.
 	alone := version
 	alone.Typed, alone.Beside = TypedFacts{}, graphstore.Uncaused{}
-	if _, _, err := indexing.planBlockNodes(ctx, q, false, choice.nodes, texts, alone, now); err != nil {
+	if _, err := indexing.planBlockNodes(ctx, q, false, choice.nodes, texts, alone, now); err != nil {
 		return BlockIndexing{}, false, err
 	}
 	writer := version.Record.Writer
@@ -138,7 +138,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
 	indexing.pairs = choice.pairs
-	links, err := indexing.planLinks(ctx, q, index, nil, texts.changed, writer)
+	links, err := indexing.planLinks(ctx, q, index, texts.changed, writer)
 	if err != nil {
 		return BlockIndexing{}, false, err
 	}
@@ -148,24 +148,22 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 }
 
 // chooseBatch chooses what the next early batch of version writes, and answers false where none is
-// due. It reads nothing. cited is what refs holds of the document's targets (documentRefs), and
-// recorded the newest version that states each missing block, by its text or by its node, for a version
-// older than the newest.
+// due. It reads nothing. whole is the links that the text holds and no block of it yet (wholeTextLinks), and recorded
+// the newest version that states each missing block, by its text or by its node, for a version older than the newest.
 //
 // The last batch alone writes:
 //   - each block that the issue tree lists, by its stored or its new type, with its links;
 //   - a block that only moved. One statement moves all of them, and an edit at the top of a
 //     document would owe every block again;
-//   - a link to a target that refs does not hold yet, or holds with no position, since that batch
-//     gives both one event;
-//   - one old link to each target that only a waiting link will hold. Without it, the new link would
-//     take the target's old position in refs, and a reader who asks for later links would miss it.
-func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]citedRef, recorded map[string]int, batch BlockBatch) (blockChoice, bool) {
-	refKey, older := version.Record.RefKey, version.Number < batch.Newest
+//   - a link to a target that the text does not hold yet, or holds with no position;
+//   - one old link to each target that only a waiting link will hold, since the text holds the target all
+//     the time.
+func chooseBatch(index BlockIndex, version VersionBlocks, whole map[Target]indexedLink, recorded map[string]int, batch BlockBatch) (blockChoice, bool) {
+	older := version.Number < batch.Newest
 	nodes := version.nodes()
 	choice := blockChoice{
 		nodes: nodes,
-		rows:  map[string]struct{}{}, deleted: map[string]struct{}{}, dropped: map[blockPairKey]struct{}{},
+		rows:  map[string]struct{}{}, deleted: map[string]struct{}{}, dropped: map[blockPair]struct{}{},
 	}
 	types := make(map[string]string, len(nodes.blocks))
 	for position, node := range nodes.blocks {
@@ -178,7 +176,7 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 			slices.Contains(IssueTreeBlockTypes, index.blocks[blockID].typ)
 	}
 	pairs := version.Typed.pairs(blockPairs(nodes, version.Located, version.Typed.withTies(version.Pointers)))
-	links := chooseLinks(index, pairs, cited, listed, refKey)
+	links := chooseLinks(index, pairs, whole, listed)
 
 	// all counts every write that the pass still owes, and early those that an early batch may make.
 	all, early := links.owed, 0
@@ -269,35 +267,39 @@ func storedParents(nodes versionNodes) []string {
 type linkChoice struct {
 	owed  int
 	early map[string][]blockPair
-	held  map[blockPairKey]struct{}
+	held  map[blockPair]struct{}
 	last  map[Target]struct{}
 }
 
-func chooseLinks(index BlockIndex, pairs []blockPair, cited map[Target]citedRef, listed func(string) bool, refKey string) linkChoice {
-	stored := make(map[blockPairKey]indexedLink, len(index.links))
+func chooseLinks(index BlockIndex, pairs []blockPair, whole map[Target]indexedLink, listed func(string) bool) linkChoice {
+	stored := make(map[blockPair]struct{}, len(index.links))
+	placed := make(map[Target]struct{}, len(whole)+len(index.links))
 	for _, link := range index.links {
-		stored[link.key()] = link
+		stored[link.blockPair] = struct{}{}
+		if link.sourceSeq != nil {
+			placed[link.target] = struct{}{}
+		}
 	}
-	names := index.stand.owed || index.stand.stale()
-	links := linkChoice{early: map[string][]blockPair{}, held: make(map[blockPairKey]struct{}, len(pairs)), last: map[Target]struct{}{}}
+	for target, link := range whole {
+		if link.sourceSeq != nil {
+			placed[target] = struct{}{}
+		}
+	}
+	links := linkChoice{early: map[string][]blockPair{}, held: make(map[blockPair]struct{}, len(pairs)), last: map[Target]struct{}{}}
 	standing := map[Target]struct{}{}
 	for _, pair := range pairs {
-		links.held[pair.key()] = struct{}{}
-		link, survives := stored[pair.key()]
-		if survives {
+		links.held[pair] = struct{}{}
+		if _, survives := stored[pair]; survives {
 			standing[pair.target] = struct{}{}
-			if link.sourceSeq != nil && !link.changes(pair, refKey, names) {
-				continue
-			}
+			continue
 		}
 		links.owed++
-		switch {
-		case !listed(pair.blockID) && cited[pair.target].sourceSeq != nil:
-			links.early[pair.blockID] = append(links.early[pair.blockID], pair)
-			standing[pair.target] = struct{}{}
-		case !survives:
+		if _, known := placed[pair.target]; !known || listed(pair.blockID) {
 			links.last[pair.target] = struct{}{}
+			continue
 		}
+		links.early[pair.blockID] = append(links.early[pair.blockID], pair)
+		standing[pair.target] = struct{}{}
 	}
 	maps.DeleteFunc(links.last, func(target Target, _ struct{}) bool {
 		_, stands := standing[target]
@@ -306,18 +308,11 @@ func chooseLinks(index BlockIndex, pairs []blockPair, cited map[Target]citedRef,
 	return links
 }
 
-// changes says that a pass writes the stored link l for pair, the same link in the version: it names
-// other types, moves to another node, or gets its node, which a pass gives only where names is set.
-func (l indexedLink) changes(pair blockPair, refKey string, names bool) bool {
-	return !slices.Equal(l.toTypes, pair.toTypes) || l.rehomes(pair, refKey) ||
-		names && !l.named && pair.fromFits(refKey) && graphstore.AddressFits(l.target.ID)
-}
-
 // droppedBlock is what a version drops of one block: links, and the block itself where it is gone.
 type droppedBlock struct {
 	id    string
 	gone  bool
-	links []blockPairKey
+	links []blockPair
 }
 
 // droppedByBlock is what the version drops, by block in the order of their ids, and the number of
@@ -337,9 +332,9 @@ func droppedByBlock(index BlockIndex, types map[string]string, links linkChoice,
 			owed++
 		}
 	}
-	stays := map[Target]blockPairKey{}
+	stays := map[Target]blockPair{}
 	for _, link := range index.links {
-		key := link.key()
+		key := link.blockPair
 		if _, held := links.held[key]; held {
 			continue
 		}
@@ -359,7 +354,7 @@ func droppedByBlock(index BlockIndex, types map[string]string, links linkChoice,
 	for _, key := range stays {
 		block := of(key.blockID)
 		block.gone = false
-		block.links = slices.DeleteFunc(block.links, func(link blockPairKey) bool { return link == key })
+		block.links = slices.DeleteFunc(block.links, func(link blockPair) bool { return link == key })
 	}
 	dropped := make([]droppedBlock, 0, len(byBlock))
 	for _, id := range slices.Sorted(maps.Keys(byBlock)) {
@@ -369,7 +364,7 @@ func droppedByBlock(index BlockIndex, types map[string]string, links linkChoice,
 	return dropped, owed
 }
 
-func compareLinks(a, b blockPairKey) int {
+func compareLinks(a, b blockPair) int {
 	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind.String(), b.kind.String()),
 		cmp.Compare(a.target.Kind, b.target.Kind), cmp.Compare(a.target.ID, b.target.ID))
 }
@@ -445,36 +440,26 @@ func liveTypedBlocks(ctx context.Context, q store.Queryer, refKey string, blocks
 	return typed, nil
 }
 
-// Unpositioned says that a link the indexing plans has no position yet: it takes that of the event
+// Unpositioned says that a link the indexing adds has no position yet: it takes that of the event
 // that the caller appends.
 func (b BlockIndexing) Unpositioned() bool {
-	return slices.ContainsFunc(b.planned, b.waitsForEvent)
+	return len(b.unpositioned()) > 0
 }
 
-func (b BlockIndexing) waitsForEvent(link indexedLink) bool {
-	return link.sourceSeq == nil || link.sourceSeq == b.publicationSeq
-}
-
-// QueueStampPlanned gives the indexing's links with no position that of the latest event of the
-// transaction. An early batch uses it instead of QueueStamp, which stamps every row of the document:
-// the last batch first repairs such a row from its tuple, and would not know a stamped one.
-func (b BlockIndexing) QueueStampPlanned(batch *store.WriteBatch) {
+func (b BlockIndexing) unpositioned() []blockPair {
 	var waiting []blockPair
-	for _, link := range b.planned {
-		if b.waitsForEvent(link) {
+	for _, link := range b.added {
+		if link.sourceSeq == nil && !link.isDecision() {
 			waiting = append(waiting, link.blockPair)
 		}
 	}
-	if len(waiting) == 0 {
-		return
-	}
-	blockIDs, kinds, toKinds, toIDs := pairColumns(waiting)
+	return waiting
+}
+
+// QueueStampPlanned gives the links that the indexing adds with no position that of the latest event of the
+// transaction. An early batch uses it instead of QueueStamp, which reads every link of the document.
+func (b BlockIndexing) QueueStampPlanned(batch *store.WriteBatch) {
 	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
-		batch.Queue(fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
-		`+namedLinks("", "")+`
-		update block_refs r set source_seq = `+store.LatestEventID+`
-		from p
-		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+		queueNamedTextLinksStamp(batch, "artifact", b.artifactID, b.unpositioned())
 	})
 }
