@@ -156,8 +156,9 @@ export function whoIs(system: string, heard = ""): Who {
       system
     )?.[1] ?? "";
   const [, owned = "", worked = ""] =
-    /\b([A-Z][A-Z0-9]*-\d+) is yours\b|\bWork on task \S+ of ([A-Z][A-Z0-9]*-\d+) as\b/.exec(heard) ??
-    [];
+    /\b([A-Z][A-Z0-9]*-\d+) is yours\b|\bWork on task \S+ of ([A-Z][A-Z0-9]*-\d+) as\b/.exec(
+      heard
+    ) ?? [];
   return { slot, role: title.toLowerCase(), issue: issue.toUpperCase() || owned || worked };
 }
 

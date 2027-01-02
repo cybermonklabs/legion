@@ -253,8 +253,8 @@ read -ra shims < <(sed -n 's#^COPY --chmod=0755 \(packages/.*\) /rootfs/opt/legi
 for replaced in "$work"/layer/opt/legion/*/; do
   [ "$(basename "$replaced")" = bin ] || : >"$replaced/.wh..wh..opq"
 done
-kind_sandbox_deadline 300 docker exec "$kind_node" sh -c "mkdir -p /run/base-image && ctr -n k8s.io images mount '$image' /run/base-image >/dev/null &&
-  cat /run/base-image/etc/ssl/certs/ca-certificates.crt && ctr -n k8s.io images unmount --rm /run/base-image >/dev/null" \
+kind_sandbox_deadline 300 docker exec "$kind_node" sh -c 'mkdir -p /run/base-image && ctr -n k8s.io images mount "$1" /run/base-image >/dev/null &&
+  cat /run/base-image/etc/ssl/certs/ca-certificates.crt && ctr -n k8s.io images unmount --rm /run/base-image >/dev/null' sh "$image" \
   >"$work/layer/etc/ssl/certs/ca-certificates.crt" || fail "the certificates of $image could not be read"
 sed -n p "$work/github/ca.pem" >>"$work/layer/etc/ssl/certs/ca-certificates.crt"
 # shellcheck disable=SC2086 # kind_agents_node is empty in a cluster of one node

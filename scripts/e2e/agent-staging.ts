@@ -2826,7 +2826,14 @@ async function selfTest() {
   const behind = processesIn(
     JSON.stringify([
       { pid: 1, parent: 0, name: "legion", word: "launcher", settings: [], hidden: false },
-      { pid: 8, parent: 1, name: "legion", word: "worker-shim", settings: shimSettings, hidden: false },
+      {
+        pid: 8,
+        parent: 1,
+        name: "legion",
+        word: "worker-shim",
+        settings: shimSettings,
+        hidden: false,
+      },
       { pid: 9, parent: 8, name: "omp", ...masked },
       { pid: 10, parent: 9, name: "omp", ...masked },
       { pid: 11, parent: 1, name: "omp", ...masked },
