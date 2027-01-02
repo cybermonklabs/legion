@@ -163,6 +163,79 @@ test.each(SHARED_LISTS)("$name reads back as the server's text does", ({ pm_json
   expect(read(written)).toBe(read(text.server));
 });
 
+const words = (text: string): DocumentJSON => ({
+  type: "paragraph",
+  content: [{ type: "text", text }],
+});
+const EMPTY: DocumentJSON = { type: "paragraph" };
+const item = (...content: DocumentJSON[]): DocumentJSON => ({
+  type: "list_item",
+  attrs: { spread: false },
+  content,
+});
+const list = (...items: DocumentJSON[]): DocumentJSON => ({
+  type: "bullet_list",
+  attrs: { spread: false },
+  content: items,
+});
+const quote = (...content: DocumentJSON[]): DocumentJSON => ({ type: "blockquote", content });
+const footnote = (...content: DocumentJSON[]): DocumentJSON => ({
+  type: "footnote_definition",
+  attrs: { label: "f" },
+  content,
+});
+
+const BELOW_WORDS: [string, DocumentJSON, string][] = [
+  ["an empty item", list(item(EMPTY)), "* w\n\n  *\n"],
+  ["an item of two empty paragraphs", list(item(EMPTY, EMPTY)), "* w\n\n  *\n\n"],
+  ["an empty paragraph above words", list(item(EMPTY, EMPTY, words("x"))), "* w\n  * x\n"],
+  [
+    "two empty paragraphs above a list",
+    list(item(EMPTY, EMPTY, list(item(words("y"))))),
+    "* w\n  * * y\n",
+  ],
+  ["a quote with an empty item", quote(list(item(EMPTY))), "* w\n  >\n  > *\n"],
+  [
+    "a quote in a quote with an empty item",
+    quote(quote(list(item(EMPTY), item(words("v"))))),
+    "* w\n  >\n  > > *\n  > > * v\n",
+  ],
+  [
+    "a quote with an empty paragraph above words",
+    quote(list(item(EMPTY, words("x")))),
+    "* w\n  > * x\n",
+  ],
+  [
+    "a quote with an empty paragraph above a quote",
+    quote(list(item(EMPTY, quote(words("y"))))),
+    "* w\n  > * > y\n",
+  ],
+  ["a footnote with an empty item", footnote(list(item(EMPTY))), "* w\n\n  [^f]: *\n"],
+  [
+    "a footnote with an empty item in a quote",
+    footnote(quote(list(item(EMPTY)))),
+    "* w\n\n  [^f]: > *\n",
+  ],
+  [
+    "a footnote with an empty paragraph above a quote",
+    footnote(list(item(EMPTY, quote(words("y"))))),
+    "* w\n  [^f]: * > y\n",
+  ],
+];
+
+describe("right below an item's words", () => {
+  test.each(BELOW_WORDS)("%s stays what it is", (_name, block, text) => {
+    const written = write({ type: "doc", content: [list(item(words("w"), block))] });
+    expect(written).toBe(text);
+    expect(engine.parseMarkdown(written).textContent).toBe(
+      documentFromJSON(engine.schema, {
+        type: "doc",
+        content: [list(item(words("w"), block))],
+      }).textContent
+    );
+  });
+});
+
 describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {
   test.each(texts)("%j keeps its spacing and its words", (text) => {
     const written = write(engine.parseMarkdown(text).toJSON() as DocumentJSON);

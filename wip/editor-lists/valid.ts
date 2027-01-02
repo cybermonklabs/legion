@@ -1,0 +1,3 @@
+import { readFileSync } from "node:fs"; const [P, ...files] = process.argv.slice(2); const blockSchema = JSON.parse(readFileSync(`${P}/envoy/internal/dispatch/pmdoc/schema/blocks.json`, "utf8"));
+const e = await (await import(`${P}/proof-editor/src/lib-headless.ts`)).createHeadlessProof({ blockSchema, blockId: () => "b-1" });
+for (const f of files) { let ok = 0, bad = 0; const c: Record<string, number> = {}; for (const l of readFileSync(f, "utf8").split("\n")) { if (!l) continue; const r = JSON.parse(l); if (!r.doc) continue; try { e.schema.nodeFromJSON(r.doc).check(); ok++; } catch (x) { bad++; const k = String(x).slice(0, 90); c[k] = (c[k] ?? 0) + 1; } } console.log(f.split("/").at(-1), ok, "valid", bad, "not", JSON.stringify(c).slice(0, 300)); } process.exit(0);

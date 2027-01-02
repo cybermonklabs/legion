@@ -1,14 +1,15 @@
 diff --git a/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml b/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml
-index c8a739179281489d80367182b4fa38b879272e01..a85de8a120cfd333c05021d32b6ecd9f8ac81f9c 100644
+index c8a739179281489d80367182b4fa38b879272e01..305d39d70fd0a73ce7bc7f66d32bd271bb1af1b1 100644
 --- a/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml
 +++ b/packages/envoy/.changes/unreleased/lists-in-quotes-keep-their-spacing-Fixed-20270102-053100.yaml
-@@ -3,7 +3,8 @@ body: |-
+@@ -3,7 +3,9 @@ body: |-
    Dispatch's page keeps the spacing of a list in a quote, and in the footnotes and panels in or
    around it. Before, a save spread the items of such a list apart when a quote, another list or a
    footnote followed it. It drew spaced items together between two items and at the end of the
 -  quote. A paragraph below a list in the same item ran into the list's last words.
 +  quote. A paragraph below a list in the same item ran into the list's last words, and two quotes
-+  in a row in an item became one quote.
++  in a row in an item became one quote. An empty list item right below an item's words, by itself
++  or first in a quote or a footnote, became an asterisk in the text.
  time: 2027-01-02T05:31:00Z
  custom:
    Issue: INFRA-10563
@@ -574,11 +575,114 @@ index 0000000000000000000000000000000000000000..581d16af9b10e75930f7389bd4228c22
 +    "server": "> :::callout{#b-1 kind=\"note\" title=\"\"}\n> - a\n>   | t |\n>   | --- |\n>\n> z\n> :::\n"
 +  }
 +]
+diff --git a/packages/proof-editor/ARCHITECTURE.md b/packages/proof-editor/ARCHITECTURE.md
+index ec3152da6a44e011882a14a8608435ed378eb04f..e3cb693eafb8a3b9f27653e7a67e885bf29c7f19 100644
+--- a/packages/proof-editor/ARCHITECTURE.md
++++ b/packages/proof-editor/ARCHITECTURE.md
+@@ -54,6 +54,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark;
+   A blank line that counts for such a list says nothing about the item around it, so an item shows its spacing between two other blocks or below itself.
+   Where the library's own blank lines read back right, they stay, so that such a text keeps its bytes.
+   Its join stands last in `join`, because the library asks the last join first.
++  `src/quoted-list-spacing.ts` and the server's `packages/envoy/internal/dispatch/pmdoc/list_marking.go` hold one rule and change together.
++  The server keeps its own number of empty lines where its text already reads back right in both, so that a stored document keeps its bytes.
++
++- An empty item cannot start a list right below words: its marker reads as part of them.
++  The writer puts a blank line above such an item or footnote, and a line with the quote's sign alone where the item opens a quote, which leaves the item around it tight (`src/empty-list-paragraph.ts`).
+ 
+ - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
+   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
+diff --git a/packages/proof-editor/src/empty-list-paragraph.ts b/packages/proof-editor/src/empty-list-paragraph.ts
+index 3e2216b73677ba46025d52549b07fc28c4b59c81..c3291ef6b5e41aa1dc06b57bfd07c1db47ec6c41 100644
+--- a/packages/proof-editor/src/empty-list-paragraph.ts
++++ b/packages/proof-editor/src/empty-list-paragraph.ts
+@@ -19,6 +19,15 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
+   return item.copy(item.content.cut(item.child(0).nodeSize));
+ }
+ 
++function openingOnItsFirstBlock(item: ProseMirrorNode): ProseMirrorNode {
++  if (item.attrs.checked != null || !opensWithEmptyParagraph(item)) return item;
++  const first = item.children.findIndex(
++    (block) => block.type.name !== "paragraph" || block.content.size > 0
++  );
++  const dropped = item.maybeChild(first)?.type.name === "paragraph" ? first : first - 1;
++  return dropped > 0 ? item.copy(item.content.cut(dropped * item.child(0).nodeSize)) : item;
++}
++
+ function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
+   const second = item.maybeChild(1)?.type.name;
+   return (
+@@ -85,7 +94,7 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
+       runner(state, node) {
+         const item = isEmptiedTaskOverSublistOrHeading(node)
+           ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
+-          : node;
++          : openingOnItsFirstBlock(node);
+         const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
+         spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+       },
+@@ -106,14 +115,18 @@ export function opensWithSecondBlock({ checked, children }: Item): boolean {
+   );
+ }
+ 
++export function opensWithABareMarker(block: Parameters<Join>[1] | undefined): boolean {
++  if (block?.type === "blockquote" || block?.type === "footnoteDefinition") {
++    return opensWithABareMarker(block.children.at(0));
++  }
++  const first = block?.type === "list" ? block.children.at(0) : undefined;
++  const [opening, next] = first?.children ?? [];
++  if (opening?.type !== "paragraph" || opening.children?.length) return false;
++  return typeof first?.checked !== "boolean" || next === undefined || next.type === "list";
++}
++
+ export const nonInterruptingSublistJoin: Join = (left, right, parent) => {
+-  if (parent.type !== "listItem" || left.type !== "paragraph" || right.type !== "list") return;
+-  if (!left.children?.length) return;
+-  if (right.ordered && (right.start ?? 1) !== 1) return 1;
+-  const first = right.children.at(0);
+-  if (first === undefined) return;
+-  const opening = first.children.at(0);
+-  if (opening?.type !== "paragraph" || opening.children?.length) return;
+-  const next = first.children.at(1);
+-  if (next === undefined || next.type === "list" || opensWithSecondBlock(first)) return 1;
++  if (parent.type !== "listItem" || left.type !== "paragraph" || !left.children?.length) return;
++  if (right.type === "list" && right.ordered && (right.start ?? 1) !== 1) return 1;
++  if (right.type !== "blockquote" && opensWithABareMarker(right)) return 1;
+ };
+diff --git a/packages/proof-editor/src/footnote-writer.ts b/packages/proof-editor/src/footnote-writer.ts
+index b9c7d0b971e2deed02f04503fb3a796e9481b3cf..5eb1f2cdca63e82e087a5866c3b11e4f7bfd2a06 100644
+--- a/packages/proof-editor/src/footnote-writer.ts
++++ b/packages/proof-editor/src/footnote-writer.ts
+@@ -45,7 +45,7 @@ function standsRightUnder(above: Child, node: Child, parent: Parent, state: Stat
+     !parent.spread &&
+     above.type === "paragraph" &&
+     Boolean(above.children?.length) &&
+-    nonInterruptingSublistJoin(above, node, parent, state) !== 1
++    (node.type !== "list" || nonInterruptingSublistJoin(above, node, parent, state) !== 1)
+   );
+ }
+ 
+@@ -58,7 +58,7 @@ export function withFootnoteListsOpened<Node extends Written>(
+   if (!("children" in node)) return node;
+   const opens =
+     (onFootnoteLine && CONTAINERS.has(node.type)) ||
+-    (interrupts && node.type === "footnoteDefinition");
++    (interrupts && (node.type === "footnoteDefinition" || node.type === "blockquote"));
+   const children: readonly Child[] =
+     opens && node.type === "listItem" && opensWithSecondBlock(node)
+       ? node.children.slice(1)
 diff --git a/packages/proof-editor/src/quoted-list-spacing.ts b/packages/proof-editor/src/quoted-list-spacing.ts
-index b3c7e669bd004bddae09e583dd34467c02822dec..0662a39f222270fee08fa74a55eeb3b75ea2bb0a 100644
+index b3c7e669bd004bddae09e583dd34467c02822dec..2bade53fa58a1078d80886c89cc329b09412fc5b 100644
 --- a/packages/proof-editor/src/quoted-list-spacing.ts
 +++ b/packages/proof-editor/src/quoted-list-spacing.ts
-@@ -109,11 +109,10 @@ function isUnderlined(block: Block): boolean {
+@@ -1,6 +1,7 @@
+ import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
+ import type { Options } from "remark-stringify";
+ 
++import { opensWithABareMarker } from "./empty-list-paragraph.js";
+ import { engineReader } from "./engine-reader.js";
+ import { footnoteHandlers } from "./footnote-writer.js";
+ 
+@@ -109,11 +110,10 @@ function isUnderlined(block: Block): boolean {
  }
  
  function runsIntoTheBlockAbove(block: Block, above: Block): boolean {
@@ -592,7 +696,7 @@ index b3c7e669bd004bddae09e583dd34467c02822dec..0662a39f222270fee08fa74a55eeb3b7
  }
  
  function holdNothing(blocks: readonly Block[] = []): boolean {
-@@ -133,12 +132,18 @@ interface Marking {
+@@ -133,12 +133,18 @@ interface Marking {
  
  type Below = "container" | "block" | "end";
  
@@ -611,7 +715,7 @@ index b3c7e669bd004bddae09e583dd34467c02822dec..0662a39f222270fee08fa74a55eeb3b7
    const last = item.children?.at(-1);
    const endsInAFootnote = last?.type === "footnoteDefinition";
    const endsInNothing = endsInAFootnote && holdNothing(last.children);
-@@ -156,6 +161,7 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
+@@ -156,6 +162,7 @@ function markingBelow(block: Block, below: Below, stack: Stack): Marking | undef
  }
  
  function markingBelowItem(item: Item, stack: Stack): Marking | undefined {
@@ -619,8 +723,25 @@ index b3c7e669bd004bddae09e583dd34467c02822dec..0662a39f222270fee08fa74a55eeb3b7
    const { quoted, inFootnote, inTypedBlock } = placeOf(stack);
    const last = item.children?.at(-1);
    if (last !== undefined && innermostListEnding(last, stack) && (quoted || inTypedBlock)) {
+@@ -220,7 +227,16 @@ function keepingItsSpacing(write: Handle): Handle {
+   };
+ }
+ 
++const writeQuote: Handle = (quote, parent, state, info) => {
++  const written = defaultHandlers.blockquote(quote, parent, state, info);
++  if (parent?.type !== "listItem" || parent.spread || !opensWithABareMarker(quote)) return written;
++  const above = parent.children[parent.children.indexOf(quote) - 1];
++  const isBelowWords = above?.type === "paragraph" && !!above.children?.length;
++  return isBelowWords ? `>\n${written}` : written;
++};
++
+ export const quotedListHandlers = {
++  blockquote: writeQuote,
+   list: keepingItsSpacing(defaultHandlers.list),
+   footnoteDefinition: keepingItsSpacing(footnoteHandlers.footnoteDefinition),
+ };
 diff --git a/packages/proof-editor/tests/written-lists.test.ts b/packages/proof-editor/tests/written-lists.test.ts
-index e6775af4a717c2e763a5a966539ed16293380531..c4b7faa981d8d6999898b0b35825cb1165b42e74 100644
+index e6775af4a717c2e763a5a966539ed16293380531..c5801ae34c2b9fa69349a48a97771fcf5eab6fd6 100644
 --- a/packages/proof-editor/tests/written-lists.test.ts
 +++ b/packages/proof-editor/tests/written-lists.test.ts
 @@ -1,4 +1,5 @@
@@ -637,7 +758,7 @@ index e6775af4a717c2e763a5a966539ed16293380531..c4b7faa981d8d6999898b0b35825cb11
      "> - w\n>   - [^f]: - a\n>\n>         > q\n>\n>",
      "> [^f]: - a\n>\n>     - b\n>\n>",
      "> :::callout{}\n> - w\n>\n>   > a\n>\n>\n> - b\n> :::",
-@@ -138,6 +140,29 @@ test("a paragraph stands apart from a tight list in a quote, as the server write
+@@ -138,6 +140,102 @@ test("a paragraph stands apart from a tight list in a quote, as the server write
    expect(write(document)).toBe("*\n  > * a\n\n  p\n");
  });
  
@@ -662,6 +783,79 @@ index e6775af4a717c2e763a5a966539ed16293380531..c4b7faa981d8d6999898b0b35825cb11
 +  const written = write(pm_json);
 +  expect(written).toBe(text.page);
 +  expect(read(written)).toBe(read(text.server));
++});
++
++const words = (text: string): DocumentJSON => ({
++  type: "paragraph",
++  content: [{ type: "text", text }],
++});
++const EMPTY: DocumentJSON = { type: "paragraph" };
++const item = (...content: DocumentJSON[]): DocumentJSON => ({
++  type: "list_item",
++  attrs: { spread: false },
++  content,
++});
++const list = (...items: DocumentJSON[]): DocumentJSON => ({
++  type: "bullet_list",
++  attrs: { spread: false },
++  content: items,
++});
++const quote = (...content: DocumentJSON[]): DocumentJSON => ({ type: "blockquote", content });
++const footnote = (...content: DocumentJSON[]): DocumentJSON => ({
++  type: "footnote_definition",
++  attrs: { label: "f" },
++  content,
++});
++
++const BELOW_WORDS: [string, DocumentJSON, string][] = [
++  ["an empty item", list(item(EMPTY)), "* w\n\n  *\n"],
++  ["an item of two empty paragraphs", list(item(EMPTY, EMPTY)), "* w\n\n  *\n\n"],
++  ["an empty paragraph above words", list(item(EMPTY, EMPTY, words("x"))), "* w\n  * x\n"],
++  [
++    "two empty paragraphs above a list",
++    list(item(EMPTY, EMPTY, list(item(words("y"))))),
++    "* w\n  * * y\n",
++  ],
++  ["a quote with an empty item", quote(list(item(EMPTY))), "* w\n  >\n  > *\n"],
++  [
++    "a quote in a quote with an empty item",
++    quote(quote(list(item(EMPTY), item(words("v"))))),
++    "* w\n  >\n  > > *\n  > > * v\n",
++  ],
++  [
++    "a quote with an empty paragraph above words",
++    quote(list(item(EMPTY, words("x")))),
++    "* w\n  > * x\n",
++  ],
++  [
++    "a quote with an empty paragraph above a quote",
++    quote(list(item(EMPTY, quote(words("y"))))),
++    "* w\n  > * > y\n",
++  ],
++  ["a footnote with an empty item", footnote(list(item(EMPTY))), "* w\n\n  [^f]: *\n"],
++  [
++    "a footnote with an empty item in a quote",
++    footnote(quote(list(item(EMPTY)))),
++    "* w\n\n  [^f]: > *\n",
++  ],
++  [
++    "a footnote with an empty paragraph above a quote",
++    footnote(list(item(EMPTY, quote(words("y"))))),
++    "* w\n  [^f]: * > y\n",
++  ],
++];
++
++describe("right below an item's words", () => {
++  test.each(BELOW_WORDS)("%s stays what it is", (_name, block, text) => {
++    const written = write({ type: "doc", content: [list(item(words("w"), block))] });
++    expect(written).toBe(text);
++    expect(engine.parseMarkdown(written).textContent).toBe(
++      documentFromJSON(engine.schema, {
++        type: "doc",
++        content: [list(item(words("w"), block))],
++      }).textContent
++    );
++  });
 +});
 +
  describe.each(Object.entries(LISTS))("a list %s", (_place, texts) => {

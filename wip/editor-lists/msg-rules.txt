@@ -11,5 +11,10 @@ the outer item and refuses the text, so the page leaves it out.
 A paragraph right below a list that ends in a table gets its blank line
 back. The server refuses the text without it.
 
+An empty item right below an item's words read back as an asterisk in
+the text, where it had a second paragraph or opened a quote or a
+footnote. It now stands below a blank line, or below a line with the
+quote's sign alone. An empty paragraph above an item's words goes.
+
 Both writers read the same six examples from
 lists-made-in-the-page.json.

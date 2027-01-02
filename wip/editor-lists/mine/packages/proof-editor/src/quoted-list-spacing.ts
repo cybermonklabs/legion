@@ -1,6 +1,7 @@
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options } from "remark-stringify";
 
+import { opensWithABareMarker } from "./empty-list-paragraph.js";
 import { engineReader } from "./engine-reader.js";
 import { footnoteHandlers } from "./footnote-writer.js";
 
@@ -226,7 +227,16 @@ function keepingItsSpacing(write: Handle): Handle {
   };
 }
 
+const writeQuote: Handle = (quote, parent, state, info) => {
+  const written = defaultHandlers.blockquote(quote, parent, state, info);
+  if (parent?.type !== "listItem" || parent.spread || !opensWithABareMarker(quote)) return written;
+  const above = parent.children[parent.children.indexOf(quote) - 1];
+  const isBelowWords = above?.type === "paragraph" && !!above.children?.length;
+  return isBelowWords ? `>\n${written}` : written;
+};
+
 export const quotedListHandlers = {
+  blockquote: writeQuote,
   list: keepingItsSpacing(defaultHandlers.list),
   footnoteDefinition: keepingItsSpacing(footnoteHandlers.footnoteDefinition),
 };
