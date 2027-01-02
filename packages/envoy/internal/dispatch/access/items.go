@@ -212,6 +212,29 @@ func ResultClause(resultExpr, viewerParam string) string {
 		` and (`+resultExpr+`.check_issue_key is null or `+IssueProjectClause(resultExpr+`.check_issue_key`, viewerParam)+`)`)
 }
 
+// RepeatedResultClause is ResultClause for a reader of what a result says. A carried pass repeats the run, the surface and
+// the negative control of an earlier pass of its check, so it passes where the viewer also sees such a pass with the same
+// words. That pass can be a carried one itself, so the clause follows them to one that repeats none.
+func RepeatedResultClause(resultExpr, viewerParam string) string {
+	const members = `id, check_artifact_id, check_block_id, commit_sha, carried_from, run, surface, negative_control, event_seq, created_at`
+	of := func(row string) string { return row + `.` + strings.ReplaceAll(members, `, `, `, `+row+`.`) }
+	return clause("RepeatedResultClause", ResultClause(resultExpr, viewerParam)+` and (`+resultExpr+`.carried_from is null or exists (
+		with recursive repeated(`+members+`) as (
+			select `+of(resultExpr)+`
+			union
+			select `+of(`earlier`)+`
+			from repeated later
+			join check_results earlier on earlier.check_artifact_id = later.check_artifact_id and earlier.check_block_id = later.check_block_id
+			where earlier.verdict = 'pass' and earlier.commit_sha = later.carried_from
+				and earlier.run = later.run and earlier.surface = later.surface and earlier.negative_control = later.negative_control
+				and case when earlier.event_seq is null or later.event_seq is null
+					then (earlier.created_at, earlier.id) < (later.created_at, later.id)
+					else earlier.event_seq < later.event_seq end
+				and `+IssueProjectClause(`earlier.issue_key`, viewerParam)+`
+		)
+		select from repeated where repeated.carried_from is null))`)
+}
+
 // StoreNodeClause passes a node the graph store holds alone, the graph_nodes row at alias: by the project where the row
 // names one, else by its conversation's party rule where it names parties. Null and empty parties alike name none (a
 // scope write can store either). A node of neither passes for every reader, except a question that was asked of the command
