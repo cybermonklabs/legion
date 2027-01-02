@@ -898,67 +898,6 @@ func TestARunForOneDocumentLeavesTimeForTheOthers(t *testing.T) {
 	}
 }
 
-// A version that defers its index owes its excerpts too, and another loop can settle that debt before the pass ends.
-func TestAPassInBatchesWritesEachExcerptThatDiffers(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database, service := batchService(t)
-	const first, last = 2, 7
-	words := func(issue int, rewritten bool) string {
-		if rewritten {
-			return fmt.Sprintf("Rewritten, paragraph %d cites ", issue)
-		}
-		return fmt.Sprintf("Paragraph %d cites ", issue)
-	}
-	markdown := func(rewritten ...int) string {
-		var paragraphs []string
-		for issue := first; issue <= last; issue++ {
-			paragraphs = append(paragraphs, words(issue, slices.Contains(rewritten, issue))+fmt.Sprintf("dispatch://CORE-%d.", issue))
-		}
-		return strings.Join(paragraphs, "\n\n") + "\n"
-	}
-	for _, owes := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the document owes its excerpts %t", owes), func(t *testing.T) {
-			service.blockBatchSize = defaultBlockBatchSize
-			d := newBatchedDocument(t, database, service, fmt.Sprintf("excerpts-owed-%t", owes), markdown())
-			reconcileBlockIndex(t, service, "")
-			d.requireIndexed(t, "after the first version")
-			uploadDocumentVersion(t, database, service, d.id, markdown(3, 6))
-			d.look(t)
-			if owed := owedVersionOfDocument(t, database, d.id); owed != 2 {
-				t.Fatalf("version 2 owes the excerpts of version %d, want 2", owed)
-			}
-			if !owes {
-				if _, err := database.Pool.Exec(ctx, `delete from reference_excerpt_owed where artifact_id = $1::uuid`, d.id); err != nil {
-					t.Fatalf("settle the owed row: %v", err)
-				}
-			}
-
-			d.batches, service.blockBatchSize = 0, 1
-			reconcileBlockIndex(t, service, "")
-			d.requireIndexed(t, "after version 2")
-			if d.batches < 2 {
-				t.Fatalf("the pass took %d batches, want several", d.batches)
-			}
-			stored := readStoredRefs(t, database, d.id)
-			for issue := first; issue <= last; issue++ {
-				rewritten := issue == 3 || issue == 6
-				want, wantVersion := words(issue, rewritten), 1
-				if rewritten {
-					wantVersion = 2
-				}
-				row := stored[refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", issue)}]
-				if row.ExcerptText == nil || !strings.HasPrefix(*row.ExcerptText, want) || row.ExcerptVersion == nil || *row.ExcerptVersion != wantVersion {
-					t.Errorf("the mention of CORE-%d holds the excerpt %v of version %v, want %q of version %d", issue, derefOrNil(row.ExcerptText), derefOrNil(row.ExcerptVersion), want, wantVersion)
-				}
-			}
-			if owed := owedVersionOfDocument(t, database, d.id); owed != 0 {
-				t.Errorf("the pass left the excerpts of version %d owed", owed)
-			}
-		})
-	}
-}
-
 func TestTheFormsDrainGoesOnPastAnUnfinishedDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

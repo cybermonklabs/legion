@@ -51,7 +51,7 @@ func (startup *startupState) startStoreLoops() {
 	boot := startup.boot
 	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
 	schemaWake := wakes.schema
-	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
+	editNoticesWake := wakes.editNotices
 
 	registered := &startup.registered
 	runner.startJob(jobSchemaInstaller, func() {
@@ -131,9 +131,6 @@ func (startup *startupState) startStoreLoops() {
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
-	})
-	runner.startJob(jobReferenceExcerptReconciliation, func() {
-		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake, boot.LeaseInterval)
 	})
 	runner.startJob(jobCompactionSweep, func() {
 		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)

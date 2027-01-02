@@ -63,63 +63,16 @@ func rolledBack(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
 	}
 }
 
-// TestExcerptRegistrationLiveAndFleetRead checks Live and ExcerptsOwedByRow beside a stale and a
-// live process of an earlier build.
-func TestExcerptRegistrationLiveAndFleetRead(t *testing.T) {
+func TestLiveReadsWhetherAProcessOwesExcerptsByDocument(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-
 	database := storetest.Open(t)
-
-	requireByRow := func(what string, want bool) {
-		t.Helper()
-		got, err := ExcerptsOwedByRow(ctx, database.Pool)
-		if err != nil {
-			t.Fatalf("ExcerptsOwedByRow (%s): %v", what, err)
-		}
-		if got != want {
-			t.Errorf("ExcerptsOwedByRow (%s) = %t, want %t", what, got, want)
-		}
+	head := mustRegister(t, database, "head", processestest.MainProcessSigningKey)
+	if !liveProcess(t, database, head.ID).ExcerptsOwedByDocument {
+		t.Error("a process of this build is read as owing excerpts by row")
 	}
-
-	head1 := mustRegister(t, database, "head-1", processestest.MainProcessSigningKey)
-	head2 := mustRegister(t, database, "head-2", processestest.MainProcessSigningKey)
-	for _, id := range []string{head1.ID, head2.ID} {
-		if !processestest.ExcerptRegistrationExists(t, database, id) {
-			t.Fatalf("head process %s has no row in server_process_excerpts_owed_by_document", id)
-		}
+	if earlier := insertEarlierBuildProcess(t, database, 0); liveProcess(t, database, earlier).ExcerptsOwedByDocument {
+		t.Error("a process of an earlier build is read as owing excerpts by document")
 	}
-
-	live, err := Live(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("Live with two head processes: %v", err)
-	}
-	if len(live) != 2 {
-		t.Fatalf("Live count = %d (%+v), want 2 head processes", len(live), live)
-	}
-	for _, p := range live {
-		if !p.ExcerptsOwedByDocument {
-			t.Errorf("head process %s ExcerptsOwedByDocument = false, want true", p.ID)
-		}
-	}
-	requireByRow("two live head processes alone", false)
-
-	staleEarlier := insertEarlierBuildProcess(t, database, time.Hour)
-	requireByRow("two head processes and a stale earlier process", false)
-	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, staleEarlier); err != nil {
-		t.Fatalf("delete stale earlier process: %v", err)
-	}
-
-	liveEarlier := insertEarlierBuildProcess(t, database, 0)
-	if got := liveProcess(t, database, liveEarlier); got.ExcerptsOwedByDocument {
-		t.Errorf("live earlier process %s ExcerptsOwedByDocument = true, want false", liveEarlier)
-	}
-	requireByRow("two head processes beside a live earlier process", true)
-
-	if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, liveEarlier); err != nil {
-		t.Fatalf("delete live earlier process: %v", err)
-	}
-	requireByRow("two head processes after earlier process removed", false)
 }
 
 // TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks that rolled-back

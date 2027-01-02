@@ -125,7 +125,7 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even if the test opens no database, unless its `TestMain` or the test runner requests lazy templates.
 The listener's `TestMain` requests lazy templates so parts that open no database build no template.
-The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
+The two-build tests that run one build alone clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
 Under Bazel's `postgres_dispatch` and `postgres_large` services (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
 There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.

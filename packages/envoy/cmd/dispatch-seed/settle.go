@@ -140,29 +140,67 @@ const owedWorkCounts = `
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
 	         + (select count(*) from message_block_state where owed_at is not null)
-	         + (select count(*) from ask_block_state where owed_at is not null),
-	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)`
-
-const staleExcerptCounts = `
-	select (select count(*) from refs r
-	         cross join lateral (select coalesce(max(v.number), 0) as number from artifact_versions v
-	                              where v.artifact_id = r.from_id::uuid) latest
-	         where r.from_kind = 'artifact'
-	           and r.excerpt_version < latest.number
-	           and coalesce((select f.version from reference_excerpt_freshness f
-	                          where f.artifact_id = r.from_id::uuid), 0) < latest.number),
-	       (select count(*) from artifacts a
-	         where exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
-	           and coalesce((select f.version from reference_excerpt_freshness f where f.artifact_id = a.id), 0)
-	               < (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = a.id))`
+	         + (select count(*) from ask_block_state where owed_at is not null)`
 
 const searchItemsOwed = `select count(*) from search_items_queue`
 
 const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks int
-	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts); err != nil {
+	var blocks, grammar, items, search, tasks int
+	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items); err != nil {
+		return fmt.Errorf("count the owed work: %w", err)
+	}
+	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
+		return fmt.Errorf("count the items owed a search table row: %w", err)
+	}
+	started := time.Now()
+	for done := 0; ; {
+		var batch store.SearchItemsBatch
+		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form.Form, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
+			return err
+		}); err != nil {
+			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
+		}
+		done += batch.Taken
+		r.progress("search items queue rows", done, total, started)
+		if !batch.More {
+			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
+			return nil
+		}
+	}
+}
+
+const taskProgressOwedSettled = `
+	delete from task_progress_owed o
+	where not exists (select 1 from issues i where i.key = o.issue_key and ` + docs.TaskProgressDrift + `)`
+
+func (r *seedRun) settleTaskProgressOwed(ctx context.Context) error {
+	started := time.Now()
+	tag, err := r.database.Pool.Exec(ctx, taskProgressOwedSettled)
+	if err != nil {
+		return fmt.Errorf("settle the issues owed their task count: %w", err)
+	}
+	fmt.Fprintf(r.out, "  task progress owed rows settled %d in %s\n", tag.RowsAffected(), time.Since(started).Round(time.Millisecond))
+	return nil
+}
+
+const owedWorkCounts = `
+	select (select count(*) from document_block_versions where version is null),
+	       (select count(*) from block_grammar_owed),
+	       (select count(*) from comment_block_state where owed_at is not null)
+	         + (select count(*) from message_block_state where owed_at is not null)
+	         + (select count(*) from ask_block_state where owed_at is not null)`
+
+const searchItemsOwed = `select count(*) from search_items_queue`
+
+const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
+
+func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
+	var blocks, grammar, items, search, tasks int
+	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
 	if err := r.database.Pool.QueryRow(ctx, staleExcerptCounts).Scan(&stale, &staleDocuments); err != nil {
@@ -174,9 +212,9 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
 		return fmt.Errorf("count the issues owed their task count: %w", err)
 	}
-	if blocks|grammar|items|excerpts|stale|staleDocuments|search|tasks != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row and %d issues owed their task count",
-			blocks, grammar, items, excerpts, stale, staleDocuments, search, tasks)
+	if blocks|grammar|items|search|tasks != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d items owed a search table row and %d issues owed their task count",
+			blocks, grammar, items, search, tasks)
 	}
 	return nil
 }

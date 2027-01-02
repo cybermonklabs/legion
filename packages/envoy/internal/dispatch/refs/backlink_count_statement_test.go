@@ -69,7 +69,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
-	copyTextLinks(t, ctx, database.Pool)
+	refstest.CopyTextLinks(t, ctx, database.Pool)
 
 	reader := model.Actor{Kind: "user", ID: "alice"}
 	counts, err := BacklinkCounts(ctx, database.Pool, reader, "issue", []string{"COST-1"}, nil)

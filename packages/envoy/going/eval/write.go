@@ -428,7 +428,6 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	}
 	if err := store.RunWrite(ctx, w.tx, func(b *store.WriteBatch) error {
 		replacement.Queue(b)
-		refs.QueueRecordExcerpts(b, id, 1, refs.MentionExcerpts(rendered, offsets, located, text.Origins{}))
 		return nil
 	}); err != nil {
 		return fmt.Errorf("index its references: %w", err)

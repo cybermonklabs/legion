@@ -164,7 +164,7 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 		}
 		if !strings.Contains(condition, "Index Cond:") ||
 			!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") &&
-				!strings.Contains(condition, "(split_part(id, '#'::text, 1) = ") {
+				!strings.Contains(condition, "(split_part(id, '#'::text, 1))::text = ") {
 			t.Errorf("the plan reads %q with %q, which binds no node's id and no document", strings.TrimSpace(line), strings.TrimSpace(condition))
 		}
 	}
@@ -1184,6 +1184,45 @@ func newStaleFixture(t *testing.T, words string) *testserver.StaleFixture {
 	fixture.Say(words)
 	fixture.Node = apitest.ReadDecisionDocument(t, database, fixture.Issue.Key, "choices-md").Address("d1")
 	return fixture
+}
+
+func TestNoDecisionReadListsALinkOfWhichOnlyTheFactStands(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne.\n:::\n")
+	ask := apitest.CreateReferenceAPIAsk(t, handler, issue.Key, "REST or gRPC?").ID
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", ":::decision{#d1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\" from_ask=\"dispatch://"+
+		issue.Key+"/ask/"+ask+"\"}\nUse REST.\n:::\n", nil)
+	node := issue.Key + "/choices-md#d1"
+	read := func(query string) []issues.DecisionEntryForTest {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read the decisions%s: %d %s", query, response.Code, response.Body)
+		}
+		return slices.DeleteFunc(apitest.DecodeBody[issues.IssueDecisionsForTest](t, response).Entries,
+			func(entry issues.DecisionEntryForTest) bool {
+				return testserver.EntryKey(entry) != refs.BlockNodeKind+":"+node
+			})
+	}
+	linked, marked := read(""), read("?view=spec-marks")
+	if len(linked) != 1 || len(linked[0].Shaped) != 1 || !slices.Equal(linked[0].FromAsk, []string{ask}) || len(marked) != 1 {
+		t.Fatalf("control: with its links the decision reads %+v, and among the marks of the spec %+v", linked, marked)
+	}
+	apitest.SeedExec(t, database, "take the decision's links out of its text",
+		`delete from text_links where from_kind = 'artifact' and block_id = 'd1' and kind in ('shaped', 'from_ask')`)
+	for _, kind := range []string{graphstore.TupleShaped, graphstore.TupleFromAsk} {
+		if stands := apitest.CurrentTies(t, database, node, kind); len(stands) != 1 {
+			t.Fatalf("the fact %s of %s stands %d times, want once", kind, node, len(stands))
+		}
+	}
+	if unlinked := read(""); len(unlinked) != 1 || len(unlinked[0].Shaped) != 0 || len(unlinked[0].FromAsk) != 0 {
+		t.Errorf("with no link in its text the decision reads %+v, want it with no shaped and no from_ask", unlinked)
+	}
+	if marked := read("?view=spec-marks"); len(marked) != 0 {
+		t.Errorf("with no link in its text the decision stands among the marks of the spec: %+v", marked)
+	}
 }
 
 func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {

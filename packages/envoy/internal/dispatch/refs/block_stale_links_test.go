@@ -365,7 +365,12 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
 				t.Fatal(err)
 			}
-			writePhase(t, tx, "name the nodes and copy the positions", indexing.queueBlockRefs)
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				indexing.queueBlockRefs(b)
+				return nil
+			}); err != nil {
+				t.Fatalf("name the nodes and copy the positions: %v", err)
+			}
 			var written int
 			if err := tx.QueryRow(ctx, `
 				select count(*) from block_refs

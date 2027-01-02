@@ -6,7 +6,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -26,8 +25,6 @@ type quiesceState struct{}
 func (*quiesceState) active() bool { return false }
 
 type serviceSeams struct{}
-
-func (*serviceSeams) excerptHooks() duty.WokenHooks { return duty.WokenHooks{} }
 
 func (*serviceSeams) runBeforeSettleStart(string) {}
 

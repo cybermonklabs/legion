@@ -14,7 +14,7 @@ import (
 
 // WithinKinds are the edge kinds a read with Query.Within takes: a risk's pointer at the check that
 // covers it, and the place of a lens or of a constraint. The place of a block in its document is a
-// part_of in graph_edges too, and such a read leaves it out: it is the issue's own content and no
+// part_of in graph_ties too, and such a read leaves it out: it is the issue's own content and no
 // link into it. placedTuple says the same in the words of the index graph_tuples_placed_in, which
 // serves no other words.
 var WithinKinds = []string{graphstore.TuplePreventedBy, graphstore.TuplePartOf}

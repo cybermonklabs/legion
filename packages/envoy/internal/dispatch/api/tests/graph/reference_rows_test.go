@@ -360,9 +360,9 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	for _, reader := range []referenceRowsReader{alice, bob, listsPrivate, listsNone} {
 		node, whole := referenceRowsWhole(t, reader, reference)
 		if !slices.ContainsFunc(whole, func(edge referenceRowsEdge) bool {
-			return edge.Kind == "mentions" && edge.Node.Kind == "artifact" && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, "[^draft]")
+			return edge.Kind == "mentions" && edge.Node.Kind == "artifact"
 		}) {
-			t.Fatalf("the whole read as %s lists no document's own mention with the excerpt its index stored", reader.name)
+			t.Fatalf("the whole read as %s lists no mention of a document whose blocks are not indexed", reader.name)
 		}
 		if at := slices.IndexFunc(whole, func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == statusComment }); at < 0 ||
 			bytes.Contains(whole[at].raw, []byte(privateIssue)) != reader.readsPrivate {
@@ -506,6 +506,12 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 	}
 }
 
+func waitOn(t *testing.T, database *store.Store, source, target string) {
+	t.Helper()
+	apitest.SeedExec(t, database, source+" waits on "+target,
+		`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, source, target)
+}
+
 func referenceRowsParentFixture(t *testing.T, options testserver.TestServerOptions) (http.Handler, *store.Store, core.Deps, string) {
 	t.Helper()
 	options.Settle = time.Hour
@@ -522,9 +528,8 @@ func referenceRowsParentFixture(t *testing.T, options testserver.TestServerOptio
 		apitest.CreateIssue(t, handler, map[string]any{"project": "ACME", "title": fmt.Sprintf("Issue %d of ACME", index)}, "alice")
 	}
 	apitest.SeedExec(t, database, "ACME-3's parent ACME-4", `update issues set parent_key = 'ACME-4' where key = 'ACME-3'`)
-	apitest.SeedExec(t, database, "ACME-2's and ACME-3's mentions of ACME-1",
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values
-			('issue', 'ACME-2', 'issue', 'ACME-1', 'mentions', now()), ('issue', 'ACME-3', 'issue', 'ACME-1', 'mentions', now())`)
+	waitOn(t, database, "ACME-2", "ACME-1")
+	waitOn(t, database, "ACME-3", "ACME-1")
 	apitest.SeedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	apitest.SeedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, "carol@example.com")
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -536,9 +541,9 @@ func referenceRowsParentFixture(t *testing.T, options testserver.TestServerOptio
 	return handler, database, deps, "dispatch://ACME-1"
 }
 
-// A page names no issue its reader may not read: the listed issue's parent and a citing issue's
-// parent, both in PRIV, are answered to alice, who reads PRIV, and to neither bob, an open member
-// who does not, nor carol, a restricted member on ACME alone, while ACME-4, a citing issue's parent
+// A page names no issue its reader may not read: the listed issue's parent and the parent
+// of an issue that waits on it, both in PRIV, are answered to alice, who reads PRIV, and to neither bob, an open member
+// who does not, nor carol, a restricted member on ACME alone, while ACME-4, a waiting issue's parent
 // in ACME, is answered to each of them; and no node of the page names PRIV-1 or PRIV-2 as a parent
 // or as the issue it belongs to for a reader who may not read PRIV.
 func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
@@ -602,7 +607,7 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 	}
 }
 
-// A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each
+// An issue of PRIV that waits on ACME-1 adds one to the count of alice, who reads PRIV, on each
 // surface, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
 // routes, as an issue that does not exist is, and 200 to alice. A constraint and a lens that alice
@@ -645,13 +650,12 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 		}
 	}
 	source := apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "A source of ACME-1 in PRIV"}, "alice").Key
-	apitest.SeedExec(t, database, source+"'s mention of ACME-1",
-		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', $1, 'issue', 'ACME-1', 'mentions', now())`, source)
+	waitOn(t, database, source, "ACME-1")
 	for _, reader := range readers {
 		for _, target := range targets {
 			counted := before[reader.login+" "+target]
 			if got, want := count(reader.login, target), counted+reader.grows; got != want {
-				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, cites ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
+				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, waits on ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
 			}
 		}
 	}
@@ -696,7 +700,7 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 
 // The page and the count hold their rows to the grants of the snapshot they read their reader's
 // viewer in: erin, whom PRIV's access list names, is taken off it once the route has read her viewer
-// and before it reads any row, and an issue of PRIV that cites the asked issue is written then, both
+// and before it reads any row, and an issue of PRIV that waits on the asked issue is written then, both
 // committed on another connection. Each route answers her as it answers her before that change or
 // as it answers her after it: of ACME-1 never the new issue under the grant she lost, and of PRIV-1,
 // which that grant alone lets her read, the whole list or the refusal and never the issue without
@@ -722,12 +726,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 				}
 				handler, database, deps, _ := referenceRowsParentFixture(t, testserver.TestServerOptions{GraphTestOptions: testserver.GraphTestOptions{AfterReferencesViewer: afterViewer}})
 				testserver.SeedMember(t, database, deps, erin, "full", "PRIV")
-				cite := func(source string) {
-					t.Helper()
-					apitest.SeedExec(t, database, source+"'s mention of "+asked.issue,
-						`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', $1, 'issue', $2, 'mentions', now())`, source, asked.issue)
-				}
-				cite("PRIV-2")
+				waitOn(t, database, "PRIV-2", asked.issue)
 				target := route + "?" + apitest.ReferenceRowsQuery("dispatch://"+asked.issue, "header").Encode()
 				type answer struct {
 					status int
@@ -749,7 +748,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 						return err
 					})
 					source = apitest.CreateIssue(t, handler, map[string]any{"project": "PRIV", "title": "Written once the viewer was read"}, "alice").Key
-					cite(source)
+					waitOn(t, database, source, asked.issue)
 				}
 				armed.Store(true)
 				during := read(erin, http.StatusOK, asked.after)
@@ -762,7 +761,7 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 						target, erin, source, during, before, after)
 				}
 				if owner := read("alice", http.StatusOK); owner == ownerBefore {
-					t.Fatalf("control: GET %s as alice, who owns PRIV, answers %v both before and after %s cites %s", target, owner, source, asked.issue)
+					t.Fatalf("control: GET %s as alice, who owns PRIV, answers %v both before and after %s waits on %s", target, owner, source, asked.issue)
 				}
 			})
 		}

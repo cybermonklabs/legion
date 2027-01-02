@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -47,6 +48,7 @@ func TestEdgesIntoAnIssueAndOutOfADocumentAnswerOneAndThousands(t *testing.T) {
 			select b.artifact_id, b.block_id, b.node_id, 'comment', md5('list-' || cited)::uuid::text, 'mentions', 1, 'block', b.node_id
 			from list_blocks b join generate_series(1, %d) cited on b.n = 1 + cited %% %d and (b.slug = 'long' or cited = %[2]d)`, many, blocks)},
 	})
+	refstest.CopyTextLinks(t, ctx, pool)
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatal(err)
 	}

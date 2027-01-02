@@ -76,21 +76,7 @@ func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, 
 	return excerptRouteAnswer{Status: v1Resp.Code, Node: v1.Node, Edges: v1.Edges}
 }
 
-func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string) *int {
-	t.Helper()
-	var version int
-	err := database.Pool.QueryRow(context.Background(),
-		`select version from reference_excerpt_freshness where artifact_id = $1`, artifactID).Scan(&version)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		t.Fatalf("read the excerpt freshness of %s: %v", artifactID, err)
-	}
-	return &version
-}
-
-func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
+func TestTheReferencesRoutesAnswerThePassageOfTheBlockWithTheLink(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	service := deps.Docs.(*docs.Service)
@@ -186,19 +172,10 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v1 missing block for %q", smallText1)
 	}
 	assertMention("recorded mention (v1 block edge)", smallRef, notes.RefKey, "block", notes.ID, wantBlock1, smallText1)
-	if row := apitest.ReadArtifactRefRows(t, database, notes.ID)[refs.Target{Kind: "issue", ID: tSmall.Key}]; row.Version == nil || *row.Version != 1 || row.Text == nil || *row.Text != smallText1 {
-		t.Fatalf("notes v1 stored row = %+v, want version 1 and text %q", row, smallText1)
-	}
 
 	apitest.UploadDocument(t, handler, owner, "notes.md",
 		"# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
 	assertMention("version changing no excerpt (v2)", smallRef, notes.RefKey, "block", notes.ID, wantBlock1, smallText1)
-	if row := apitest.ReadArtifactRefRows(t, database, notes.ID)[refs.Target{Kind: "issue", ID: tSmall.Key}]; row.Version == nil || *row.Version != 1 {
-		t.Fatalf("notes v2 stored row version = %v, want 1 (unchanged)", row.Version)
-	}
-	if fresh := readExcerptFreshness(t, database, notes.ID); fresh == nil || *fresh != 2 {
-		t.Fatalf("notes v2 freshness = %v, want 2", fresh)
-	}
 
 	apitest.UploadDocument(t, handler, owner, "notes.md",
 		"# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
@@ -207,9 +184,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v3 missing block for %q", smallText3)
 	}
 	assertMention("version changing excerpt (v3)", smallRef, notes.RefKey, "block", notes.ID, wantBlock3, smallText3)
-	if row := apitest.ReadArtifactRefRows(t, database, notes.ID)[refs.Target{Kind: "issue", ID: tSmall.Key}]; row.Version == nil || *row.Version != 3 || row.Text == nil || *row.Text != smallText3 {
-		t.Fatalf("notes v3 stored row = %+v, want version 3 and text %q", row, smallText3)
-	}
 
 	tLargeKeep := newTarget("large-keep")
 	tLargeEdit := newTarget("large-edit")
@@ -230,18 +204,12 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload before drains (keep)", largeKeepRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 	assertMention("large upload before drains (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 
-	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
-		t.Fatalf("reconcile large upload excerpts = %d, %v; want 1", docsRec, err)
-	}
 	heavyBlocks := testserver.BlockIDsByText(t, handler, heavy.ID)
 	keepBlock := heavyBlocks[largeKeepText]
 	editBlock := heavyBlocks[largeEditBefore]
 	if keepBlock == "" || editBlock == "" {
 		t.Fatalf("heavy.md blocks missing keep=%q edit=%q", keepBlock, editBlock)
 	}
-	assertMention("recorded artifact mention after excerpt reconciliation (keep)", largeKeepRef, heavy.RefKey, "artifact", heavy.ID, keepBlock, largeKeepText)
-	assertMention("recorded artifact mention after excerpt reconciliation (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, editBlock, largeEditBefore)
-
 	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
 		t.Fatalf("reconcile large upload block index = %+v, %v; want 1 document", tick, err)
 	}
@@ -258,22 +226,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	}
 	assertMention("large document edit (unchanged target)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large document edit (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditAfter)
-	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 50, nil); err != nil || len(drifted) != 0 {
-		t.Fatalf("DriftedExcerptsAt after large document edit = %+v, %v; want none", drifted, err)
-	}
-	heavyRows := apitest.ReadArtifactRefRows(t, database, heavy.ID)
-	keepRow := heavyRows[refs.Target{Kind: "issue", ID: tLargeKeep.Key}]
-	editRow := heavyRows[refs.Target{Kind: "issue", ID: tLargeEdit.Key}]
-	if keepRow.Version == nil || *keepRow.Version != 1 {
-		t.Fatalf("large edit unchanged row stamp = %v, want 1", keepRow.Version)
-	}
-	if editRow.Version == nil || *editRow.Version != 2 || editRow.Text == nil || *editRow.Text != largeEditAfter {
-		t.Fatalf("large edit changed row = %+v, want stamp 2 and text %q", editRow, largeEditAfter)
-	}
-	if fresh := readExcerptFreshness(t, database, heavy.ID); fresh == nil || *fresh != 2 {
-		t.Fatalf("large edit freshness = %v, want 2", fresh)
-	}
-
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
@@ -286,19 +238,8 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if indexed := apitest.BlockIndexVersion(t, database, sameDoc.ID); indexed != nil {
 		t.Fatalf("unrendered upload block index = %d, want nil", *indexed)
 	}
-	if row := apitest.ReadArtifactRefRows(t, database, sameDoc.ID)[refs.Target{Kind: "issue", ID: tUnrendered.Key}]; row.Version == nil || *row.Version != 1 {
-		t.Fatalf("unrendered upload refs row stamp = %v, want 1: the upload writes no mention row and owes the document in one row", row.Version)
-	}
-	var owedVersion int
-	if err := database.Pool.QueryRow(ctx, `select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1::uuid`, sameDoc.ID).Scan(&owedVersion); err != nil || owedVersion != 2 {
-		t.Fatalf("unrendered upload owed row = %d, %v; want version 2", owedVersion, err)
-	}
 	assertMention("unrendered upload before drains", unrenderedRef, sameDoc.RefKey, "artifact", sameDoc.ID, "", "same.md")
-	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
-		t.Fatalf("reconcile unrendered upload excerpts = %d, %v; want 1", docsRec, err)
-	}
 	sameBlock := testserver.BlockIDsByText(t, handler, sameDoc.ID)[unrenderedText]
-	assertMention("unrendered upload after excerpt reconciliation", unrenderedRef, sameDoc.RefKey, "artifact", sameDoc.ID, sameBlock, unrenderedText)
 	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
 		t.Fatalf("reconcile unrendered upload block index = %+v, %v; want 1", tick, err)
 	}
@@ -335,53 +276,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 			}
 		}
 	})
-
-	tBehind := newTarget("behind")
-	behindRef := "dispatch://" + tBehind.Key
-	behindOld := "The older plan is " + behindRef + "."
-	behindNew := "The newer plan is " + behindRef + "."
-	behindDoc := apitest.UploadDocument(t, handler, owner, "behind.md", "# Behind\n\n"+behindOld+"\n").Artifact
-	prevRow := apitest.ReadArtifactRefRows(t, database, behindDoc.ID)[refs.Target{Kind: "issue", ID: tBehind.Key}]
-	if prevRow.BlockID == nil || prevRow.Text == nil || *prevRow.Text != behindOld {
-		t.Fatalf("behind.md v1 row = %+v, want text %q", prevRow, behindOld)
-	}
-	editedBehind := apitest.EditDocument(t, handler, behindDoc.ID, map[string]any{
-		"ops":     []map[string]any{{"op": "replace", "find": "older", "with": "newer"}},
-		"summary": "Advance behind.md to version 2",
-	})
-	if editedBehind.Code != http.StatusOK {
-		t.Fatalf("edit behind.md: status=%d body=%s", editedBehind.Code, editedBehind.Body.String())
-	}
-	newBehindBlock := testserver.BlockIDsByText(t, handler, behindDoc.ID)[behindNew]
-	if newBehindBlock == "" {
-		t.Fatalf("behind.md v2 missing block for %q", behindNew)
-	}
-	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, behindDoc.ID); err != nil {
-		t.Fatalf("delete block_refs of behind.md: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update refs set excerpt_block_id = $2, excerpt_text = $3, excerpt_version = 1
-		where from_kind = 'artifact' and from_id = $1
-	`, behindDoc.ID, *prevRow.BlockID, *prevRow.Text); err != nil {
-		t.Fatalf("set behind.md mention back to v1: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		update reference_excerpt_freshness set version = 1 where artifact_id = $1
-	`, behindDoc.ID); err != nil {
-		t.Fatalf("set behind.md freshness back to v1: %v", err)
-	}
-
-	assertMention("behind latest version before MarkStaleExcerpts", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, *prevRow.BlockID, behindOld)
-
-	if marked, err := refs.MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 1 {
-		t.Fatalf("MarkStaleExcerpts = %d, %v; want 1", marked, err)
-	}
-	assertMention("behind latest version after MarkStaleExcerpts", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, "", "behind.md")
-
-	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
-		t.Fatalf("ReconcileReferenceExcerpts for behind.md = %d, %v; want 1", docsRec, err)
-	}
-	assertMention("behind latest version after reconciliation", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, newBehindBlock, behindNew)
 }
 
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
@@ -400,13 +294,13 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		secondLine := "Independent paragraph cites dispatch://" + second.Key + "."
 		doc := apitest.UploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n").Artifact
 		firstEvent := apitest.LatestArtifactEventID(t, database, holder.Key, "artifact.created", doc.ID, 1)
-		assertReadyArtifactMentionStamp(t, database, doc.ID, first.Key, firstLine, 1, firstEvent)
+		assertReadyArtifactMentionStamp(t, database, doc.ID, first.Key, 1, firstEvent)
 		apitest.UploadDocument(t, handler, owner, "ready.md", "# Ready\n\n"+firstLine+"\n\nUncited paragraph.\n\n"+secondLine+"\n")
 		secondEvent := apitest.LatestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
-		assertReadyArtifactMentionStamp(t, database, doc.ID, second.Key, secondLine, 2, secondEvent)
+		assertReadyArtifactMentionStamp(t, database, doc.ID, second.Key, 2, secondEvent)
 		kept := apitest.ReadArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: first.Key}]
-		if kept.Seq == nil || *kept.Seq != firstEvent || kept.Version == nil || *kept.Version != 1 {
-			t.Fatalf("new citation changed the surviving mention: %+v, want creation event %d and excerpt version 1", kept, firstEvent)
+		if kept.Seq == nil || *kept.Seq != firstEvent {
+			t.Fatalf("new citation changed the surviving mention: %+v, want creation event %d", kept, firstEvent)
 		}
 		var payload model.ReferenceChangesPayload
 		var encoded []byte
@@ -461,9 +355,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		if !ok {
 			t.Fatalf("after RebuildAll, %s mention missing from %+v", targetKey, afterRebuild)
 		}
-		if rebuiltRow.Version != nil {
-			t.Fatalf("after RebuildAll, excerpt_version = %d, want nil (owed)", *rebuiltRow.Version)
-		}
+
 		if rebuiltRow.Seq != nil {
 			t.Fatalf("after RebuildAll, source_seq = %d, want nil", *rebuiltRow.Seq)
 		}
@@ -481,26 +373,12 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			},
 			func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
 
-		if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
-			t.Fatalf("ReconcileReferenceExcerpts after RebuildAll = %d, %v; want 1", docsRec, err)
-		}
-		afterReconcile := apitest.ReadArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
-		if afterReconcile.Version == nil || *afterReconcile.Version != 1 || afterReconcile.Text == nil || *afterReconcile.Text != citedLine {
-			t.Fatalf("after reconciliation row = %+v, want version 1 and text %q", afterReconcile, citedLine)
-		}
-		if afterReconcile.Seq != nil {
-			t.Fatalf("after reconciliation source_seq = %d, want still nil", *afterReconcile.Seq)
-		}
-
 		apitest.UploadDocument(t, handler, owner, "notes.md",
 			"# Notes\n\n"+citedLine+"\n\nUncited paragraph two.\n")
 		v2EventID := apitest.LatestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
 		afterV2 := apitest.ReadArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
 		if afterV2.Seq == nil || *afterV2.Seq != v2EventID {
 			t.Fatalf("after version 2 source_seq = %v, want %d", afterV2.Seq, v2EventID)
-		}
-		if afterV2.Version == nil || *afterV2.Version != 1 {
-			t.Fatalf("after version 2 excerpt_version = %v, want 1 (unchanged)", afterV2.Version)
 		}
 
 		holdingBlock := testserver.BlockIDsByText(t, handler, doc.ID)[citedLine]
@@ -599,7 +477,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				payload.VersionEventID == nil || *payload.VersionEventID != v1EventID {
 				t.Fatalf("drain publication %d payload %+v; want document v1 and event %d", publicationID, payload, v1EventID)
 			}
-			assertReadyArtifactMentionStamp(t, database, doc.ID, targetKey, citedLine, 1, publicationID)
+			assertReadyArtifactMentionStamp(t, database, doc.ID, targetKey, 1, publicationID)
 			afterDrain := apitest.ReadArtifactRefRows(t, database, doc.ID)
 			row, ok := afterDrain[refs.Target{Kind: "issue", ID: targetKey}]
 			if !ok {
@@ -608,30 +486,15 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if row.Seq == nil || *row.Seq != publicationID {
 				t.Fatalf("after drain source_seq = %v, want publication %d", row.Seq, publicationID)
 			}
-			if row.Version == nil || *row.Version != 1 || row.Text == nil || *row.Text != citedLine {
-				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
-			}
-
-			edited := apitest.EditDocument(t, handler, doc.ID, map[string]any{
-				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
-				"summary": "Edit uncited paragraph",
-			})
-			if edited.Code != http.StatusOK {
-				t.Fatalf("edit uncited paragraph: status=%d body=%s", edited.Code, edited.Body.String())
-			}
-			if fresh := readExcerptFreshness(t, database, doc.ID); fresh == nil || *fresh != 2 {
-				t.Fatalf("freshness after rendered edit = %v, want 2", fresh)
-			}
 		})
 	}
 }
 
-func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, document, target, text string, version int, event int64) {
+func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, document, target string, version int, event int64) {
 	t.Helper()
 	row, ok := apitest.ReadArtifactRefRows(t, database, document)[refs.Target{Kind: "issue", ID: target}]
-	if !ok || row.Version == nil || *row.Version != version || row.BlockID == nil || *row.BlockID == "" ||
-		row.Text == nil || *row.Text != text || row.Seq == nil || *row.Seq != event {
-		t.Fatalf("ready artifact mention = %+v (present=%t), want version %d, text %q and source event %d", row, ok, version, text, event)
+	if !ok || row.Seq == nil || *row.Seq != event {
+		t.Fatalf("ready artifact mention = %+v (present=%t), want source event %d", row, ok, event)
 	}
 	var kind string
 	var created, versionAt time.Time

@@ -110,7 +110,7 @@ func (kind ItemKind) ItemTable() (items, item string, err error) {
 	return tables.items, tables.item, nil
 }
 
-// BlockKind is the storage kind of a block of an item of this kind, in graph_edges and refs:
+// BlockKind is the storage kind of a block of an item of this kind, in graph_ties and text_links:
 // comment_block, message_block or ask_block. The API names every block node kind block; the
 // storage kind keeps a build that predates item blocks from counting or resolving their rows
 // (TargetOf).

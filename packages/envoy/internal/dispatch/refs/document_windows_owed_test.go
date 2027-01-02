@@ -535,3 +535,21 @@ func TestTheDeleteOfDroppedQueuedWindowsDoesNotGrowWithTheirSquare(t *testing.T)
 		t.Errorf("the queue holds %d windows after the delete and the dropped one %t, want the %d kept ones", left, held, len(kept))
 	}
 }
+
+func requireRetirementsReadThroughKey(t testing.TB, subject string, plan json.RawMessage) {
+	t.Helper()
+	read := false
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Type == "Bitmap Heap Scan" || node.Relation != "artifact_retirements" && node.Index != "artifact_retirements_pkey" {
+			continue
+		}
+		read = true
+		if node.Index != "artifact_retirements_pkey" || !strings.Contains(node.IndexCond, "artifact_id") {
+			t.Errorf("%s reads artifact_retirements by %s (index condition %q), not a probe of artifact_retirements_pkey's key on artifact_id:\n%s",
+				subject, node, node.IndexCond, explaintest.Outline(t, plan))
+		}
+	}
+	if !read {
+		t.Errorf("%s reads no artifact_retirements, so the check proves nothing:\n%s", subject, explaintest.Outline(t, plan))
+	}
+}

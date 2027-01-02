@@ -115,8 +115,8 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 	return rows.Err()
 }
 
-// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the arms of graph_edges
-// that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
+// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the links
+// of text_links and the arms of graph_ties that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
 // rule out left out. It binds the addresses as $1 - one address as itself and two or more as an
 // array, which is what one says (backlinkCountStatement) - the node kinds this build reads as
 // $2, the acting credential as $3 (backlinkSeen) and, when excludeKinds is not empty, those
@@ -149,9 +149,8 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
 }
 
-// backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
-// every node kind has and the structural arms declared for that kind, with the arms a caller's
-// excludeKinds rule out left out. ok is false for a kind backlinkArms does not declare.
+// backlinkTargetArms is the links of text_links into target and every arm of graph_ties declared
+// for its kind, with the arms a caller's excludeKinds rule out left out. ok is false for a kind backlinkArms does not declare.
 func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string, bool) {
 	structural, ok := backlinkArms[target.kind]
 	if !ok {
@@ -170,7 +169,7 @@ func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string,
 }
 
 // backlinkTarget is what the arms built for it count: kind is the node kind their edges point
-// at, written into each mention arm as a literal. The address counted is the edge's own to_id,
+// at, written into the arm of the links as a literal. The address counted is the edge's own to_id,
 // unless blocks names an item's blocks table and item the column of it that names the item, when
 // each arm counts the item holding the current block its edge points at instead, because that
 // item's own read lists the edge (readEdgeRows).
@@ -245,7 +244,7 @@ const backlinkSeen = "$3"
 // table does, and from the moment it names one the tuples do (migration 20261109215947). The
 // two sets never overlap, because the writer that states a row's tuples names its node on the
 // row in the same transaction, and the store's reading answers a tuple only while the row that
-// names it carries its node (projectionCarries). graph_edges carries both tests the same way, so
+// names it carries its node (projectionCarries). graph_ties carries both tests the same way, so
 // an arm of this count answers exactly what the view's arm answers at every instant, including
 // for the rows a previous release wrote and for a block past the address bound, which name no
 // node and are answered by the table for as long as that is so, and for a row a previous release
@@ -258,7 +257,7 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // a literal so the probe reads that table's (node_kind, node_address) index. A build of the
 // release before this one deletes a row and appends no retraction, so the tuple outlives the row,
 // and only the row can say the edge still stands; that build may also write the row again with
-// no node, which its table's arm then answers alone. graph_edges' tuple arm makes the same join
+// no node, which its table's arm then answers alone. graph_ties' tuple arm makes the same join
 // (migrations 20261109215947 and 20261125163553). An ask holds a follower row per session, so the
 // follower row that carries a followed_by is the one of the session the tuple reaches.
 func projectionCarries(table, fromKind, alias string) string {
@@ -400,7 +399,7 @@ func liveNode(kindExpr, address, visible string) string {
 		offset 0)`
 }
 
-// backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
+// backlinkArm is one arm of graph_ties whose edge kind is a SQL literal rather than a column:
 // kind is that literal, from the relations the arm reads, alias the one of them whose row the
 // arm's edge comes from, where the arm's own predicates and toID the address the view selects as
 // its to_id. Because the kind is fixed, a caller excluding it excludes the whole arm. An arm is
@@ -440,7 +439,7 @@ type backlinkArm struct {
 	// that node is not gone, tested with its visibility in one read (liveVisibleNode).
 	named string
 	// storedFrom makes the arm the store's alone: the current tuples of kind out of a node of one
-	// of these kinds, which graph_edges answers from the tuples with no projection row behind
+	// of these kinds, which graph_ties answers from the tuples with no projection row behind
 	// them (its tuple arm's store class, migration 20261126050002). Such an arm reads no table
 	// of its own, so it names no from, where, toID, fromKind or fromID (storedSQL).
 	storedFrom []string
@@ -449,7 +448,7 @@ type backlinkArm struct {
 // sql is the arm as the count reads it for target, keyed on the addresses bound as $1 and
 // narrowed to the sources the acting credential may see. An arm over a kind the store writes
 // is two reads, the table's and the store's, the first over the rows that name no node and the
-// second over what the store holds, exactly as graph_edges holds the two arms it answers that
+// second over what the store holds, exactly as graph_ties holds the two arms it answers that
 // kind from; an arm of the store alone is the store's read and nothing else (storedSQL).
 func (a backlinkArm) sql(target backlinkTarget) string {
 	if len(a.storedFrom) > 0 {
@@ -560,13 +559,13 @@ var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: [
 	graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindMessage, graphstore.KindRisk,
 }}
 
-// backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
+// backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_ties whose edge
 // kind is a literal and whose target is a node of that kind, and each edge kind the view's tuple
 // arm answers into that kind from the store alone, as an arm of that kind (storedFrom).
 // QueueBacklinkCounts refuses a kind that is no key of this table, so a node kind a newer build adds
 // to the graph is counted only once its arms are declared here; a role and a page are present
-// and empty, because no arm of the view but the mention arms targets either, and an entry that is
-// present but empty is counted from the mention arms alone rather than refused. Tests outside this
+// and empty, because no arm of the view targets either, and an entry that is
+// present but empty is counted from the links alone rather than refused. Tests outside this
 // package use a copy of these keys (refstest.BacklinkKinds).
 //
 // Each arm reads only the relations it needs to reach the address it points at and leaves out
@@ -595,7 +594,7 @@ var backlinkArms = map[string][]backlinkArm{
 	"artifact": {
 		// asks_anchor_artifact, on the same coalesce the join makes; the store states the same
 		// fact as an ask's anchored_to, answered while the ask's row carries its node. It goes
-		// with graph_edges' arm over asks, and the store's reading of an ask's anchored_to then
+		// with graph_ties' arm over asks, and the store's reading of an ask's anchored_to then
 		// joins no asks row, as the view's tuple arm does then.
 		// kept for one release: asks-arms
 		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, alias: "k", toID: `a.ref_key`,
@@ -677,8 +676,8 @@ var backlinkArms = map[string][]backlinkArm{
 	// A person is pointed at by mentions and by the authored_by tuples the view answers from the
 	// store (authoredByReasoning); a role and a page by mentions alone. The other tuples the
 	// store holds of them - a comment's authored_by, delivered_to, held_by and part_of - are no
-	// arm of graph_edges, so no count reads one. The two empty entries are present so their kind
-	// is counted from the mention arms rather than refused.
+	// arm of graph_ties, so no count reads one. The two empty entries are present so their kind
+	// is counted from the links rather than refused.
 	"person": {authoredByReasoning, decided},
 	"role":   {},
 	"page":   {},
