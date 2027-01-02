@@ -335,6 +335,8 @@ type ToolCall struct {
 	Waits    bool
 	Deadline time.Duration
 	Beside   bool
+
+	arguments string
 }
 
 // Signal is what a message of the program says about its turns. Most messages say nothing.

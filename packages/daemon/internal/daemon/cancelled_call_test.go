@@ -136,7 +136,7 @@ func TestOnlyTheNoticeOfACancelledCallHasItsArgumentsAndTheProcesses(t *testing.
 		},
 		"processes that the launcher could not read": {
 			evidence: &shimwire.LauncherOverdueEvidence{Unread: "no process has the number 40"},
-			want:     []string{"The launcher did not read its processes: no process has the number 40"},
+			want:     []string{"The launcher did not read the processes of the agent: no process has the number 40"},
 			without:  []string{"The arguments", "- process"},
 		},
 		"a launcher of an earlier release": {without: []string{"The arguments", "processes"}},
