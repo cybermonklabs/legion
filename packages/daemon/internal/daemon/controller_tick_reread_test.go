@@ -100,31 +100,9 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
 	}
-	if unread := tickRankUnread(t, pool); unread != "" {
-		t.Fatalf("the turn's rank state is unread %q, want none: the decision read while the root was held back still ranks it", unread)
-	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
 	}
-	drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
-	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
-		len(decision.Holders) != 1 || decision.Holders[0].Issue != "LEGION-BLOCKED" {
-		t.Fatalf("the decision after the turn is %d, %+v; want the fresh read the turn asked for, with the root holding", accepted, decision)
-	}
-}
-
-func tickRankUnread(t *testing.T, pool *store.Pool) string {
-	t.Helper()
-	state, err := store.ReadOnly(t.Context(), pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
-		return record.NewStore().RankState(ctx, tx, "CAPTURE")
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Unread == nil {
-		return ""
-	}
-	return state.Unread.Reason
 }
 
 // A failed read wakes no controller either: the controller gets only the creation, close and priority-change

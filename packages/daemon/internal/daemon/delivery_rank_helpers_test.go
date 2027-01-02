@@ -90,8 +90,6 @@ func writeFixtureWork(t *testing.T, w http.ResponseWriter, r *http.Request, work
 	}
 }
 
-// ranksWithoutOrder is what Dispatch answers where it can read no order of the project and has read the rank of each of
-// order, but of none of unread.
 func ranksWithoutOrder(project string, revision int64, order []string, unread ...string) issues.ProjectWork {
 	why := issues.RankUnread{Code: "RANK_BOUND", Reason: "The order was not committed within its bound."}
 	ranks := &issues.OpenRanks{Order: []issues.PlacedIssue{}, Unread: []issues.UnreadIssue{}}

@@ -144,7 +144,6 @@ func TestAnUpgradedDaemonHearsItsOwnProjectAloneAndKeepsItsPosition(t *testing.T
 	assertAcknowledgedThrough(t, stream, name, last)
 }
 
-// hearing adds the events of projects to the filters of a Dispatch consumer.
 func hearing(config jetstream.ConsumerConfig, projects ...string) jetstream.ConsumerConfig {
 	config.FilterSubjects = slices.Clone(config.FilterSubjects)
 	for _, project := range projects {
@@ -155,7 +154,6 @@ func hearing(config jetstream.ConsumerConfig, projects ...string) jetstream.Cons
 	return config
 }
 
-// projectEnvelopeOf is the captured event of ACME as an event of project.
 func projectEnvelopeOf(t *testing.T, project string) (string, []byte) {
 	t.Helper()
 	subject, envelope := capturedProjectEnvelope(t)

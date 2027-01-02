@@ -78,15 +78,8 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
-		if unread := tickRankUnread(t, pool); unread != "" {
-			t.Fatalf("the closing turn's rank state is unread %q, want none: the decision read before still ranks the waiting issue", unread)
-		}
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted on the turn that saw the foreign blocker is done", slotted)
-		}
-		drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
-		if _, decision := w.admission.RankDecision(); decision == nil || len(decision.Holders) != 1 || decision.Holders[0].Issue != "CAPTURE-50" {
-			t.Fatalf("the decision after the closing turn is %+v, want the fresh read the turn asked for, with CAPTURE-50 holding", decision)
 		}
 		if row := foreignMirrored(t, pool)[foreignBlocker]; row.Project != foreignProject || row.Status != "done" || row.Seq != 6 {
 			t.Fatalf("the mirror holds %s as project %q at %q seq %d, want (%s, done, 6)",

@@ -70,8 +70,6 @@ func (a *operation) applyOrder(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return a.applyRankOrder(ctx, tx, order)
 }
 
-// applyRankOrder takes the order of an event. An event can come late, so an order at a revision that the daemon has read
-// already changes nothing, except that the daemon's own order counts again after a start.
 func (a *operation) applyRankOrder(ctx context.Context, tx pgx.Tx, order intake.RankOrder) (bool, error) {
 	state, err := a.lockRankState(ctx, tx)
 	if err != nil {
@@ -90,8 +88,6 @@ func (a *operation) committed(revision int64, keys []string) *record.RankDecisio
 		Committed: &record.KeyOrder{Revision: revision, Keys: keys}}
 }
 
-// applyOrderRead takes what a read of Dispatch gave. The order that the daemon has counts until another one takes its
-// place in this transaction: a read that gives none only says why there is nothing newer.
 func (a *operation) applyOrderRead(ctx context.Context, tx pgx.Tx, read intake.OrderRead) (bool, error) {
 	state, err := a.lockRankState(ctx, tx)
 	if err != nil {
@@ -131,8 +127,6 @@ func (a *operation) applyOrderRead(ctx context.Context, tx pgx.Tx, read intake.O
 	return !counted || !slices.Equal(stored.Keys(), keys), a.putRankState(ctx, tx, record.RankState{Decision: decision})
 }
 
-// keepRankOrder leaves the daemon the order that it has, and says why it has read nothing newer. After a start the order
-// counts again once Dispatch has answered, but not by a read that failed.
 func (a *operation) keepRankOrder(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) (bool, error) {
 	warn := func(what string) {
 		pg.OnCommit(ctx, func() { a.log.Warn("admission: "+what, "project", a.project, "reason", reason) })

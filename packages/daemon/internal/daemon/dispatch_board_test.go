@@ -57,9 +57,7 @@ type liveDispatch struct {
 	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
-	rankInputs        issues.RankReadSet
 	rankRequests      int
-	heldRank          chan struct{}
 	held              map[string]chan struct{}
 	heldWrites        chan struct{}
 	heldArrivals      map[string]chan struct{}
@@ -1436,12 +1434,9 @@ func (b *liveDispatch) serveRank(w http.ResponseWriter, req *http.Request) bool 
 			known = append(known, b.rankedLocked(key, issue))
 		}
 	}
-	work := fixtureRanks(b.project, known)
-	maps.Copy(work.Ranks.ReadSet.Issues, b.rankInputs.Issues)
-	maps.Copy(work.Ranks.ReadSet.Projects, b.rankInputs.Projects)
 	b.rankRequests++
 	b.mu.Unlock()
-	writeFixtureWork(b.t, w, req, work)
+	writeFixtureWork(b.t, w, req, issues.ProjectWork{Project: b.project, Keys: testrank.Keys(known)})
 	return true
 }
 
@@ -1673,10 +1668,6 @@ func (b *liveDispatch) holdWrites() (release func()) {
 	return b.holdSlot(&b.heldWrites)
 }
 
-func (b *liveDispatch) holdRankReads() (release func()) {
-	return b.holdSlot(&b.heldRank)
-}
-
 func (b *liveDispatch) holdListing() (arrived <-chan struct{}, release func()) {
 	b.mu.Lock()
 	b.listingArrived = make(chan struct{})
@@ -1721,9 +1712,6 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	}
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
-	}
-	if asksForRanks(req, b.project) {
-		hold = b.heldRank
 	}
 	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("project") != "" && b.heldListing != nil {
 		hold = b.heldListing
