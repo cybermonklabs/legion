@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch issue-records` and a Going card with an agent among its sources judge that agent
+  by the one rule with which Dispatch hides an agent from a reader. So a limited member gets such a
+  card only where the agent is their own, in any public project too. Of a short answer that Dispatch
+  withdrew, Going says that something it read was deleted or is no longer open to the reader.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-7181

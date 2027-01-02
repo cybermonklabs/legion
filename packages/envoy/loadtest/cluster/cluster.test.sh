@@ -417,22 +417,24 @@ if [[ $cluster_test_part == stored-order-overlays ]]; then
 fi
 
 part_render() (
-  local here repo cluster tools helm tool out
+  local here charts repo cluster copied tools helm tool out
   local -a chart
   here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  charts=$here/../../infra/internal/natschart
   helm=$(command -v helm) || { printf 'FAIL: render needs the pinned Helm on PATH\n' >&2; exit 1; }
   repo=$(mktemp -d "${TMPDIR:-/tmp}/cluster-render.XXXXXX")
   trap 'rm -rf -- "$repo"' EXIT
   cluster=$repo/packages/envoy/loadtest/cluster
+  copied=$repo/packages/envoy/infra/internal/natschart
   tools=$repo/bin
   out=$repo/nats.yaml
-  mkdir -p "$cluster" "$tools" "$repo/scripts"
+  mkdir -p "$cluster" "$copied" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
   cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml} "$cluster/"
-  cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
-  chart=("$cluster"/nats-*.tgz)
+  cp --no-preserve=mode -- "$charts"/nats-*.tgz "$copied/"
+  chart=("$copied"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
-    printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
+    printf 'FAIL: expected exactly one vendored chart in %s\n' "$copied" >&2
     exit 1
   fi
   for tool in bash dirname mktemp cp sha256sum cut grep head sed sort tr cat mv rm; do
@@ -466,7 +468,7 @@ EOF
     fail_render 'render did not diagnose the changed chart'
   [[ ! -e $RENDER_FETCH_LOG && ! -e $out && ! -e $out.tmp ]] ||
     fail_render 'render fetched Helm or wrote output before the chart check'
-  cp -- "$here/${chart[0]##*/}" "${chart[0]}"
+  cp -- "$charts/${chart[0]##*/}" "${chart[0]}"
 
   printf '#!/bin/sh\nprintf "v0.0.0\\n"\n' >"$repo/wrong-helm"
   chmod +x "$repo/wrong-helm"

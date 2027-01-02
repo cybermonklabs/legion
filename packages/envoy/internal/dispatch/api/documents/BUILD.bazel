@@ -206,7 +206,10 @@ go_library(
         "write_pause_test_hooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/documents",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
@@ -221,6 +224,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/conversationkit",
         "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/wirekit",
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",

@@ -24,6 +24,12 @@ const DRY_RUN = "?dry_run=true";
 const DOCUMENT_ID = "00000000-0000-4000-8000-00000000000d";
 const EARLIER_ASK = "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11";
 
+const CURRENT_ROUTES = [
+  { method: "POST", path: "/api/v2/issues/{key}/asks", query: ["dry_run", "session"] },
+  { method: "POST", path: "/api/v2/artifacts/{id}/asks", query: ["dry_run", "session"] },
+  { method: "PATCH", path: "/api/v2/asks/{id}", query: ["dry_run", "session"] },
+];
+
 const MATCH = {
   ask: EARLIER_ASK,
   issue_key: "DEMO-41",
@@ -109,6 +115,16 @@ const refused =
 const lost: Answer = () => {
   throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
 };
+
+// The airlock proxy's refusal to open the connection, as Bun's fetch gives it; with no status in
+// its words, it says nothing of the write.
+const tunnelRefused =
+  (said: string): Answer =>
+  () => {
+    throw Object.assign(new Error(`Proxy refused to open a tunnel${said}`), {
+      code: "ERR_PROXY_TUNNEL",
+    });
+  };
 
 function created(comparison?: Record<string, unknown>, advice?: Record<string, unknown>): Answer {
   return ({ body }) =>
@@ -198,6 +214,9 @@ async function asking(server: Server, args: Record<string, unknown> = {}) {
     if (request.path === "/api/v1/projects/DEMO/artifacts/guide") {
       return Response.json({ id: DOCUMENT_ID, project: "DEMO", slug: "guide", name: "guide.md" });
     }
+    // A current server: its ask edit takes the dry run, so the create's dry run checks the
+    // pictures an ask plans before they upload (INFRA-10262).
+    if (request.path === "/api/v2") return Response.json({ items: CURRENT_ROUTES });
     throw new Error(`unexpected ${request.method} ${request.path}`);
   }) as typeof fetch;
 
@@ -654,7 +673,6 @@ describe("a comparison whose verdict the command did not hear", () => {
   test.each([
     ["a 503", refused(503, "SHUTTING_DOWN"), 0],
     ["a 500", refused(500, "INTERNAL"), 0],
-    ["a 404 of a server that has the route", refused(404, "NOT_FOUND", "no such issue"), 0],
     ["a lost connection", lost, 0],
     ["a refusal that shows no earlier answer", repeat(), 0],
     ["an outcome that the command does not know", judged({ outcome: "later" }), 0],
@@ -679,16 +697,23 @@ describe("a comparison whose verdict the command did not hear", () => {
     }
   );
 
-  test("for a refusal as the create's leaves the refusal to the create", async () => {
-    const asked = await asking({
-      compare: refused(409, "ISSUE_CLOSED", "the dry run's words"),
-      create: refused(409, "ISSUE_CLOSED", "DSP-1 is closed"),
-    });
-    expect([asked.tries.length, asked.creates.length]).toEqual([1, 1]);
-    expect(asked.result).toBeUndefined();
-    expect(String(asked.error)).toContain("DSP-1 is closed");
-    expect(String(asked.error)).not.toContain("the dry run's words");
-  });
+  // The dry run refuses what the create refuses, before the comparison, so its refusal is the
+  // create's: the command ends with it, before any upload or write (INFRA-10262).
+  test.each([
+    ["the issue closed", 409, "ISSUE_CLOSED", "the dry run's words"],
+    ["a 404 of a server that has the route", 404, "NOT_FOUND", "no such issue"],
+  ] satisfies [string, number, string, string][])(
+    "for a refusal as the create's, %s, ends the command with it, and no question is created",
+    async (_what, status, code, words) => {
+      const asked = await asking({
+        compare: refused(status, code, words),
+        create: refused(409, "ISSUE_CLOSED", "a create"),
+      });
+      expect([asked.tries.length, asked.creates.length]).toEqual([1, 0]);
+      expect(asked.result).toBeUndefined();
+      expect(String(asked.error)).toContain(words);
+    }
+  );
 
   test.each([
     [
@@ -758,10 +783,85 @@ describe("a picture in the question", () => {
   test("is uploaded once the comparison has ended, before the create", async () => {
     const asked = await asking({ compare: passed }, args);
     expect(asked.sent.map(({ path: target }) => target.split("/").at(-1))).toEqual([
+      "v2",
       "asks",
       "artifacts",
       "asks",
     ]);
     expect(asked.creates[0]?.body["question"]).not.toBe(args.question);
+  });
+
+  // Each answer to the create's dry run of an ask with a picture (INFRA-10262). Any 4xx but 408
+  // and 429 is a refusal that the create would meet too, whoever gave it, the airlock proxy that
+  // refuses the connection included, so it ends the command before the upload.
+  test.each([
+    ["a 401", refused(401, "UNAUTHORIZED", "the token has expired"), "the token has expired"],
+    ["a 403", refused(403, "FORBIDDEN", "not a member of DSP"), "not a member of DSP"],
+    ["a 404", refused(404, "NOT_FOUND", "no such issue"), "no such issue"],
+    ["a 409", refused(409, "ISSUE_CLOSED", "DSP-1 is closed"), "DSP-1 is closed"],
+    [
+      "a 4xx with no Dispatch error body",
+      () =>
+        new Response("<html><body>Bad Request</body></html>", {
+          status: 400,
+          headers: { "content-type": "text/html" },
+        }),
+      "answered 400",
+    ],
+    [
+      "the airlock proxy's 407 to the connection",
+      tunnelRefused(": 407 Proxy Authentication Required"),
+      "the airlock proxy refused the connection (407 Proxy Authentication Required)",
+    ],
+  ] satisfies [string, Answer, string][])(
+    "whose dry run was refused with %s ends the command before the upload",
+    async (_what, compare, words) => {
+      const asked = await asking({ compare }, args);
+      const uploads = asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"));
+      expect([asked.tries.length, uploads.length, asked.creates.length]).toEqual([1, 0, 0]);
+      expect(asked.result).toBeUndefined();
+      expect(String(asked.error)).toContain(words);
+    }
+  );
+
+  // A 408, a 429, a 5xx, no answer in the comparison's time, or a connection the proxy closed
+  // with no status is an answer the command could not read. The ask keeps INFRA-10401's unread
+  // create, and --force too: its pictures are then checked only as they upload and as the ask is
+  // written.
+  test.each([
+    ["a 408", refused(408, "REQUEST_TIMEOUT"), 0],
+    ["a 429", refused(429, "RATE_LIMITED"), 0],
+    ["a 5xx", refused(503, "SHUTTING_DOWN"), 0],
+    ["no answer", silence, ASK_COMPARISON_WAIT_MS],
+    ["a connection the airlock proxy closed with no status", tunnelRefused(""), 0],
+  ] satisfies [string, Answer, number][])(
+    "whose comparison ended with %s is uploaded, and the question is created unread",
+    async (_what, compare, at) => {
+      const asked = await asking(
+        { compare, create: created({ outcome: "not_made", reason: "unread" }) },
+        args
+      );
+      const uploads = asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"));
+      expect(asked.tries).toHaveLength(1);
+      expect(uploads).toHaveLength(1);
+      expect(asked.creates.map((sent) => sent.at)).toEqual([at]);
+      expect(newFields(asked.creates[0]?.body)).toEqual({
+        comparison: asked.tries[0]?.body["comparison"],
+        unread: true,
+      });
+    }
+  );
+
+  test("with --force is uploaded with no comparison, and a refusal of the create names the stored picture", async () => {
+    const asked = await asking(
+      { create: refused(409, "ISSUE_CLOSED", "DSP-1 is closed") },
+      { ...args, force: true }
+    );
+    const uploads = asked.sent.filter(({ path: target }) => target.endsWith("/artifacts"));
+    expect(asked.tries).toEqual([]);
+    expect(uploads).toHaveLength(1);
+    expect(asked.creates).toHaveLength(1);
+    expect(String(asked.error)).toContain("DSP-1 is closed");
+    expect(String(asked.error)).toContain("/artifact/shot-png@v1");
   });
 });

@@ -298,6 +298,8 @@ type createRequestResponse struct {
 // counted cancelled, as a release is.
 func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
+	// arch: receives id=agent-broker-access at="Secrets broker"
+	// arch: receives id=dispatch-broker-github at="Secrets broker"
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
 	}

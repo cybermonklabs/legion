@@ -1,5 +1,5 @@
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "deadline_test")
 load(":scratch_command_test.bzl", "scratch_command_file")
 
 go_library(
@@ -22,10 +22,11 @@ scratch_command_file(
     testonly = True,
 )
 
-sh_test(
+deadline_test(
     name = "scratch_command_test",
     size = "small",
-    srcs = ["scratch-command.test.sh"],
+    src = "scratch-command.test.sh",
     args = ["$(rootpaths :scratch_command)"],
+    command_case = True,
     data = [":scratch_command"],
 )

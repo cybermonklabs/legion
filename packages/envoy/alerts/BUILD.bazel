@@ -20,6 +20,7 @@ deadline_test(
     size = "small",
     src = "test-rules.sh",
     args = ["--bazel"],
+    command_case = True,
     data = [
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
@@ -33,6 +34,7 @@ deadline_test(
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/fanout:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
+        "//packages/envoy/internal/roleservice/server:testdata/served-series.txt",
         "@promtool_linux_amd64//:promtool",
     ],
     env = {

@@ -116,6 +116,7 @@ type batchEvent struct {
 	pendingEvent
 	copyForm         subjectnames.SessionCopyForm
 	fullCountPayload bool
+	asksSessions     bool
 	item             contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
@@ -190,7 +191,8 @@ const (
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
-	// refused its stand-in too. The chain goes on past it, and the event records the subject in
+	// refused its stand-in too, or Envoy said that the session may not have the copy
+	// (privateCopyRefused). The chain goes on past it, and the event records the subject in
 	// refused_destinations, not in published_destinations, so it never sends it again
 	// (settleEvent, recordBatch).
 	refused
@@ -570,8 +572,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case send.dest.unjudged != nil:
 			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
-			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
-			send.busAnswer = send.answer
+			send.published = plainSendKind(send.dest.subject)
+			if session := send.askedSession(); session != "" && send.standIn == nil {
+				send.answer = askThenPublish(ctx, deps, sender, session, send.event.project(), send.dest.subject, routed, &send.busAnswer)
+			} else {
+				// arch: sends id=dispatch-session-delivery in="Dispatch server" to="Envoy listener" via="NATS (JetStream)" crosses="Issue updates and messages addressed to sessions"
+				// arch: sends id=dispatch-daemon-issue-events in="Dispatch server" to="Legion daemon" via="NATS (JetStream)" crosses="Issue updates and changes to project priority and access" when="dispatch_url on the daemon"
+				// arch: sends id=dispatch-copier-events in="Dispatch server" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="Dispatch application events and GitHub rate observations"
+				send.answer = publishCopy(sender, send.dest.subject, routed)
+				send.busAnswer = send.answer
+			}
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -677,6 +687,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
+		case errors.As(err, new(privateCopyRefused)):
+			deps.log().Info("dispatch outbox: a session gets no copy of a private project's event",
+				"event_id", send.event.event.ID, "topic", send.dest.subject, "reason", err)
+			send.state = refused
 		case errors.Is(err, errPastRoleLimit):
 			send.state = refused
 		case errors.Is(err, bus.ErrRefused):

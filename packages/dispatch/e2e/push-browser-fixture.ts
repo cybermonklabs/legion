@@ -310,8 +310,8 @@ async function pushFor(rig: PushRig, askID: string): Promise<FakePush> {
 }
 
 async function answer(context: BrowserContext, origin: string, id: string) {
-  const response = await context.request.post(`${origin}/api/v1/asks/${id}/answer`, {
-    data: { expected_edited_at: null, selected: [ship] },
+  const response = await context.request.put(`${origin}/api/v2/asks/${id}/state`, {
+    data: { expected_edited_at: null, selected: [ship], state: "answered" },
     headers: { Origin: origin },
   });
   expect(response.ok(), await response.text()).toBe(true);

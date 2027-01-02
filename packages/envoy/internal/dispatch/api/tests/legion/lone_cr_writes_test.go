@@ -76,14 +76,14 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 		}},
 		{"an insert", func(t *testing.T) (string, string) {
 			_, artifactID := issue(t, "Intro.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": document}},
 			}, "alice"), "insert")
 			return artifactID, "Intro.\n\n" + document
 		}},
 		{"a replace in text", func(t *testing.T) (string, string) {
 			_, artifactID := issue(t, "Intro.\n\nBody.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "x&#13;y"}},
 			}, "alice"), "replace")
 			return artifactID, "Intro.\n\nx&#13;y\n"
@@ -99,7 +99,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 		blockID := "carriage-" + strings.ToLower(key)
 		block := ":::ask{#" + blockID + " urgency=\"high\" multiple=\"false\"}\nWhich a&#13;b?\n\n" +
 			"- REST: c&#13;d\n- gRPC: Adds streaming\n:::\n"
-		ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 		}), "write the ask block")

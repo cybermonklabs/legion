@@ -32,6 +32,7 @@ go_library(
         "references_budget.go",
         "schema.go",
         "server_embedding.go",
+        "side_question.go",
         "test_model.go",
         "test_model_nohooks.go",
         "test_model_testhooks.go",
@@ -39,7 +40,10 @@ go_library(
         "write_attempts.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
@@ -72,6 +76,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

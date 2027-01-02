@@ -138,22 +138,31 @@ func TestMergeWindowDecidesEveryPullRequest(t *testing.T) {
 		t.Parallel()
 		for _, ci := range []struct {
 			name string
-			run  holderRun
+			set  func(c *mergewindowtest.CIRecords, head string, names ...string)
 		}{
-			{"queued", queuedRun("ci-ok", holderActions)},
-			{"running", runningRun("ci-ok", holderActions)},
+			{"queued", (*mergewindowtest.CIRecords).Queued},
+			{"running", (*mergewindowtest.CIRecords).Running},
 		} {
 			t.Run(ci.name, func(t *testing.T) {
 				t.Parallel()
-				first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), ci.run}}
-				r := newHolderRig(t, holderOptions{first: &first})
-				r.h.Evaluator.RunningHolderLimits = nil
-				r.read(2, r.b, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions)}})
-				r.pass(false)
-				if take := r.wouldTake(); take.Take || !take.Running || take.Unread != "" {
+				r := newVerdictRig(t)
+				r.issue("ACME-1", "ACME", 1, "A")
+				r.issue("ACME-2", "ACME", 2, "M")
+				higher := r.open(1, "ACME-1", true, "s.txt")
+				lower := r.open(2, "ACME-2", true, "s.txt")
+				ci.set(r.h.CI, higher, "ci-ok")
+				r.h.SettleAsRecorded(1, higher)
+				r.pass(true)
+				_, s := r.last(t)
+				k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })
+				if k < 0 {
+					t.Fatal("#1 is not in the pass's snapshot")
+				}
+				p := s.PullRequests[k]
+				if take := r.h.Evaluator.Bot.WouldTake(t.Context(), s, p, mergewindow.BaseHeads(s)[p.BaseRef]); take.Take || !take.Running || take.Unread != "" {
 					t.Fatalf("the merge bot answers %+v for #1; want #1 ready at its head but for its required CI, which is %s", take, ci.name)
 				}
-				requireInformation(t, r.verdictRig, "#1's required CI "+ci.name, 2, r.b, 1, "s.txt")
+				requireInformation(t, r, "#1's required CI "+ci.name, 2, lower, 1, "s.txt")
 			})
 		}
 	})

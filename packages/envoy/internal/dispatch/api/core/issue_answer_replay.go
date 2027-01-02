@@ -34,6 +34,9 @@ func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, 
 	if body, err = withoutKeptPriorities(ctx, status, body, kept); err != nil {
 		return nil, err
 	}
+	if body, err = withoutKeptHiddenAdvances(ctx, q, status, body); err != nil {
+		return nil, err
+	}
 	return ProjectKeptIssueKeys(ctx, q, named, status, body, kept)
 }
 

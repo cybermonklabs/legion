@@ -178,9 +178,9 @@ func messagePayload(message model.Message) model.MessageEventPayload {
 	return model.MessageEventPayload{Message: message, BodyTruncated: truncated}
 }
 
-func (w world) keepReplacedBody(column, postID, body string, began time.Time) {
+func (w world) keepReplacedBody(postID, body string, began time.Time) {
 	w.t.Helper()
-	w.exec(`insert into post_body_history (`+column+`, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
+	w.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 		postID, body, w.encode(alice), began.Add(time.Millisecond))
 }
 

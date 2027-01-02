@@ -767,6 +767,65 @@ class FailedTargets(unittest.TestCase):
             ('//demo:owned', 2, 'missing_xml', None),
         ])
 
+    def test_a_hosted_retry_keeps_the_indexed_first_attempt_in_both_archive_layouts(self):
+        base = 'file:///runner/bazel-out/opt/testlogs/demo/retried'
+        first_uri = f'{base}/test_attempts/attempt_1.xml'
+        final_uri = f'{base}/test.xml'
+        label = '//demo:retried'
+        first = test_attempt(label, first_uri)
+        first['testResult']['status'] = 'FAILED'
+        retry = test_attempt(label, final_uri, attempt=2)
+        summary = event('testSummary', {'overallStatus': 'FLAKY'}, label)
+        old_first = 'failed-tests/demo/retried/test.xml'
+        explicit_first = 'failed-tests/demo/retried/run-1-shard-1-attempt-1/test.xml'
+        final = 'failed-tests/demo/retried/run-1-shard-1-attempt-2/test.xml'
+        for path in (old_first, explicit_first):
+            with self.subTest(path=path):
+                record = self.record('test', 'exited', 0, [start('test'), first, retry, summary, finish('SUCCESS', 0)],
+                                     producer='github-actions', archived={path: XML, final: OTHER_XML},
+                                     report_index={first_uri: path, final_uri: final})
+                self.assertEqual(record['event_file'], 'complete')
+                self.assertEqual([(row['status'], row['case_evidence'], row['xml_path'])
+                                  for row in record['test_attempts']], [
+                    ('FAILED', 'reported_cases', path), ('PASSED', 'reported_cases', final),
+                ])
+        self.assertEqual(self.hosted_attempts([first, retry, summary], {explicit_first: XML, final: OTHER_XML},
+                                              {first_uri: final, final_uri: explicit_first}), [
+            (label, 1, 'missing_xml', None), (label, 2, 'missing_xml', None),
+        ])
+
+    def test_a_stopped_archive_can_copy_a_first_attempt_after_seeing_its_retry(self):
+        label = '//demo:retried'
+        uri = 'file:///runner/bazel-out/opt/testlogs/demo/retried/test_attempts/attempt_1.xml'
+        first = test_attempt(label, uri)
+        first['testResult']['status'] = 'FAILED'
+        retry = test_attempt(label, 'file:///runner/bazel-out/opt/testlogs/demo/retried/test.xml', attempt=2)
+        retry['testResult']['testActionOutput'] = []
+        prefix = [start('test'), first]
+        cutoff = sum(len(json.dumps(row)) + 1 for row in prefix)
+        report = 'failed-tests/demo/retried/run-1-shard-1-attempt-1/test.xml'
+        for tail, expected in (([], ('missing_xml', None)), ([retry], ('reported_cases', report))):
+            with self.subTest(retry_seen=bool(tail)):
+                record = self.record('test', 'timed_out', 124, [*prefix, *tail], stopped_at=cutoff,
+                                     producer='github-actions', archived={report: XML}, report_index={uri: report})
+                row, = record['test_attempts']
+                self.assertEqual((row['status'], row['case_evidence'], row['xml_path']), ('FAILED', *expected))
+
+    def test_the_explicit_first_retry_directory_can_collide_with_a_literal_target(self):
+        uri = cas_uri(XML)
+        label = '//demo:retried'
+        nested = '//demo:retried/run-1-shard-1-attempt-1'
+        first = test_attempt(label, uri)
+        retry = test_attempt(label, cas_uri(OTHER_XML), attempt=2)
+        path = 'test-reports/demo/retried/run-1-shard-1-attempt-1/test.xml'
+        archive = {path: XML}
+        self.assertEqual(self.hosted_attempts([first, retry], archive), [
+            (label, 1, 'reported_cases', path), (label, 2, 'missing_xml', None),
+        ])
+        self.assertEqual(self.hosted_attempts([first, retry, test_attempt(nested, uri)], archive, {uri: path}), [
+            (label, 1, 'missing_xml', None), (label, 2, 'missing_xml', None), (nested, 1, 'missing_xml', None),
+        ])
+
     def test_a_mutable_final_xml_belongs_only_to_the_final_attempt(self):
         uri = 'file:///runner/bazel-out/opt/testlogs/demo/local/test.xml'
         first = 'test-reports/demo/local/test.xml'

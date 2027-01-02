@@ -42,17 +42,17 @@ func DismissedScaleMessagePairs(t *testing.T, shape *DismissedScaleShape, label 
 	ctx := context.Background()
 	tag, err := shape.Database.Pool.Exec(ctx, `
 		with roots as (
-			insert into messages (issue_key, author, body, target, created_at)
-			select null, jsonb_build_object('kind', 'user', 'id', $1::text),
-			       $2::text || ' ask ' || g, 'session:' || $3::text,
-			       now() - (($5::int + 2 * g + 1) || ' minutes')::interval
+			insert into comments (direct_session_id, author, body, created_at, moved)
+			select $3::text, jsonb_build_object('kind', 'user', 'id', $1::text),
+			       $2::text || ' ask ' || g,
+			       now() - (($5::int + 2 * g + 1) || ' minutes')::interval, true
 			from generate_series(1, $4::int) g
 			returning id, body, created_at
 		)
-		insert into messages (issue_key, author, body, in_reply_to, target, created_at)
-		select null, jsonb_build_object('kind', 'session', 'id', $3::text),
-		       replace(roots.body, ' ask ', ' answer '), roots.id, 'session:' || $3::text,
-		       roots.created_at + interval '1 minute'
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, created_at, moved)
+		select $3::text, jsonb_build_object('kind', 'session', 'id', $3::text),
+		       replace(roots.body, ' ask ', ' answer '), roots.id, roots.id, 'session:' || $3::text,
+		       roots.created_at + interval '1 minute', true
 		from roots
 	`, DismissedScaleLogin, label, DismissedScaleSession, count, olderThan)
 	if err != nil {

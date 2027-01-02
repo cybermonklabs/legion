@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `envoy-agent` takes the role that Legion gave it at once when it starts with no record of that role,
+  in a new pod, in a new conversation or in the same one. Before, it asked for the role softly, and the
+  listener gave it only when the earlier holder had not registered for five minutes, so a role whose
+  earlier program died without giving the role back got its messages only after that time. A program
+  that had the role, or that lost it to another session, still asks softly.
+time: 2027-01-02T06:25:51Z
+custom:
+  Issue: INFRA-8609-beside-legions-role-at-once

@@ -525,8 +525,8 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		awaitDroppedSchemaNone(t, side, "end the attempt of the moved message it retries",
 			`select count(*) from comment_deliveries where state = 'pending' and comment_id = '`+side.shapes[storetest.ShapePendingDirect][0]+`'::uuid`)
 		ask := func(requests []droppedSchemaRequest) {
-			awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
 			for _, request := range requests {
+				awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
 				answer := releaseOneCall(t, side.process, request.method, request.path, request.body, request.header)
 				answers[side.name] = append(answers[side.name], answer)
 				contents[side.name] = append(contents[side.name], droppedSchemaContent(t, side, direct, take, request, answer))

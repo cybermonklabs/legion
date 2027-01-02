@@ -104,11 +104,11 @@ export interface SessionListBase {
  * `start` is true for a program's first list, which has the `presence` of the session.
  * `saved` are the topics of an earlier answer that the host has saved now.
  * `new_session` is true from a program that starts the session for the
- * first time, on an empty conversation and with no earlier start in its record, whoever made the session's
- * id. `replaces` are the sessions that this one replaced, the newest first and at most
- * `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and without it where the session names one again
- * after `try_again`. An empty one is not the same as none: only a request that has it gets `replaced` in its
- * answer.
+ * first time, on an empty conversation and with no earlier start in its record, or with none after which
+ * Envoy stored a list for it, whoever made the session's id. `replaces` are the sessions that this one
+ * replaced, the newest first and at most `SESSION_LIST_MAX_REPLACES`. It stands beside `start`, and without
+ * it where the session names one again after `try_again`. An empty one is not the same as none: only a
+ * request that has it gets `replaced` in its answer.
  * `path_change` is the number of the session's newest move between its two paths, as its sign-in named it,
  * and 0 if it never moved. It is left out where the sign-in named none, and stands only beside `start`. So
  * does `path_change_saved`, the newest one of an answer that the host has saved, sent back as it came.

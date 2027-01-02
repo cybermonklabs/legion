@@ -28,7 +28,7 @@ func TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch(t *testing.T) 
 	if answer := rig.givePlan(issue.Key, artifact, grant); answer.status != http.StatusOK {
 		t.Fatalf("select the original plan: %d %+v", answer.status, answer.failure)
 	}
-	revision := rig.editDocument(artifact, map[string]string{"op": "delete", "block": "drop"})
+	revision := rig.deleteBlock(artifact, "drop")
 	const reason = "Retire the duplicate check. Keep its previous report."
 	put := func(task, why string) (int, []byte) {
 		return rig.d.request(http.MethodPost, "/legion/v1/plans/register", map[string]any{

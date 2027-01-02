@@ -268,7 +268,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
     async issueAt(url, at) {
       const key = issueKey(url);
       if (key === null) return null;
-      const path = `/api/v1/issues/${key}?${new URLSearchParams({ as_of: at })}`;
+      const path = `/api/v2/issues/${key}?${new URLSearchParams({ as_of: at })}`;
       const body = await bodyOrMissing(get, path, "dispatch", ["/status", "/created_at"]);
       if (body === null) return null;
       const status = field(body, "status");
@@ -311,7 +311,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       }
       const key = issueKey(url);
       if (key === null) return null;
-      const path = `/api/v1/issues/${key}`;
+      const path = `/api/v2/issues/${key}`;
       const body = await bodyOrMissing(get, path, "dispatch");
       if (body === null) return null;
       const status = field(body, "status");

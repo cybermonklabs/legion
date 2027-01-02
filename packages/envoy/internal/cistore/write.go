@@ -144,6 +144,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		s.testHooks.beforeSwap(key)
 		sent := ctx.Err() == nil
 		var revision uint64
+		// arch: sends id=listener-dispatch-ci-head-state in="Envoy listener" to="Dispatch server" via="NATS (JetStream key-value)" crosses="Build and test status for a commit, verification requests, and answers" direction="two-way" when="ENVOY_WEBHOOKS includes github"
 		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)

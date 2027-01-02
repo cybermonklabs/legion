@@ -90,7 +90,7 @@ func (e Endpoint) Socket() string { return e.SocketDir + "/" + SocketName }
 
 func (e Endpoint) AgentURL() string {
 	u := url.URL{Scheme: "postgres", User: url.User(e.User), Host: "localhost", Path: "/" + e.Database}
-	u.RawQuery = url.Values{"path": {e.Socket()}, "sslmode": {"disable"}}.Encode()
+	u.RawQuery = url.Values{"host": {e.SocketDir}, "port": {"5432"}, "sslmode": {"disable"}}.Encode()
 	return u.String()
 }
 

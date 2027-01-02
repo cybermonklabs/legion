@@ -811,6 +811,7 @@ func TestNatsServiceConstructChecksAnonymousSubjectScope(t *testing.T) {
 	protectedDenies := []string{
 		"notifications.envoy.hold.barrier",
 		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.*.hold.barrier",
 		"$JS.FC.KV_envoy_context_records.>",
 		"$JS.FC._.*.KV_envoy_context_records.>",
 	}
@@ -945,6 +946,7 @@ func TestConstructOutputsAreKnownInAPreviewWithKnownInputs(t *testing.T) {
 	}
 	want["internalUrls"] = []string{"nats://example-bus.example-namespace.internal.example:4222"}
 	want["natsReplicas"] = float64(1)
+	want["serverNames"] = []string{"envoy-nats"}
 	want["websocketUrl"] = ""
 	want["websocketDnsName"] = ""
 	want["alarmTopicArn"] = "arn:example:example-nats-alarms"

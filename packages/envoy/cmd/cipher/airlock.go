@@ -575,11 +575,15 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 	if err != nil {
 		return nil, err
 	}
+	gitProxy, err := released.proxyURLAs(cmp.Or(released.gitProxyUser, cipheraddr.AirlockProxyUser), release)
+	if err != nil {
+		return nil, err
+	}
 	plan := released.gitPlan
 	if files.bundle != "" {
 		plan = plan.withBundle()
 	}
-	git := gitProxyPairs(plan, released.inheritedGit, proxy)
+	git := gitProxyPairs(plan, released.inheritedGit, gitProxy)
 	vars := make(map[string]string, len(airlockProxyVars)+len(airlockBundleVars)+1+len(airlockTLSTrustVars)+len(git))
 	holds := [...]string{holdsProxy: proxy, holdsNoProxy: airlockNoProxy(environ, release), holdsNodeSwitch: "1"}
 	for _, v := range airlockProxyVars {
@@ -612,7 +616,11 @@ func airlockCommandUser() string {
 }
 
 func (r releasedEnv) proxyURL(release *AirlockRelease) (string, error) {
-	user := url.UserPassword(cmp.Or(r.proxyUser, cipheraddr.AirlockProxyUser), release.ProxyPassword)
+	return r.proxyURLAs(cipheraddr.AirlockProxyUser, release)
+}
+
+func (r releasedEnv) proxyURLAs(name string, release *AirlockRelease) (string, error) {
+	user := url.UserPassword(name, release.ProxyPassword)
 	if r.tlsProxy != "" {
 		direct := url.URL{Scheme: "https", User: user, Host: r.tlsProxy}
 		return direct.String(), nil
@@ -1102,7 +1110,7 @@ type releasedEnv struct {
 	gitPlan      gitPlan
 	inheritedGit inheritedGitConfig
 	tlsProxy     string
-	proxyUser    string
+	gitProxyUser string
 }
 
 func (r releasedEnv) command(environ []string) []string {

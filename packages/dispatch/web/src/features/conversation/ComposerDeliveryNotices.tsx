@@ -29,6 +29,7 @@ export function ComposerDeliveryNotices({
   deafOutlineMessage,
   failedTone,
   hasOutlineAnswers,
+  inThread,
   mutedTone,
   outboundMode,
   plainMode,
@@ -42,6 +43,7 @@ export function ComposerDeliveryNotices({
   readonly deafOutlineMessage: string | undefined;
   readonly failedTone: string;
   readonly hasOutlineAnswers: boolean;
+  readonly inThread: boolean;
   readonly mutedTone: string;
   readonly outboundMode: MessageDeliveryMode | undefined;
   readonly plainMode: MessageDeliveryMode;
@@ -81,6 +83,7 @@ export function ComposerDeliveryNotices({
           {}
           {hasOutlineAnswers && alternatives.length > 0 ? null : unsupportedWords.after}
           {alternativeDeliveryText(alternatives, unsupportedWords.instead)}
+          {inThread ? unsupportedWords.thread : null}
         </p>
       ) : null}
     </>

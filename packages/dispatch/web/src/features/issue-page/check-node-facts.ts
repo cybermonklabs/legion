@@ -1,5 +1,6 @@
 import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { derivedResult } from "@legion/contracts/check-results-words";
+import { speaksForTheCheckNow } from "../../lib/check-state";
 import { resultRoleWords } from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {
@@ -9,7 +10,6 @@ import {
   RESULT_VERDICT_WORDS,
   STATE_LINES,
 } from "./page-words";
-import { speaksForTheCheckNow } from "./statement-rules";
 
 export function checkFacts(check: CheckBlock): NodeFact[] {
   const when: Readonly<Record<string, string>> = CHECK_WHEN_WORDS;

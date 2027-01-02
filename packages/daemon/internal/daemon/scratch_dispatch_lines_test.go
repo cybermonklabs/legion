@@ -59,12 +59,12 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 				})
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1" {
+				if r.URL.Path != "/api/v2" {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			t.Cleanup(server.Close)
-			if response, err := pollClient.Get(server.URL + "/api/v1"); err != nil {
+			if response, err := pollClient.Get(server.URL + scratchDispatchIndex); err != nil {
 				t.Fatal(err)
 			} else {
 				response.Body.Close()
@@ -73,11 +73,11 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 				}
 			}
 			for _, unready := range []string{request, strings.ReplaceAll(listening, "dispatch: listening", "dispatch: listening elsewhere")} {
-				if scratchDispatchReady(unready, form.addr, server.URL) {
+				if scratchDispatchReady(unready, form.addr, server.URL+scratchDispatchIndex) {
 					t.Fatalf("HTTP readiness bypassed the listening gate:\n%s", unready)
 				}
 			}
-			if !scratchDispatchReady(output, form.addr, server.URL) {
+			if !scratchDispatchReady(output, form.addr, server.URL+scratchDispatchIndex) {
 				t.Fatal("matching listening line and ready HTTP endpoint did not make startup ready")
 			}
 		})

@@ -495,14 +495,14 @@ test("datedFacts dates a pointer by its first render header and reads an issue a
     run,
     async (path) => {
       dispatchPaths.push(path);
-      if (path.startsWith("/api/v1/issues/ACME-3?")) {
+      if (path.startsWith("/api/v2/issues/ACME-3?")) {
         return dispatchApiAnswer(
           0,
           JSON.stringify({ key: "ACME-3", status: "todo", created_at: T0 }),
           `Left out at ${T1}: the pull request, the route's state now\n`
         );
       }
-      if (path === "/api/v1/issues/ACME-4") {
+      if (path === "/api/v2/issues/ACME-4") {
         return { status: 200, body: { key: "ACME-4", status: "done", closed_at: T1 } };
       }
       return { status: 404, body: {} };

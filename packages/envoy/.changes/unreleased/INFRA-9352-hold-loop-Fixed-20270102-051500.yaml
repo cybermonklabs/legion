@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A listener that holds a session's consumer filter because the session's interest row is lost waits
+  1 to 30 seconds between its tries again. Before, each try had the session's entry written back, and
+  the listener took its own write for a registration of the session: it tried again at once, hundreds
+  of times a second, each time with an error line and a write to NATS, until the session registered.
+  A registration still ends the wait at once.
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: INFRA-9352

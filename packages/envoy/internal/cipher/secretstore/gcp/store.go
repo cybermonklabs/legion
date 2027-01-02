@@ -287,6 +287,7 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 		}
 	}
 	latest := source + "/versions/" + gcpLatest
+	// arch: sends id=broker-secret-store in="Secrets broker" to="Other outside services" via="AWS Secrets Manager HTTPS API, Google Secret Manager gRPC, or 1Password SDK" crosses="Secret records, stored values, versions, and metadata" direction="two-way"
 	out, err := g.Client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})
 	switch status.Code(err) {
 	case codes.OK:
@@ -314,16 +315,6 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 	return string(data), out.GetName(), nil
 }
 
-// gcpErr is the store's gRPC code alone, never the status message, which can quote a request.
 func gcpErr(err error) error {
-	return storeCode(status.Code(err))
+	return fmt.Errorf("%s", status.Code(err))
 }
-
-// storeCode is the gRPC code the store answered. Its text is the code's name alone.
-type storeCode codes.Code
-
-func (c storeCode) Error() string { return codes.Code(c).String() }
-
-// StoreCode names the store's answer by its gRPC code, so that a caller can log the class of a
-// failure without its message: a missing grant (PermissionDenied) apart from an outage (Unavailable).
-func (c storeCode) StoreCode() string { return "gRPC code " + codes.Code(c).String() }
