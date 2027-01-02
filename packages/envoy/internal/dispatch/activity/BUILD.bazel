@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "activity.go",
         "claim.go",
+        "coverage.go",
         "cut.go",
         "hours.go",
         "rows.go",

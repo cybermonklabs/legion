@@ -58,10 +58,6 @@ type HoursPage struct {
 	Scope        HoursTotals `json:"scope"`
 }
 
-// CoverageListedSessions is the Coverage of every HoursPage: the figures count the sessions that
-// the store lists.
-const CoverageListedSessions = "listed_sessions"
-
 // HoursTotals are the agent figures of the whole scope, each session counted once also when it
 // works on two issues of the scope, with the agent hours of each role for the time card. Every
 // figure is null beside Unknown when the store gives none. An hour of HoursPage.MissingHours is
