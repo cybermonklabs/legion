@@ -170,7 +170,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let statedSources: TranscriptSources | undefined
   const toolRecords = claudeToolRecords()
   const publisher = new AgentStreamPublisher({
-    describeTools: claudeToolDescriber(toolRecords.read),
+    describeTools: claudeToolDescriber(toolRecords.read, () => work.startedAt),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
@@ -184,8 +184,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publisher.setSubagents(framesSubject(), subagents, kept)
   })
   const work = new ClaudeWork({
+    ended: (ends) => publisher.workEnded(framesSubject(), ends),
     publish: (plan, subagents) => {
       publisher.noteSubagents(subagents)
+      publisher.subagentsEnded(framesSubject(), subagents)
       hold.publish(plan, subagents)
     },
     startedAt: processStarted,

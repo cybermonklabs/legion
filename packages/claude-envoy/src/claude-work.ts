@@ -4,8 +4,10 @@ import {
   type AgentStreamPlanEntry,
   type AgentStreamSubagent,
   type AgentStreamSubagentState,
+  readAgentStreamToolEnd,
 } from "@legion/contracts"
 import { activeSubagentsFirst } from "@legion/pi-shared/agent-stream"
+import type { AgentStreamWorkEnd } from "@legion/pi-shared/agent-stream-tools"
 import {
   type Fields,
   fields,
@@ -55,6 +57,7 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
   ["completed", "completed"],
   ["failed", "failed"],
   ["killed", "incomplete"],
+  ["stopped", "incomplete"],
 ])
 
 const NOTIFICATION_OPEN = "<task-notification>"
@@ -62,9 +65,9 @@ const NOTIFICATION_CLOSE = "</task-notification>"
 const QUEUED_HEAD =
   /^<task-notification>(?:\n<task-id>[^<\n]+<\/task-id>)*(?:\n<tool-use-id>[^<\n]+<\/tool-use-id>)?(?:\n<task-type>[^<\n]+<\/task-type>)?(?:\n<output-file>[^<\n]+<\/output-file>)?\n<status>[^<\n]+<\/status>/
 const ELEMENT_OPEN = /\n<([\w-]+)>/y
-const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
-const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
-const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
+const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/gm
+const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/gm
+const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/gm
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const AGENT_TASK = /^agentId: ([\w-]{1,128})/m
 const RESUMED = /^\{(?=.*"success":true)(?=.*"resumedAgentId":"([\w-]{1,128})")/
@@ -98,6 +101,32 @@ function count(value: unknown): number | undefined {
 
 function ids(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => text(id) !== undefined) : []
+}
+
+interface Notice {
+  readonly digest: string
+  readonly status: string
+  readonly tasks: readonly string[]
+  readonly toolCount: number | undefined
+  readonly toolUse: string | undefined
+}
+
+function notices(prompt: string): Notice[] {
+  return prompt
+    .split(NOTIFICATION_OPEN)
+    .slice(1)
+    .map((notification) => {
+      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
+      const found = (field: RegExp) =>
+        [...element.matchAll(field)].flatMap((match) => match[1]?.trim() ?? [])
+      return {
+        digest: createHash("sha256").update(element).digest("base64"),
+        status: found(NOTIFIED_STATUS)[0] ?? "",
+        tasks: found(NOTIFIED_TASK),
+        toolCount: count(Number(found(NOTIFIED_TOOL_USES).at(-1))),
+        toolUse: found(NOTIFIED_TOOL_USE)[0],
+      }
+    })
 }
 
 function promptText(content: unknown): string | undefined {
@@ -320,6 +349,7 @@ function applyTaskChange(state: TaskState, change: TaskChange): boolean {
 
 export interface ClaudeWorkDeps extends WorkDeps {
   readonly transcriptCursor?: (agentId: string) => string | undefined
+  readonly ended?: (ends: readonly AgentStreamWorkEnd[]) => void
 }
 
 export function isSubagentRow(row: Fields): boolean {
@@ -361,6 +391,10 @@ export class ClaudeWork {
     this.#subagents = new Subagents(deps.startedAt)
   }
 
+  get startedAt(): number {
+    return this.#startedAt
+  }
+
   row(raw: Fields): void {
     const row = fields(raw)
     if (row === undefined || isSubagentRow(row)) return
@@ -373,7 +407,7 @@ export class ClaudeWork {
         this.#user(row, at)
         break
       case "attachment":
-        this.#notified(taskNotificationText(row, false) ?? "", at)
+        this.#notified(notices(taskNotificationText(row, false) ?? ""), at)
         break
       case "system":
         if (row["subtype"] === "agents_killed" && at !== undefined) {
@@ -390,7 +424,7 @@ export class ClaudeWork {
         const content = text(row["content"])?.trim() ?? ""
         const queued = row["operation"] === "enqueue"
         if (!queued && row["operation"] !== "remove") break
-        if (isOneNotice(content)) this.#notified(content, at, queued)
+        if (isOneNotice(content)) this.#notified(notices(content), at, queued)
         break
       }
     }
@@ -623,7 +657,7 @@ export class ClaudeWork {
       keptLatest(this.#nested, id, { ...launch, parent: agentId }, launchedFirst)
     }
     const content = row["type"] === "user" ? fields(row["message"])?.["content"] : undefined
-    this.#told(taskNotificationText(row, true) ?? "", at)
+    this.#told(notices(taskNotificationText(row, true) ?? ""), at)
     for (const block of Array.isArray(content) ? content : []) {
       const result = fields(block)
       const id = text(result?.["tool_use_id"])
@@ -642,18 +676,14 @@ export class ClaudeWork {
     }
   }
 
-  #told(prompt: string, at: number | undefined): void {
-    for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
-      const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
-      const task = NOTIFIED_TASK.exec(notification)?.[1]?.trim()
-      const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
-      if (named !== undefined && task !== undefined) this.#named.set(named, task)
-      const key = named ?? task
+  #told(found: readonly Notice[], at: number | undefined): void {
+    for (const { digest, status, tasks, toolCount, toolUse } of found) {
+      const [task] = tasks
+      if (toolUse !== undefined && task !== undefined) this.#named.set(toolUse, task)
+      const key = toolUse ?? task
+      const state = NOTIFIED_ENDS.get(status)
       if (key === undefined || state === undefined || at === undefined) continue
-      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const id = createHash("sha256").update(element).digest("base64")
-      const toolCount = count(Number([...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]))
-      this.#fact(key, id, { at, state, toolCount })
+      this.#fact(key, digest, { at, state, toolCount })
     }
   }
 
@@ -762,7 +792,7 @@ export class ClaudeWork {
     }
     if (row["turnOrigin"] === undefined && prompt.trimStart().startsWith(COMMAND_OPEN)) return
     this.#subagents.turnEnded()
-    this.#notified(taskNotificationText(row, false) ?? "", at)
+    this.#notified(notices(taskNotificationText(row, false) ?? ""), at)
     this.#mark(this.#subagents.turnStarted())
     this.#change({ kind: "turn" }, at)
   }
@@ -837,38 +867,43 @@ export class ClaudeWork {
     )
   }
 
-  #notified(prompt: string, at: number | undefined, queued = false): void {
-    if (!prompt.includes(NOTIFICATION_OPEN)) return
-    this.#told(prompt, at)
-    for (const notification of prompt.split(NOTIFICATION_OPEN).slice(1)) {
-      const named = NOTIFIED_TOOL_USE.exec(notification)?.[1]?.trim()
-      const id =
-        named === undefined
-          ? this.#agents.get(NOTIFIED_TASK.exec(notification)?.[1]?.trim() ?? "")
-          : this.#subagents.has(named)
-            ? named
-            : this.#resumes.get(named)
-      const state = NOTIFIED_ENDS.get(NOTIFIED_STATUS.exec(notification)?.[1]?.trim() ?? "")
-      if (id === undefined || state === undefined || !this.#subagents.has(id)) continue
-      const element = notification.split(NOTIFICATION_CLOSE, 1)[0] ?? notification
-      const notice = createHash("sha256").update(element).digest("base64")
-      const news = named === undefined ? queued : !this.#notices.has(notice)
-      if (news) {
-        if (named !== undefined) rememberBounded(this.#notices, notice, WORK_ROWS_MAX)
-        const toolUses = [...notification.matchAll(NOTIFIED_TOOL_USES)].at(-1)?.[1]
-        const detail = { toolCount: toolUses === undefined ? undefined : count(Number(toolUses)) }
-        if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
-        const record = state === "incomplete" ? undefined : { at }
-        this.#mark(this.#subagents.end(id, state, at, detail, record))
+  #notified(found: readonly Notice[], at: number | undefined, queued = false): void {
+    this.#told(found, at)
+    const ends = found.flatMap(({ status, tasks }) => {
+      const end = readAgentStreamToolEnd(NOTIFIED_ENDS.get(status))
+      return end === undefined || at === undefined
+        ? []
+        : tasks.map((id) => ({ at, id, status: end }))
+    })
+    if (ends.length > 0) this.#deps.ended?.(ends)
+    for (const { digest, status, tasks, toolCount, toolUse } of found) {
+      const ids =
+        toolUse === undefined
+          ? tasks.map((task) => this.#agents.get(task))
+          : [this.#subagents.has(toolUse) ? toolUse : this.#resumes.get(toolUse)]
+      for (const id of ids) {
+        if (id === undefined || !this.#subagents.has(id)) continue
+        const stale = status === "stopped" && this.#subagents.ended(id)
+        const state = stale ? undefined : NOTIFIED_ENDS.get(status)
+        if (state === undefined) continue
+        const news = toolUse === undefined ? queued : !this.#notices.has(digest)
+        if (news) {
+          if (toolUse !== undefined) rememberBounded(this.#notices, digest, WORK_ROWS_MAX)
+          if (state === "incomplete") rememberBounded(this.#halted, id, WORK_ROWS_MAX)
+          const record = state === "incomplete" ? undefined : { at }
+          this.#mark(this.#subagents.end(id, state, at, { toolCount }, record))
+        }
+        if (queued) this.#subagents.queued(id)
+        else this.#subagents.delivered(id)
       }
-      if (queued) this.#subagents.queued(id)
-      else this.#subagents.delivered(id)
     }
   }
 
   #stopped(input: Fields | undefined, outcome: Fields | undefined, at: number | undefined): void {
     const taskId =
       text(outcome?.["task_id"]) ?? text(input?.["task_id"]) ?? text(input?.["shell_id"])
+    if (taskId !== undefined && at !== undefined)
+      this.#deps.ended?.([{ at, id: taskId, status: "incomplete" }])
     const id = taskId === undefined ? undefined : this.#agents.get(taskId)
     if (id === undefined) return
     rememberBounded(this.#halted, id, WORK_ROWS_MAX)

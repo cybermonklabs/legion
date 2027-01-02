@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  In the live view of a Claude Code session, a call whose work runs on in the background reads
+  running until that work ends: a Bash command in the background, a Monitor watch and a subagent
+  started in the background. It then shows how the work ended, completed, failed or incomplete
+  when it was stopped, and when. A subagent's call and its row in the list of subagents say the
+  same. After Claude Code restarts, a command or a watch from before that left no end reads
+  incomplete; a restart of the plugin alone ends nothing. Before, such a call read completed as
+  soon as Claude Code answered that the work had started.
+time: 2027-01-02T01:14:14Z
+custom:
+  Issue: LINUX-2501

@@ -1453,6 +1453,16 @@ Claude Code records neither. When a result's record reaches the view only after 
 sent, as when Claude Code writes a later row first, the result carries no view, a denied one
 reads failed, and its end time is the one the stream itself saw, until the page is built again.
 
+A call whose work runs on in the background reads running until that work ends: a Bash call with
+a `backgroundTaskId` in its `toolUseResult`, a Monitor watch with a `taskId` and a `timeoutMs`,
+and an Agent or Task call that Claude Code launched in the background (`async_launched`). Its end
+comes from a notice of that task (completed, failed, or incomplete when it was killed or stopped),
+from a TaskStop result (incomplete), and for an Agent call from its row on the Agents page, so
+the call and the row say the same. A Bash call or a watch older than the start of the Claude Code
+process, with no end, reads incomplete at that start, as its work ended with that process; a
+restart of the plugin alone ends nothing. A subagent's page shows its calls as Claude Code
+answered them.
+
 A Claude Code subagent's row on the Agents page opens that subagent's own transcript, which Claude
 Code writes beside the session's as `<session>/subagents/agent-<agent id>.jsonl`. Only an agent id
 of word characters and hyphens, at most 128 of them, becomes that path, the rule the record's meta
@@ -1496,7 +1506,9 @@ notice with a summary, and in a subagent's record also a prompt with the origin 
 notification. Words in a prompt that only quote a notice end nothing. This holds for the session's
 own subagents too: before, a person's prompt that quoted a notice ended one. A queue operation
 does not say who wrote it, so a prompt that is only a copy of one notice, also with other words
-inside one of its elements, still ends its subagent.
+inside one of its elements, still ends its subagent or its background call. A notice that a task
+was stopped, which Claude Code also writes at a resume for the work of the process before, ends a
+session's own subagent only while it has no end.
 
 The plugin keeps the 256 latest launches of nested rows, the 256 latest facts under each id and
 the 256 latest stops of all agents, latest by timestamp, so what it keeps does not depend on the
