@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: row.sh <regex of row names> : a try that runs these recorded rows alone, from whole blocks; prints the commit
+# usage: row.sh <regex of "<operation>: <row name>"> : a try that runs these recorded rows alone, from whole blocks; prints the commit
 set -eu
 cd "${CHECKOUT:-/legion/scratch/tmp/er-wt}"
 index=$(mktemp -p /legion/scratch/tmp er-index-XXXX); trap 'rm -f "$index"' EXIT
