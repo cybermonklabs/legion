@@ -358,6 +358,9 @@ func (s *keptLaneHandover) pass(ctx context.Context, ordinaryPending bool) bool 
 	if !s.unconfirmed {
 		s.err = nil
 	}
+	if s.refusedNoticeWaits(head) {
+		return true
+	}
 	if !head.left {
 		return true
 	}
@@ -434,6 +437,12 @@ func (s *keptLaneHandover) pass(ctx context.Context, ordinaryPending bool) bool 
 		if errors.Is(failure, bus.ErrUnreadableSubject) {
 			return true
 		}
+		var refused *refusedExpiryNotice
+		if errors.As(failure, &refused) {
+			s.err = nil
+			cfg.roleKeepDrains.refuseNotice(*cfg, s.lane, refused, s.now())
+			return true
+		}
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
@@ -456,4 +465,26 @@ func (s *keptLaneHandover) pass(ctx context.Context, ordinaryPending bool) bool 
 		return true
 	}
 	return false
+}
+
+// refusedNoticeWaits reports whether the lane still waits out the pause that began when the stream
+// refused the expiry notice of the lane's copy. It forgets the refusal once the lane no longer
+// holds that copy.
+func (s *keptLaneHandover) refusedNoticeWaits(head keptLaneHead) bool {
+	refusal, found := s.cfg.roleKeepDrains.noticeRefusal(s.lane)
+	if !found {
+		return false
+	}
+	if !head.left || head.cursor.Finished(refusal.sequence) {
+		s.cfg.roleKeepDrains.forgetNoticeRefusal(s.lane)
+		return false
+	}
+	if !s.now().Before(refusal.retryAt) {
+		return false
+	}
+	s.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain left the lane until the pause after a refused expiry notice ends",
+		slog.String("role", s.lane.role),
+		slog.Uint64("sequence", refusal.sequence),
+		slog.Time("retry_at", refusal.retryAt))
+	return true
 }

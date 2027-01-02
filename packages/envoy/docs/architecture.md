@@ -4225,7 +4225,9 @@ That stream also holds the listeners' kept notices on `envoy.kept.notices.>`; ea
 Within either storage form, its logical message id is `envoy.marked-expiry.v1.<stream id>.envoy.kept-expired.<role>.<sequence>`, so a plain notice for that same copy does not stop the broker from storing it.
 Dispatch reads it from the `dispatch-marked-expiries` durable (`bus.Client.ReadMarkedExpiries`) and acknowledges it after it commits the copy's debt; a notice whose acknowledgement is lost comes again after the durable's two-minute acknowledgement wait, and its second commit adds no row.
 The stream keeps a notice for at most 72 hours, acknowledged or not, so a marked notice that Dispatch does not take within 72 hours is lost, as a plain expiry notice is.
-While the stream is full it refuses a new notice (`DiscardNew`); the walk then keeps the parked copy and stores the notice on a later walk.
+While the stream is full it refuses a new notice (`DiscardNew`, JetStream error 10077).
+The walk then keeps the parked copy, does not move the lane's cursor past it, and leaves the lane at once; a walk tries the notice again only after a pause of one minute, which doubles for each further refusal of the same copy, to at most 30 minutes.
+The listener logs the first refusal of each copy as a warning and each later one at debug level.
 The walk stores an expiry notice for a copy of a role publish that names a Dispatch post (`dispatch_post`, above) and that the publish route kept, at the same two ends.
 Its source event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event.
 The walk judges the kind of each copy by `bus.ClassifyKeptCopyFor` over the envelope and the keep time read from its header.

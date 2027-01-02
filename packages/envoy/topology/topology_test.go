@@ -188,10 +188,13 @@ func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
 // hours under limits retention, refuses a new notice while full (DiscardNew) and any delete, and
 // drops a repeated message id for the whole 72 hours. Its one consumer is Dispatch's marked durable,
 // filtered to the marked subject alone, with explicit acknowledgements, no delivery limit and a
-// two-minute acknowledgement wait. Its limits are 2 × 10 × (396 expiry notices + 3 × 2,000 × 73
-// given-up notices + 396 marked notices) = 8,775,840 messages, each at the largest notice's size,
-// MarkedExpiryLargestBytes. On a server, a marked notice Dispatch acknowledged stays stored and is
-// delivered no more, and the full store refuses the next notice and a delete.
+// two-minute acknowledgement wait. Its limits are dispatch://INFRA-7052/spec's for the kept notices
+// (line 361: 8,767,920 messages, each at 835 bytes, as
+// dispatch://INFRA-9487/comment/30b3108b-b960-450b-a7bc-c889c402d614 corrects the spec's 798: 7,321,213,200
+// bytes) plus the marked notices' load, 2 × 10 × 396 = 7,920 messages of MarkedExpiryLargestBytes
+// each: 8,775,840 messages and 7,328,214,480 bytes, not 8,775,840 messages at the largest notice's
+// size. On a server, a marked notice Dispatch acknowledged stays stored and is delivered no more,
+// and the full store refuses the next notice and a delete.
 func TestTheKeptNoticesRowHoldsTheMarkedNoticesForDispatchsDurableAlone(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, topology.KeptNoticesStream)
@@ -201,10 +204,16 @@ func TestTheKeptNoticesRowHoldsTheMarkedNoticesForDispatchsDurableAlone(t *testi
 		cfg.MaxAge != 72*time.Hour || cfg.Duplicates != 72*time.Hour || !cfg.DenyDelete {
 		t.Fatalf("the kept-notices row declares %+v, want both families for 72 hours under limits retention, DiscardNew and no delete", cfg)
 	}
-	if topology.MarkedExpiryLargestBytes < topology.KeptNoticeLargestBytes || cfg.MaxMsgs != 8_775_840 ||
-		cfg.MaxBytes != 8_775_840*topology.MarkedExpiryLargestBytes {
-		t.Fatalf("the kept-notices row holds %d messages and %d bytes, want 8,775,840 of %d bytes, the largest notice",
-			cfg.MaxMsgs, cfg.MaxBytes, topology.MarkedExpiryLargestBytes)
+	const specMsgs, markedMsgs = 8_767_920, 2 * 10 * 396
+	const specBytes = specMsgs * 835
+	const wantMsgs, wantBytes = specMsgs + markedMsgs, specBytes + markedMsgs*topology.MarkedExpiryLargestBytes
+	if wantMsgs != 8_775_840 || wantBytes != 7_328_214_480 {
+		t.Fatalf("the spec's %d messages and %d bytes raised by %d marked notices of %d bytes are %d and %d, want 8,775,840 and 7,328,214,480",
+			specMsgs, specBytes, markedMsgs, topology.MarkedExpiryLargestBytes, wantMsgs, wantBytes)
+	}
+	if cfg.MaxMsgs != wantMsgs || cfg.MaxBytes != wantBytes {
+		t.Fatalf("the kept-notices row holds %d messages and %d bytes, want the spec's %d and %d raised by %d marked notices of %d bytes: %d and %d",
+			cfg.MaxMsgs, cfg.MaxBytes, specMsgs, specBytes, markedMsgs, topology.MarkedExpiryLargestBytes, wantMsgs, wantBytes)
 	}
 	if row.Limit == nil || len(row.Limit.Loads) != 3 || row.Limit.Multiplier != 10 || row.Limit.Fill != 0.5 || row.Limit.Budget != 72*time.Hour {
 		t.Fatalf("the kept-notices row's sizing input is %+v, want three loads, ten times them half of each limit over 72 hours", row.Limit)

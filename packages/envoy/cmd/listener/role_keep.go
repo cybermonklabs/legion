@@ -535,6 +535,7 @@ type roleKeepGuards struct {
 	running   inflight
 	awaiting  func()
 	walked    atomic.Pointer[keptCopyWalk]
+	refused   sync.Map
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
@@ -550,6 +551,58 @@ func (g *roleKeepGuards) takeSearch(lane keptLane) bus.KeptSearch {
 	searched, _ := g.searched.LoadAndDelete(lane)
 	kept, _ := searched.(bus.KeptSearch)
 	return kept
+}
+
+// keptNoticeRefusedPause is how long a lane leaves a copy after the stream refused the copy's
+// expiry notice for want of room before a walk tries the notice again. Each further refusal of the
+// same copy doubles the pause, to at most keptNoticeRefusedCap.
+const keptNoticeRefusedPause = time.Minute
+
+const keptNoticeRefusedCap = 30 * time.Minute
+
+const keptNoticeRefusedLine = "listener kept role drain left a copy on its lane: the stream refused the copy's expiry notice for want of room"
+
+type keptNoticeRefusal struct {
+	sequence uint64
+	retryAt  time.Time
+	pause    time.Duration
+}
+
+func (g *roleKeepGuards) noticeRefusal(lane keptLane) (keptNoticeRefusal, bool) {
+	if g == nil {
+		return keptNoticeRefusal{}, false
+	}
+	refusal, found := g.refused.Load(lane)
+	if !found {
+		return keptNoticeRefusal{}, false
+	}
+	return refusal.(keptNoticeRefusal), true
+}
+
+func (g *roleKeepGuards) forgetNoticeRefusal(lane keptLane) {
+	if g != nil {
+		g.refused.Delete(lane)
+	}
+}
+
+// refuseNotice holds the lane's copy back until its pause ends, after the stream refused the
+// copy's expiry notice. It logs the refusal once for each copy: at warning level the copy's first
+// refusal, at debug level each later one.
+func (g *roleKeepGuards) refuseNotice(cfg listenerDeliveryHandlerConfig, lane keptLane, refused *refusedExpiryNotice, now time.Time) {
+	last, found := g.noticeRefusal(lane)
+	again := found && last.sequence == refused.sequence
+	pause, level := keptNoticeRefusedPause, slog.LevelWarn
+	if again {
+		pause, level = min(2*last.pause, keptNoticeRefusedCap), slog.LevelDebug
+	}
+	if g != nil {
+		g.refused.Store(lane, keptNoticeRefusal{sequence: refused.sequence, retryAt: now.Add(pause), pause: pause})
+	}
+	cfg.logger.LogEvent(level, keptNoticeRefusedLine,
+		slog.String("role", lane.role),
+		slog.Uint64("sequence", refused.sequence),
+		slog.Duration("retry_in", pause),
+		slog.String("error", refused.err.Error()))
 }
 
 func (g *roleKeepGuards) begin(role string) *atomic.Int64 {
@@ -2214,6 +2267,27 @@ type keptCopyPublish struct {
 	guardedLetter     bool
 }
 
+// jsStreamStoreFailed is JetStream's error code for a message a stream refused to store, as a
+// stream with DiscardNew answers while it holds its MaxMsgs or MaxBytes.
+const jsStreamStoreFailed = 10077
+
+// refusedExpiryNotice is the failure of a copy's end whose expiry notice the stream refused for
+// want of room (ENVOY_KEPT_NOTICES discards new notices when full). The copy stays on its lane, and
+// keptLaneHandover.pass leaves the lane until the refusal's pause ends.
+type refusedExpiryNotice struct {
+	sequence uint64
+	err      error
+}
+
+func (e *refusedExpiryNotice) Error() string { return e.err.Error() }
+
+func (e *refusedExpiryNotice) Unwrap() error { return e.err }
+
+func storeRefused(err error) bool {
+	var answer *nats.APIError
+	return errors.As(err, &answer) && answer.ErrorCode == jsStreamStoreFailed
+}
+
 func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept, sequence uint64, end keptCopyPublish) (ended, unconfirmed bool, err error) {
 	if err := lane.write(ctx, bus.KeptRoleCursor{
 		Kept: kept, Claiming: sequence, DeadLetter: end.claim, Notice: end.identity,
@@ -2230,6 +2304,9 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept,
 		deadLetter && errors.Is(published, bus.ErrAutomaticDeliveryIneligible))
 	if !sent && (end.requireStored || !refused) {
 		failure := fmt.Errorf("%s: %w", end.what, published)
+		if end.expiryNotice != nil && !uncertain && storeRefused(published) {
+			failure = &refusedExpiryNotice{sequence: sequence, err: failure}
+		}
 		var brokerError *nats.APIError
 		expiryOwed := end.expiryNotice != nil && (uncertain || refused || errors.As(published, &brokerError))
 		retry := admissionFailed || end.guardedLetter && uncertain || expiryOwed

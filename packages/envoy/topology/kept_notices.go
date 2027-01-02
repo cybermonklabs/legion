@@ -20,7 +20,8 @@ import (
 // Dispatch reads them through the durables alone, never by subject. The stream keeps a notice at
 // most 72 hours (MaxAge), acknowledged or not: an acknowledgement does not remove a notice, its age
 // does, so a notice no durable takes within 72 hours is lost. While the stream is full it refuses a
-// new notice (DiscardNew), and the listener keeps the copy and stores the notice on a later walk.
+// new notice (DiscardNew); the listener keeps the copy and tries the notice again on a later walk,
+// after a pause.
 const (
 	KeptNoticesStream        = "ENVOY_KEPT_NOTICES"
 	KeptNoticesSubjectPrefix = "envoy.kept.notices."
@@ -63,16 +64,24 @@ const KeptGivenUpPerHour = 2_000
 //     source_stream_id, and the message id envoy.marked-expiry.v1.<stream id>.envoy.kept-expired.<role>.<sequence>
 //     with its expected-stream header, in nats-server's file store record.
 //
-// Ten times the input is half of each limit, each notice at the largest size.
+// The limits are the limits dispatch://INFRA-7052/spec gives ENVOY_KEPT_NOTICES for the kept
+// notices of dispatch://INFRA-3663 at its line 361, 8,767,920 messages and 8,767,920 × 835 =
+// 7,321,213,200 bytes, raised by the load of the marked notices, as that line asks: ten times the
+// marked input is half of the marked part of each limit, each marked notice at
+// MarkedExpiryLargestBytes. 8,767,920 is 2 × 10 × 438,396, the form cybermonklabs/legion#13421's
+// row gives at f3420a82 (396 expiry notices and 438,000 given-up notices). Each message of the base
+// is KeptNoticeLargestBytes, 835 bytes: the spec's 798 is older, and
+// dispatch://INFRA-9487/comment/30b3108b-b960-450b-a7bc-c889c402d614 corrects it to 835.
 const (
-	keptNoticeExpiries       = 396
-	keptNoticeListeners      = 3
+	keptNoticesSpecMaxMsgs   = 8_767_920
+	keptNoticesSpecMaxBytes  = keptNoticesSpecMaxMsgs * KeptNoticeLargestBytes
 	markedExpiryNotices      = 396
-	keptNoticesInput         = keptNoticeExpiries + keptNoticeListeners*KeptGivenUpPerHour*73 + markedExpiryNotices
 	KeptNoticeLargestBytes   = 835
 	MarkedExpiryLargestBytes = 884
-	keptNoticesMaxMsgs       = 2 * 10 * keptNoticesInput
-	keptNoticesMaxBytes      = keptNoticesMaxMsgs * max(KeptNoticeLargestBytes, MarkedExpiryLargestBytes)
+	markedExpiryMaxMsgs      = 2 * 10 * markedExpiryNotices
+	markedExpiryMaxBytes     = markedExpiryMaxMsgs * MarkedExpiryLargestBytes
+	keptNoticesMaxMsgs       = keptNoticesSpecMaxMsgs + markedExpiryMaxMsgs
+	keptNoticesMaxBytes      = keptNoticesSpecMaxBytes + markedExpiryMaxBytes
 	keptNoticesAge           = 72 * time.Hour
 )
 
@@ -124,11 +133,11 @@ func keptNoticesLimit() *ByteLimit {
 			},
 			{
 				Kind: "given-up notices",
-				Size: Reading{Value: "792", Source: FromModel, Query: "internal/bus TestTheLargestKeptNoticeTakesItsRowsSize"},
+				Size: Reading{Value: "835", Source: FromModel, Query: "internal/bus TestTheLargestKeptNoticeTakesItsRowsSize: the base counts each kept notice at 835 bytes, the largest, though a given-up notice's own record is 792 bytes"},
 				Rate: Reading{
 					Value:       "at most 438,000 in 72 h",
 					Source:      FromModel,
-					Query:       "3 listeners × 2,000 an hour (topology.KeptGivenUpPerHour) × 73 hours' tokens in any 72 hours (the comment above keptNoticesInput); 0 stored, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS {\"subjects_filter\":\"notifications.envoy.kept.given-up.>\"}",
+					Query:       "3 listeners × 2,000 an hour (topology.KeptGivenUpPerHour) × 73 hours' tokens in any 72 hours (the sizing comment above keptNoticesSpecMaxMsgs); 0 stored, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS {\"subjects_filter\":\"notifications.envoy.kept.given-up.>\"}",
 					EvaluatedAt: readAt,
 				},
 			},
@@ -138,7 +147,7 @@ func keptNoticesLimit() *ByteLimit {
 				Rate: Reading{
 					Value:       "at most 396 in 72 h",
 					Source:      FromModel,
-					Query:       "a marked notice stands in place of an expiry notice, so at most the 396 expiry notices of 72 h, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS {\"subjects_filter\":\"notifications.envoy.kept.expired.>\"} (the comment above keptNoticesInput)",
+					Query:       "a marked notice stands in place of an expiry notice, so at most the 396 expiry notices of 72 h, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS {\"subjects_filter\":\"notifications.envoy.kept.expired.>\"} (the sizing comment above keptNoticesSpecMaxMsgs)",
 					EvaluatedAt: readAt,
 				},
 			},
@@ -146,6 +155,6 @@ func keptNoticesLimit() *ByteLimit {
 		Multiplier: 10,
 		Budget:     keptNoticesAge,
 		Fill:       0.5,
-		Source:     "dispatch://INFRA-7052's storage conditions for ENVOY_KEPT_NOTICES: ten times the input at most half of each limit",
+		Source:     "dispatch://INFRA-7052/spec line 361: the kept notices' limits, 8,767,920 messages and 8,767,920 × 835 = 7,321,213,200 bytes (dispatch://INFRA-9487/comment/30b3108b-b960-450b-a7bc-c889c402d614 corrects the spec's 798 to 835), raised by the marked notices' load, ten times their input at most half of their part",
 	}
 }

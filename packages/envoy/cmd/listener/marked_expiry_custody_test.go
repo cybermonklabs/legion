@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -131,18 +132,16 @@ func TestRefusedMarkedExpiryKeepsTheParkedCopy(t *testing.T) {
 	}
 }
 
-// jsStreamStoreFailed is the JetStream error code of a store a stream refused, as under its
-// DiscardNew when it holds its MaxMsgs.
-const jsStreamStoreFailed = 10077
-
 // TestAFullKeptNoticesStoreDelaysTheMarkedExpiryAndKeepsTheParkedCopy parks a copy for the role's
 // next ordinary holder while ENVOY_KEPT_NOTICES, made from its row, holds at most one notice and
 // already holds a kept notice, so the row's DiscardNew refuses the marked notice of the copy's
-// expiry. The walk must keep the parked copy: endKeptCopyWithPublish (role_keep.go) ends an expiry's
-// copy only once its notice is stored (requireStored), and a store's refusal is neither
-// bus.ErrRefused nor bus.ErrPublishDenied, so the walk returns the failure with its claim on the
-// copy and a later walk judges the copy again. Once the store has room, a walk must store the
-// marked notice and end the copy.
+// expiry (JetStream error 10077). endKeptCopyWithPublish (role_keep.go) ends an expiry's copy only
+// once its notice is stored (requireStored), so the copy stays parked. The refusal must end the
+// lane's handover at once: each sweep here has five seconds, and a handover that retries the notice
+// until its window ends runs them out. The lane then waits out keptNoticeRefusedPause before a walk
+// tries the notice again, which doubles for each further refusal of the copy, and the listener logs
+// the copy's refusal once at warning level. Once the store has room and the pause has ended, a walk
+// stores the marked notice and ends the copy.
 func TestAFullKeptNoticesStoreDelaysTheMarkedExpiryAndKeepsTheParkedCopy(t *testing.T) {
 	t.Parallel()
 	const role = "marked-expiry-full-store"
@@ -166,24 +165,72 @@ func TestAFullKeptNoticesStoreDelaysTheMarkedExpiryAndKeepsTheParkedCopy(t *test
 		}
 		return err
 	}
+	attempts := func() []error {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(published)
+	}
+	const sweepBound = 5 * time.Second
+	sweep := func(phase string) {
+		t.Helper()
+		bound, cancel := context.WithTimeout(rig.ctx, sweepBound)
+		defer cancel()
+		began := time.Now()
+		sweepPassEnded(bound, cfg, newKeptRoleSweep())
+		if bound.Err() != nil {
+			t.Fatalf("%s: the sweep ran out its %v bound (it took %v) with the marked notices %v, want a refused notice to end the lane's handover at once", phase, sweepBound, time.Since(began), attempts())
+		}
+	}
+	keepsTheCopy := func(phase string) {
+		t.Helper()
+		if info, err := js.StreamInfo(markedExpiryTestStream); err != nil || info.State.Msgs != 1 {
+			t.Fatalf("%s: the refused notice changed the store: %+v (%v), want the one kept notice", phase, info, err)
+		}
+		if cursor := readParkedExpiryCursor(t, rig, role); cursor.Kept >= parked.Sequence {
+			t.Fatalf("%s: the store refused the marked notice of original %d, yet the parked cursor advanced to %d across copy %d", phase, original.sequence, cursor.Kept, parked.Sequence)
+		}
+		if copies := rig.stored(bus.KeptRoleOrdinarySubject(role)); len(copies) != 1 || copies[0].Sequence != parked.Sequence {
+			t.Fatalf("%s: after the refusal the parked lane holds %+v, want the copy at %d", phase, copies, parked.Sequence)
+		}
+	}
+	warnings := func() (int, []map[string]any) {
+		lines := rig.lines(keptNoticeRefusedLine, map[string]any{"role": role})
+		count := 0
+		for _, line := range lines {
+			if level, _ := line["level"].(string); strings.EqualFold(level, "warn") {
+				count++
+			}
+		}
+		return count, lines
+	}
+
 	rig.moveClock(time.Hour + time.Minute)
-	sweepPassEnded(rig.ctx, cfg, newKeptRoleSweep())
-	mu.Lock()
-	refusals := slices.Clone(published)
-	mu.Unlock()
+	sweep("the first sweep")
+	refusals := attempts()
 	var apiErr *natsgo.APIError
-	if len(refusals) == 0 || !errors.As(refusals[0], &apiErr) || apiErr.ErrorCode != jsStreamStoreFailed {
-		t.Fatalf("the walk's marked notices returned %v, want the full store's refusal (code %d) first", refusals, jsStreamStoreFailed)
+	if len(refusals) != 1 || !errors.As(refusals[0], &apiErr) || apiErr.ErrorCode != jsStreamStoreFailed {
+		t.Fatalf("the first sweep's marked notices returned %v, want the full store's one refusal (code %d)", refusals, jsStreamStoreFailed)
 	}
 	t.Logf("the full store refused the marked notice of original %d: %v", original.sequence, refusals[0])
-	if info, err := js.StreamInfo(markedExpiryTestStream); err != nil || info.State.Msgs != 1 {
-		t.Fatalf("the refused notice changed the store: %+v (%v), want the one kept notice", info, err)
+	keepsTheCopy("the first sweep")
+	if count, lines := warnings(); count != 1 {
+		t.Fatalf("after the first refusal the listener logged %v, want one warning for the copy", lines)
 	}
-	if cursor := readParkedExpiryCursor(t, rig, role); cursor.Kept >= parked.Sequence {
-		t.Fatalf("the store refused the marked notice of original %d, yet the parked cursor advanced to %d across copy %d", original.sequence, cursor.Kept, parked.Sequence)
+
+	sweep("a sweep within the pause")
+	if got := attempts(); len(got) != 1 {
+		t.Fatalf("a sweep within the pause after the refusal sent the marked notice again: %v", got)
 	}
-	if copies := rig.stored(bus.KeptRoleOrdinarySubject(role)); len(copies) != 1 || copies[0].Sequence != parked.Sequence {
-		t.Fatalf("after the refusal the parked lane holds %+v, want the copy at %d", copies, parked.Sequence)
+	keepsTheCopy("a sweep within the pause")
+
+	rig.moveClock(time.Hour + time.Minute + keptNoticeRefusedPause + 5*time.Second)
+	sweep("the sweep after the pause")
+	if got := attempts(); len(got) != 2 || !errors.As(got[1], &apiErr) || apiErr.ErrorCode != jsStreamStoreFailed {
+		t.Fatalf("the sweep after the pause sent the marked notices %v, want a second refusal of the full store", got)
+	}
+	keepsTheCopy("the sweep after the pause")
+	if count, lines := warnings(); count != 1 {
+		t.Fatalf("after the copy's second refusal the listener logged %v, want still one warning for the copy", lines)
 	}
 
 	info, err := js.StreamInfo(markedExpiryTestStream)
@@ -195,9 +242,9 @@ func TestAFullKeptNoticesStoreDelaysTheMarkedExpiryAndKeepsTheParkedCopy(t *test
 	if _, err := js.UpdateStream(&roomy); err != nil {
 		t.Fatalf("give the kept-notices stream room for one more notice: %v", err)
 	}
-	sweep := newKeptRoleSweep()
+	rig.moveClock(time.Hour + time.Minute + 3*keptNoticeRefusedPause + 10*time.Second)
 	testwait.Eventually(t, "a walk to store the marked notice and end the parked copy once the store has room", func() bool {
-		sweepPassEnded(rig.ctx, cfg, sweep)
+		sweep("a sweep once the store has room")
 		return readParkedExpiryCursor(t, rig, role).Kept >= parked.Sequence
 	})
 	stored, err := js.GetLastMsg(markedExpiryTestStream, markedExpiryTestSubject)
