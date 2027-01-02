@@ -68,7 +68,7 @@ func runtimeOneJobLandRead(t *testing.T, rows []runtimeOneJobRow) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := startMergeBotRuntime(t, "land", runtimeScenario{
-				Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls, BazelOOM: row.counts, WholeGroup: true,
+				Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls, BazelOOM: row.counts,
 			})
 			s := h.awaitStaging("the first group verdict", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
@@ -155,7 +155,7 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 	const negativeControl = "Break the code the test covers; the test fails."
 	const verification = `:::check{#` + runtimeGroupCheck + ` when="before_merge" run="` + runtimeGroupCheckRun + `" negative_control="` + negativeControl + `"}` + "\n" +
 		"The group's code passes its test.\n:::\n"
-	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verifications: map[int]string{1: verification}, WholeGroup: true}
+	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verifications: map[int]string{1: verification}}
 	if red {
 		scenario.Failure = "missing"
 		scenario.BeforePublish = func(h *mergeBotRuntime) {

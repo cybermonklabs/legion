@@ -56,10 +56,6 @@ var ServerHiddenDocumentAnswerForTest = func(s *server, route apicore.ApiRoute, 
 	return usecases.Of(s.Server).HiddenDocumentAnswer(route, of, handler)
 }
 
-var ServerJudgeSignInForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
-	return requestkit.Of(s.Server).JudgeSignIn(arg0, arg1, caller, step, arg4)
-}
-
 var ServerJudgeV2AuthoritiesForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 	return usecases.Of(s.Server).JudgeV2Authorities(ctx, q, caller, step, arg4)
 }

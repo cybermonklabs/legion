@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -35,28 +37,7 @@ var installedTrigger = regexp.MustCompile(`(?m)^create (?:or replace )?(?:constr
 
 var (
 	migrationOpening = regexp.MustCompile(`\A(?:--[^\n]*\n|set local [^\n]*\n)*`)
-	functionStart    = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
 )
-
-func functionsAhead(sql string, replaced []string) (added, rest string) {
-	starts := functionStart.FindAllStringSubmatchIndex(sql, -1)
-	if len(starts) == 0 {
-		return "", sql
-	}
-	rest = sql[:starts[0][0]]
-	for index, start := range starts {
-		end := len(sql)
-		if index+1 < len(starts) {
-			end = starts[index+1][0]
-		}
-		if part := sql[start[0]:end]; sql[start[2]:start[3]] == "alter" || slices.Contains(replaced, sql[start[4]:start[5]]) {
-			rest += part
-		} else {
-			added += part
-		}
-	}
-	return added, rest
-}
 
 func triggersAtOnce(sql string) string {
 	var tables []string

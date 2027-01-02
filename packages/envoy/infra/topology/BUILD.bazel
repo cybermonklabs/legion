@@ -209,7 +209,7 @@ go_control_run_test(
     patch = "faults/list-without-log-readers.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep
@@ -224,7 +224,7 @@ go_control_run_test(
     patch = "faults/readers-wait-for-a-refused-setting.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
-    test = ":topology_test",
+    test = ":topology_test_shard_1",
 )
 
 # keep

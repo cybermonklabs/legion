@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -69,6 +71,31 @@ type taskwayRuns struct {
 	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
 	refusals    *taskCustodyRefusals
 	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
+	opening     agentOpening
+}
+
+// agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
+// ready. The same follows when a plugin asks for both at the daemon's API.
+type agentOpening struct {
+	registered func(context.Context, supervise.Claim)
+	publish    func(context.Context, supervise.Claim) error
+	ready      func(context.Context, supervise.Claim)
+}
+
+// of completes an event that registers a conversation or says that it is ready. No process holds the secret
+// of such a registration, so nobody but the daemon acts under it.
+func (o agentOpening) of(ev supervise.Event) supervise.Event {
+	switch request := ev.(type) {
+	case supervise.RequestRegister:
+		request.CapabilityHash = make([]byte, sha256.Size)
+		_, _ = rand.Read(request.CapabilityHash)
+		request.PluginContract, request.Accepted = api.DaemonAPIVersion(), o.registered
+		return request
+	case supervise.RequestReady:
+		request.Publish, request.Accepted = o.publish, o.ready
+		return request
+	}
+	return ev
 }
 
 type agentStateOfPod struct {
@@ -298,8 +325,17 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	t.told(token, podUID, state)
 }
 
+func (t *taskwayRuns) opens(opening agentOpening) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.opening = opening
+}
+
 func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.AgentState) {
 	agents, runs, post := t.held()
+	t.mu.RLock()
+	opening := t.opening
+	t.mu.RUnlock()
 	if agents == nil || post == nil || runs == nil {
 		t.keep(token, podUID, state)
 		return
@@ -311,14 +347,17 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
-		if post(token, ev) {
+		if post(token, opening.of(ev)) {
 			continue
 		}
 		agents.Forget(token)
 		t.keep(token, podUID, state)
 		return
 	}
-	if slices.ContainsFunc(events, func(ev supervise.Event) bool { _, began := ev.(supervise.StreamTurnStart); return began }) {
+	if slices.ContainsFunc(events, func(ev supervise.Event) bool {
+		start, began := ev.(supervise.StreamTurnStart)
+		return began && !start.Again
+	}) {
 		t.readsIssuesOf(token)
 	}
 }
@@ -743,10 +782,6 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
 	delete(t.started, token)
 }
 
-// unfinishedTask says whether the agent of the living run of a claim has begun a task that has not
-// ended. The run began the task that this daemon last let it start, until that task ends. A daemon
-// that let it start none since its own start reads the launch bound to the run's session and process,
-// unless the launcher says the agent asked for a task and was not let start one.
 func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 	t.mu.RLock()
 	started, held := t.started[c.Token]
@@ -756,7 +791,7 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 		return !ends.ended(started.launch)
 	}
 	if agents != nil && agents.StateTold(c.Token, c.Generation) && agents.WantsTask(c.Token) {
-		return false
+		return ends.boundWaiting(c)
 	}
 	return ends.boundOpen(c)
 }
@@ -789,6 +824,11 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
+	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
+	if w.taskIssues == nil {
+		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
+	}
+	p.agentRuns.opens(opening)
 	agents, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {

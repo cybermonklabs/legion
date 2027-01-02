@@ -3,11 +3,10 @@
 The action lays out the declared sources in a new directory and runs the tool in packages/envoy,
 offline: its modules come from @go_module_proxy. The tool prints one finding a line on standard
 output, `<file>:<line>:<column>: <what>`, with the file's path from packages/envoy. The action
-prints each finding, with the time that the run took and the largest of the samples of its memory,
-one a second, and fails on a finding or where the tool itself fails. So a flag that lets the tool
-pass over a finding, such as golangci-lint's --issues-exit-code=0, hides none, and a file that does
-not compile fails the action: deadcode exits 1 on it, and golangci-lint prints it as a finding of
-`typecheck`.
+prints each finding, with the time that the run took, and fails on a finding or where the tool
+itself fails. So a flag that lets the tool pass over a finding, such as golangci-lint's
+--issues-exit-code=0, hides none, and a file that does not compile fails the action: deadcode exits
+1 on it, and golangci-lint prints it as a finding of `typecheck`.
 
 The output holds the tool's whole report, also the findings of the directories of `pending`, which
 fail nothing. A finding of `typecheck` fails the action in those directories too.
@@ -29,32 +28,17 @@ pending=$PWD/$5
 report=$PWD/$6
 label=$7
 shift 7
-sampler=
 work=$(mktemp -d "$PWD/dead-code.XXXXXX")
-trap '[ -z "$sampler" ] || kill "$sampler" || :; chmod -R u+w -- "$work" 2>/dev/null || :; rm -rf -- "$work"' EXIT
+trap 'chmod -R u+w -- "$work" 2>/dev/null || :; rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$work/tmp" "$work/ws"
 tar -c -h -T "$sources" -f - | tar -x -C "$work/ws" -f -
 """ + GO_ENVIRONMENT + """
 export PATH="${go%/go}:$PATH" GOLANGCI_LINT_CACHE="$work/lint"
 cd "$work/ws/packages/envoy"
 
-while sleep 1; do
-  ps -eo pid=,ppid=,rss= | awk -v root="$$" '
-    { parent[$1] = $2; rss[$1] = $3 }
-    END {
-      for (pid in rss) {
-        for (up = pid; up != root && up in parent; up = parent[up]) { }
-        if (up == root) kb += rss[pid]
-      }
-      print int(kb / 1024)
-    }
-  '
-done >"$work/memory" &
-sampler=$!
-
 status=0
 "$tool" "$@" >"$report" || status=$?
-echo "$label: ${SECONDS} s, largest sample $(sort -n "$work/memory" | tail -n 1) MB in all its processes" >&2
+echo "$label: ${SECONDS} s" >&2
 
 found=$(awk '
   FILENAME == ARGV[1] { pending[$0]; next }
@@ -132,5 +116,9 @@ dead_code_report = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The report of a tool that names dead code, over sources of packages/envoy. Its build fails on a finding outside pending.",
+    doc = """The report of a tool that names dead code, over sources of packages/envoy. Its build fails on a finding outside pending.
+
+A go_tree leaves out each library that is testonly. A run over a tree that imports one also takes a
+go_srcs over that library, as `unused` takes `testonly_srcs`, or the tree does not compile.
+""",
 )

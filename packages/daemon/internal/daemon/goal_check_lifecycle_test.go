@@ -789,7 +789,7 @@ func (r *goalTimerRig) closeVerified(key string) {
 		checks := &snapshot.Checks[0]
 		checks.Repository, checks.Head, checks.Checks[0].ID = pull.Repository, pull.Merge, "c-after"
 	})
-	w := workflowRuntime{pool: r.pool, engine: r.engine}
+	w := workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	if err := w.closeDelivered(r.ctx, snapshot); err != nil {
 		r.t.Fatalf("request the verified close of %s: %v", key, err)
 	}

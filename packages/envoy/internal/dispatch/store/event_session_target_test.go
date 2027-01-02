@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -37,25 +39,6 @@ func openEventSessionTargetStore(t *testing.T) *Store {
 	plant(t, database, "projects", map[string]any{"key": "EVENTHOME"})
 	plant(t, database, "projects", map[string]any{"key": "EVENTPRIV", "visibility": "private", "owner": "alice"})
 	return database
-}
-
-func eventSessionRequestCount(t *testing.T, database *Store, viewer Viewer, query string, args ...any) int {
-	t.Helper()
-	var role string
-	var count int
-	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(t.Context(), tx, viewer); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), `select current_user::text, (`+query+`)`, args...).Scan(&role, &count)
-	})
-	if err != nil || role != RequestRole {
-		t.Fatalf("read as request role: role=%q error=%v, want %s", role, err, RequestRole)
-	}
-	return count
 }
 
 func insertSessionTargetEvent(t *testing.T, database *Store, project, session, kind string) int64 {

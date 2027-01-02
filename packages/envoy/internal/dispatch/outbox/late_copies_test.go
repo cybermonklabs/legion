@@ -53,7 +53,7 @@ func copiedComment(number int) model.Event {
 
 func copiedMessage(number int) model.Event {
 	return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: "copied"}}}
+		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("00000000-0000-0000-0010-%012d", number), IssueKey: new("T-1"), Body: "copied"}}}
 }
 
 func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
@@ -476,7 +476,7 @@ func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
 	}
 }
 
-func TestALateCopyLeavesOneRowOfAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
+func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone(t *testing.T) {
 	t.Parallel()
 	for _, mode := range deliveryWriteModes() {
 		t.Run(mode, func(t *testing.T) {
@@ -496,31 +496,42 @@ func requireOneRowOfALateCopy(t *testing.T, mode string) {
 	atCommitStored := atCommit
 	atCommitStored.PersonWords, atCommitStored.AtCommit = true, true
 	late := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonFollower, Place: 2, PersonWords: true, FollowsThread: true}
+	lateOfAgent := late
+	lateOfAgent.PersonWords = false
 	standing := storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: laneReader, Reason: model.RecipientReasonRoute, Place: 1, PersonWords: true}
 	reader := []string{laneReaderSubject()}
+	tooLong := randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))
 	for index, row := range []struct {
-		name            string
-		session         string
-		byAgent, marked bool
-		settled         []storetest.RecipientRow
-		published       []string
-		refused         map[string]string
-		names           []string
-		want            []storetest.RecipientRow
+		name, session                    string
+		byAgent, edited, message, marked bool
+		settled                          []storetest.RecipientRow
+		published                        []string
+		refused                          map[string]string
+		names                            []string
+		want                             []storetest.RecipientRow
 	}{
 		{name: "a person's comment", names: reader, want: []storetest.RecipientRow{late}},
-		{name: "a person's comment to a session whose subject is past the record's bound", session: randRole(model.MaxRecordedSubjectBytes + 1 - len(contracts.AgentTopicPrefix))},
+		{name: "a person's comment to a session whose subject is past the record's bound", session: tooLong},
 		{name: "a person's comment that names the session already", published: reader, names: reader, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose later copy was refused", refused: map[string]string{laneReaderSubject(): "too large"}, want: []storetest.RecipientRow{late}},
 		{name: "a person's comment whose recipients another holder settled", settled: []storetest.RecipientRow{standing}, names: reader, want: []storetest.RecipientRow{standing}},
 		{name: "a person's comment whose write recorded its recipients", marked: true, names: reader, want: []storetest.RecipientRow{atCommitStored}},
-		{name: "an agent's comment", byAgent: true, names: reader},
+		{name: "an agent's comment", byAgent: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's edit of its comment", byAgent: true, edited: true, names: reader, want: []storetest.RecipientRow{lateOfAgent}},
+		{name: "an agent's comment to a session whose subject is past the record's bound", session: tooLong, byAgent: true, names: []string{contracts.LegacyAgentSubject(tooLong)}},
+		{name: "an agent's message", byAgent: true, message: true, names: reader},
 	} {
-		comment := copiedComment(index + 1)
-		if row.byAgent {
-			comment.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		copied := copiedComment(index + 1)
+		if row.message {
+			copied = copiedMessage(index + 1)
 		}
-		event := appendEvent(t, database, broker, comment)
+		if row.edited {
+			copied.Type = model.CommentEdited.Type()
+		}
+		if row.byAgent {
+			copied.Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+		}
+		event := appendEvent(t, database, broker, copied)
 		if row.marked {
 			storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{atCommit})
 		}

@@ -221,6 +221,15 @@ func TestWhatAFollowedTopicLeavesOut(t *testing.T) {
 	}
 }
 
+func TestAMisspeltTopicIsFollowedAndSaysThatNothingComes(t *testing.T) {
+	t.Parallel()
+	got := Judge(own, withWord(ofACME, native.TokenMemberFull), every, whole("PRIV"), []string{"notifications.tem.standup", "notifications.team.standup"})
+	require.Equal(t, []mailrules.TopicVerdict{
+		{Topic: "notifications.tem.standup", LeavesOut: []string{"not_stored"}},
+		{Topic: "notifications.team.standup", LeavesOut: []string{"private_projects"}},
+	}, got)
+}
+
 func TestAFullMemberHearsWhatTheRateLaneLeavesOut(t *testing.T) {
 	t.Parallel()
 	for _, topic := range []string{contracts.GithubRateTopicPrefix + ">", contracts.GithubRateTopicPrefix + "acme._"} {

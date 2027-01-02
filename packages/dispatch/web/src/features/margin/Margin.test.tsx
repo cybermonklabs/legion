@@ -5,7 +5,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
@@ -15,18 +14,18 @@ import {
   REFUSAL,
   RegisterDocument,
   RegisterRouteDocument,
-  STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
 import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
-import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -45,6 +44,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -2593,68 +2593,71 @@ test("a newer compose on the document offers the open compose's draft beside it,
   }
 });
 
-test("a stopped compose that gives way to a newer one is offered saying it may have been posted, and says so until discarded", async () => {
-  const user = userEvent.setup();
-  const fake = fakeBridge((markId, kind) => ({
-    markId: `${markId}-${kind}`,
-    placement: null,
-    quote: "selected",
-  }));
-  const queryClient = marginQueryClient();
-  const owner = { issueKey: issue.key, kind: "issue" } as const;
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  jest.useFakeTimers();
-  try {
-    act(() => {
-      heldSends(queryClient).send(marginComposeSendKey(specArtifact.id), {
-        anchor: markComposerAnchor,
-        ask: { multiple: false, options: [], urgency: "med" },
-        draft: { body: "Stopped words", replacement: "" },
-        edit: undefined,
-        kind: "comment",
-        owner,
-        plainDelivery: "steer",
-        replyTo: null,
-        sendKey: "stopped-send",
+test.each(lateEndings)(
+  "a compose %s that gives way to a newer one is offered saying it may have been posted, and says so until discarded",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const fake = fakeBridge((markId, kind) => ({
+      markId: `${markId}-${kind}`,
+      placement: null,
+      quote: "selected",
+    }));
+    const queryClient = marginQueryClient();
+    const owner = { issueKey: issue.key, kind: "issue" } as const;
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        heldSends(queryClient).send(marginComposeSendKey(specArtifact.id), {
+          anchor: markComposerAnchor,
+          ask: { multiple: false, options: [], urgency: "med" },
+          draft: { body: "Stopped words", replacement: "" },
+          edit: undefined,
+          kind: "comment",
+          owner,
+          plainDelivery: "steer",
+          replyTo: null,
+          sendKey: "stopped-send",
+        });
       });
-    });
-    await stopTheLateWrite(queryClient);
-  } finally {
-    realClock();
-  }
-  const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
-  const stoppedNote = STOPPED_NOTES.comment;
-  const movedWords = new SendMovedError({ owner, replyTo: null }).message;
+      await end(queryClient, createComment);
+    } finally {
+      realClock();
+    }
+    const view = renderMarginWithBridge(fake.bridge, undefined, queryClient);
+    const stoppedNote = stoppedWriteNote("your comment", "posted", { method: "POST", stopped });
+    const movedWords = new SendMovedError({ owner, replyTo: null }).message;
 
-  try {
-    await screen.findByText(stoppedNote);
-    await user.click(screen.getByRole("button", { name: "Compose second" }));
-    const offer = (await screen.findByText(offerLine("selected"))).closest('[role="status"]');
-    expect({
-      draft: offer?.textContent?.includes("Stopped words") ?? false,
-      stoppedNoteLeft: screen.queryByText(stoppedNote) !== null,
-      stoppedWords: offer?.textContent?.includes(movedWords) ?? false,
-    }).toEqual({ draft: true, stoppedNoteLeft: false, stoppedWords: true });
+    try {
+      await screen.findByText(stoppedNote);
+      await user.click(screen.getByRole("button", { name: "Compose second" }));
+      const offer = (await screen.findByText(offerLine("selected"))).closest('[role="status"]');
+      expect({
+        draft: offer?.textContent?.includes("Stopped words") ?? false,
+        stoppedNoteLeft: screen.queryByText(stoppedNote) !== null,
+        stoppedWords: offer?.textContent?.includes(movedWords) ?? false,
+      }).toEqual({ draft: true, stoppedNoteLeft: false, stoppedWords: true });
 
-    await user.click(screen.getByRole("button", { name: "Use my draft" }));
-    const taken = screen.getByRole("form", { name: "Comment composer" });
-    expect({
-      field: within(taken).getByLabelText<HTMLTextAreaElement>("Comment").value,
-      offered: screen.queryByText(offerLine("selected")) !== null,
-      stoppedWords: within(taken).queryByText(movedWords) !== null,
-    }).toEqual({ field: "Stopped words", offered: false, stoppedWords: true });
-    await user.click(within(taken).getByRole("button", { name: "Discard draft" }));
-    expect({
-      compose: screen.queryAllByRole("textbox", { name: "Comment" }).length,
-      stoppedWords: screen.queryByText(movedWords) !== null,
-    }).toEqual({ compose: 0, stoppedWords: false });
-  } finally {
-    view.unmount();
-    createComment.mockRestore();
+      await user.click(screen.getByRole("button", { name: "Use my draft" }));
+      const taken = screen.getByRole("form", { name: "Comment composer" });
+      expect({
+        field: within(taken).getByLabelText<HTMLTextAreaElement>("Comment").value,
+        offered: screen.queryByText(offerLine("selected")) !== null,
+        stoppedWords: within(taken).queryByText(movedWords) !== null,
+      }).toEqual({ field: "Stopped words", offered: false, stoppedWords: true });
+      await user.click(within(taken).getByRole("button", { name: "Discard draft" }));
+      expect({
+        compose: screen.queryAllByRole("textbox", { name: "Comment" }).length,
+        stoppedWords: screen.queryByText(movedWords) !== null,
+      }).toEqual({ compose: 0, stoppedWords: false });
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
   }
-});
+);
 
 test("Use my draft puts back an ask's options and settings with its question, offered as an ask", async () => {
   const user = userEvent.setup();

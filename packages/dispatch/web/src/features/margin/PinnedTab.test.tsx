@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { accessSensitiveReads } from "../../api/event-refresh";
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
@@ -129,6 +129,33 @@ test("a pinned lifecycle event remains removable", async () => {
   try {
     await user.click(await screen.findByRole("button", { name: "Unpin" }));
     expect(removed).toEqual([2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  { offers: false, status: 422 },
+  { offers: true, status: 503 },
+])("Pinned asks that Dispatch answers with $status offer Retry: $offers", ({ offers, status }) => {
+  const view = render(
+    <PinnedTab
+      asksStatus={{
+        error: new ApiError(status, { code: "TEST", error: "no" }),
+        pending: false,
+        retry: () => {},
+        retrying: false,
+      }}
+      conversations={[]}
+      events={[]}
+      onUnpin={() => {}}
+      onUnpinConversation={() => {}}
+      pinnedIds={[]}
+    />
+  );
+  try {
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load this issue's asks.");
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(offers ? 1 : 0);
   } finally {
     view.unmount();
   }

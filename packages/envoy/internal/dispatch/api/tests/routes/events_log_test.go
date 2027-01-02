@@ -637,10 +637,22 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		values ('step', 'a-seeded-run', 'step', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)
 	`)
 	first := apitest.EventHead(t, rig.Database) + 1
-	records := []struct{ owner, named string }{
-		{private, ""}, {public, ""}, {"", private}, {"", public}, {"", ""}, {public, private}, {private, public},
+	allReaders := []string{"the server", "the private project's owner", "a member outside the private project", "a token cut to one project"}
+	everyProjectReaders := []string{"the server", "the private project's owner"}
+	directReaders := []string{"the server", "the private project's owner", "a member outside the private project"}
+	records := []struct {
+		owner, named string
+		readers      []string
+	}{
+		{private, "", everyProjectReaders},
+		{public, "", allReaders},
+		{"", private, everyProjectReaders},
+		{"", public, allReaders},
+		{"", "", []string{"the server"}},
+		{public, private, allReaders},
+		{private, public, everyProjectReaders},
 	}
-	recordIDs := make([][]int64, len(records))
+	recordReaders := map[int64][]string{}
 	for index, record := range records {
 		rows, err := rig.Database.Pool.Query(t.Context(), `
 			insert into events (issue_key, seq, type, actor, payload, notify)
@@ -656,7 +668,9 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			t.Fatalf("seed a record of each kind and an event after them: events %v, %v; want 3", written, err)
 		}
 		slices.Sort(written)
-		recordIDs[index] = written[:2]
+		for _, id := range written[:2] {
+			recordReaders[id] = record.readers
+		}
 	}
 	const directSession = "ses_event_log_other_person"
 	apitest.SeedExec(t, rig.Database, "the direct conversation's session owner",
@@ -697,17 +711,21 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list the stored events: %v", err)
 	}
-	idsIn := func(answer string) []int64 {
+	type typedEvent struct {
+		ID   int64
+		Type string
+	}
+	eventsIn := func(answer string) []typedEvent {
 		t.Helper()
-		var events []apitest.EventLogRow
-		if err := json.Unmarshal([]byte(answer), &events); err != nil {
+		var rows []apitest.EventLogRow
+		if err := json.Unmarshal([]byte(answer), &rows); err != nil {
 			t.Fatalf("decode the event log: %v", err)
 		}
-		ids := make([]int64, len(events))
-		for index, event := range events {
-			ids[index] = event.ID
+		events := make([]typedEvent, len(rows))
+		for index, row := range rows {
+			events[index] = typedEvent{row.ID, row.Type}
 		}
-		return ids
+		return events
 	}
 
 	encode := func(events []model.Event, err error) string {
@@ -756,15 +774,6 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 	}
 
-	seen := map[string]struct {
-		records              []int
-		direct, everyProject bool
-	}{
-		"the server":                           {[]int{0, 1, 2, 3, 4, 5, 6}, true, true},
-		"the private project's owner":          {[]int{0, 1, 2, 3, 5, 6}, true, true},
-		"a member outside the private project": {[]int{1, 3, 5}, true, false},
-		"a token cut to one project":           {[]int{1, 3, 5}, false, false},
-	}
 	for _, reader := range readers {
 		pages(func(after, through int64, limit int) {
 			got := encode(api.ServerReadEventsAfterIDForTest(rig.Served, reader.ctx, reader.who, after, through, limit))
@@ -783,36 +792,34 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 				t.Errorf("%s at the cut is answered %s, want %s", reader.name, answers["at the cut"], want)
 			}
 		}
-		want := seen[reader.name]
-		var records, visible []int64
-		for _, index := range want.records {
-			records = append(records, recordIDs[index]...)
-		}
+		var visible []typedEvent
 		for _, event := range logged {
-			sees := want.everyProject || event.Project == apitest.BrokerTestProject
-			switch event.Type {
-			case model.StepRecordedEventType, model.PlanRecordedEventType:
-				sees = slices.Contains(records, event.ID)
-			case "message.created":
-				sees = want.direct
+			eventReaders := everyProjectReaders
+			switch {
+			case event.Type == model.StepRecordedEventType || event.Type == model.PlanRecordedEventType:
+				eventReaders = recordReaders[event.ID]
+			case event.Type == "message.created":
+				eventReaders = directReaders
+			case event.Project == apitest.BrokerTestProject:
+				eventReaders = allReaders
 			}
-			if sees {
-				visible = append(visible, event.ID)
+			if slices.Contains(eventReaders, reader.name) {
+				visible = append(visible, typedEvent{event.ID, event.Type})
 			}
 		}
 		for when, answer := range answers {
-			if got := idsIn(answer); !slices.Equal(got, visible) {
+			if got := eventsIn(answer); !slices.Equal(got, visible) {
 				t.Errorf("%s %s reads the events %v, want those it may see, %v, of the stored %v", reader.name, when, got, visible, logged)
 			}
 		}
 	}
 
-	every := make([]int64, len(logged))
+	every := make([]typedEvent, len(logged))
 	for index, event := range logged {
-		every[index] = event.ID
+		every[index] = typedEvent{event.ID, event.Type}
 	}
 	relayed, _, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, 0, head, core.MaxEventReplay)
-	if got := idsIn(encode(relayed, err)); !slices.Equal(got, every) {
+	if got := eventsIn(encode(relayed, err)); !slices.Equal(got, every) {
 		t.Errorf("the relay reads the events %v, want every stored event, %v", got, every)
 	}
 	pages(func(after, through int64, limit int) {

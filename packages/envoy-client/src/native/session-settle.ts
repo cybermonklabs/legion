@@ -101,7 +101,7 @@ export function tellUnfit(turn: Turn, call: SessionRequest["verb"]): void {
   update(turn, { unfit: new Set([...turn.state.unfit, call]) });
 }
 
-export function fit(turn: Turn, verb: "list" | "mail" | "receipt" | "refuse"): void {
+export function fit(turn: Turn, verb: SessionRequest["verb"]): void {
   const unfit = new Set(turn.state.unfit);
   unfit.delete(verb);
   update(turn, { unfit });

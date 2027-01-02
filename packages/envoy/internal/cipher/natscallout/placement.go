@@ -1,6 +1,7 @@
 package natscallout
 
 import (
+	"fmt"
 	"slices"
 	"sync"
 
@@ -94,7 +95,11 @@ func requestLayout(req Request) (natslayout.Layout, *Refusal) {
 	if err != nil {
 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
 	}
-	return layouts[step], nil
+	layout, carried := layouts[step]
+	if !carried {
+		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(fmt.Errorf("this release does not carry the layout step %q", step))
+	}
+	return layout, nil
 }
 
 // storeAccountOf is the store account of layout whose operator user is user, and false where none

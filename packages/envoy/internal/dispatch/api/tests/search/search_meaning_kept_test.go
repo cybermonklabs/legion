@@ -1420,7 +1420,7 @@ func TestWalksOfColdGraphsHaveOneSecondTogether(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	arm := searchkit.MeaningVectorIssueArmForTest
-	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: clock}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "", nil)
+	q := searchkit.ServerNewMeaningQueueForTest(&core.Server{}, searchkit.SearchParameters{Clock: clock}, []*searchkit.MeaningVectorArmKindForTest{arm}, nil, clock.Now().Add(time.Minute), "")
 	queue := func(kind core.MeaningItemKindForTest, project string) {
 		searchkit.MeaningQueueQueueForTest(q, searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project, Cold: kind == searchkit.MeaningWalkItemForTest}))
 	}

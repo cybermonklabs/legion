@@ -63,7 +63,7 @@ func DropFences(markdown string, drop func(info, body string) bool) string {
 	}
 	cut.out.WriteString(unmarked[cut.kept:])
 	rest := cut.out.String()
-	if past, unclosed := frontMatterEnd(rest); past > 0 || unclosed {
+	if past, unclosed := FrontMatterEnd(rest); past > 0 || unclosed {
 		return markdown[:mark] + "\n" + rest
 	}
 	if mark == 0 {

@@ -387,6 +387,8 @@ var rebuildFields = map[string]string{
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
+	"registerOwed":          "kept: the launch whose registration the daemon asked for and did not finish, which no row says; it stands only while the row names that launch",
+	"readyOwed":             "kept: goes with registerOwed, for the ready of that launch",
 	"writesWaitUntil":       "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
 	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                 built,

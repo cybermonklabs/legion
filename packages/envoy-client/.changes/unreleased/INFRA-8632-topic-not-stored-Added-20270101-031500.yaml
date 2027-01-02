@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An agent that follows a topic under which Envoy stores no message reads that nothing comes on it, and
+  that agents publish on `notifications.team.<name>`. No deployment runs the service that says so yet.
+time: 2027-01-01T03:15:00Z
+custom:
+  Issue: INFRA-8632

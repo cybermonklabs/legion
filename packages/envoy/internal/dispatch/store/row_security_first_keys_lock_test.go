@@ -1,181 +1,18 @@
+//go:build testhooks
+
 package store
 
 import (
-	"context"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const (
-	firstKeysCarol = `{"kind":"user","id":"carol"}`
-	firstKeysOne   = "95000000-0000-4000-8000-000000000001"
-	firstKeysTwo   = "95000000-0000-4000-8000-000000000002"
-	firstKeysThree = "95000000-0000-4000-8000-000000000003"
-)
-
-var firstKeysPassedOnlyToStartedFills = regexp.MustCompile(`(?m)^  if [^\n]* then\n    started := [^\n]*\n    if not [^\n]*\n  end if;\n`)
-
-func passFirstKeysOnAtOnce(t *testing.T, database *Store, table string) {
-	t.Helper()
-	var installed string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef(('public.' || $1 || '_row_security_propagate()')::regprocedure)`, table).Scan(&installed); err != nil {
-		t.Fatal(err)
-	}
-	atOnce := firstKeysPassedOnlyToStartedFills.ReplaceAllString(installed, "")
-	if atOnce == installed || strings.Contains(atOnce, "started :=") {
-		t.Fatalf("the installed propagation of %s holds no single condition on the fills that have begun", table)
-	}
-	changeRow(t, database, atOnce)
-}
-
-func requireFilled(t *testing.T, database *Store, table string, want int) {
-	t.Helper()
-	var filled int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where not (`+RowSecurityClasses.unfilledRow(table, "t")+`)) from `+table+` t`).Scan(&filled); err != nil {
-		t.Fatal(err)
-	}
-	if filled != want {
-		t.Fatalf("%d rows of %s have their keys, want %d", filled, table, want)
-	}
-}
-
-func plantReplyToAnOldMessage(t *testing.T, database *Store, beside func()) {
-	t.Helper()
-	plant(t, database, "messages", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
-		"created_at": "2026-01-01T00:01:00Z"})
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote)
-		values ($1, 'KEYCASE-1', $2::jsonb, 'a reply', 'session:reader', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
-	beside()
-	changeRow(t, database, `update messages set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, firstKeysTwo),
-		`{"project_key":"SEEDA", "target_project_keys":null}`)
-}
-
-type firstKeysStatement struct {
-	sql  string
-	args []any
-}
-
-type firstKeysPair struct {
-	name, table string
-	onTheWay    []string
-	plant       func(*testing.T, *Store)
-	filled      int
-	rows        int
-	change      firstKeysStatement
-	changeNext  firstKeysStatement
-	otherHolds  firstKeysStatement
-	otherWrites firstKeysStatement
-}
-
-const (
-	replyDeletionPair = "the deletion of a reply and the relay of its delivery"
-	replyFramePair    = "a frame that shows a reply and the edit of that reply"
-)
-
-func firstKeysPairs() []firstKeysPair {
-	question := func(id string) firstKeysStatement {
-		return firstKeysStatement{`update asks set question = 'A reworded question?', edited_at = now() where id = $1`, []any{id}}
-	}
-	return []firstKeysPair{
-		{
-			name: "the deletion of a comment and the relay of its delivery", table: "comments", rows: 1,
-			plant: func(t *testing.T, database *Store) {
-				plant(t, database, "comments", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old comment"})
-				plant(t, database, "comment_deliveries", map[string]any{"comment_id": firstKeysOne, "target": "session:reader", "attempt": 1, "delivery": "btw", "state": "pending"})
-			},
-			otherHolds: firstKeysStatement{`select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update`, []any{firstKeysOne}},
-			change: firstKeysStatement{`update comments set body = '', suggestion = null, deleted_at = now(), deleted_by = $2 where id = $1`,
-				[]any{firstKeysOne, firstKeysCarol}},
-			otherWrites: firstKeysStatement{`update comment_deliveries set claimed_at = now() where comment_id = $1 and attempt = 1 and state = 'pending'`, []any{firstKeysOne}},
-			changeNext:  firstKeysStatement{`update comment_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where comment_id = $1 and state = 'pending'`, []any{firstKeysOne}},
-		},
-		{
-			name: "a document that settles two questions and the search worker that indexes them", table: "asks", rows: 2,
-			plant: func(t *testing.T, database *Store) {
-				for _, id := range []string{firstKeysOne, firstKeysTwo} {
-					plant(t, database, "asks", map[string]any{"id": id, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "question": "An old question?", "state": "open"})
-				}
-			},
-			change: question(firstKeysOne),
-			otherWrites: firstKeysStatement{upsertSearchItemsQuery, []any{
-				[]string{"ask", "ask"}, []string{firstKeysTwo, firstKeysOne}, []string{"SEEDA", "SEEDA"}, []string{"KEYCASE-1", "KEYCASE-1"},
-				[]string{firstKeysCarol, firstKeysCarol}, []time.Time{time.Unix(0, 0), time.Unix(0, 0)}, []string{"ask", "ask"},
-				[]string{firstKeysTwo, firstKeysOne}, []string{"", ""}, []string{"An old question?", "An old question?"}, []string{"", ""},
-			}},
-			changeNext: question(firstKeysTwo),
-		},
-		{
-			name: replyDeletionPair, table: "messages", filled: 1, rows: 2,
-			plant: func(t *testing.T, database *Store) {
-				plantReplyToAnOldMessage(t, database, func() {
-					changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
-				})
-			},
-			otherHolds: firstKeysStatement{`select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, []any{firstKeysTwo}},
-			change: firstKeysStatement{`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`,
-				[]any{firstKeysTwo, firstKeysCarol}},
-			otherWrites: firstKeysStatement{`update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 1`, []any{firstKeysTwo}},
-			changeNext:  firstKeysStatement{`update message_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where message_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
-		},
-		{
-			name: replyFramePair, table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
-			plant: func(t *testing.T, database *Store) {
-				plantReplyToAnOldMessage(t, database, func() {
-					facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, $2::jsonb, 'SEEDA', 'question', now() + interval '1 hour')`, firstKeysThree, firstKeysCarol)
-					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, firstKeysThree, firstKeysTwo)
-					changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
-				})
-			},
-			change:      firstKeysStatement{`select 1 from going_requests where id = $1 for key share`, []any{firstKeysThree}},
-			otherWrites: firstKeysStatement{`update messages set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
-			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
-				[]any{firstKeysThree, firstKeysTwo}},
-		},
-	}
-}
-
-func (pair firstKeysPair) meet(t *testing.T, ctx context.Context, database *Store) (requestErr, otherErr error) {
-	t.Helper()
-	other, otherPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if pair.otherHolds.sql != "" {
-		if _, err := other.Exec(ctx, pair.otherHolds.sql, pair.otherHolds.args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := request.Exec(ctx, pair.change.sql, pair.change.args...); err != nil {
-		t.Fatal(err)
-	}
-	end := func(tx pgx.Tx, err error) error {
-		if err != nil {
-			_ = tx.Rollback(context.Background())
-			return err
-		}
-		return tx.Commit(ctx)
-	}
-	written := startRowSecurityStatement(t, ctx, other, pair.otherWrites.sql, pair.otherWrites.args...)
-	otherErr, free := awaitBlockedBy(t, database, requestPID, otherPID, written)
-	if free {
-		otherErr = end(other, otherErr)
-	}
-	_, requestErr = request.Exec(ctx, pair.changeNext.sql, pair.changeNext.args...)
-	requestErr = end(request, requestErr)
-	if !free {
-		otherErr = end(other, testwait.Receive(t, "the other writer after the request ends", written))
-	}
-	return requestErr, otherErr
-}
 
 // TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter: before any fill has begun, a request that gives rows their first
 // keys, or the first second projects of a reply whose quoted message was an old row, and a writer that takes the same rows

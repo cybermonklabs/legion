@@ -95,6 +95,11 @@ What several processes share, and what each keeps of its own:
   If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
   Otherwise the join starts again from the beginning.
 
+- With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
+  It holds one connection of the shared pool while it reads.
+  `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
+  A process that stops before its pass has ended records nothing, and the next one begins again.
+
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
   A client also remembers the holds that it learns, to stop a call that waits for its turn, but a hold that the ledger took must end with its row: the call's own read of the ledger decides those.
@@ -244,6 +249,9 @@ A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advis
 
 A document's prune (`PruneAfter`) holds one connection outside every pool (`application_name=dispatch-prune <process id>`), because its two transactions share one session-level advisory lock.
 The maximum connections of a process leave it out: no production path prunes, and a process runs one prune at a time.
+
+Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
+A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
@@ -416,7 +424,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds in a roll must read and write the document's room state row (`doc_room_state`) and enforce its `owner` and `owner_fence` when compacting, pruning or rebuilding.
   Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
-  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head.
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
   Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 

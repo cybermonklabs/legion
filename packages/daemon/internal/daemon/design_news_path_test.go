@@ -98,6 +98,7 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	})
 	holdSlot(t, pool, keys...)
 	st := outboxTreeStore(t, pool, r.root)
+	st.QueueNewsLooks(answers.queueNewsAgain)
 	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
 	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st

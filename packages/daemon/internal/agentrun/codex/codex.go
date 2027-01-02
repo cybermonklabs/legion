@@ -212,6 +212,9 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 // was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
+// Busy is false: Background gives each job of Codex that runs.
+func (c *Codex) Busy() bool { return false }
+
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 

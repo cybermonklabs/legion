@@ -142,6 +142,7 @@ func MergedTopics(sessionID string, roles []string, cur []string, topics []strin
 type InterestPlan struct {
 	Roles    []string
 	Topics   []string
+	Held     []string
 	Withheld []string
 	// LeftOut is topics the plan keeps out of the row although the merge holds them. The
 	// listener's registration route lists there each topic the session's consumer filter leaves

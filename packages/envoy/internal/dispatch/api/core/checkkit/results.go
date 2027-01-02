@@ -201,11 +201,9 @@ func (s *Server) DiscoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
-		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
-		if err != nil {
+		if err := reader.PrepareAnswers(ctx, issueKey, checks, gate); err != nil {
 			return IssueCheckResults{}, nil, err
 		}
-		reader.HeadCI = headCI
 		for index := range checks {
 			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err

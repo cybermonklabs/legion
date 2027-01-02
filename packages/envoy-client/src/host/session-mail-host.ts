@@ -381,7 +381,11 @@ function envelopeOf(given: MessageGiven): Envelope {
   const { envelope } = given;
   if (given.kind === "copy" || given.ciWithoutText === undefined) return envelope;
   const { payload: _, ...reference } = envelope;
-  return { ...reference, payload_summary: ciEventWords(given.ciWithoutText) };
+  return {
+    ...reference,
+    source: "github",
+    payload_summary: ciEventWords(given.ciWithoutText),
+  };
 }
 
 function mailOf(given: MessageGiven): Mail {

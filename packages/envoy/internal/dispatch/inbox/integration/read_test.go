@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -97,7 +98,7 @@ func request(t *testing.T, reader, waitingOn, state string) inbox.Request {
 	t.Helper()
 	return inbox.Request{
 		Reader: reader, Who: model.Actor{Kind: "user", ID: reader}, State: state, WaitingOn: waitingOn,
-		Credential: credentialFor(t, model.BrowserActor(reader)), RewriteBound: time.Minute,
+		Credential: credentialFor(t, modeltest.BrowserActor(reader)), RewriteBound: time.Minute,
 	}
 }
 
@@ -154,7 +155,7 @@ func TestReadKeepsTheViewersProjects(t *testing.T) {
 	holdsAsk := func(page inbox.Page, id string) bool {
 		return slices.ContainsFunc(page.Asks, func(row inbox.AskRow) bool { return row.ID == id })
 	}
-	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, model.BrowserActor(alice))
+	coreOnly, browser := aliceCredential(t, "CORE"), credentialFor(t, modeltest.BrowserActor(alice))
 	for _, waitingOn := range []string{inbox.WaitingOnAnyone, bob} {
 		for _, test := range []struct {
 			name       string
@@ -226,7 +227,7 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 		// SECRET too.
 		{"a token that lists only CORE", aliceCredential(t, "CORE"),
 			inbox.Counts{AsksWaiting: 2, ThreadsUnread: 1, NeedsYou: 3, ByType: map[string]int{"question": 2, "thread": 1}}},
-		{"Alice's browser", credentialFor(t, model.BrowserActor(alice)),
+		{"Alice's browser", credentialFor(t, modeltest.BrowserActor(alice)),
 			inbox.Counts{AsksWaiting: 3, ThreadsUnread: 3, NeedsYou: 6, ByType: map[string]int{"question": 3, "thread": 3}}},
 	} {
 		for _, state := range []string{inbox.StateInbox, inbox.StateUnread} {
@@ -459,9 +460,9 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		name  string
 		actor model.Actor
 	}{
-		{"alice", model.BrowserActor(alice)},
-		{"carol, who is listed on SECRET", model.BrowserActor(carol)},
-		{"dan, a restricted member", model.BrowserActor(dan)},
+		{"alice", modeltest.BrowserActor(alice)},
+		{"carol, who is listed on SECRET", modeltest.BrowserActor(carol)},
+		{"dan, a restricted member", modeltest.BrowserActor(dan)},
 		{"alice's agent on CORE", agent("elsewhere", alice, "CORE")},
 		{"the agent core itself, which began one with secret", agent("core", alice, "CORE")},
 		{"the agent core-2, which began one with core", agent("core-2", alice, "CORE")},

@@ -108,7 +108,7 @@ import {
   onLeaving,
 } from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AnchoredThread } from "./AnchoredThread";
@@ -1556,13 +1556,15 @@ export function ProofDocument({
           {rebuild.isError ? (
             <p className={failedText}>
               {}
-              {rebuild.error instanceof SendStoppedError
-                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-                    anew: "Rebuilding again sends a new rebuild.",
-                  })
-                : rebuild.error instanceof Error
+              {doubtedNote(
+                rebuild.error,
+                `the rebuild of ${artifact.name}`,
+                "made",
+                "Rebuilding again sends a new rebuild."
+              ) ??
+                (rebuild.error instanceof Error
                   ? rebuild.error.message
-                  : "Could not rebuild this document."}
+                  : "Could not rebuild this document.")}
             </p>
           ) : null}
         </div>

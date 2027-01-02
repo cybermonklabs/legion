@@ -5,11 +5,13 @@ package documents_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -22,7 +24,7 @@ import (
 type bodyCutMidway struct {
 	start   string
 	started bool
-	cause   string
+	cause   error
 }
 
 func (b *bodyCutMidway) Read(p []byte) (int, error) {
@@ -30,7 +32,7 @@ func (b *bodyCutMidway) Read(p []byte) (int, error) {
 		b.started = true
 		return copy(p, b.start), nil
 	}
-	return 0, errors.New(b.cause)
+	return 0, b.cause
 }
 
 func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Handler, request *http.Request, canary, operation string) {
@@ -62,7 +64,7 @@ func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Ha
 			t.Errorf("the API's log names %q of the failed read: %s", leaked, logs)
 		}
 	}
-	apitest.HoldConversionLine(t, logs, "dispatch: a request body could not be read", apicode.RequestBodyUnreadable.Name(), operation)
+	apitest.RequireConversionLog(t, logs, "", "dispatch: a request body could not be read", apicode.RequestBodyUnreadable.Name(), []string{operation})
 }
 
 // A JSON body whose read fails partway is refused 400 REQUEST_BODY_UNREADABLE on a route in the
@@ -78,15 +80,16 @@ func TestAProblemFormRouteRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v2/markdown-round-trips", &bodyCutMidway{
-		start: `{"markdown":`, cause: "read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary,
+		start: `{"markdown":`, cause: errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
 	})
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	holdUnreadableBody(t, logged, mux, request, canary, "POST /api/v2/markdown-round-trips")
 }
 
-// A multipart upload whose body read fails partway is refused 400 REQUEST_BODY_UNREADABLE on a
-// route in the problem form, in fixed words, as a problem, not as an invalid multipart body.
+// A multipart upload whose body read fails partway, or whose body the client cuts short, is refused
+// 400 REQUEST_BODY_UNREADABLE on a route in the problem form, in fixed words, as a problem, not as
+// an invalid multipart body, wherever in the body the read ends.
 // Neither the answer nor the API's log names the failed read's words, and the log records the code
 // and the operation.
 //
@@ -101,15 +104,42 @@ func TestAProblemFormUploadRefusesAnInterruptedMultipartBodyInFixedWords(t *test
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	const boundary = "interrupted-upload"
-	start := "--" + boundary + "\r\n" +
+	fields := "--" + boundary + "\r\n" +
 		"Content-Disposition: form-data; name=\"name\"\r\n\r\nnotes.md\r\n" +
-		"--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"file\"; filename=\"notes.md\"\r\n" +
-		"Content-Type: text/markdown\r\n\r\n# Notes\n"
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{
-		start: start, cause: "read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary,
+		"--" + boundary + "\r\n"
+	for place, start := range map[string]string{
+		"inside the name of a part's header":  "--" + boundary + "\r\nContent-Dispo",
+		"inside the value of a part's header": fields + "Content-Disposition: form-data; na",
+		"inside the file": fields + "Content-Disposition: form-data; name=\"file\"; filename=\"notes.md\"\r\n" +
+			"Content-Type: text/markdown\r\n\r\n# Notes\n",
+	} {
+		for name, cause := range map[string]error{
+			"the read fails":           errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
+			"the client cuts it short": io.ErrUnexpectedEOF,
+		} {
+			t.Run(name+" "+place, func(t *testing.T) {
+				request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{start: start, cause: cause})
+				request.Header = apitest.AsUser("alice")
+				request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+				holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
+			})
+		}
+	}
+}
+
+// A keyed write reads its whole body before its route does, and refuses one whose read fails
+// partway in the same fixed words.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
+func TestAKeyedProblemFormWriteRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
+	const canary = "ghs_" + "canaryOfAFailedKeyedRead"
+	logged := apitest.CaptureDebugLog(t)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues", &bodyCutMidway{
+		start: `{"project":`, cause: errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
 	})
 	request.Header = apitest.AsUser("alice")
-	request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(contracts.IdempotencyKeyHeader, "unreadable-body")
+	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/issues")
 }

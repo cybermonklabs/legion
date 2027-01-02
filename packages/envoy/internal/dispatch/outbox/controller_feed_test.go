@@ -517,9 +517,9 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 	appendEvents(t, rig.database, rig.broker, writes...)
 	outbox := holding(t, rig.deps())
 	outbox.scan(t.Context(), unfenced{})
-	if _, err := rig.database.Pool.Exec(t.Context(), `update events
+	if _, err := rig.database.Pool.Exec(t.Context(), `update event_delivery_state
 		set next_attempt_at = now() + interval '1 hour'
-		where project_key = 'TT' and type = 'controller.feed' and published_at is null`); err != nil {
+		where published_at is null and id in (select id from events where project_key = 'TT' and type = 'controller.feed')`); err != nil {
 		t.Fatalf("hold back the first window of controller feeds: %v", err)
 	}
 	writes = append(writes, model.Event{

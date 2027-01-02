@@ -16,7 +16,7 @@ var instructedRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteIns
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Method: http.MethodPost, Pattern: "/asks/{id}/instructed-rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "PUT /api/v2/asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
@@ -48,7 +48,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, rewriteInstructionsRefusal,
 			instructedRewriteBodyRefusal, rewriteAskIDRefusal,
-			{Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
+			{Condition: apicode.AskMissing, Code: apicode.NotFound},
 		},
 	}
 })

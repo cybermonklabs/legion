@@ -22,8 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: core.RunReportRead{}},
 		NoCommand: "program-only:run-report",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
-			runReportNoSessionRefusal, legionkit.RunReportMissingRefusal,
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
-		RefusalForm: routing.RefusalProblem,
+			core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal,
+			core.ProjectNotCoveredRefusal},
 	}
 })

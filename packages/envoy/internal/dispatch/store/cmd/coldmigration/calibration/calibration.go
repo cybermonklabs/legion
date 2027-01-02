@@ -29,6 +29,12 @@ const CutCommand = "go run ./packages/envoy/internal/dispatch/store/cmd/baseline
 // HowToCut says where to run CutCommand and what it does, for each test that asks for a cut.
 const HowToCut = "from the root of a checkout, run `" + CutCommand + "`, and do what it prints. If the checkout holds a cut that an earlier session started, the command goes on with it"
 
+// Limit is the most seconds that a cold migration of the set may take in ci.
+const Limit = 40
+
+// Mark is the seconds in ci at which a new baseline is due, so that a cut has room before Limit.
+const Mark = 24
+
 //go:embed calibration.json
 var inForce []byte
 
@@ -87,10 +93,10 @@ func (r Record) Figure(seconds float64) int64 {
 	return int64(math.Floor(min(blocks*seconds/took, blocks+(seconds-took)/(r.Cost()*load))))
 }
 
-// Bound is the most blocks that a cold migration of the set may take: the 20 s figure, rounded down
-// to a thousand.
+// Bound is the most blocks that a cold migration of the set may take: the figure of Limit, rounded
+// down to a thousand.
 func (r Record) Bound() int64 {
-	return r.Figure(20) / 1000 * 1000
+	return r.Figure(Limit) / 1000 * 1000
 }
 
 // Measures refuses a set whose newest baseline this record did not measure. The refusal names both

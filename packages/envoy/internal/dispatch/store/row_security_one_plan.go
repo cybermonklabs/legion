@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -18,6 +20,23 @@ const (
 // PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
 // when the table has grown, so the function also searches an index where there is one.
 const onePlanSettings = " " + planOnceSetting + " " + searchIndexSetting
+
+// GeneratorMarks says how the newest files render a table's stamp. A registry that renders an older file has them unset.
+type GeneratorMarks struct {
+	ParentGuard    bool
+	onePlan        bool
+	primaryKeyRead bool
+}
+
+func init() {
+	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
+		table := RowSecurityClasses[name]
+		table.ParentGuard = true
+		RowSecurityClasses[name] = table
+	}
+	markOnePlan(RowSecurityClasses, true)
+	markPrimaryKeyRead(RowSecurityClasses)
+}
 
 // firstOnePlanFunctions is the list of 20261231060000_one_plan alone. A deployed database does not run that file again, so a
 // later function stands in onePlanFunctions and not here.
@@ -157,27 +176,6 @@ var firstOnePlanFunctions = []string{
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()"})
 
-// plannedOnceBefore are the functions whose first file has them plan once already.
-var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
-
-// droppedWhileServing are the stamps of the two tables that a running server drops once nothing reads them. No migration drops
-// them, so a deployed database can lack a stamp that every fresh one has.
-var droppedWhileServing = []string{"embedding_issue_sources_row_security_stamp()", "search_coverage_issues_row_security_stamp()"}
-
-const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give a row its keys plan each statement once in a connection.
--- PL/pgSQL plans a statement anew at each of its first five runs, so a connection's first saves pay for it again and again.
--- PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
--- when the table has grown, so these functions search the index from the start (enable_seqscan).
--- The functions that pass keys on are not here: they write, and the triggers of others would run with these settings.
--- The stamps of going_plan_rows and search_text_versions_spec are not here either. Each looks up a whole key, and another
--- index serves only a part of it. While that part has about one row both cost the same, so the one plan can take that index
--- and keep it when the part has many rows.
--- This changes settings of functions. It changes no function's text and no trigger, and it locks no table.
-`
-
-const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
-`
-
 func stampTables(functions []string) []string {
 	var tables []string
 	for _, function := range functions {
@@ -214,6 +212,27 @@ func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
 	}
 	return classes
 }
+
+// plannedOnceBefore are the functions whose first file has them plan once already.
+var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
+
+// droppedWhileServing are the stamps of the two tables that a running server drops once nothing reads them. No migration drops
+// them, so a deployed database can lack a stamp that every fresh one has.
+var droppedWhileServing = []string{"embedding_issue_sources_row_security_stamp()", "search_coverage_issues_row_security_stamp()"}
+
+const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give a row its keys plan each statement once in a connection.
+-- PL/pgSQL plans a statement anew at each of its first five runs, so a connection's first saves pay for it again and again.
+-- PostgreSQL keeps the one plan until a table is analyzed. Made on a table of a few rows it would read the whole table, also
+-- when the table has grown, so these functions search the index from the start (enable_seqscan).
+-- The functions that pass keys on are not here: they write, and the triggers of others would run with these settings.
+-- The stamps of going_plan_rows and search_text_versions_spec are not here either. Each looks up a whole key, and another
+-- index serves only a part of it. While that part has about one row both cost the same, so the one plan can take that index
+-- and keep it when the part has many rows.
+-- This changes settings of functions. It changes no function's text and no trigger, and it locks no table.
+`
+
+const onePlanDownHead = `-- Takes the settings away. The stamps of comments, embeddings and events had the first one before and keep it.
+`
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
@@ -277,9 +296,9 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := beforeUnseenReaders(RowSecurityClasses)
+	classes, installedClasses := beforeUnseenReaders(RowSecurityClasses), contentInstalledRegistry()
 	for _, name := range tables {
-		installed, found := contentInstalledRegistry[name]
+		installed, found := installedClasses[name]
 		if !found {
 			return "", fmt.Errorf("row security: no installed class for %s", name)
 		}

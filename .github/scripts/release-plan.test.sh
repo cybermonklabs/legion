@@ -89,12 +89,21 @@ fi
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ "$*" == 'view --json --prefer-online example version' ]] || exit 2
+[[ $# -eq 5 && "$1 $2 $3 $5" == 'view --json --prefer-online version' ]] || exit 2
+name=$4
 printf '%s\n' "$*" >> "$NPM_CALLS"
-case "${NPM_LATEST:-}" in
+reply=${NPM_LATEST:-}
+override=NPM_OVERRIDE_$name
+if [ -n "${!override+set}" ]; then reply=${!override}; fi
+case "$reply" in
   missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
   unreadable) echo '{"error":{"code":"E503"}}'; exit 1 ;;
-  *) printf '"%s"\n' "$NPM_LATEST" ;;
+  null) echo null ;;
+  pair) echo '"1.0.0" "1.10.0"' ;;
+  escaped) printf '%s\n' '"1.0.0\n"'; exit 0 ;;
+  nul) printf '%s\n' '"1.0.0\u0000"'; exit 0 ;;
+  string-null) echo '"1.0.0" null'; exit 0 ;;
+  *) printf '"%s"\n' "$reply" ;;
 esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
@@ -185,7 +194,6 @@ plan() {
         bash "$root/release-plan.sh" widget-v widget "$work/notes.md" "$@" -- widget 2> "$work/error"
   ) || status=$?
 }
-
 plan_at() {
   checkout "$1"
   shift
@@ -244,7 +252,6 @@ expect_counted() {
   grep -Fxq "release-plan.sh: widget-v: github_requests=$1 releases_asked=$2 releases_reached=$3" "$work/error" ||
     fail "expected a line that counts $1 requests, $2 tags asked and $3 reached"
 }
-
 only_public_releases_bound_the_notes() {
   local state
   for state in bare draft prerelease; do
@@ -396,6 +403,52 @@ npm_orphan_without_tag_bumps_past_published_version() {
   npm_latest=1.1.0
 }
 
+a_revert_past_unpublished_version_still_ships() {
+  remote "1.0.0:$initial:public" "1.1.0:$newer:prerelease"
+  npm_latest=1.1.0
+  plan_at "$next" --content-decision unchanged --npm example
+  expect_plugin_release 1.1.1 1.0.0 older newer next
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] ||
+    fail 'expected exactly one npm read for tagged-but-unpublished revert'
+
+  remote "1.0.0:$initial:public" "1.1.0:$newer:bare"
+  npm_latest=1.0.0
+  plan_at "$next" --content-decision unchanged --npm example
+  expect_plugin_release 1.1.1 1.0.0 older newer next
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] ||
+    fail 'expected exactly one npm read for reserved-only revert'
+
+  remote "1.0.0:$initial:public"
+  npm_latest=1.1.0
+  plan_at "$next" --content-decision unchanged --npm example
+  expect_plugin_release 1.1.1 1.0.0 older newer next
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] ||
+    fail 'expected exactly one npm read for tagless npm orphan revert'
+
+  remote "1.0.0:$initial:public" "1.1.0:$newer:prerelease" "1.1.1:$next:public"
+  npm_latest=1.1.1
+  plan_at "$next" --content-decision unchanged --npm example
+  outputs skip=true superseded=false 'version=' 'previous=1.1.1' notes=false 'resolved_version=1.1.1' ||
+    fail 'expected skip after repair is public'
+  [ ! -e "$work/notes.md" ] || fail 'a repaired skip wrote notes'
+
+  remote "1.0.0:$initial:public"
+  npm_latest=1.0.0
+  plan_at "$next" --content-decision unchanged --npm example
+  outputs skip=true superseded=false 'version=' 'previous=1.0.0' notes=false 'resolved_version=1.0.0' ||
+    fail 'expected skip when genuinely unchanged'
+
+  remote "1.0.0:$initial:public" "1.1.0:$newer:prerelease"
+  plan_at "$next" --content-decision unchanged
+  expect_release 1.1.1 1.0.0 older newer next
+
+  remote "1.0.0:$initial:public"
+  plan_at "$next" --content-decision unchanged
+  expect_skip 1.0.0
+
+  npm_latest=1.1.0
+}
+
 exact_remote_tags_identify_releases() {
   remote "1.0.1:$older:public" "1.2.0-rc.1:$newer:public"
   git -C "$origin" tag archive/refs/tags/widget-v1.1.0 "$older"
@@ -436,7 +489,6 @@ ROWS
   expect_failure
   git -C "$work/run" remote set-url origin "$origin"
 }
-
 a_first_release_under_plugins_plans_past_e404_alone() {
   local gadget
   mkdir -p "$work/seed/plugins/gadget/.changes/unreleased"
@@ -475,7 +527,86 @@ a_first_release_under_plugins_plans_past_e404_alone() {
   expect_failure
   npm_latest=1.1.0
 }
+directory_placeholder_is_accepted_or_rejected() {
+  local anchor
+  mkdir -p "$work/seed/plugins/anchor/.changes/unreleased"
+  cp "$work/seed/widget/.changie.yaml" "$work/seed/plugins/anchor/.changie.yaml"
+  touch "$work/seed/plugins/anchor/.changes/unreleased/.gitkeep"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'feat: anchor plugin with placeholder'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  anchor_plan() {
+    rm -f -- "$work/notes.md"
+    : > "$work/npm-calls"
+    status=0
+    result=$(
+      cd "$work/run" &&
+        env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+          NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+          bash "$root/release-plan.sh" anchor-v plugins/anchor "$work/notes.md" --npm example "$@" -- plugins/anchor/ 2> "$work/error"
+    ) || status=$?
+  }
 
+  remote
+  checkout "$anchor"
+  npm_latest=missing
+  anchor_plan --content-decision unchanged
+  [ "$status" -eq 0 ] || fail 'placeholder alone with unchanged must not error'
+  grep -q 'skip=true' <<< "$result" ||
+    fail 'expected skip for unchanged placeholder alone'
+
+  remote "1.0.0:$initial:public"
+  checkout "$anchor"
+  npm_latest=1.0.0
+  anchor_plan --content-decision changed
+  [ "$status" -eq 0 ] || fail 'placeholder alone with changed must not error'
+  grep -Fxq 'skip=false' <<< "$result" || fail 'expected skip=false for changed placeholder'
+  grep -Fxq 'version=1.0.1' <<< "$result" || fail 'expected auto-increment to 1.0.1'
+  grep -Fxq 'notes=false' <<< "$result" || fail 'placeholder alone must not produce notes'
+  [ ! -e "$work/notes.md" ] || fail 'notes file must not exist for placeholder alone'
+
+  printf 'kind: Added\nbody: Anchor feature\n' > "$work/seed/plugins/anchor/.changes/unreleased/anchor-feature.yaml"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'feat: anchor fragment'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  remote
+  checkout "$anchor"
+  npm_latest=0.1.0
+  anchor_plan
+  [ "$status" -eq 0 ] || fail 'placeholder with real fragment must succeed'
+  [ "$(sed -n 's/^- //p' "$work/notes.md")" = 'Anchor feature' ] ||
+    fail 'expected the anchor fragment in the notes'
+
+  touch "$work/seed/plugins/anchor/.changes/unreleased/junk.txt"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'bad: junk file'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  checkout "$anchor"
+  anchor_plan
+  [ "$status" -ne 0 ] || fail 'junk.txt must be rejected'
+  grep -q 'Not a Changie fragment' "$work/error" || fail 'expected rejection for junk.txt'
+
+  git -C "$work/seed" rm -q plugins/anchor/.changes/unreleased/junk.txt
+  mkdir -p "$work/seed/plugins/anchor/.changes/unreleased/sub"
+  printf 'kind: Added\nbody: nested\n' > "$work/seed/plugins/anchor/.changes/unreleased/sub/nested.yaml"
+  git -C "$work/seed" add plugins/anchor
+  git -C "$work/seed" commit -qm 'bad: nested yaml'
+  anchor=$(git -C "$work/seed" rev-parse HEAD)
+  git -C "$work/seed" push -q origin main
+  git -C "$work/run" fetch -q origin main
+  checkout "$anchor"
+  anchor_plan
+  [ "$status" -ne 0 ] || fail 'nested yaml must be rejected'
+  grep -q 'Not a Changie fragment' "$work/error" || fail 'expected rejection for nested yaml'
+
+  npm_latest=1.1.0
+}
 the_walk_asks_github_once_for_a_hundred_tags() {
   local state
   remote
@@ -634,6 +765,170 @@ the_rollback_target_check_compares_versions_by_number() {
     fail 'expected a source at newer, with widget-v1.9.0 and widget-v1.10.0, to be compared with widget-v1.9.0 of the workflow checkout at older'
 }
 
+npm_malformed_refuses_to_plan() {
+  remote "1.0.0:$initial:public"
+  npm_latest=null
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected null to be caught'
+
+  npm_latest=abc
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected non-semver to be caught'
+
+  npm_latest=01.0.0
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned invalid version' "$work/error" || fail 'expected leading zero to be caught'
+
+  npm_latest=pair
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected pair to be caught'
+
+  npm_latest=escaped
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected encoded newline to be caught'
+
+  npm_latest=nul
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected encoded NUL to be caught'
+
+  npm_latest=string-null
+  plan_at "$newer" --npm example
+  expect_failure
+  grep -q 'npm returned no valid version' "$work/error" || fail 'expected string-null multi-doc to be caught'
+  npm_latest=1.1.0
+}
+
+npm_missing_with_existing_release_errors() {
+  remote "1.0.0:$initial:public"
+  npm_latest=missing
+  plan_at "$newer" --content-decision unchanged --npm example
+  expect_failure
+  grep -q 'E404 but has prior release' "$work/error" || fail 'expected E404 error with existing release'
+  npm_latest=1.1.0
+}
+
+npm_second_package_ahead_bumps_version() {
+  remote "1.0.0:$initial:public"
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  : > "$work/npm-calls"
+  : > "$work/gh-calls"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GH_CALLS="$work/gh-calls" NPM_LATEST=1.0.1 NPM_CALLS="$work/npm-calls" \
+        NPM_OVERRIDE_other=2.0.0 \
+        bash "$root/release-plan.sh" widget-v widget "$work/notes.md" --npm example --npm other -- widget 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] || fail 'expected success with second package ahead'
+  grep -Fxq 'version=2.0.1' <<< "$result" || fail 'expected version bump past second package'
+  local example_reads other_reads
+  example_reads=$(awk '$4=="example"{n++} END{print n+0}' "$work/npm-calls")
+  other_reads=$(awk '$4=="other"{n++} END{print n+0}' "$work/npm-calls")
+  [ "$example_reads" -eq 1 ] && [ "$other_reads" -eq 1 ] || fail "expected 1 read each but got example=$example_reads other=$other_reads"
+}
+
+npm_second_package_error_refuses_plan() {
+  remote "1.0.0:$initial:public"
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  : > "$work/npm-calls"
+  : > "$work/gh-calls"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GH_CALLS="$work/gh-calls" NPM_LATEST=1.0.1 NPM_CALLS="$work/npm-calls" \
+        NPM_OVERRIDE_other=unreadable \
+        bash "$root/release-plan.sh" widget-v widget "$work/notes.md" --npm example --npm other -- widget 2> "$work/error"
+  ) || status=$?
+  expect_failure
+  grep -q 'npm lookup failed' "$work/error" || fail 'expected error from second package failure'
+  local example_reads other_reads
+  example_reads=$(awk '$4=="example"{n++} END{print n+0}' "$work/npm-calls")
+  other_reads=$(awk '$4=="other"{n++} END{print n+0}' "$work/npm-calls")
+  [ "$example_reads" -eq 1 ] && [ "$other_reads" -eq 1 ] || fail "expected 1 read each but got example=$example_reads other=$other_reads"
+}
+
+npm_bootstrap_caches_read() {
+  local boot_scripts
+  boot_scripts=$work/boot-scripts
+  mkdir -p "$boot_scripts"
+  cp "$root/release-plan.sh" "$boot_scripts/"
+  cat > "$boot_scripts/release-pack-decision.sh" <<'MOCK'
+#!/usr/bin/env bash
+printf 'unchanged\n'
+MOCK
+  chmod +x "$boot_scripts/release-pack-decision.sh"
+  remote
+  npm_latest=1.0.0
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  : > "$work/npm-calls"
+  : > "$work/gh-calls"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GH_CALLS="$work/gh-calls" NPM_LATEST="$npm_latest" NPM_CALLS="$work/npm-calls" \
+        bash "$boot_scripts/release-plan.sh" widget-v widget "$work/notes.md" --npm example 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] || fail 'expected success for bootstrap cache test'
+  outputs skip=true superseded=false 'version=' 'previous=1.0.0' notes=false 'resolved_version=1.0.0' ||
+    fail 'expected skip from bootstrap unchanged with cached npm read'
+  local count
+  count=$(wc -l < "$work/npm-calls")
+  [ "$count" -eq 1 ] || fail "expected 1 npm call but got $count"
+  npm_latest=1.1.0
+}
+
+npm_numeric_ordering() {
+  remote "1.9.0:$older:public"
+  npm_latest=1.10.0
+  plan_at "$newer" --content-decision unchanged --npm example
+  [ "$status" -eq 0 ] || fail 'expected success for numeric ordering test'
+  grep -Fxq 'skip=false' <<< "$result" || fail 'expected no skip when npm is numerically ahead'
+  grep -Fxq 'version=1.10.1' <<< "$result" || fail 'expected version 1.10.1 past numeric npm version'
+  npm_latest=1.1.0
+}
+
+npm_skip_decision_checks_all_packages() {
+  remote "1.0.0:$initial:public"
+  checkout "$newer"
+  rm -f -- "$work/notes.md"
+  : > "$work/npm-calls"
+  : > "$work/gh-calls"
+  status=0
+  result=$(
+    cd "$work/run" &&
+      env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+        GH_CALLS="$work/gh-calls" NPM_LATEST=1.0.0 NPM_CALLS="$work/npm-calls" \
+        NPM_OVERRIDE_other=1.1.0 \
+        bash "$root/release-plan.sh" widget-v widget "$work/notes.md" --content-decision unchanged --npm example --npm other -- widget 2> "$work/error"
+  ) || status=$?
+  [ "$status" -eq 0 ] || fail 'expected success when second package is ahead'
+  grep -Fxq 'skip=false' <<< "$result" || fail 'expected no skip when npm is ahead'
+  local example_reads other_reads
+  example_reads=$(awk '$4=="example"{n++} END{print n+0}' "$work/npm-calls")
+  other_reads=$(awk '$4=="other"{n++} END{print n+0}' "$work/npm-calls")
+  [ "$example_reads" -eq 1 ] && [ "$other_reads" -eq 1 ] || fail "expected 1 read each but got example=$example_reads other=$other_reads"
+}
+
+highest_merged_forces_release_on_unchanged() {
+  remote "1.0.0:$initial:public" "1.1.0:$newer:prerelease"
+  plan_at "$next" --content-decision unchanged --npm example
+  [ "$status" -eq 0 ] || fail 'expected success when highest_merged forces release'
+  grep -Fxq 'skip=false' <<< "$result" || fail 'expected no skip when highest_merged exists'
+  npm_latest=1.1.0
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
@@ -653,12 +948,22 @@ if [ "$#" -eq 0 ]; then
     a_draft_beside_a_published_release_is_the_published_release
     a_new_version_passes_the_highest_merged_tag
     npm_orphan_without_tag_bumps_past_published_version
+    a_revert_past_unpublished_version_still_ships
     exact_remote_tags_identify_releases
     unreadable_state_plans_nothing
     a_first_release_under_plugins_plans_past_e404_alone
+    directory_placeholder_is_accepted_or_rejected
     the_walk_asks_github_once_for_a_hundred_tags
     a_far_behind_source_asks_a_hundred_tags_a_request
     a_refused_request_plans_nothing
+    npm_malformed_refuses_to_plan
+    npm_missing_with_existing_release_errors
+    npm_second_package_ahead_bumps_version
+    npm_second_package_error_refuses_plan
+    npm_bootstrap_caches_read
+    npm_numeric_ordering
+    npm_skip_decision_checks_all_packages
+    highest_merged_forces_release_on_unchanged
   )
 fi
 for scenario in "${scenarios[@]}"; do

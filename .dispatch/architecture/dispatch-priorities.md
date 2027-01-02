@@ -6,5 +6,5 @@ depends_on:
   dispatch-issues: build
   dispatch-lib: build
   dispatch-platform: build
-paths: [packages/envoy/internal/dispatch/model/priorities_model.go, packages/envoy/internal/dispatch/api/apicode/priorities_codes.go, packages/envoy/internal/dispatch/api/apicode/priorities_conditions.go, packages/envoy/internal/dispatch/api/core/server_priorities_nohooks.go, packages/envoy/internal/dispatch/api/core/server_priorities_state.go, packages/envoy/internal/dispatch/api/core/server_priorities_testhooks.go]
+paths: [packages/envoy/internal/dispatch/model/priorities_model.go, packages/envoy/internal/dispatch/api/apicode/priorities_codes.go, packages/envoy/internal/dispatch/api/apicode/priorities_conditions.go, packages/envoy/internal/dispatch/api/core/server_priorities_nohooks.go, packages/envoy/internal/dispatch/api/core/server_priorities_state.go, packages/envoy/internal/dispatch/api/core/server_priorities_testhooks.go, packages/envoy/internal/dispatch/api/apitest/testserver/module_priorities.go, packages/envoy/internal/dispatch/api/testdata/issue_key_census/priorities.txt, packages/envoy/internal/dispatch/api/tests/access/module_priorities_test.go, packages/envoy/internal/dispatch/api/tests/rest/module_priorities_test.go, packages/envoy/internal/dispatch/api/tests/routes/module_priorities_test.go]
 ---

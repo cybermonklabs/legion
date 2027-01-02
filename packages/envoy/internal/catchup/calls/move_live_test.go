@@ -182,6 +182,7 @@ func TestTheFirstListAfterAMoveSetsThePlaceFirst(t *testing.T) {
 	require.Equal(t, uint64(5), placed.Place.Seq, "the mail of the earlier stay went out on the old path")
 	require.Equal(t, start, placed.Place.LogSeq)
 	require.Equal(t, uint64(7), placed.PlaceSetFor)
+	require.Zero(t, placed.MoveLost, "the record of the move names no loss")
 	require.True(t, placed.FirstListOpen)
 
 	r.putRow(session, copied(9, 7))

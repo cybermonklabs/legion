@@ -73,7 +73,7 @@ func flushSubscriber(t *testing.T, conn *natsgo.Conn) {
 func publishedDestinations(t *testing.T, database *store.Store, eventID int64) (destinations []string, attempts int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_destinations, attempt_count from events where id = $1`, eventID,
+		`select published_destinations, attempt_count from event_delivery where id = $1`, eventID,
 	).Scan(&destinations, &attempts); err != nil {
 		t.Fatalf("read published destinations: %v", err)
 	}

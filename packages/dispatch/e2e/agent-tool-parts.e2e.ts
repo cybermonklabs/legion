@@ -7,7 +7,7 @@ import type { AgentStreamToolChild } from "@legion/contracts/agent-stream-tools"
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
-import { faultsBesideOwnCorners, readPresses } from "./press-areas";
+import { faultsBesideOwnCorners, readPresses, TOUCH_PRESS } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -773,7 +773,7 @@ test('by touch, the "raw", the "result", the "more subagents" and the line of ea
         }
         const lines = calls.getByTestId("agent-subagent-line").getByRole("button");
         await expect(lines).toHaveCount(open ? 13 : 9);
-        for (const read of await readPresses(lines)) {
+        for (const read of await readPresses(lines, { least: TOUCH_PRESS })) {
           const where = `the line "${read.name}" at ${width} px, open: ${open}`;
           expect
             .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)

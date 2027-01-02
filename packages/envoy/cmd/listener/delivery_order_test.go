@@ -468,7 +468,8 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 		r.publishing.Add(1)
 		go func() {
 			defer r.publishing.Add(-1)
-			done <- m.publishFrame(ctx, run, msg, frameSource{streamID: orderStream}, false, bus.RelayGapRetention, "", nil, nil)
+			_, err := m.publishFrame(ctx, run, msg, frameSource{streamID: orderStream}, false, bus.RelayGapRetention, "", nil, nil)
+			done <- err
 		}()
 	} else {
 		m.framesMu.Lock()

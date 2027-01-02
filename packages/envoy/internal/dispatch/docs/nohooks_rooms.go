@@ -16,8 +16,6 @@ func (*testHooks) countRoomFailure(string) {}
 
 func (*testHooks) countLockWaitingCompaction(string) {}
 
-func (*testHooks) countRoomClose(string) {}
-
 func (*testHooks) recordCaughtUpHead(*Service, string, catchUpCause, *crdt.Doc) {}
 
 func (*testHooks) carryCatchUpCause(string, catchUpCause) {}

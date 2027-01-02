@@ -198,7 +198,7 @@ func (s *lateEchoScratch) closesDelivered() {
 		receipt, closeErr = s.client.RequestClose(ctx, key, request)
 		return receipt, closeErr
 	}
-	w := workflowRuntime{pool: s.pool, engine: s.engine}
+	w := workflowRuntime{pool: s.pool, records: s.records, engine: s.engine}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		s.t.Fatalf("request the verified close of %s: %v", s.issue, err)
 	}

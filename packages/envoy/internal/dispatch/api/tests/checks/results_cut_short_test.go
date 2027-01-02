@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const cutShortCommits = 17
+const cutShortCommits = 2*checkkit.CommitPullReadConcurrencyForTest + 1
 
 type cutShortHolds struct {
 	held    chan string
@@ -126,7 +126,7 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	github := newCutShortGitHub(t, issue, 0)
 	fake.Answers(github.Answer(t.Context()))
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	sent := cutShort(t, handler, request, github.held, fake, checkkit.ResultsReadConcurrencyForTest)
+	sent := cutShort(t, handler, request, github.held, fake, checkkit.CommitPullReadConcurrencyForTest)
 	github.releaseAll()
 	testserver.AwaitBackgroundWrites(t, served)
 	if late := fake.Sent() - sent; late != 0 {
@@ -143,10 +143,10 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	first, database, firstServed := standIn.Process(t, nil)
 	clock := standingResultsClock(firstServed)
 	issue, commits, ids := cutShortIssue(t, first, firstServed, "CUT")
-	github := newCutShortGitHub(t, issue, checkkit.ResultsReadConcurrencyForTest)
+	github := newCutShortGitHub(t, issue, checkkit.CommitPullReadConcurrencyForTest)
 	standIn.Fake.Answers(github.Answer(t.Context()))
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	sent := cutShort(t, first, request, github.held, standIn.Fake, checkkit.ResultsReadConcurrencyForTest)
+	sent := cutShort(t, first, request, github.held, standIn.Fake, checkkit.CommitPullReadConcurrencyForTest)
 	github.releaseAll()
 	testserver.AwaitBackgroundWrites(t, firstServed)
 	if late := standIn.Fake.Sent() - sent; late != 0 {
@@ -165,8 +165,8 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 		t.Fatal("the cut read did not store pull request 97's attributed head")
 	}
 	kept := github.answeredAtOnce()
-	if len(kept) != checkkit.ResultsReadConcurrencyForTest {
-		t.Fatalf("GitHub answered %d commits before the cut, want %d", len(kept), checkkit.ResultsReadConcurrencyForTest)
+	if len(kept) != checkkit.CommitPullReadConcurrencyForTest {
+		t.Fatalf("GitHub answered %d commits before the cut, want %d", len(kept), checkkit.CommitPullReadConcurrencyForTest)
 	}
 	github.askedFrom()
 
@@ -201,11 +201,11 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	rig.Broker.Says(parityReadOnlyToken, pair.narrowed)
 	standingResultsClock(rig.Served)
 	issue, _, _ := cutShortIssue(t, rig.Handler, rig.Served, "NARROW")
-	github := newCutShortGitHub(t, issue, checkkit.ResultsReadConcurrencyForTest)
+	github := newCutShortGitHub(t, issue, checkkit.CommitPullReadConcurrencyForTest)
 	standIn.Fake.Answers(github.Answer(t.Context()))
 	found := apitest.ParityStored(t, rig.Database)
 	request := pair.caller.Presenting(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", parityReadOnlyToken, nil)
-	cutShort(t, rig.Handler, request, github.held, standIn.Fake, checkkit.ResultsReadConcurrencyForTest)
+	cutShort(t, rig.Handler, request, github.held, standIn.Fake, checkkit.CommitPullReadConcurrencyForTest)
 	github.releaseAll()
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	if left := apitest.ParityStored(t, rig.Database); left != found {

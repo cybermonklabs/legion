@@ -1,7 +1,7 @@
+import type { HandoffSummary } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { HandoffSummary } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import {

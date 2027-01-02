@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 
@@ -19,7 +18,6 @@ import (
 )
 
 type searchBootConfig struct {
-	SearchHedgeAfter         time.Duration
 	MeaningVectorArms        bool
 	MeaningSlots             int
 	SearchAddedIssues        bool
@@ -33,20 +31,10 @@ type searchBootConfig struct {
 	Reranker                 core.SearchReranking
 }
 
-func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
-	var err error
-	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
-	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
-	return boot
-}
-
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
 	boot.MeaningVectorArms, err = settingOn(env, "DISPATCH_MEANING_VECTOR_ARMS")
 	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
-	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
-		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
-	}
 	slots, _, err := integerSetting(env, meaningSlotsSetting)
 	problems.invalid(meaningSlotsSetting, err)
 	boot.MeaningSlots = int(slots)
@@ -74,18 +62,6 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 func collectBootSearchReranker(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.Reranker = collectReranker(env, problems)
 	return boot
-}
-
-func searchHedgeAfter(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 || value >= searchkit.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, searchkit.SearchStatementBound)
-	}
-	return value, nil
 }
 
 func fileSearch(env settingValues) (store.FileSearch, error) {

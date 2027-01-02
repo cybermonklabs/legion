@@ -94,14 +94,26 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			var published, fallback, edited int64
 			comment := uuid.NewString()
 			if err := database.Pool.QueryRow(ctx, `
-				insert into events (type, actor, payload, notify, published_destinations, seq)
-				values ('comment.created', '{"kind":"user","id":"alice"}', '{}', true, array[$1::text], 0) returning id
+				with written as (
+					insert into events (type, actor, payload, notify, seq)
+					values ('comment.created', '{"kind":"user","id":"alice"}', '{}', true, 0)
+					returning id
+				), delivered as (
+					insert into event_delivery_state (id, published_destinations) select id, array[$1::text] from written
+				)
+				select id from written
 			`, form).Scan(&published); err != nil {
 				t.Fatalf("plant the event routed to %s: %v", form, err)
 			}
 			if err := database.Pool.QueryRow(ctx, `
-				insert into events (type, actor, payload, notify, published_destinations, seq)
-				values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, '{}', 0) returning id
+				with written as (
+					insert into events (type, actor, payload, notify, seq)
+					values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, 0)
+					returning id
+				), delivered as (
+					insert into event_delivery_state (id, published_destinations) select id, '{}' from written
+				)
+				select id from written
 			`, comment).Scan(&fallback); err != nil {
 				t.Fatalf("plant the event of the fallback row of %s: %v", form, err)
 			}
@@ -111,8 +123,14 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				t.Fatalf("plant the fallback row of %s: %v", form, err)
 			}
 			if err := database.Pool.QueryRow(ctx, `
-				insert into events (type, actor, payload, notify, published_destinations, seq)
-				values ('comment.edited', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, '{}', 0) returning id
+				with written as (
+					insert into events (type, actor, payload, notify, seq)
+					values ('comment.edited', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, 0)
+					returning id
+				), delivered as (
+					insert into event_delivery_state (id, published_destinations) select id, '{}' from written
+				)
+				select id from written
 			`, comment).Scan(&edited); err != nil {
 				t.Fatalf("plant the edit of the comment of the fallback row of %s: %v", form, err)
 			}
@@ -188,9 +206,9 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Take the flaky test next."}}, Notify: true,
 				})
-				forgetRecipients(t, database, []int64{event.ID})
+				storetest.ForgetRecipients(t, database, event.ID)
 				if _, err := database.Pool.Exec(t.Context(), `
-					update events set published_destinations = $2, refused_destinations = $3 where id = $1
+					update event_delivery_state set published_destinations = $2, refused_destinations = $3 where id = $1
 				`, event.ID, earlier.published, earlier.refused); err != nil {
 					t.Fatalf("record the earlier batch: %v", err)
 				}
@@ -202,7 +220,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				if err := database.Pool.QueryRow(t.Context(), `
 					select published_at is not null,
 					       (select coalesce(array_agg(r.addressee_kind || ':' || r.addressee), '{}') from event_recipients r where r.event_id = e.id)
-					from events e where id = $1
+					from event_delivery e where id = $1
 				`, event.ID).Scan(&published, &rows); err != nil {
 					t.Fatal(err)
 				}
@@ -243,7 +261,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 				continue
 			}
 			if _, err := database.Pool.Exec(ctx, `
-				update events set owed_keys = array[$2], owed_seq = (select last_seq from issues where key = 'T-1') where id = $1
+				update event_delivery_state set owed_keys = array[$2], owed_seq = (select last_seq from issues where key = 'T-1') where id = $1
 			`, earlier.ID, owed.form); err != nil {
 				t.Fatalf("record the earlier event owing %s: %v", owed.form, err)
 			}
@@ -402,7 +420,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
 				})
 				if _, err := database.Pool.Exec(context.Background(), `
-					update events set published_destinations = array[$2], attempt_count = 1 where id = $1
+					update event_delivery_state set published_destinations = array[$2], attempt_count = 1 where id = $1
 				`, event.ID, row.recorded); err != nil {
 					t.Fatalf("record the copy on %s reached alone: %v", row.recorded, err)
 				}
@@ -554,7 +572,7 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker})
 		outbox.scan(ctx, unfenced{})
 		var recorded map[string]string
-		if err := database.Pool.QueryRow(ctx, `select refused_destinations from events where id = $1`, event.ID).Scan(&recorded); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select refused_destinations from event_delivery where id = $1`, event.ID).Scan(&recorded); err != nil {
 			t.Fatal(err)
 		}
 		if recorded[refusedTopic] != invalidDirectSubject || publishedAt(t, database, event.ID) != nil {
@@ -562,7 +580,7 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 				twinTopic, recorded, publishedAt(t, database, event.ID), refusedTopic)
 		}
 		publisher.setFailTopic("")
-		if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, event.ID); err != nil {
+		if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1`, event.ID); err != nil {
 			t.Fatal(err)
 		}
 		outbox.scan(ctx, unfenced{})

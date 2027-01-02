@@ -80,6 +80,49 @@ type RepositoryCacheGate interface {
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
 }
 
+// ActorDeleter is a runtime that deletes an issue's actor and its volume on the operator's word that
+// the issue's work is rescued (`legion actor delete --issue KEY --rescued`). It deletes nothing while
+// the actor holds a saved report with no final answer, or a saved request it cannot read, and
+// returns *ActorHeldError then. It checks and deletes one actor, named by its UID, so a new actor of
+// the issue that starts between the check and the delete stays. An issue with no actor and no
+// volume returns an error that wraps ErrNoActor. A second call finishes a delete that stopped
+// halfway, with the actor gone and its volume left.
+type ActorDeleter interface {
+	DeleteRescuedIssueActor(ctx context.Context, issue string) error
+}
+
+// ErrNoActor is the refusal of DeleteRescuedIssueActor for an issue that has no actor and no volume
+// of one, as for a key that was typed wrong.
+var ErrNoActor = errors.New("the issue has no actor")
+
+// ActorHeldError is the refusal of DeleteRescuedIssueActor: the issue's actor keeps its volume. Keys
+// are its saved reports with no final answer, Unread the saved requests it could not read, and
+// Reason why the list could not be read at all (the actor is not running, or its link is down), or
+// empty.
+type ActorHeldError struct {
+	Issue  string
+	Keys   []string
+	Unread []string
+	Reason string
+}
+
+func (e *ActorHeldError) Error() string {
+	var held []string
+	if len(e.Keys) > 0 {
+		held = append(held, "saved reports with no final answer: "+strings.Join(e.Keys, ", "))
+	}
+	if len(e.Unread) > 0 {
+		held = append(held, "saved requests it cannot read: "+strings.Join(e.Unread, ", "))
+	}
+	if e.Reason != "" {
+		held = append(held, e.Reason)
+	}
+	if len(held) == 0 {
+		held = append(held, "no reason given")
+	}
+	return fmt.Sprintf("issue %s's actor keeps its volume: %s", e.Issue, strings.Join(held, "; "))
+}
+
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
@@ -136,6 +179,8 @@ func RoundReasons(reasons []string) string {
 	return strings.Join(ordered, ", ")
 }
 
+// TakenPod is a launch's own replacement of a live pod or of a kept volume, which the daemon
+// records before the runtime acts (`pod_replacements`).
 type TakenPod struct {
 	Operation  string
 	Claim      claim.Token
@@ -184,6 +229,19 @@ var ErrTurnBusy = errors.New("another holds the pod's launch turn")
 type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 var ErrPodGone = errors.New("the pod the locator records is not there")
+
+// PodFailure is one failed start of an issue's pod, or one pod whose launcher stopped answering (Frozen),
+// which the daemon then ends. A failure of one agent in a pod that runs is none.
+type PodFailure struct {
+	Issue string
+	// Claim is the agent whose start waited for the pod, and empty for a frozen pod and an update round.
+	Claim claim.Token
+	// Pod is the namespace and name. PodUID and Node are empty when there is no pod.
+	Pod, PodUID, Node string
+	Frozen            bool
+	At                time.Time
+	Cause             string
+}
 
 type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)

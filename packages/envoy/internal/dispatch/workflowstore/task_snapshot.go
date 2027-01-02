@@ -23,7 +23,6 @@ import (
 
 type (
 	TaskSlot         = report.TaskSlot
-	TaskChild        = report.TaskChild
 	TaskArchive      = report.TaskArchive
 	AttemptInput     = report.AttemptInput
 	AttemptLaunch    = report.AttemptLaunch
@@ -132,7 +131,7 @@ type taskPullID struct {
 type taskPullState struct {
 	applicabilityBranch, applicabilityRepository    string
 	carriedReceipts, joinedReceipts, landedReceipts []string
-	keptReceipts                                    []string
+	keptReceipts, provedReceipts                    []string
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
@@ -140,10 +139,6 @@ type taskPullState struct {
 	currentConflict                                 bool
 	namedObservationOnly                            bool
 	reviewCheckPolicy                               *taskPullWindowReadiness
-	// unprovedReceipts, for a merged pull request only, are the carried receipts whose counting carry
-	// proves no joined input: the gate recorded it with no joined approval at its base, as while a
-	// check waits, and no post-merge proof at the merge commit or landed approval stands beside it.
-	unprovedReceipts []string
 	// latest marks the latest observation under its lowercased name, the one Pull returns.
 	latest bool
 }
@@ -172,8 +167,7 @@ type TaskWorkflow struct {
 	nextChangeHeld        bool
 	nextChangeEarly       map[string]bool
 	mergeInclusions       map[MergeInclusion]bool
-	// forwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS as the context of the read
-	// holds it (WithForwardMergeManualResults); forwardMergeAwaitsDecisions applies it.
+
 	forwardMergeManualResults bool
 }
 
@@ -1915,14 +1909,9 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 	}
 }
 
-// pullHoldsJoinedInput reports whether pull holds the report of a joined input as proof of the
-// input's work. At a merged pull request, a carry that the gate recorded with no joined approval at
-// its base, as while a check waits for its decider (R41), proves no joined input: the gate read no
-// tree for the joined work there, and the work may not be in the merge. Such an input needs the
-// post-merge proof against the merge commit (UnheldJoinedInputs), or a joined approval that landed.
 func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Receipt) bool {
 	return w.pullHoldsReport(pull, receipt) &&
-		(pull.Head == receipt.Commit || !slices.Contains(w.pullFacts(pull).unprovedReceipts, receipt.ID))
+		(pull.Head == receipt.Commit || pull.State != "merged" || slices.Contains(w.pullFacts(pull).provedReceipts, receipt.ID))
 }
 
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the

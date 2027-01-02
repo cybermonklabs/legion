@@ -3851,13 +3851,12 @@ test("a decision whose document's text cannot be read names the document and rea
   }
 });
 
-test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
-  const user = userEvent.setup();
+test("a decision whose document was refused while an older text of it was cached offers no Retry and opens it on the next read", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
   );
   const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
-  const { runtime, view } = renderPane({
+  const { client, runtime, view } = renderPane({
     ask: decisionAsk(),
     createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, document()),
@@ -3865,13 +3864,14 @@ test("a decision whose document was refused while an older text of it was cached
   try {
     const failure = await screen.findByRole("alert");
     expect(failure).toHaveTextContent("Could not open spec.md.");
+    expect(within(failure).queryByRole("button", { name: "Retry" })).toBeNull();
     getArtifactText.mockResolvedValue({
       markdown: "",
       token: "",
       unsettled: true,
       version: null,
     });
-    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await act(() => client.refetchQueries({ queryKey: ["artifact", "artifact-1", "text"] }));
     await drawnAt(runtime, "ship_it");
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {

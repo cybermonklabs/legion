@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The calibration of Dispatch's cold migration no longer depends on the machine that runs it: each record is corrected to the time that 95 of 100 cold migrations in `ci` do not pass, by the time that its replay took for a block. So a fast or a quiet machine does not raise the bound. Each record names the class, the processor and the load average of its machine, and `baseline cut --calibration` prints them beside the 20 s figure of each record. The correction lowers the bound in force.
+  The calibration of Dispatch's cold migration no longer depends on the machine that runs it: each record is corrected to the time that 95 of 100 cold migrations in `ci` do not pass, by the time that its replay took for a block. So a fast or a quiet machine does not raise the bound. Each record names the class, the processor and the load average of its machine, and `baseline cut --calibration` prints them beside the figure of each record at the limit. The correction lowers the bound in force.
 time: 2026-12-31T15:15:00Z
 custom:
   Issue: INFRA-10147

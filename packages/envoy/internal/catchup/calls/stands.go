@@ -46,6 +46,8 @@ func (c *Calls) MailStands(ctx context.Context, conns stores.Conns, session stri
 	if len(behind.read) != 0 && !mailrules.KeepsNames(at.Newest) {
 		read = &Followed{at: at, read: behind.read, finished: behind.look}
 	}
+	now := c.settings.Clock.Now().UnixMilli()
+	behind.givenAgain = behind.givenAgain || canBringMore(numbers, false, now) && inTurn(session, now)
 	entry := lastEntry(at, mailrules.ListRights{})
 	mail := native.HeartbeatMail{
 		State: native.HeartbeatMailStateKnown, MailboxID: at.Mailboxes.Name, LogID: at.Log.Name,

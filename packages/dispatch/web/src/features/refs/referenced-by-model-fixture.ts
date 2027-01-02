@@ -1,11 +1,10 @@
 import { jest } from "bun:test";
+import type { DispatchEvent, GraphEdge } from "@legion/contracts";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
-
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent, GraphEdge } from "../../api/types";
 import {
   CITATION,
   CREATED_AT,

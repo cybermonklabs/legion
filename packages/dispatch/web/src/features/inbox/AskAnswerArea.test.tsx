@@ -291,7 +291,9 @@ test("the reply box under an answered ask posts the picked session as a mention"
     expect(posted).toEqual([]);
 
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(send);
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Over to ${PLANNER_MENTION}` }])

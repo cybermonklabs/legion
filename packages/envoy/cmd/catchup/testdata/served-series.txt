@@ -29,6 +29,7 @@ envoy_catchup_calls_total{call="list",outcome="stored"}
 envoy_catchup_calls_total{call="list",outcome="unavailable"}
 envoy_catchup_calls_total{call="mail",outcome="bad_request"}
 envoy_catchup_calls_total{call="mail",outcome="gaps_full"}
+envoy_catchup_calls_total{call="mail",outcome="handed_on"}
 envoy_catchup_calls_total{call="mail",outcome="no_known_end"}
 envoy_catchup_calls_total{call="mail",outcome="no_list"}
 envoy_catchup_calls_total{call="mail",outcome="no_request_id"}
@@ -68,6 +69,7 @@ envoy_catchup_cases_total{case="newest_not_there"}
 envoy_catchup_cases_total{case="number_went_back"}
 envoy_catchup_cases_total{case="other"}
 envoy_catchup_cases_total{case="place_wrong"}
+envoy_catchup_cases_total{case="reader_silent"}
 envoy_catchup_cases_total{case="replaced_unread"}
 envoy_catchup_cases_total{case="server_not_asked"}
 envoy_catchup_cases_total{case="store_settings"}
@@ -78,10 +80,12 @@ envoy_catchup_copies_total{what="other"}
 envoy_catchup_copies_total{what="read_later"}
 envoy_catchup_copies_total{what="refused"}
 envoy_catchup_copies_total{what="repeated"}
+envoy_catchup_duty_held{duty="backlog"}
 envoy_catchup_duty_held{duty="lists"}
 envoy_catchup_duty_held{duty="looks"}
 envoy_catchup_duty_held{duty="other"}
 envoy_catchup_duty_held{duty="renewal"}
+envoy_catchup_duty_last_run_timestamp_seconds{duty="backlog"}
 envoy_catchup_duty_last_run_timestamp_seconds{duty="lists"}
 envoy_catchup_duty_last_run_timestamp_seconds{duty="looks"}
 envoy_catchup_duty_last_run_timestamp_seconds{duty="other"}

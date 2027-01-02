@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
 var (
@@ -32,10 +34,12 @@ var (
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,
 // and the compaction goes on.
 //
+// Taken says whether an order is taken at all before ctx ends. It gives none.
 // TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
+	Taken(ctx context.Context) bool
 	TurnAdmission
 }
 
@@ -46,7 +50,28 @@ type Compaction struct {
 	Reason string
 }
 
-const cancelTimeout = 20 * time.Second
+const (
+	cancelTimeout = 20 * time.Second
+	lockAgain     = 20 * time.Millisecond
+)
+
+// ComesFree takes the lock before ctx ends, and returns false when it cannot.
+func ComesFree(ctx context.Context, lock *sync.Mutex) bool {
+	for !lock.TryLock() {
+		if backoff.Sleep(ctx, lockAgain) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *runner) Taken(ctx context.Context) bool {
+	if !ComesFree(ctx, &r.mu) {
+		return false
+	}
+	r.mu.Unlock()
+	return true
+}
 
 func (r *runner) CancelTurn(ctx context.Context, conversation, turn string) (bool, error) {
 	r.mu.Lock()

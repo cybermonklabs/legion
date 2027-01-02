@@ -122,7 +122,7 @@ func (o *turnOrder) passes(t, step *turn) bool {
 		return false
 	}
 	for _, lock := range wait.locks {
-		if mode := t.known[lock]; mode == turnExclusive || mode == turnShared && (t.found[lock] || step.known[lock] == turnShared) {
+		if mode := max(t.known[lock], t.released[lock]); mode == turnExclusive || mode == turnShared && (t.found[lock] || step.known[lock] == turnShared) {
 			return false
 		}
 	}
@@ -160,12 +160,10 @@ func (o *turnOrder) isHeldUp(t *turn) bool {
 func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
 	return slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
 		mode := t.known[lock]
-		return other != t && !other.isKeptFor(t) && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
+		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
 			(o.wants(other, lock, mode) || t.found[lock] && o.wants(other, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
 	})
 }
-
-func (t *turn) isKeptFor(repeat *turn) bool { return t.kept && t.number == repeat.number }
 
 func (t *turn) goesBefore(other *turn) bool {
 	return !t.kept && cmp.Or(cmp.Compare(t.gaveBack, other.gaveBack), cmp.Compare(t.number, other.number)) < 0

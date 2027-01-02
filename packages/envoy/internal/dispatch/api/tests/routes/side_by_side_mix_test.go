@@ -354,7 +354,7 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 					Holes: []sidebyside.PlanHole{{Name: "session_id", Weights: []float64{0.5, 0.5}}}, Callers: map[string]float64{"session": 1}}, nil, mixRequests)
 				return
 			}
-			answers := rec.Callers(t, w, mount, request, capturedCallers)
+			answers := rec.Callers(t, w, mount, request, capturedCallers())
 			rec.mix(t, w, mount, request, route, answers, mixRequests)
 			if mount.Writes() {
 				return

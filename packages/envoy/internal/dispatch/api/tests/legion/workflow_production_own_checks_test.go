@@ -240,7 +240,7 @@ func TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery(t *testing
 			}
 			added := append(slices.Clone(tasks), map[string]any{"id": "check-delivery", "role": "tester", "needs": []string{"acceptance"},
 				"text": "Run the deployed health check."})
-			apitest.ExpectRefusal(t, "add a task for the deployed check", put(added), http.StatusBadRequest, apicode.PlanInput.Name(), "allows only the default work task's text to change")
+			apitest.RequireRefused(t, put(added), http.StatusBadRequest, apicode.PlanInput.Name(), "allows only the default work task's text to change")
 			requireSameLaunches("refusing the check task")
 			testserver.WantCloseRefused(t, closing.Close(t, closing.Daemon, uuid.NewString(), closing.Revision(t)), apicode.CloseCheckPending, "k1")
 

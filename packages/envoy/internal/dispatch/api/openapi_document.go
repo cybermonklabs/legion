@@ -112,7 +112,7 @@ func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, invocati
 func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	for _, route := range routes {
-		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
+		codes = append(codes, codesOf(route, operationCodes)...)
 	}
 	for _, mount := range internalMounts() {
 		codes = append(codes, mount.Refusals...)

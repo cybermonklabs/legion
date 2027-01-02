@@ -126,11 +126,6 @@ func SweepEmbeddingsWriteCounts(ctx context.Context, pool *Pool, limit int) (rol
 	return rolled, expired, nil
 }
 
-// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
-// one plan of a statement for each connection, and a plan made while a table was empty reads all of
-// it, however large it grows, until the table is analyzed.
-const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
-
 // foldWriteCounts runs rollUpWriteCounts for a pass that consumes at most limit rows in tx, and
 // answers how many rows it consumed. PlanByKey keeps the fold's prefix on the index on at: with no
 // statistics yet, or ones taken before a backlog, the planner would read every eligible row and

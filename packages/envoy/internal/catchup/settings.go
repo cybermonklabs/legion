@@ -16,8 +16,10 @@ const (
 	tokenFileSetting       = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	healthPortSetting      = "ENVOY_CATCHUP_HEALTH_PORT"
 	needsHeartbeatsSetting = "ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS"
+	oldMailMemorySetting   = "ENVOY_CATCHUP_OLD_MAIL_GIB"
 
 	defaultHealthPort = 8080
+	leastOldMailGiB   = 2
 )
 
 // Settings is every setting that the program reads.
@@ -28,6 +30,7 @@ func Settings() []serviceboot.Setting {
 		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that each login presents, read again at each sign-in"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: needsHeartbeatsSetting, Type: "switch", Default: "off", RuleText: "on or off", Description: "whether a replica that has stored no presence in the last 55 seconds leaves the service's own record unwritten"},
+		{Name: oldMailMemorySetting, Type: "number", Default: "none", RuleText: "whole number of at least " + strconv.Itoa(leastOldMailGiB), Description: "GiB of memory for the copies of old mail that the replica which reads it holds at once; without it this replica reads none"},
 	}
 }
 
@@ -38,6 +41,8 @@ type Values struct {
 	TokenFile             string
 	HealthPort            uint16
 	RecordNeedsHeartbeats bool
+	// OldMailBytes is 0 where the replica reads no old mail.
+	OldMailBytes int
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -75,6 +80,13 @@ func ReadSettings(environ []string) (Values, error) {
 			return Values{}, fmt.Errorf("invalid %s %q: want on or off", needsHeartbeatsSetting, needs)
 		}
 		values.RecordNeedsHeartbeats = needs == "on"
+	}
+	if memory, ok := set[oldMailMemorySetting]; ok {
+		gib, err := strconv.ParseUint(memory, 10, 16)
+		if err != nil || gib < leastOldMailGiB {
+			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least %d", oldMailMemorySetting, memory, leastOldMailGiB)
+		}
+		values.OldMailBytes = int(gib) << 30
 	}
 	return values, nil
 }

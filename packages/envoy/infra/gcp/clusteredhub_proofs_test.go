@@ -127,7 +127,7 @@ func TestAccountGateCompareRefusesAListenerBesideAccounts(t *testing.T) {
 		"listener-beside-the-tailnet": {"listener", func(args *gcp.ClusteredNatsHubArgs) { ownListener(args) }},
 		"listener-of-the-tailnet":     {"tailnet.listener", func(*gcp.ClusteredNatsHubArgs) {}},
 	} {
-		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment, natslayout.StepNative} {
 			for streams, operatorMade := range map[string]*bool{"streams-of-the-listener": nil, "streams-of-an-operator": pulumi.BoolRef(true)} {
 				t.Run(fmt.Sprintf("%s/%s/%s", name, step, streams), func(t *testing.T) {
 					t.Parallel()

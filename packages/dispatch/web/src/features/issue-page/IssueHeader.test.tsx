@@ -1,4 +1,14 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueCoverage,
+  IssueDetails,
+  StatusChangeAnswer,
+  Subscriber,
+  UserIssueState,
+} from "@legion/contracts";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -19,6 +29,7 @@ import {
 } from "../../__tests__/input-method-keys";
 import { openChoices, pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -31,16 +42,6 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
-import type {
-  ApprovalGateLine,
-  ArtifactReview,
-  Ask,
-  IssueCoverage,
-  IssueDetails,
-  StatusChangeAnswer,
-  Subscriber,
-  UserIssueState,
-} from "../../api/types";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import {
   answerStatusChanges,
@@ -734,34 +735,38 @@ test("the header's pin says what its press does once the issue is pinned", async
   }
 });
 
-test("a title save the reader stopped says it may have been saved, not that it failed", async () => {
-  const restore = stubHeader(issue);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-
-  try {
-    await editTitle(userEvent.setup(), "Review the plan");
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await stopTheLateWrite(queryClient);
-    expect(
-      within(view.container).getByText(/^Dispatch has not confirmed this change/).textContent
-    ).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
+test.each(lateEndings)(
+  "a title save %s says it may have been saved, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const restore = stubHeader(issue);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-    expect(within(view.container).queryByText("Could not update this issue.")).toBeNull();
-  } finally {
-    realClock();
-    view.unmount();
-    patchIssue.mockRestore();
-    restore();
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient);
+
+    try {
+      await editTitle(userEvent.setup(), "Review the plan");
+      jest.useFakeTimers();
+      await userOnFakeClock().keyboard("{Enter}");
+      await end(queryClient, patchIssue);
+      expect(
+        within(view.container).getByText(/^Dispatch has not confirmed this change/).textContent
+      ).toBe(
+        stoppedWriteNote("this change to the issue", "saved", {
+          anew: "Retry sends what the field holds now as a new write.",
+          stopped,
+        })
+      );
+      expect(within(view.container).queryByText("Could not update this issue.")).toBeNull();
+    } finally {
+      realClock();
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
   }
-});
+);
 
 test("a pin the reader stopped says it may have been saved, not that it failed", async () => {
   const restore = stubHeader(issue);

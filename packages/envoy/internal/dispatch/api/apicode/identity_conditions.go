@@ -1,14 +1,14 @@
 package apicode
 
 var (
-	AgentTokenMissing = Condition{"agent token missing"}
+	AgentTokenMissing = shared("agent token missing", AgentTokenNotFound)
 )
 
 var (
-	CredentialRequestMissing = Condition{"credential request missing"}
-	CredentialGrantMissing   = Condition{"credential grant missing"}
-	MachineLoginMissing      = Condition{"machine login missing"}
-	SigninMissing            = Condition{"sign-in missing"}
+	CredentialRequestMissing = shared("credential request missing", CredentialRequestNotFound)
+	CredentialGrantMissing   = shared("credential grant missing", CredentialGrantNotFound)
+	MachineLoginMissing      = shared("machine login missing", MachineLoginNotFound)
+	SigninMissing            = shared("sign-in missing", SigninNotFound)
 )
 
 var (
@@ -34,7 +34,7 @@ var (
 	// ActingSessionMismatch is a request naming, in its body's actor, its session parameter or
 	// its path, a session other than the one its credential proved, or, where the credential does
 	// not prove the session, one that now acts for a person other than the one it names.
-	ActingSessionMismatch = Condition{"acting session other than the one the credential proved, or another person's"}
+	ActingSessionMismatch = shared("acting session other than the one the credential proved, or another person's", ActorSessionMismatch)
 )
 
 var (
@@ -99,7 +99,6 @@ var (
 	BrokerRecordPending            = Condition{"RECORD_PENDING relayed from the secrets broker"}
 	BrokerRecordTerminal           = Condition{"RECORD_TERMINAL relayed from the secrets broker"}
 	BrokerRequestEnded             = Condition{"REQUEST_ENDED relayed from the secrets broker"}
-	BrokerRequestTooLarge          = Condition{"REQUEST_TOO_LARGE relayed from the secrets broker"}
 	BrokerScopeNotAsked            = Condition{"SCOPE_NOT_ASKED relayed from the secrets broker"}
 	BrokerScopeNotConsentable      = Condition{"SCOPE_NOT_CONSENTABLE relayed from the secrets broker"}
 	BrokerScopesOnDenial           = Condition{"SCOPES_ON_DENIAL relayed from the secrets broker"}
@@ -128,7 +127,7 @@ var (
 	// that is not a listed session watch.
 	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
 	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
-	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	SessionMoveUnheld = shared("no live session move or assignment names the Sandbox", SessionMoveNotFound)
 	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
 	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
 	// SessionMoveOwnerConflict is a move that does not match a recorded owner.

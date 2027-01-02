@@ -121,9 +121,13 @@ func TestSilentSinceSkipsOlderEventsWhileItsIndexIsOwed(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
 	apitest.SeedExec(t, f.Database, "older events of other types", `
-		insert into events (type, actor, notify, seq, payload, published_at)
-		select 'priority.updated', '{"kind":"system","id":"dispatch"}', false, 0, '{}', now()
-		from generate_series(1, $1::int)`, silenceHistoryAnswered)
+		with written as (
+			insert into events (type, actor, notify, seq, payload)
+			select 'priority.updated', '{"kind":"system","id":"dispatch"}', false, 0, '{}'
+			from generate_series(1, $1::int)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written`, silenceHistoryAnswered)
 	apitest.SeedExec(t, f.Database, "the reminder index is owed", `drop index if exists events_check_in_reminded`)
 	thread := f.thread(t, "Report here every two hours.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")

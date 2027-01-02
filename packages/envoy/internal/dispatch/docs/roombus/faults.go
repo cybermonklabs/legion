@@ -4,6 +4,7 @@ package roombus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -71,6 +72,52 @@ func (f *Faults) DropsLegacy(channel string) bool {
 // RereadOff reports whether the periodic reread is to stay off.
 func (f *Faults) RereadOff() bool { return f.read().RereadOff }
 
+// AroundLegacy gives back a function that hands heard each payload of a Postgres channel, but for
+// those that arrive while DropsLegacy names the channel.
+func (f *Faults) AroundLegacy(channel string, heard func(payload string)) func(payload string) {
+	return func(payload string) {
+		if !f.DropsLegacy(channel) {
+			heard(payload)
+		}
+	}
+}
+
+// AroundReread gives back a function that runs reread, but for the times that RereadOff is set.
+func (f *Faults) AroundReread(reread func(context.Context)) func(context.Context) {
+	return func(ctx context.Context) {
+		if !f.RereadOff() {
+			reread(ctx)
+		}
+	}
+}
+
+var errDroppedByFault = errors.New("a fault drops this kind of message")
+
+func (f *Faults) aroundRequest(ctx context.Context, kind Kind, request func() error) func() error {
+	if !f.dropsSent(kind) {
+		return request
+	}
+	return func() error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func (f *Faults) aroundSend(send func(outgoing)) func(outgoing) {
+	return func(message outgoing) {
+		if !f.dropsSent(message.kind) {
+			send(message)
+		}
+	}
+}
+
+func (f *Faults) afterReceive(kind Kind, err error) error {
+	if err == nil && f.dropsReceived(kind) {
+		return errDroppedByFault
+	}
+	return err
+}
+
 func (f *Faults) holds(kind Kind) bool { return slices.Contains(f.read().Hold, kind) }
 
 func (f *Faults) dropsSent(kind Kind) bool { return slices.Contains(f.read().DropSent, kind) }
@@ -120,15 +167,18 @@ func (b *Bus) FaultState() FaultState {
 	return state
 }
 
-func (r *reception) applyOwnerFault(ctx context.Context) error {
+func (r *reception) applyOwnerFault(ctx context.Context) {
 	owner := r.open[KindOwner]
 	closed := r.faults.read().OwnerClosed
+	var err error
 	switch {
 	case closed && owner != nil:
 		delete(r.open, KindOwner)
-		return owner.Close()
+		err = owner.Close()
 	case !closed && owner == nil:
-		return r.subscribe(ctx, KindOwner)
+		err = r.subscribe(ctx, KindOwner)
 	}
-	return nil
+	if err != nil {
+		r.logger.Error("dispatch: apply the fault of the room bus's owner subscription; the next pass tries again", "error", err)
+	}
 }

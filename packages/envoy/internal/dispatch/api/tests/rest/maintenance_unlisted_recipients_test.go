@@ -25,7 +25,7 @@ func TestTheMaintenancePassDeletesUnlistedRecipientsOnlyPastTheReplayWindow(t *t
 		if err := database.Pool.QueryRow(ctx, `
 			with written as (
 				insert into events (type, actor, payload, notify, created_at, seq)
-				values ('comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1::timestamptz, 0)
+				values ('ask.answered', '{"kind":"user","id":"alice"}', '{}', false, $1::timestamptz, 0)
 				returning id
 			), delivered as (
 				insert into event_delivery_state (id, published_at) select id, $1::timestamptz + interval '1 second' from written

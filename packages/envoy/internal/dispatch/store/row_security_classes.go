@@ -26,9 +26,6 @@ const (
 	// RowSecurityServer is a relation the server keeps for its own work, whose rows name or quote rows
 	// of any project. The read-only login reads none of it.
 	RowSecurityServer RowSecurityClass = "server"
-	// RowSecurityBeside is a relation whose row says something only about a row of another relation, which Beside names. It
-	// holds no keys: a request reads the row exactly where it reads that other row, whose policy decides.
-	RowSecurityBeside RowSecurityClass = "beside"
 	// RowSecurityNone is a relation none of whose rows names or quotes a project's row.
 	RowSecurityNone RowSecurityClass = "none"
 	// RowSecurityOpen is a relation that nobody has judged yet. It gets no policy.
@@ -52,7 +49,7 @@ const (
 // Second says the row takes the parent's second project in place of its project.
 //
 // Copy says this edge records the protection of copied words. Insert and replacement triggers
-// stamp the source's key, and the backfill reads it for an unfilled row. CopyKeys never refreshes
+// stamp the source's key, and the backfill reads it for an unfilled row. copyKeys never refreshes
 // it when the source's key changes.
 //
 // Required is the SQL condition under which the row names a parent. A row whose parent nobody stores takes the
@@ -67,12 +64,12 @@ const (
 // An edge of Changes is joined the other way round: the changed row is t, and the row that takes its keys is p. There Late
 // says that p can be written before t, and LateWhen is a condition on t.
 //
-// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and CopyKeys add
+// Lookup follows from On, and lets an index find the rows that a changed parent names. The propagation and copyKeys add
 // it, and no stamp does.
 //
 // Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
 // transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
-// parent takes the lock alone (ValueLockTriggerSQL), so the later of the two sees the row of the other.
+// parent takes the lock alone, so the later of the two sees the row of the other.
 //
 // Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
 // of its pull requests count as not read, so the edge is Late too.
@@ -154,9 +151,6 @@ type RowSecurityParent struct {
 //
 // EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
 // does not hold that mark. The servers of the release that made the content stages send none.
-//
-// Beside is the row that a row of a RowSecurityBeside relation is about, and KeylessReason says why the relation stores
-// no keys, as others about that row do.
 //
 // Holds says what a row of the server's own work names or quotes.
 //
@@ -256,9 +250,13 @@ type RowSecurityParent struct {
 // several of them in one: the two have at most one row in common, one of them keeps the other from running beside it, or
 // a deadlock between them is accepted, and the reason says what its loser gets.
 //
+// GeneratorMarks is what only the generator of the migrations reads, so a build with no tag holds nothing in it.
+//
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
 type RowSecurityTable struct {
+	GeneratorMarks
+
 	Class                           RowSecurityClass
 	Key                             string
 	OwnerKey                        string
@@ -280,8 +278,6 @@ type RowSecurityTable struct {
 	SourceRuleFor                   string
 	Repository                      string
 	EveryProjectReader              bool
-	Beside                          RowSecurityParent
-	KeylessReason                   string
 	Holds                           string
 	Requests                        bool
 	ClosedLater                     string
@@ -300,9 +296,7 @@ type RowSecurityTable struct {
 	CopyChanges                     []string
 	Surface                         string
 	Activated                       bool
-	ParentGuard                     bool
 	sessionTuplesBefore             bool
-	stampedLater                    bool
 	FixedKeys                       string
 	StoredAgain                     bool
 	LeavesUnfilled                  bool
@@ -311,9 +305,7 @@ type RowSecurityTable struct {
 	JudgedTriggers                  map[string]string
 	GenericPlanStamp                bool
 	PlainStamp                      bool
-	onePlan                         bool
 	reachesUnseen                   bool
-	primaryKeyRead                  bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
@@ -394,10 +386,6 @@ func (t RowSecurityTable) edges() []RowSecurityParent {
 	return slices.Concat(t.Parents, t.Targets)
 }
 
-func (t RowSecurityTable) sourceRuled() bool {
-	return t.SourceRule && t.SourceRuleFor == "" && t.Class != RowSecurityServer
-}
-
 // RowSecurityList is the class of each relation, by its name.
 type RowSecurityList map[string]RowSecurityTable
 
@@ -433,23 +421,6 @@ func (l RowSecurityList) holdsOwner(name string, from *ownerPath) bool {
 	return table.Owner != "" || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool {
 		return l.holdsOwner(parent.Table, &path)
 	})
-}
-
-// OwnedBySession says whether a row of the table can belong to a session, which its owner then names as session:<id>: by
-// the table's own rule, or because the row takes its owner from a row that can. A row that only names such a row as a
-// second item takes its persons, never its owner. It reads tables and no conditions, so it can also name a table that takes
-// only rows with a project from such a one, and it misses none.
-func (l RowSecurityList) OwnedBySession(name string) bool {
-	seen := map[string]bool{}
-	var owned func(string) bool
-	owned = func(name string) bool {
-		if seen[name] || !l.HoldsOwner(name) {
-			return false
-		}
-		seen[name] = true
-		return strings.Contains(l[name].Owner, "'session:'") || slices.ContainsFunc(l[name].Parents, func(parent RowSecurityParent) bool { return owned(parent.Table) })
-	}
-	return owned(name)
 }
 
 // KeyColumns are the columns that hold what a row of the table belongs to, by its class: its
@@ -503,8 +474,6 @@ func numberNamed(column, text string) string {
 func lateRowOf(table, on string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Late: true}
 }
-
-var claimedIssue = RowSecurityParent{Table: "issues", On: "p.key = t.body_issue_key", Late: true, Lookup: "t.body_issue_key <> ''"}
 
 func requiredRowOf(table, on, required string) RowSecurityParent {
 	return RowSecurityParent{Table: table, On: on, Required: required}
@@ -655,31 +624,6 @@ func itemLinked(kind, id string) from {
 
 func withSecondProjects(edges from) from { return slices.Concat(edges, secondProjectsOf(edges)) }
 
-// PersonLinkKinds are the relations that name a person without asking for that person as the link's owner. Each says who
-// wrote, answered, decided, kept or removed the item that it starts at, or whose agent that is, and whoever reads the item
-// or the agent reads this there. A relation that is not in the list asks for the person.
-var PersonLinkKinds = []string{"alias_of", "answered_by", "authored_by", "decided_by", "kept_by", "removed_by"}
-
-// PersonLinkSQL is true of a link of the relation kind to an end of toKind where PersonLinkKinds lets it name the person there.
-func PersonLinkSQL(kind, toKind string) string {
-	return fmt.Sprintf("%s = 'person' and %s in (%s)", toKind, kind, QuoteLiterals(PersonLinkKinds))
-}
-
-func personLinked() from {
-	return nodesWhen("not ("+PersonLinkSQL("t.kind", "t.to_kind")+")", itemLinked("to_kind", "to_id"))
-}
-
-func relationLinked() from { return nodesWhen("t.to_kind <> 'value'", personLinked()) }
-
-func nodesWhen(condition string, edges from) from {
-	for index := range edges {
-		if edges[index].Table == "graph_nodes" {
-			edges[index].On = condition + " and " + edges[index].On
-		}
-	}
-	return edges
-}
-
 func itemNamedAfter(kind, id string, late lateItems) from {
 	node := rowOf("graph_nodes", fmt.Sprintf("p.kind = case t.%[1]s when 'lens_block' then 'block' else t.%[1]s end and p.id = t.%[2]s", kind, id))
 	node.Late, node.LateWhen = late.nodes != "", late.nodes
@@ -764,7 +708,7 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and CopyKeys are made from it.
+// each table's rows take their project from. FillKeys and copyKeys are made from it.
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //

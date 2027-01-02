@@ -65,7 +65,7 @@ In CI, the inventory regression and process cases a, b, e and g, with case a run
 Both are parts of `dispatch_test`, each medium with a moderate timeout and a 120-second deadline.
 `dispatch_test` itself leaves them out.
 This placement keeps other tests from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
-Case f remains in the regular `dispatch_test` target.
+Case f remains in `dispatch_test`.
 
 The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their seven server binaries.
 A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `frozen_to_cutoff`, `lock_timeout`, `stale_inventory`, `rediscovery`, `threshold` or `cutoff`.

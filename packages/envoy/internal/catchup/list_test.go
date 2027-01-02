@@ -112,14 +112,17 @@ func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 	return clock.Real().AfterFunc(d, end)
 }
 
+const benchOldMailBytes = 2 << 30
+
 type benchWith struct {
-	calls    *fakeCalls
-	grant    *natsgrant.Permissions
-	prepare  func(*catchup.Service)
-	notReady string
-	asksEnd  bool
-	twoSets  bool
-	dials    func(set topology.ServerSet, url string) string
+	calls     *fakeCalls
+	grant     *natsgrant.Permissions
+	prepare   func(*catchup.Service)
+	notReady  string
+	asksEnd   bool
+	noOldMail bool
+	twoSets   bool
+	dials     func(set topology.ServerSet, url string) string
 }
 
 type bench struct {
@@ -157,7 +160,10 @@ func startBench(t *testing.T, with benchWith) *bench {
 		return url, conn
 	}
 	url, stored := start(topology.LogServers)
-	values := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}
+	values := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken), OldMailBytes: benchOldMailBytes}
+	if with.noOldMail {
+		values.OldMailBytes = 0
+	}
 	b := &bench{
 		clock: clocktest.New(time.Now()), logs: &logtest.Buffer{}, calls: cmp.Or(with.calls, &fakeCalls{}),
 		conn: stored, answers: make(chan *natsgo.Msg, 64),
@@ -591,14 +597,16 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 		})
 	}})
 	first, second := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)
-	third := testwait.Receive(t, "the third duty", begun)
-	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first.name, second.name, third.name})
+	third, fourth := testwait.Receive(t, "the third duty", begun), testwait.Receive(t, "the fourth duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks", "backlog"}, []string{first.name, second.name, third.name, fourth.name})
 	require.Regexp(t, `^[0-9a-f]{32}$`, first.settings.Holder)
 	require.Equal(t, first.settings.Holder, second.settings.Holder)
 	require.Equal(t, first.settings.Holder, third.settings.Holder)
+	require.Equal(t, first.settings.Holder, fourth.settings.Holder)
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
 	require.NotNil(t, third.work)
+	require.NotNil(t, fourth.work)
 
 	conns, release := first.settings.Hold()
 	require.Same(t, b.service.StorageLogin(), conns.Log)
@@ -623,7 +631,25 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.Error(t, first.ctx.Err())
 	require.Error(t, second.ctx.Err())
 	require.Error(t, third.ctx.Err())
+	require.Error(t, fourth.ctx.Err())
 	require.Empty(t, begun)
+	require.NotContains(t, b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB")
+}
+
+func TestAReplicaWithoutMemoryForOldMailLeavesItToTheOthers(t *testing.T) {
+	t.Parallel()
+	begun := make(chan string, 4)
+	b := startBench(t, benchWith{noOldMail: true, prepare: func(s *catchup.Service) {
+		s.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, name string, _ duties.Work) {
+			begun <- name
+			<-ctx.Done()
+		})
+	}})
+	first, second, third := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun), testwait.Receive(t, "the third duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first, second, third})
+	require.NoError(t, b.stop())
+	require.Empty(t, begun)
+	require.Equal(t, 1, strings.Count(b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB is not set"))
 }
 
 func TestASessionCountsAsPresentUntilItsAbsenceIsKnown(t *testing.T) {

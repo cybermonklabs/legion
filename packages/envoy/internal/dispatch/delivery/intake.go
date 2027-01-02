@@ -192,12 +192,13 @@ const pushSourceTimeout = 5 * time.Second
 // is lost.
 //
 // The PR-checks workflow path is live-reachable only for a fork-originated pull request: Envoy's
-// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) drops a
-// workflow_run envelope whose pull_requests array is non-empty, which GitHub populates for a
-// same-repo PR's run but reports empty for a cross-fork one. For the common same-repo case those
-// runs never arrive here at all; the five-minute reconcile is the only path that ever records
-// them. Routed rather than ignored because it is the only live-update path for the fork case,
-// which does reach it.
+// own webhook normalizer (contracts.GithubEnvelopes, untouched by this package) publishes a
+// workflow_run whose pull_requests array is non-empty only on its named-only pr_workflow subject,
+// which this intake neither names nor decodes. GitHub populates that array for a same-repo PR's
+// run but reports it empty for a cross-fork one. For the common same-repo case those runs never
+// arrive here at all; the five-minute reconcile is the only path that ever records them. Routed
+// rather than ignored because it is the only live-update path for the fork case, which does reach
+// it.
 //
 // While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
 // take-over starts and which stops with the hold or with ctx, and the marking each take-over starts

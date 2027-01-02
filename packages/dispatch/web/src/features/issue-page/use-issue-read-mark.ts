@@ -1,9 +1,8 @@
+import type { UserState } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-
 import { api, issueStateRequest } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
-import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";

@@ -117,6 +117,9 @@ func (s *Server) CreateStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	if input.Committed != nil {
+		input.Committed()
+	}
 	s.Publish(ctx, plan.Event)
 	if plan.Event.Payload.(model.MessageEventPayload).BodyTruncated {
 		s.StoreBodyDisplayTrees(ctx, message.ID, input.Body)

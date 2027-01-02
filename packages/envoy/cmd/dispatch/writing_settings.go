@@ -350,14 +350,11 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		}
 	}
 	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
-	switch {
-	case standIn.takesEndpoint():
-		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
-	case cmp.Or(group.Kind, soleKind) == modelKindAnthropic:
+	if cmp.Or(group.Kind, soleKind) == modelKindAnthropic {
 		needed = append(needed, "KEY_FILE")
 	}
 	var missing []string
-	for _, field := range needed {
+	for _, field := range standIn.afterNeeded(needed) {
 		if value(field) == "" {
 			missing = append(missing, prefix+field)
 		}
@@ -395,9 +392,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		}
 		return nil
 	}
-	if standIn.takesEndpoint() {
-		standIn.giveEndpoint(&group, prefix, value, endpointRefusal, problems)
-	} else {
+	readEndpoint := func() {
 		group.Endpoint = value("ENDPOINT")
 		if group.Endpoint != "" {
 			problems.invalid(prefix+"ENDPOINT", endpointRefusal(group.Endpoint))
@@ -417,6 +412,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			}
 		}
 	}
+	standIn.aroundEndpoint(&group, prefix, value, endpointRefusal, problems, readEndpoint)()
 	if len(problems.found) != before || standIn.unknown() {
 		return refusedGroup()
 	}

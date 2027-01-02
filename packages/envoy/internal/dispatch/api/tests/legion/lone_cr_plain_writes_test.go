@@ -339,7 +339,7 @@ func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testi
 				delete(body, "role")
 				response := apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/issues/"+key+"/results", body, "alice")
 				if !entry.taken {
-					apitest.ExpectRefusal(t, "the existing screenshot check", response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
+					apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.ResultInput.Name(), "names no image document")
 					if apitest.CountRows(t, database, `select count(*) from check_results where issue_key = $1`, key) != before ||
 						apitest.CountRows(t, database, `select count(*) from events where issue_key = $1 and type = 'result.recorded'`, key) != events {
 						t.Fatal("an invalid screenshot stored a result or event")
