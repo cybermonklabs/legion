@@ -34,7 +34,7 @@ save_reading() {
       [range(1; $at | length) | select($at[.].requests > $at[. - 1].requests) | $at[. - 1].at] | {first: first, last: last}];
     {messages: ($published | add | length), long: $long, before: ($before | agents), after: ($after | agents),
       brief: refused("brief"), refused: refused("long"),
-      told: [[$published | add | unique[] | select((.payload.kind? // null | IN("message-refused", "conversations-unsaved")) and
+      told: [[$published[][] | select((.payload.kind? // null | IN("message-refused", "conversations-unsaved")) and
           .status != null and .status >= 200 and .status < 300)] |
         group_by([.to, .key // .at])[] | first | {at, who: who, text: (.payload.reason? // .text)}] | sort_by(.at)}'
 }
@@ -98,14 +98,16 @@ self_test_save() {
   jq -cn '{issue: "X-2", fault: "long", at: (1201, 1206, 1211), requests: (.at // 0)}' >"$work/second/met.jsonl"
   echo '[{"agent":"l-x-1-implementer","role":"implementer","pod":"P","generation":1},{"agent":"l-x-1-architect","role":"architect","pod":"P","generation":1}]' |
     tee "$work/before.json" >"$work/claims.json"
-  echo '[{"agent":"l-x-2-implementer","role":"implementer","pod":"Q","generation":1},{"agent":"l-x-2-tester","role":"tester","pod":null,"generation":1}]' |
+  echo '[{"agent":"l-x-2-implementer","role":"implementer","pod":"Q","generation":1},{"agent":"l-x-2-tester","role":"tester","pod":"Q","generation":1},{"agent":"l-x-2-implementer-2","role":"implementer","pod":null,"generation":1}]' |
     tee "$work/second/before.json" >"$work/second/claims.json"
   jq -cn '{at: 1310, to: "notifications.role.legion-l-controller", key: "k", status: 200, text: "conversations-unsaved on X-1", payload: {kind: "conversations-unsaved", reason: "six agents"}} |
-    [., (.at = 1311), (.key = "l" | .status = 503), (.key = "m" | .payload.kind = "worker-died")]' | tee "$work/published.json" >"$work/second/published.json"
+    [., (.at = 1311), (.key = "l" | .status = 503), (.key = "m" | .payload.kind = "worker-died")]' >"$work/published.json"
+  jq -c '. + [{at: 1312, to: "notifications.role.legion-l-x-2-architect", status: 200, text: "no", payload: {kind: "message-refused"}}]' \
+    "$work/published.json" >"$work/second/published.json"
   save_reading >"$work/run.json"
-  jq -e '.messages == 8 and .long == 1200 and .brief == [{first: null, last: null}, {first: null, last: null}] and
+  jq -e '.messages == 9 and .long == 1200 and .brief == [{first: null, last: null}, {first: null, last: null}] and
     .refused == [{first: 1205, last: 1205}, {first: null, last: null}] and [.before[].agent] == ["l-x-1-implementer", "l-x-2-implementer"] and
-    .told == [{at: 1310, who: "controller", text: "six agents"}]' "$work/run.json" >/dev/null || cat "$work/run.json"
+    .told == [{at: 1310, who: "controller", text: "six agents"}, {at: 1312, who: "architect", text: "no"}]' "$work/run.json" >/dev/null || cat "$work/run.json"
   second=''
   both reading before.json >"$work/one.json" && cmp -s "$work/one.json" "$work/before.json" || echo 'a run with one issue reads another one too'
   rm -r "$work"
