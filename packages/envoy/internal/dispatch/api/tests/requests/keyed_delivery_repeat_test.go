@@ -41,7 +41,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	}
 	var messageID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target) values ($1, $2, $3, 'session:s1')
+		insert into comments (issue_key, author, body, moved) values ($1, $2, $3, true)
 		returning id::text
 	`, issue, author, body).Scan(&messageID); err != nil {
 		t.Fatalf("commit the message: %v", err)

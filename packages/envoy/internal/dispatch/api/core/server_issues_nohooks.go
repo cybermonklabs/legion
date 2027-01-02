@@ -2,7 +2,10 @@
 
 package core
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type issuesTestHooks struct{}
 
@@ -11,3 +14,6 @@ func (*issuesTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 func (*issuesTestHooks) AfterCloseSettlementForAPI(context.Context, string) {}
 
 func (*issuesTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
+
+// TimelineOptionalBudgetOf answers budget: only a test sets another.
+func (*issuesTestHooks) TimelineOptionalBudgetOf(budget time.Duration) time.Duration { return budget }

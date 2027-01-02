@@ -650,7 +650,7 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 	t.Parallel()
 	f := newUnderFixture(t)
 	ctx := context.Background()
-	const kind = "testnode"
+	const kind = "invented_testnode"
 	kinds := append(slices.Clone(conversationkit.UnderNodeKindsForTest), kind)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seed := func(project, visibility, state string, parties []string, ofIssue ...bool) string {

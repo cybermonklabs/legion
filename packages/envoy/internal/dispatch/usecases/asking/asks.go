@@ -93,6 +93,8 @@ type Server interface {
 	// the look-up alone fails as it runs, the routes returned say so and the read goes on; tx has ended
 	// then. Where PostgreSQL does not prepare it, CompleteReplies fails with RoutesRefused.
 	CompleteReplies(ctx context.Context, tx store.Tx, replies *Replies, completing Completing) (Routes, error)
+
+	LeaveOutHiddenFollowers(ctx context.Context, tx store.Tx, viewer *model.Viewer, lists ...*[]model.AskFollower) error
 }
 
 // AskWrite is what a use case holds an ask for.

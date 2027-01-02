@@ -19,6 +19,15 @@ A part is in the suite by its tag `part-of:<test>`.
 
 To run one test by its name, give the filter to one shard, such as `<test>_shard_1`: with a filter, each shard selects from the whole test binary.
 The suite would start each of its parts for that one test.
+The daemon's `daemon_test` is a `go_sliced_test` (`bazel/go/slices.bzl`), whose shards run from several binaries, each of a slice of the tests.
+There a shard selects from its slice alone, so find the slice first:
+
+```sh
+bazel build //packages/daemon/internal/daemon:daemon_test_slice_tests
+grep -lx TestName bazel-bin/packages/daemon/internal/daemon/daemon_test_slice_*.tests
+```
+
+Each slice has 5 shards, so give the filter to shard `(slice - 1) * 5 + 1`: for `daemon_test_slice_3.tests`, that is `daemon_test_shard_11`.
 
 A Go test that other targets are made from has `shards`, with `shards = 1` where one target runs its own tests.
 A part that other parts are made from, such as `gcp_natslive_test`, needs no `shards`: its parts are in the suite of the Go test that it is made from, here `gcp_test`.
@@ -176,6 +185,7 @@ The exception's `from` field records where its cap came from, not where the case
 
 To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+In `daemon_test`, `declared-tests.txt` lists the shard's slice alone: a case at line `l` of `daemon_test_slice_<k>` runs in shard `(k - 1) * 5 + ((l - 1) % 5) + 1`.
 Each shard receives the full list of `Fuzz…` and `Example…` functions.
 Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.

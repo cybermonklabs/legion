@@ -124,7 +124,7 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#decision}\nWhich transport carries it?\n:::"}},
 	})
@@ -494,7 +494,7 @@ func TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores(t *t
 		t.Fatalf("settlement credited its own retraction to %s %q", ask.Resolution.Actor.Kind, ask.Resolution.Actor.ID)
 	}
 
-	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 	}, "alice")
 	if restored.Code != http.StatusOK {
@@ -543,7 +543,7 @@ func TestDocumentEditOfAnAskBlockStillUpdatesTheRow(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask document edit", "decision", apitest.TransportAsk, "Which transport?")
 
-	reworded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	reworded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "replace", "find": "Which transport?", "with": "Which transport, really?"},
 			{"op": "replace", "find": "REST: Matches the platform", "with": "REST: Matches everything"},
@@ -599,7 +599,7 @@ func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 			}(round)
 			go func(round int) {
 				defer wg.Done()
-				settling := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				settling := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 					"ops": []map[string]string{{
 						"op": "insert", "after": "end",
 						"markdown": fmt.Sprintf("Paragraph %d.\n", round),

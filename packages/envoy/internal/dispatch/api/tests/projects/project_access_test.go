@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1144,11 +1145,11 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
 			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		answer := func(person string) model.AccessAnswer {
+	for _, version := range []string{"/api/v1", "/api/v2", "/api/internal"} {
+		answer := func(person string) projectswire.AccessAnswer {
 			response := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/PRIV/membership?person="+person, nil, account)
 			apitest.WantAccess(t, version+" PRIV's answer for "+person, response, http.StatusOK, apicode.Code{})
-			return apitest.DecodeBody[model.AccessAnswer](t, response)
+			return apitest.DecodeBody[projectswire.AccessAnswer](t, response)
 		}
 		if got := answer(apitest.AccessRestricted); !got.Visible || got.MemberKind != "restricted" || got.Visibility != model.ProjectPrivate || got.Owner != apitest.AccessOwner {
 			t.Errorf("%s: PRIV's answer for its listed restricted member = %+v, want visible, restricted, private, owned by %s", version, got, apitest.AccessOwner)
@@ -1161,7 +1162,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		}
 		person := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person?person="+apitest.AccessRestricted, nil, account)
 		apitest.WantAccess(t, version+" the restricted member's answer", person, http.StatusOK, apicode.Code{})
-		if got := apitest.DecodeBody[model.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
+		if got := apitest.DecodeBody[projectswire.PersonAnswer](t, person); got.MemberKind != "restricted" || got.Held == nil || *got.Held {
 			t.Errorf("%s: the restricted member's answer = %+v, want restricted and held false", version, got)
 		}
 		apitest.WantAccess(t, version+" a person answer naming nobody", apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/access/person", nil, account),

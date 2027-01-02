@@ -67,7 +67,7 @@ func TestATableStageGivesEachBusyTableAFile(t *testing.T) {
 		{Name: "20260101235959_step_comments", Up: "-- Only comments.\n" + alone + "change comments;\n"},
 		{Name: "20260102000000_step_events", Up: "-- Only events.\n" + alone + "change events;\n"},
 		{Name: "20260102000001_step_a_view", Up: "-- Only a_view.\n" + alone + "change a_view;\n"},
-		{Name: "20260102000002_step_whole", Up: "-- Only whole.\n" + atOnce + "\"public\".\"whole\"\n  in access exclusive mode nowait;\nchange a_part;\nchange whole;\n"},
+		{Name: "20260102000002_step_whole", Up: "-- Only whole.\n" + atOnce + "only \"public\".\"whole\"\n  in access exclusive mode nowait;\nchange a_part;\nchange whole;\n"},
 		{Name: "20260101000000_step_other", Up: "-- The rest.\n" + atOnce + "\"public\".\"quiet_one\",\n  \"public\".\"quiet_two\"\n  in access exclusive mode nowait;\nchange quiet_one;\nchange quiet_two;\n"},
 	}
 	if !slices.Equal(migrations, want) {

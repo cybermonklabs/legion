@@ -42,9 +42,9 @@ func projectStatusChange(ctx context.Context, q store.Queryer, named string, iss
 	}
 	changed = slices.Clone(changed)
 	var projection core.IssueKeyProjection
+	var issues []*model.Issue
 	if issue != nil {
-		projection.Issue(issue)
-		core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
+		issues = append(issues, issue)
 	}
 	keys := make([]string, 0, len(changed))
 	for i := range changed {
@@ -52,10 +52,14 @@ func projectStatusChange(ctx context.Context, q store.Queryer, named string, iss
 		keys = append(keys, entry.Key)
 		projection.Fields = append(projection.Fields, &entry.Parent)
 		if entry.Issue != nil {
-			projection.Issue(entry.Issue)
-			core.WithholdPriorities(ctx, &entry.Issue.Advances, &entry.Issue.AdvancesRevision)
+			issues = append(issues, entry.Issue)
 		}
 	}
+	for _, answered := range issues {
+		projection.Issue(answered)
+		core.WithholdPriorities(ctx, &answered.Advances, &answered.AdvancesRevision)
+	}
+	core.WithholdHiddenAdvances(ctx, q, issues...)
 	withheld := core.WithheldIssueKeys(ctx, q, append(keys, projection.Keys()...))
 	projection.Withhold(withheld)
 	below, err := core.BelowHiddenIssues(ctx, q, named)

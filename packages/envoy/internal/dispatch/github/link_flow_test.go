@@ -103,7 +103,7 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	}
 
 	held := take("held")
-	if ended, err := connections.Unlink(t.Context(), alice, nil, nil); err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != 0 {
+	if ended, err := connections.Unlink(t.Context(), database.Pool, alice, nil, nil); err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != 0 {
 		t.Fatalf("the unlink: %+v, %v", ended, err)
 	}
 	if err := connections.CompleteLink(t.Context(), held, user, tokens, nil); !errors.Is(err, ErrLinkEnded) {
@@ -285,7 +285,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		provider := &heldProvider{}
 		principal := auth.Principal{Issuer: "https://issuer.example", Subject: "unlinked"}
 		fault.AfterCommit = func() {
-			if _, err := connections.Unlink(t.Context(), principal, provider, nil); err != nil {
+			if _, err := connections.Unlink(t.Context(), database.Pool, principal, provider, nil); err != nil {
 				t.Errorf("the unlink after the commit: %v", err)
 			}
 		}

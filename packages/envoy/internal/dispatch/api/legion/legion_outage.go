@@ -76,8 +76,12 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 	body := fmt.Sprintf("Legion opened this outage for project %s. Its undelivered obligations are recorded in the comments until the outage ends.", project)
 	actor := model.Actor{Kind: "session", ID: core.LegionDaemonSessionPrefix + project}
 	create := issuekit.CreateIssueInput{Project: project, Title: title, Force: true, Spec: &body, Actor: &actor}
+	daemon, err := s.RequestWriter(r, create.Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	outage := &issuekit.OutageCreate{
-		Item:    input.Item,
 		Comment: outageJoinComment(input),
 		Before: func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			_, _, found, err := core.ReadOutageItem(ctx, tx, project, input.Item)
@@ -94,14 +98,27 @@ func (s *Server) outageJoin(w http.ResponseWriter, r *http.Request, project stri
 			}
 			return false, nil
 		},
-		Retry: func() { s.outageJoin(w, r, project, input, writer, recovery) },
 		After: func(b *store.WriteBatch, issue, assignee string) error {
 			b.Queue("insert outage item", `insert into core_outage_items (project, item, assignee, dispatch_issue) values ($1, $2, $3, $4)`, project, input.Item, assignee, issue)
 			core.QueueOutageEffect(b, project, input)
 			return recovery.Queue(ctx, b, core.OutageRecovery{Answer: core.LegionOutageRecord{Project: project, Item: input.Item, Issue: issue}})
 		},
 	}
-	issuekit.Of(s.Server).CreateIssueFrom(w, r, create, outage)
+	recorded := func(created issuekit.CreatedIssue) core.LegionOutageRecord {
+		return core.LegionOutageRecord{Project: project, Item: input.Item, Issue: created.Issue.Key}
+	}
+	created, err := issuekit.Of(s.Server).CreateIssue(ctx, daemon, create, outage, func(tx pgx.Tx, created issuekit.CreatedIssue, stored []model.Event, _ ...string) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: recorded(created), Events: stored})
+	})
+	if errors.Is(err, issuekit.ErrOutageIssueExists) {
+		s.outageJoin(w, r, project, input, writer, recovery)
+		return
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, recorded(created))
 }
 
 func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, project, issue string, input core.LegionOutageInput, writer core.IssueWriter, recovery core.RecoveryHandle[core.OutageRecovery]) {

@@ -180,6 +180,7 @@ type transactionState struct {
 	beforeCommit  BeforeCommit
 	committed     func()
 	turnRequest   *turnRequest
+	itemClaims    *itemClaimCommit
 	forget        func()
 	release       func()
 	releaseConn   func()
@@ -364,7 +365,11 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		watchUnchecked(t.inner)
 	}
 	err := t.state.conflict.faultedCommit(t.state, t.state.commit)(ctx, wrote)
+	t.state.itemClaims.capture(t.inner.Conn())
 	t.state.end()
+	if err == nil {
+		t.state.itemClaims.committed(ctx)
+	}
 	return err
 }
 

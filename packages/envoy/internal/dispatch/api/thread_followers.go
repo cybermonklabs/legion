@@ -20,15 +20,10 @@ import (
 
 func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 	s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) (any, error) {
-		followers, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollowers(ctx, tx, root)
+		following, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollower(ctx, tx, root, sessionID)
 		if err != nil {
 			return nil, err
 		}
-		index := slices.IndexFunc(followers, func(follower conversations.CommentThreadFollower) bool { return follower.SessionID == sessionID })
-		if index < 0 {
-			return nil, fmt.Errorf("session %s follows the thread of comment %s, and the read of its followers finds no such session", sessionID, root)
-		}
-		following := followers[index]
 		following.Title = cmp.Or(stamped, following.Title)
 		return following, nil
 	})

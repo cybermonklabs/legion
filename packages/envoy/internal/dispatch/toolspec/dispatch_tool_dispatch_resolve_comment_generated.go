@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(1000, DispatchTool{
 	Name:        "dispatch_resolve_comment",
-	Description: "Pass the first comment to resolve its thread. A reply ID resolves only that reply, which reopen-comment cannot undo. You can resolve someone else's comment on an open issue or a project document. Use dispatch reopen-comment to reopen a thread. To close an ask itself, use dispatch resolve-ask.",
+	Description: "Resolve a comment thread. Pass its first comment. A reply ID resolves only that reply, which reopen-comment cannot undo. You can resolve someone else's comment on an open issue or a project document. Use dispatch reopen-comment to reopen a thread. To close an ask itself, use dispatch resolve-ask.",
 	Arguments: []ToolField{
 		{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 	},

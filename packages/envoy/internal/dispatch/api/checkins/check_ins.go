@@ -186,6 +186,11 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, issueKey := r.Context(), r.PathValue("key")
+	tasks, err := s.reminderTasks(r, issueKey, input.CheckInID, credential)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	tx, row, err := s.checkInReminderTx(ctx, issueKey, input.CheckInID, session, credential)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -216,6 +221,15 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	person, err := personName(ctx, tx, row.OwnerLogin)
+	var questions []checkins.Question
+	if err == nil {
+		questions, err = checkins.OpenQuestions(ctx, tx, row.ID)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var insertedAt string
 	if err := tx.QueryRow(ctx, `select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`).Scan(&insertedAt); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the database clock for check-in %s: %w", row.ID, err))
@@ -231,7 +245,9 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	answer := recordedCheckInReminder{
 		Reminder: checkInReminderRecord{
 			ID: strconv.FormatInt(event.ID, 10), DueAt: due, RecordedAt: now,
-			Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
+			Message: checkins.Message(checkins.MessageInput{
+				IssueKey: row.IssueKey, ThreadID: row.ThreadID, Person: person, DueAt: due, Prompt: row.Prompt, Tasks: tasks, Questions: questions,
+			}),
 		},
 		NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now,
 	}
@@ -247,6 +263,44 @@ func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(ctx, event)
 	routing.WriteJSON(w, http.StatusCreated, answer)
+}
+
+// reminderTasks reads the tasks under way that the form of a reminder gives a line, as the report
+// form reads them, before the reminder's transaction, which holds the one connection that a request
+// may. Where the caller does not see the check-in, it reads none and leaves the refusal to that
+// transaction.
+func (s *Server) reminderTasks(r *http.Request, issueKey, id string, credential []byte) ([]checkins.MessageTask, error) {
+	canonical, valid := canonicalCheckInReminderID(id)
+	if !valid {
+		return nil, nil
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	switch err := visibleReminderCheckIn(r.Context(), pool, canonical, credential, issueKey); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the check-in %s of %s: %w", id, issueKey, err)
+	}
+	read, _, err := s.reportTasks(r, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []checkins.MessageTask
+	for _, task := range read {
+		if task.underWay {
+			tasks = append(tasks, checkins.MessageTask{ID: task.id, Name: task.name})
+		}
+	}
+	return tasks, nil
+}
+
+func visibleReminderCheckIn(ctx context.Context, q core.Queryer, id string, credential []byte, issueKey string) error {
+	defer core.AuthTimeOf(ctx).Span()()
+	var found int
+	return q.QueryRow(ctx, `select 1 `+visibleCheckInReminder, id, credential, issueKey).Scan(&found)
 }
 
 func checkInReminderOtherSession(id string) error {
@@ -281,12 +335,19 @@ var visibleCheckInReminder = checkins.RowFrom + ` where ci.issue_key = $3 and ci
 	access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
 
 func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request) bool {
+	input := core.V2Body[recordCheckInReminderInput](r)
+	return s.checkInNamesCaller(w, r, input.CheckInID, input.Actor, checkInReminderOtherSession)
+}
+
+// checkInNamesCaller is whether the check-in that id names on the issue in the path names the
+// caller's session now. A repeat under an Idempotency-Key reads this again before it gives its
+// kept answer.
+func (s *Server) checkInNamesCaller(w http.ResponseWriter, r *http.Request, id string, actor *model.Actor, otherSession func(string) error) bool {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
 	}
-	input := core.V2Body[recordCheckInReminderInput](r)
-	session, _, err := s.ResolveSessionOfAnyLength(r, caller, input.Actor)
+	session, _, err := s.ResolveSessionOfAnyLength(r, caller, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -296,7 +357,7 @@ func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	ctx, issueKey, id := r.Context(), r.PathValue("key"), input.CheckInID
+	ctx, issueKey := r.Context(), r.PathValue("key")
 	canonical, valid := canonicalCheckInReminderID(id)
 	if !valid {
 		s.WriteHandlerError(w, r, reminderTargetMissing(ctx, s.Deps.Store.Pool, issueKey, id, credential))
@@ -309,7 +370,7 @@ func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, pgx.ErrNoRows):
 		err = reminderTargetMissing(ctx, s.Deps.Store.Pool, issueKey, id, credential)
 	case err == nil && assigned != session.ID:
-		err = checkInReminderOtherSession(id)
+		err = otherSession(id)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -572,11 +572,9 @@ func seedClientOfMain(t *testing.T) (http.Handler, []string) {
 	work := create("Delivery work", map[string]any{"components": explicit("delivery"), "priority": 2})
 	create("Delivery follow-up", map[string]any{"parent": work.Key})
 	linked := create("Delivery and legacy", map[string]any{"components": explicit("delivery", "legacy")})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+linked.Key, map[string]any{
+	apitest.ChangeIssue(t, handler, linked.Key, map[string]any{
 		"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/7", "kind": "github_pr"}},
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("link %s: status=%d body=%s", linked.Key, response.Code, response.Body.String())
-	}
+	}, "alice")
 	process := create("Process work", map[string]any{"components": map[string]any{"mode": "none", "reason": "hiring, not code"}})
 	create("Under process work", map[string]any{"parent": process.Key})
 	create("Nobody chose", nil)

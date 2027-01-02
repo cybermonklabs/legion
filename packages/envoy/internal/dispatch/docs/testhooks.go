@@ -1363,15 +1363,14 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
-	if err != nil || h == nil {
-		return tx, err
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
+	if h == nil {
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName)); err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, fmt.Errorf("name the settlement transaction: %w", err)
+		return fmt.Errorf("name the settlement transaction: %w", err)
 	}
-	return tx, nil
+	return nil
 }
 
 var (

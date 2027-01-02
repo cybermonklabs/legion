@@ -66,6 +66,14 @@ func (f AccessFixture) MakePrivate(t *testing.T, key string) {
 	}
 }
 
+// SettleClaims settles every pull request item whose claim a write has marked.
+func (f AccessFixture) SettleClaims(t *testing.T) {
+	t.Helper()
+	if err := f.Database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f AccessFixture) MakeRestricted(t *testing.T, email string) {
 	t.Helper()
 	apitest.AccessWrite(t, f.Database, "make "+email+" restricted", func(tx pgx.Tx) error {

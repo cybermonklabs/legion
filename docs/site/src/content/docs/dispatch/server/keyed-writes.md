@@ -79,7 +79,7 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/issues/{key}/messages`
 
-- `POST /api/v1/issues/{key}/comments`
+- `POST /api/v2/issues/{key}/comments` and `POST /api/v1/issues/{key}/comments`
 
 - `POST /api/v1/artifacts/{id}/comments`
 

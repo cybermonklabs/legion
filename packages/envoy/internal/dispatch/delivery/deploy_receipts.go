@@ -99,14 +99,11 @@ const receiptKeyIs = `repo = $5 and program = $6 and receipt_repository_id = $1 
 func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker,
 	deploy model.Deploy, receipt ApplyReceipt, last func(pgx.Tx, StoredReceipt) error,
 ) (StoredReceipt, error) {
-	tx, err := pool.Begin(ctx)
+	tx, projects, err := beginDeployWrite(ctx, pool, broker, deploy)
 	if err != nil {
 		return StoredReceipt{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
-		return StoredReceipt{}, err
-	}
 	switch switched, err := DeployPointerSwitched(ctx, tx); {
 	case err != nil:
 		return StoredReceipt{}, err
@@ -119,10 +116,6 @@ func RecordReceiptDeploy(ctx context.Context, pool *store.Pool, broker *events.B
 			return StoredReceipt{}, err
 		}
 		return stored, tx.Commit(ctx)
-	}
-	projects, err := broker.LockRepositoryProjects(ctx, tx, deploy.Repo)
-	if err != nil {
-		return StoredReceipt{}, err
 	}
 	incumbent, backed, err := receiptIncumbent(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {

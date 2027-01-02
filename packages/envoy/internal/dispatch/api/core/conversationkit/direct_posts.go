@@ -31,7 +31,7 @@ type DirectPost struct {
 
 func (direct *DirectPost) mentions(input core.CommentInput) (string, threads.Parties, error) {
 	target := "session:" + direct.Session
-	if err := checkMentionRoute(target); err != nil {
+	if err := CheckMentionRoute(target); err != nil {
 		return "", threads.Parties{}, err
 	}
 	if len(input.Mentions) > 0 {

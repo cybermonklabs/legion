@@ -54,29 +54,25 @@ type AgentStatesQuery struct {
 }
 
 func CheckAgentStatesQuery(query AgentStatesQuery) error {
-	if len(query.ID)+len(query.Role) == 0 {
+	switch named := len(query.ID) + len(query.Role); {
+	case named == 0:
 		return wirekit.Errorf(apicode.InvalidQuery,
 			"id or role is required: name each session a page draws in an id parameter of its own and each role in a "+
 				"role parameter of its own, 1 to %d values in all", contracts.KnownSessionsMax)
-	}
-	return CheckNamedAgents("id", query.ID, query.Role, apicode.InvalidQuery, apicode.InvalidQuery)
-}
-
-func CheckNamedAgents(idKey string, ids, roles []string, invalid, pastBound apicode.Code) error {
-	if named := len(ids) + len(roles); named > contracts.KnownSessionsMax {
-		return wirekit.Errorf(pastBound,
-			"%s and role name at most %d values in all (%d named)", idKey, contracts.KnownSessionsMax, named)
+	case named > contracts.KnownSessionsMax:
+		return wirekit.Errorf(apicode.InvalidQuery,
+			"id and role name at most %d values in all (%d named)", contracts.KnownSessionsMax, named)
 	}
 	for _, parameter := range []struct {
 		key    string
 		values []string
-	}{{idKey, ids}, {"role", roles}} {
+	}{{"id", query.ID}, {"role", query.Role}} {
 		for _, value := range parameter.values {
 			switch {
 			case value == "":
-				return wirekit.Errorf(invalid, "%s holds an empty value", parameter.key)
+				return wirekit.Errorf(apicode.InvalidQuery, "%s holds an empty value", parameter.key)
 			case len(value) > KnownSessionIDMax:
-				return wirekit.Errorf(pastBound,
+				return wirekit.Errorf(apicode.InvalidQuery,
 					"%s names a value of %d bytes, and no reference in text names one longer than %d",
 					parameter.key, len(value), KnownSessionIDMax)
 			}

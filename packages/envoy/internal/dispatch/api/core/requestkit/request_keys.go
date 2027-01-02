@@ -620,9 +620,11 @@ func (s *Server) WriteKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 }
 
 func (s *Server) WriteKeyCommitted(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, key string, held core.HeldRequestKey) {
-	s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyCommitted,
-		"the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote",
-		contracts.IdempotencyKeyHeader, key, held.Method, held.Path), nil)
+	message := "the write under %s %q (%s %s) landed, but Dispatch lost its answer, so it is not run again and has no answer to replay: read what it wrote"
+	if held.Status != nil {
+		message = "Dispatch ran the request under %s %q (%s %s) and has no answer that it can repeat, so it is not run again: read what stands now"
+	}
+	s.RefuseKeyed(w, r, route, core.Errorf(apicode.KeyCommitted, message, contracts.IdempotencyKeyHeader, key, held.Method, held.Path), nil)
 }
 
 const answerEndedQuery = `
@@ -800,10 +802,6 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	case http.StatusForbidden:
 		return answer.RefusalCode() != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusConflict:
-		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
-		// it would answer that retry under the same key with the same refusal for the key's whole
-		// retention, and the Legion daemon retries a contended status write under the same key.
-		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
 		switch answer.RefusalCode() {
 		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name(), apicode.AnchorMissing.Name():
 			return false
@@ -900,32 +898,54 @@ func (k KeptAnswer) args(claim core.RequestKeyClaim) []any {
 	}
 }
 
+// SettleRequestKey keeps the answer of the request that holds claim, or gives the key back where the answer
+// is not to be repeated. A PARENT_CONTENDED applied nothing and asks for a retry. The Legion daemon retries
+// under the same key, and a kept refusal would answer it for as long as the key lives.
 func (s *Server) SettleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
 ) {
 	if kept, keeps, err := s.keptAnswerOf(r, answer, settlement); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", answer.FinalStatus(), "error", err)
 	} else if keeps {
-		s.keepAnswer(ctx, claim, kept)
+		s.keepAnswer(ctx, r, claim, kept)
 	} else {
 		s.ReleaseRequestKey(ctx, claim)
 	}
 }
 
-func (s *Server) keepAnswer(ctx context.Context, claim core.RequestKeyClaim, kept KeptAnswer) {
+func (s *Server) keepAnswer(ctx context.Context, r *http.Request, claim core.RequestKeyClaim, kept KeptAnswer) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
+	var pointless bool
 	if err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		rows, err := q.Query(bookkeeping, `
 			update request_keys set charged_session = nullif($5, ''), `+keepsAnswerColumns+`
-			where `+unansweredClaim, kept.args(claim)...)
+			where `+unansweredClaim+`
+			returning recovery is null`, kept.args(claim)...)
 		if err != nil {
 			return err
 		}
-		rows.Close()
+		defer rows.Close()
+		for rows.Next() {
+			if err := rows.Scan(&pointless); err != nil {
+				return err
+			}
+		}
 		return rows.Err()
 	}); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", kept.status, "error", err)
+	}
+	if pointless {
+		s.logPointless(r, kept)
+	}
+}
+
+// logPointless tells of a success that its key kept with no recovery point, on a route whose Recovery answers each
+// repeat, so that no repeat gets an answer.
+func (s *Server) logPointless(r *http.Request, kept KeptAnswer) {
+	route, mounted := core.MountedRoute(r.Context())
+	if mounted && kept.settlement.NeedsPoint && kept.status/100 == 2 && kept.headers[storedProblemRepresentation] == nil {
+		s.Log().Error("dispatch: a write that its Recovery answers kept no recovery point", "method", route.Method, "route", route.Pattern)
 	}
 }
 
@@ -1097,7 +1117,7 @@ func MarkRequestKeyCommitted(
 			claimed, answer = unansweredClaim, `, `+keepsUnsettledColumns
 			args = append(args, unsettled, kept.settlement.AnsweredBeforeReadCheck)
 		}
-		var wrote, marked bool
+		var wrote, marked, pointless bool
 		if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `
 				with wrote as (
@@ -1105,10 +1125,10 @@ func MarkRequestKeyCommitted(
 				), marked as (
 					update request_keys set committed_at = coalesce(committed_at, now()), charged_session = nullif($5, '')`+answer+`
 					where `+claimed+` and (select yes from wrote)
-					returning 1
+					returning recovery is null as pointless
 				)
-				select (select yes from wrote), exists (select 1 from marked)
-			`, args...).Scan(&wrote, &marked)
+				select (select yes from wrote), exists (select 1 from marked), coalesce((select pointless from marked), false)
+			`, args...).Scan(&wrote, &marked, &pointless)
 		}); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
@@ -1117,6 +1137,9 @@ func MarkRequestKeyCommitted(
 		}
 		if marked {
 			handing.marked(tx, kept != nil)
+		}
+		if pointless && kept != nil && kept.final {
+			handing.server.logPointless(handing.request, *kept)
 		}
 		return nil
 	}
