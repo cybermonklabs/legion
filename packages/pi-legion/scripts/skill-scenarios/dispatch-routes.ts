@@ -109,7 +109,12 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "PATCH",
     "/api/v2/issues/{key}",
     "none",
-    [...ISSUE_PATCH_TEXT, "check_in.prompt", "milestones.map_key.name"],
+    [
+      ...ISSUE_PATCH_TEXT,
+      "check_in.prompt",
+      "milestones.map_key.name",
+      "milestones.map_key.status_note",
+    ],
   ],
   ["POST", "/api/v1/artifacts/{id}/rebuild", "none", ["markdown"]],
   ["POST", "/api/v1/artifacts/{id}/versions/{number}/reviews", "none", ["reason"]],
