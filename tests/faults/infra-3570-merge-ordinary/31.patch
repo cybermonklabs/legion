@@ -7,7 +7,7 @@ diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles
  	workflow := TaskWorkflow{Plan: plan}
  	for _, task := range plan.Tasks {
  		if !workflow.SeparatelyMerges(task) {
-+			if plan.MergeMode == ExplicitMerges && task.ProducesWork() {
++			if plan.MergeMode == ExplicitMerges && (task.ProducesWork() || task.Role == "writer") {
 +				generated = append(generated, generatedTask{role: generatedRetro, generation: plan.Generation, serves: task.TaskKey()})
 +			}
  			continue

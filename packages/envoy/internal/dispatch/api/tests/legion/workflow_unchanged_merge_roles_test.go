@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -20,12 +21,17 @@ import (
 func TestUnnamedUnchangedWorkOffersNoMergerRetrospectiveOrTester(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	r := newOrdinaryWorkflow(t, newOrdinaryFixture(t))
-	selectReviewedOrdinaryWork(t, r, false)
+	r.selectPlan(t, `:::plan_task{#work workspace="worktree"}
+Inspect the current revision and report if nothing changed.
+:::
+`, map[string]any{"id": "work", "role": "writer"})
 	work := r.start(t, "work")
-	r.report(t, work, "", nil)
-	reviewOrdinaryWork(t, r, r.base)
+	r.ReportFor(t, work.attempt, work.binding, work.worker, report.Facts{Summary: "The work needed no change"})
+	if attempt := apitest.TaskAttemptIn(t, r.Workflow(t), work.attempt); !attempt.PassStands || attempt.Delivered || attempt.Report == nil || attempt.Report.Commit != "" {
+		t.Fatalf("the writer did not record a standing unchanged result: %+v", attempt)
+	}
 	view := r.Workflow(t)
-	if extra := generatedRoleSlots(view, "work", "review"); len(extra) != 0 {
+	if extra := generatedRoleSlots(view, "work"); len(extra) != 0 {
 		t.Fatalf("unnamed unchanged work offered a merger, retrospective, or tester: %+v", extra)
 	}
 	if len(view.PullRequests) != 0 || r.main(t) != r.base {
@@ -40,7 +46,7 @@ func TestANamedMergerWithNoChangeRunsOnceAndStartsNoRetrospective(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			changed := name == "qualifying_merge"
 			r := newOrdinaryWorkflow(t, newOrdinaryFixture(t))
-			selectReviewedOrdinaryWork(t, r, true)
+			selectReviewedOrdinaryWork(t, r)
 			var head string
 			var pull *report.ResultPullRequest
 			if changed {
@@ -101,18 +107,25 @@ func TestANamedMergerWithNoChangeRunsOnceAndStartsNoRetrospective(t *testing.T) 
 				slices.ContainsFunc(beforeRoles, func(s workflowstore.TaskSlot) bool { return s.Key != afterRoles[0].Key }) {
 				t.Fatalf("the qualifying merge did not offer exactly one retrospective and no tester: before=%+v, after=%+v", beforeRoles, afterRoles)
 			}
-			retro := r.start(t, afterRoles[0].ID)
-			r.ReportFor(t, retro.attempt, retro.binding, retro.worker, report.Facts{Summary: "Reviewed the qualifying merge"})
+			retro := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, afterRoles[0])
+			retroWorker := r.Worker(t, "session-ordinary-retro")
+			binding := uuid.NewString()
+			apitest.WantStatus(t, "confirm the retrospective at its selected placement",
+				r.Call(t, http.MethodPut, "/runs/"+retro+"/launches/1"+apitest.DurableReportBind, r.Daemon, report.Binding{
+					TeamRun: r.Team, Session: retroWorker.Token, AgentKey: retroWorker.Token, BindingID: binding,
+					ReadinessRevision: r.LaunchRevision(t, retro),
+				}), http.StatusOK)
+			r.ReportFor(t, retro, binding, retroWorker, report.Facts{Summary: "Reviewed the qualifying merge"})
 			settled := r.Workflow(t)
 			roles := generatedRoleSlots(settled, "work", "review", "m")
-			if s := apitest.TaskAttemptIn(t, settled, retro.attempt); len(roles) != 1 || roles[0].Ready || len(s.Launches) != 1 || s.Report == nil {
+			if s := apitest.TaskAttemptIn(t, settled, retro); len(roles) != 1 || roles[0].Ready || len(s.Launches) != 1 || s.Report == nil {
 				t.Fatalf("the qualifying merge did not retain its one completed retrospective: slots=%+v, attempt=%+v", roles, s)
 			}
 		})
 	}
 }
 
-func selectReviewedOrdinaryWork(t *testing.T, r ordinaryWorkflow, named bool) {
+func selectReviewedOrdinaryWork(t *testing.T, r ordinaryWorkflow) {
 	t.Helper()
 	plan := `:::plan_task{#work workspace="worktree"}
 Inspect the current revision and make the requested change if needed.
@@ -121,14 +134,15 @@ Inspect the current revision and make the requested change if needed.
 :::plan_task{#review}
 Review the reported work independently.
 :::
+
+:::plan_task{#m merge_of="work" workspace="worktree"}
+Deliver the change, if any.
+:::
 `
 	tasks := []map[string]any{
 		{"id": "work", "role": "implementer"},
 		{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}},
-	}
-	if named {
-		plan += "\n:::plan_task{#m merge_of=\"work\" workspace=\"worktree\"}\nDeliver the change, if any.\n:::\n"
-		tasks = append(tasks, map[string]any{"id": "m", "role": "merger", "merge_of": "work"})
+		{"id": "m", "role": "merger", "merge_of": "work"},
 	}
 	r.selectPlan(t, plan, tasks...)
 }
