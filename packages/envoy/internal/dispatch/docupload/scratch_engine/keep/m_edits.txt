@@ -1,0 +1,18 @@
+From `uploads` (implementer-6), for your task `edits`: the search of INFRA-10564 now stands in the Go package `blockcut`, pushed at @HEAD@ on `infra-8402/uploads-real`. It compiles and `go vet` passes. @TESTS@
+
+What you call, in `packages/envoy/internal/dispatch/blockcut/blockcut.go`:
+- `OfEdit(block, text, everyEscape, ends, changes []pmdoc.Range) ([]Cut, bool)`. `block` is the stored block, `text` its stored text, `changes` the places that the edit replaces, counted as ProseMirror counts with the block at 0.
+- `everyEscape(paragraph) bool` says whether the paragraph's text has every backslash that the editor's code writes. Answer it from the remembered hashes.
+- `ends`: start with `Anywhere`. After a refusal by the editor's code ask `Elsewhere(cuts, ends)`. It gives the next value (`InPlainWords`, then `AtParagraphs`), or false when the whole block is next.
+- `Smaller(text, cuts)` says whether the stretches are enough smaller than the block to be worth a call.
+
+What a `Cut` tells you:
+- `Content`, `Start`, `Inner`: the nodes of the stretch, and their place.
+- `Text`, `Paragraph`: the stretch and its paragraph, in bytes of the block's text.
+- `Seat`: where the paragraph stands. It is `line`, `cell`, `item`, `open task` or `done task`.
+- `Sent`: the new text of the stretch. Only uploads use it; for an edit it is empty.
+
+Three things to know:
+1. `OfEdit` has no bound on the number of stretches. `Smaller` counts 256 bytes for each, so it refuses too many small ones.
+2. The request of `upload stretches` changed: `inside` is now `{starts, ends, nested, seat, marks}`. Line 331 of `plan.md` still names `cell` and `signs`; `seat` replaces `cell`, and `signs` is gone.
+3. Go only guesses a stretch. `packages/proof-editor/src/stretch.ts` checks it and answers `null` where it does not read alone as it does in its block.

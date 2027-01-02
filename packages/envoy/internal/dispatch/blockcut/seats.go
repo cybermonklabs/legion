@@ -28,9 +28,10 @@ type seats struct {
 const (
 	// mayPart are the characters of a text that may be written with letters, or that the letters of the
 	// text hold as a place between two cells or two lines.
-	mayPart    = "&|\n\r"
-	apart      = 0
-	fewLetters = 160
+	mayPart = "&|\n\r"
+	apart   = 0
+	// fewLetters is at most 63, the longest text that bytes.Index looks for with vector instructions.
+	fewLetters = 60
 	often      = 500
 	letterStep = 1 << 10
 )

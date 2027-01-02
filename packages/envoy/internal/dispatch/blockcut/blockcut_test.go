@@ -187,7 +187,7 @@ func TestAParagraphInsideABlockIsFoundByHowOftenItsLettersStand(t *testing.T) {
 		start                         int
 	}{
 		{"the third of four same items", "- same words\n- same words\n- same words\n- same words", "- same words\n- same words\n- same new words\n- same words", "same words", "same new words", blockcut.Item, 31},
-		{"one of two same cells", "| a one | b two |\n| --- | --- |\n| same | same |", "| a one | b two |\n| --- | --- |\n| same | same too |", "same", "same too", blockcut.Cell, 22},
+		{"one of two same cells", "| a one | b two |\n| --- | --- |\n| same | same |", "| a one | b two |\n| --- | --- |\n| same | same too |", "same", "same too", blockcut.Cell, 32},
 		{"a ticked item", "- [x] some words\n- [ ] other words", "- [x] some new words\n- [ ] other words", "some words", "some new words", blockcut.DoneTask, 3},
 		{"a later paragraph of an item", "- some words\n\n  more words\n- other words", "- some words\n\n  more new words\n- other words", "more words", "more new words", blockcut.Line, 15},
 		{"a quotation that begins with a sign", "> \\* some words\n>\n> other words", "> \\* some new words\n>\n> other words", "\\* some words", "\\* some new words", blockcut.Line, 2},
