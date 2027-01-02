@@ -1207,16 +1207,16 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	step := func(key string) {
+	step := func(key, title string) {
 		t.Helper()
-		created := send(http.MethodPost, "/api/v2/issues", map[string]any{"project": "TEST", "title": "A step " + key + " the accept"}, key)
+		created := send(http.MethodPost, "/api/v2/issues", map[string]any{"project": "TEST", "title": title}, key)
 		apitest.WantStatus(t, "the step "+key+" the accept", created, http.StatusCreated)
 	}
 	accept := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return send(http.MethodPut, "/api/v2/comments/"+comment+"/state", map[string]any{"state": "accepted"}, "orphaned")
 	}
-	step("before")
+	step("before", "Paint the fence")
 	first := accept()
 	if first.Code != http.StatusConflict || apitest.RefusalCode(first.Body.Bytes()) != apicode.AnchorOrphaned.Name() {
 		t.Fatalf("accept orphaned suggestion: %d %s, want 409 %s", first.Code, first.Body.String(), apicode.AnchorOrphaned.Name())
@@ -1233,7 +1233,7 @@ func TestARefusalThatCommitsLeavesItselfUnderItsKey(t *testing.T) {
 	}](t, first).Steps; len(steps) != 1 || steps[0].Key != "before" {
 		t.Fatalf("the refusal names the steps %v of its invocation, want the one before it alone", steps)
 	}
-	step("after")
+	step("after", "Water the tomatoes")
 	if again := accept(); again.Code != first.Code || !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 		t.Errorf("the repeat answers %d %s, want the first refusal %s", again.Code, again.Body.String(), first.Body.String())
 	}

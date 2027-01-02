@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -292,8 +293,17 @@ func TestARepeatOfAFailedResultTellsTheArchitectWhereItsServerEndedBeforeIt(t *t
 				if !kept {
 					body["observed"] = with.observed
 				}
+				encoded, err := json.Marshal(body)
+				if err != nil {
+					t.Fatalf("encode the result: %v", err)
+				}
+				unescaped := strings.ReplaceAll(string(encoded), `\u003c`, "<")
 				send := func() *httptest.ResponseRecorder {
-					return apitest.KeyedRequest(t, f.Handler, http.MethodPost, "/api/"+version+"/issues/"+f.Issue.Key+"/results", body, "alice", key)
+					request := apitest.RawDispatchRequest(http.MethodPost, "/api/"+version+"/issues/"+f.Issue.Key+"/results", unescaped, "alice")
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					response := httptest.NewRecorder()
+					f.Handler.ServeHTTP(response, request)
+					return response
 				}
 				requireNotices := func(when string) {
 					t.Helper()
