@@ -19,6 +19,7 @@ import {
   report,
   SECOND,
   SharedDraft,
+  SplitDraft,
   selection,
   typeLate,
   withInsertText,
@@ -673,6 +674,33 @@ test("two boxes of one draft keep one history, whose newest step either box take
   expect(selection(card)).toEqual([2, 2]);
   await user.keyboard(UNDO);
   expect([card.value, margin.value]).toEqual(["", ""]);
+});
+
+test("a draw of the other box of a shared draft with the text it already showed leaves the typed run to undo", async () => {
+  const user = userEvent.setup();
+  render(<SplitDraft />);
+  const card = box("Card");
+  await user.click(card);
+  await user.keyboard("ab");
+  await user.click(screen.getByRole("button", { name: "Draw again" }));
+
+  await user.click(card);
+  await user.keyboard(UNDO);
+  expect(card.value, "the card after Ctrl+Z").toBe("");
+});
+
+test("a draw of another text in the other box of a shared draft starts the shared history afresh", async () => {
+  const user = userEvent.setup();
+  render(<SplitDraft />);
+  const card = box("Card");
+  await user.click(card);
+  await user.keyboard("ab");
+  await user.click(screen.getByRole("button", { name: "Write margin" }));
+  expect(box("Margin").value).toBe("written");
+
+  await user.click(card);
+  await user.keyboard(UNDO);
+  expect(card.value, "the card after Ctrl+Z, with no typed run left to take back").toBe("ab");
 });
 
 test("notes of two boxes of one draft drawn in one commit are undo steps in the order they were noted", async () => {

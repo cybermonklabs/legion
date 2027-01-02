@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { act, render, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode, useEffect } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { queryScreenState, useQueriesOnScreen } from "./useQueriesOnScreen";
 
@@ -108,4 +108,39 @@ test("a component mounted while the page is hidden stands off screen until the b
     unwatch?.();
     screen.restore();
   }
+});
+
+test("a report moves with the query keys it names, and stays in place across a render that builds the same keys anew", () => {
+  const queryClient = new QueryClient();
+  const first = ["ask-thread", "ask-1"];
+  const second = ["ask-thread", "ask-2"];
+  const seen: (string | undefined)[] = [];
+  function Reader(): null {
+    useEffect(() => {
+      seen.push(queryScreenState(queryClient, hashKey(first)));
+    });
+    return null;
+  }
+  function Card({ id }: { id: string }): null {
+    useQueriesOnScreen([["ask-thread", id]]);
+    return null;
+  }
+  const page = (id: string) =>
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(Reader),
+      createElement(Card, { id })
+    );
+  const view = render(page("ask-1"));
+  try {
+    view.rerender(page("ask-1"));
+    expect(seen).toEqual([undefined, "on"]);
+    view.rerender(page("ask-2"));
+    expect(seen).toEqual([undefined, "on", undefined]);
+    expect(queryScreenState(queryClient, hashKey(second))).toBe("on");
+  } finally {
+    view.unmount();
+  }
+  expect(queryScreenState(queryClient, hashKey(second))).toBeUndefined();
 });

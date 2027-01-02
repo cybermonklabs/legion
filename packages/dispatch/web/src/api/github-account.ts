@@ -1,6 +1,6 @@
 import type { GitHubAccountStatus } from "@legion/contracts";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import { api } from "./client";
@@ -18,8 +18,9 @@ export function useGitHubAccountSharing(
   account: GitHubAccountStatus | undefined
 ): void {
   const queryClient = useQueryClient();
-  const current = useRef(account);
-  current.current = account;
+  const changedElsewhere = useEffectEvent(
+    (partition: unknown) => account !== undefined && partition !== accountPartition(account)
+  );
   const channel = useRef<BroadcastChannel | undefined>(undefined);
   useEffect(() => {
     if (principalKey === undefined || typeof BroadcastChannel === "undefined") return;
@@ -34,8 +35,7 @@ export function useGitHubAccountSharing(
         !("partition" in data)
       )
         return;
-      const known = current.current;
-      if (known === undefined || data.partition === accountPartition(known)) return;
+      if (!changedElsewhere(data.partition)) return;
       invalidateGitHubSnippets();
       void readingAs(backgroundRead(), () =>
         queryClient.invalidateQueries({ queryKey: githubAccountQuery(principalKey).queryKey })
