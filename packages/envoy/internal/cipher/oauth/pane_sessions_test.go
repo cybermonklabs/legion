@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -39,12 +40,12 @@ func TestAPaneRegistrarWhoseEntryNamesNoPersonIsRefused(t *testing.T) {
 	jkt := thumbprint(t, newKey(t))
 
 	personless := kubernetes.Principal(personlessAccount)
-	_, err := f.provider.RegisterPaneSession(context.Background(), personless, "pane-of-no-person", jkt, 1)
+	_, err := f.provider.RegisterPaneSession(context.Background(), personless, serviceends.Origin{}, "pane-of-no-person", jkt, 1)
 	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), personless) {
 		t.Fatalf("the registration of a machine whose entry names no person = %v, want oauth.ErrMachineRefused naming %s", err, personless)
 	}
 
-	stored, err := f.provider.RegisterPaneSession(context.Background(), kubernetes.Principal(daemonAccount), "pane-of-ada", jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(context.Background(), kubernetes.Principal(daemonAccount), serviceends.Origin{}, "pane-of-ada", jkt, 1)
 	if err != nil || !stored.Applied || stored.JKT != jkt || stored.Generation != 1 {
 		t.Fatalf("the registration of a machine whose entry names a person = %+v, %v, want it applied, bound to %s at generation 1", stored, err, jkt)
 	}
@@ -73,18 +74,18 @@ func TestAPaneRegistrationUsesTheCommittedPolicy(t *testing.T) {
 	jkt := thumbprint(t, newKey(t))
 	registers := func(machine, session string) {
 		t.Helper()
-		stored, err := f.provider.RegisterPaneSession(ctx, machine, session, jkt, 2)
+		stored, err := f.provider.RegisterPaneSession(ctx, machine, serviceends.Origin{}, session, jkt, 2)
 		if err != nil || !stored.Applied || stored.JKT != jkt || stored.Generation != 2 {
 			t.Fatalf("%s registering %s = %+v, %v; want its key applied at generation 2", machine, session, stored, err)
 		}
-		late, err := f.provider.RegisterPaneSession(ctx, machine, session, thumbprint(t, newKey(t)), 1)
+		late, err := f.provider.RegisterPaneSession(ctx, machine, serviceends.Origin{}, session, thumbprint(t, newKey(t)), 1)
 		if err != nil || late.Applied || late.JKT != jkt || late.Generation != 2 || late.Replaced != "" || !late.ExpiresAt.Equal(stored.ExpiresAt) {
 			t.Errorf("%s registering %s at generation 1 = %+v, %v; want the generation 2 row unchanged", machine, session, late, err)
 		}
 	}
 	refuses := func(machine, session string) {
 		t.Helper()
-		stored, err := f.provider.RegisterPaneSession(ctx, machine, session, jkt, 2)
+		stored, err := f.provider.RegisterPaneSession(ctx, machine, serviceends.Origin{}, session, jkt, 2)
 		if !errors.Is(err, oauth.ErrMachineRefused) || stored.Applied {
 			t.Errorf("%s registering %s = %+v, %v; want ErrMachineRefused", machine, session, stored, err)
 		}
@@ -125,7 +126,7 @@ func TestAPaneRegistrationHoldsThePolicyHeadThroughTheWrite(t *testing.T) {
 
 	registered := make(chan error, 1)
 	go func() {
-		_, err := f.provider.RegisterPaneSession(ctx, machine, session, jkt, 1)
+		_, err := f.provider.RegisterPaneSession(ctx, machine, serviceends.Origin{}, session, jkt, 1)
 		registered <- err
 	}()
 	pid := testwait.UntilBeforeAnswer(t, "the pane registration to wait for its name", "the pane registration", registered, func() (int32, bool) {
@@ -161,17 +162,17 @@ func TestALegacyPaneOwnerComesFromTheCommittedPolicy(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, `insert into pane_session_registrars (session_name, machine) values ($1, $2)`, legacySession, oldMachine); err != nil {
 		t.Fatalf("write a legacy pane owner with no recorded person: %v", err)
 	}
-	if _, err := f.provider.RegisterPaneSession(ctx, oldMachine, ownedSession, jkt, 1); err != nil {
+	if _, err := f.provider.RegisterPaneSession(ctx, oldMachine, serviceends.Origin{}, ownedSession, jkt, 1); err != nil {
 		t.Fatalf("register a pane with a recorded person: %v", err)
 	}
 
 	activate()
-	stored, err := f.provider.RegisterPaneSession(ctx, candidate, legacySession, jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(ctx, candidate, serviceends.Origin{}, legacySession, jkt, 1)
 	var held *oauthstore.PaneSessionHeldError
 	if stored.Applied || !errors.As(err, &held) || held.Holder != oldMachine || held.Person != "" || held.Session != legacySession || held.Bound {
 		t.Errorf("registering %s after its legacy owner's account was removed = %+v, %v; want PaneSessionHeldError naming %s with no person", legacySession, stored, err, oldMachine)
 	}
-	if stored, err := f.provider.RegisterPaneSession(ctx, candidate, ownedSession, jkt, 1); err != nil || !stored.Applied {
+	if stored, err := f.provider.RegisterPaneSession(ctx, candidate, serviceends.Origin{}, ownedSession, jkt, 1); err != nil || !stored.Applied {
 		t.Fatalf("registering %s with its recorded person after its first machine was removed = %+v, %v; want it applied", ownedSession, stored, err)
 	}
 }
@@ -193,7 +194,7 @@ func TestANonPaneHolderComesFromTheCommittedPolicy(t *testing.T) {
 	principal, jkt := google.Principal(registrar.Account), thumbprint(t, newKey(t))
 	refuses := func(session, account string) {
 		t.Helper()
-		stored, err := f.provider.RegisterPaneSession(t.Context(), principal, session, jkt, 1)
+		stored, err := f.provider.RegisterPaneSession(t.Context(), principal, serviceends.Origin{}, session, jkt, 1)
 		var held *oauthstore.PaneSessionHeldError
 		if stored.Applied || !errors.As(err, &held) || !held.Bound || held.Holder != google.Principal(account) || held.Person != person {
 			t.Fatalf("registering %s = %+v, %v; want the live binding held for %s to refuse the registration", session, stored, err, person)
@@ -202,7 +203,7 @@ func TestANonPaneHolderComesFromTheCommittedPolicy(t *testing.T) {
 	refuses(droppedName, adasMachine.Account)
 	refuses(retainedName, retained.Account)
 	activate()
-	stored, err := f.provider.RegisterPaneSession(t.Context(), principal, droppedName, jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), principal, serviceends.Origin{}, droppedName, jkt, 1)
 	if err != nil || !stored.Applied || stored.JKT != jkt {
 		t.Errorf("registering %s after removing its holder = %+v, %v; want the pane key applied", droppedName, stored, err)
 	}
@@ -226,7 +227,7 @@ func (f *exchangeFixture) paneReplica(t *testing.T, changes ...func(*identities)
 
 func (f *exchangeFixture) registersPane(t *testing.T, machine, session string, key *ecdsa.PrivateKey, generation int64) {
 	t.Helper()
-	if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, key), generation); err != nil {
+	if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, key), generation); err != nil {
 		t.Fatalf("%s's registration of %s at generation %d: %v", machine, session, generation, err)
 	}
 }
@@ -338,7 +339,7 @@ func TestAPaneHeldNameStaysItsPersonsOnceItsHolderActsForAnother(t *testing.T) {
 				t.Fatalf("once the first machine's pane traded under %s, its binding reads %s, want %s", session, got, want)
 			}
 			var held *oauthstore.PaneSessionHeldError
-			if _, err := restarted.provider.RegisterPaneSession(t.Context(), moved, session, thumbprint(t, movedKey), 2); !errors.As(err, &held) {
+			if _, err := restarted.provider.RegisterPaneSession(t.Context(), moved, serviceends.Origin{}, session, thumbprint(t, movedKey), 2); !errors.As(err, &held) {
 				t.Fatalf("the moved machine's registration of %s = %v, want *oauthstore.PaneSessionHeldError", session, err)
 			}
 		})
@@ -362,7 +363,7 @@ func TestAPaneRegistrarCannotRegisterASessionAnEntryFixes(t *testing.T) {
 	f := fixedPaneFixture(t)
 	jkt := thumbprint(t, newKey(t))
 	daemon := kubernetes.Principal(daemonAccount)
-	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixedSession, jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, serviceends.Origin{}, fixedSession, jkt, 1)
 	if !errors.Is(err, exchange.ErrSessionInvalid) {
 		t.Errorf("the ordinary registrar's pane registration of %s = %+v, %v; want exchange.ErrSessionInvalid", fixedSession, stored, err)
 	}

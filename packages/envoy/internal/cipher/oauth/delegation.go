@@ -168,6 +168,7 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	}
 	session := oauthstore.NewExchangeSession()
 	session.SetDPoPJWKThumbprint(prior.GetDPoPJWKThumbprint())
+	session.Origin = prior.Origin
 	session.SetActorToken(actor)
 	session.SetSubjectToken(map[string]any{"sub": name, "may_act": map[string]any{"sub": token.subject}})
 	session.Subject, session.Username = name, principal
@@ -383,7 +384,16 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	txCtx, err := p.beginUnder(ctx, "", ask)
+	actorSignature := p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))
+	var lockActor func() error
+	txCtx, err := p.beginUnder(ctx, "", func(tx context.Context) error {
+		var err error
+		lockActor, err = p.store.HoldDelegationActor(tx, actorSignature)
+		if err != nil {
+			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+		return nil
+	}, ask)
 	if err != nil {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
@@ -398,7 +408,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	if err := p.store.LockDelegationActor(txCtx, p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))); err != nil {
+	if err := lockActor(); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
 			actor = nil

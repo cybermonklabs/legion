@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +27,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func buildTesterFile(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	job := filepath.Join(dir, "native.json")
+	if err := os.WriteFile(job, []byte(`{"spec":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(map[string]any{
+		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
+		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
+		"workers": map[string]any{
+			"dispatch":            map[string]any{"server": "https://worker.example.invalid"},
+			"theorem-us-central1": map[string]any{"server": "https://second-worker.example.invalid"},
+		},
+	})
+	path := filepath.Join(dir, "tester.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 func mapWithout(base map[string]string, keys ...string) map[string]string {
 	out := make(map[string]string, len(base))
@@ -285,8 +309,15 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		}
 		t.Run(row.Name, func(t *testing.T) {
 			t.Parallel()
-			validFile := brokerCA
-			if row.Name != "DISPATCH_BROKER_CA_FILE" {
+			var validFile string
+			switch row.Name {
+			case "DISPATCH_BROKER_CA_FILE":
+				validFile = brokerCA
+			case "ENVOY_MESSAGE_ID_KEY_FILE":
+				validFile = writeFile(t, "message-id-key", strings.Repeat("a", 64))
+			case "DISPATCH_MERGE_BOT_BUILD_TESTER_FILE":
+				validFile = buildTesterFile(t)
+			default:
 				value := tc.validFileValue
 				if value == "" {
 					value = "file-fixture"

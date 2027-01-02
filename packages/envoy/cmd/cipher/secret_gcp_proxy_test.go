@@ -84,7 +84,7 @@ func (gcpAirlockGrant) AirlockCheck(_ context.Context, grantID string) (string, 
 
 func (gcpAirlockGrant) PolicyVersion() string { return gcpAirlockPolicy }
 
-func (gcpAirlockGrant) AirlockAccessPlaceholder(context.Context, string, string, string) (string, error) {
+func (gcpAirlockGrant) AirlockAccessPlaceholder(context.Context, string, string, string, string) (string, error) {
 	return "", fmt.Errorf("this grant has no Azure exchange")
 }
 

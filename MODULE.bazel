@@ -686,10 +686,6 @@ dispatch_release_sources.release(
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_recipient_order_previous_source",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
-)
-dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
@@ -721,7 +717,6 @@ use_repo(
     "dispatch_earlier_page_release_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
-    "dispatch_recipient_order_previous_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",

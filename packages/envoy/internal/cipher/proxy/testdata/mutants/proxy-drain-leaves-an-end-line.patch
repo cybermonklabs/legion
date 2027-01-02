@@ -5,16 +5,17 @@
 
 --- a/packages/envoy/internal/cipher/proxy/follow.go
 +++ b/packages/envoy/internal/cipher/proxy/follow.go
-@@ -417,7 +417,7 @@
+@@ -479,8 +479,8 @@
  	}
  	u.over = true
+ 	u.why = why
  	u.rec.endedBy(why.code)
 -	s.answering.begin()
 +	// MUTANT: nothing waits for the line.
  	return true
  }
  
-@@ -426,7 +426,6 @@
+@@ -489,7 +489,6 @@
  	go func() {
  		fields := append(dialFields(u.grant, u.host, "", ""), "code", why.code, "reason", why.why)
  		s.log.Info(unreadEndedMessage, append(answer.ClipFields(fields), s.completions.EndFields()...)...)

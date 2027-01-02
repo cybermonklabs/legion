@@ -476,7 +476,7 @@ func main() {
 	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
 	enr, err := enroll.New(&enroll.Service{
-		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
+		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		Live: current, PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons,
 	}, requests.PendingEnder{})

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -45,10 +46,13 @@ var (
 // naming no session, whose Principal is the machine identity the token proves: the pane routes'
 // caller and registrar. A token of an issuer whose key set or discovery document could not be read
 // is answered an error wrapping oidc.ErrIssuerUnavailable, which decided nothing.
-func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (exchange.Claims, error) {
+//
+// It answers the token's origin beside them, and leaves it to its caller to ask whether the operator
+// has ended it. The times of a Google token are held to googleTokenTimes instead.
+func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (claims exchange.Claims, from serviceends.Origin, err error) {
 	tt, provider, ok := p.exchange.Registry.TokenType(tokenType)
 	if !ok || tt.ActorOnly || !tt.Configured() {
-		return exchange.Claims{}, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
+		return exchange.Claims{}, from, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
 	}
 	keysCtx := exchangeKeysContext(ctx, p.exchange.KeysWaitArm, readLimit(p.exchange.KeysReadLimit))
 	validate := keyFunc(keysCtx, tt.Keys)
@@ -59,45 +63,49 @@ func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string
 	var validation *jwt.ValidationError
 	switch {
 	case errors.As(err, &validation) && (errors.Is(validation.Inner, oidc.ErrKeySet) || errors.Is(validation.Inner, oidc.ErrIssuerUnavailable)):
-		return exchange.Claims{}, fmt.Errorf("%w: %w", oidc.ErrIssuerUnavailable, validation.Inner)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", oidc.ErrIssuerUnavailable, validation.Inner)
 	case errors.As(err, &validation) && validation.Has(jwt.ValidationErrorExpired):
-		return exchange.Claims{}, ErrMachineTokenExpired
+		return exchange.Claims{}, from, ErrMachineTokenExpired
 	case err != nil:
-		return exchange.Claims{}, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
 	token := parsed.Claims.ToMapClaims()
 	window := tt.Tolerance
 	if window == 0 {
 		window = time.Hour
 	}
-	now := time.Now()
-	if issued, named := numericDate(token, "iat"); named && issued.Add(window).Before(now) {
-		return exchange.Claims{}, fmt.Errorf("%w: its iat is too far in the past", ErrMachineTokenInvalid)
+	now, google := time.Now(), tokenType == oauthwire.SubjectTokenTypeGoogle
+	if issued, named := numericDate(token, "iat"); named && !google && issued.Add(window).Before(now) {
+		return exchange.Claims{}, from, fmt.Errorf("%w: its iat is too far in the past", ErrMachineTokenInvalid)
 	}
 	expiry, named := numericDate(token, "exp")
 	switch {
 	case !named:
-		return exchange.Claims{}, fmt.Errorf("%w: it carries no exp", ErrMachineTokenInvalid)
-	case now.Add(window).Before(expiry):
-		return exchange.Claims{}, fmt.Errorf("%w: its exp is too far in the future", ErrMachineTokenInvalid)
+		return exchange.Claims{}, from, fmt.Errorf("%w: it carries no exp", ErrMachineTokenInvalid)
+	case !google && now.Add(window).Before(expiry):
+		return exchange.Claims{}, from, fmt.Errorf("%w: its exp is too far in the future", ErrMachineTokenInvalid)
 	}
 	if iss, _ := token["iss"].(string); tt.Issuer != "" && iss != tt.Issuer {
-		return exchange.Claims{}, fmt.Errorf("%w: its iss is not %s", ErrMachineTokenInvalid, tt.Issuer)
+		return exchange.Claims{}, from, fmt.Errorf("%w: its iss is not %s", ErrMachineTokenInvalid, tt.Issuer)
 	}
 	if tt.SingleUse {
 		jti, _ := token["jti"].(string)
 		if jti == "" || p.store.SetTokenExchangeCustomJWT(ctx, jti, expiry) != nil {
-			return exchange.Claims{}, fmt.Errorf("%w: its jti is missing or was presented before", ErrMachineTokenInvalid)
+			return exchange.Claims{}, from, fmt.Errorf("%w: its jti is missing or was presented before", ErrMachineTokenInvalid)
 		}
 	}
 	if err := p.audience(tt, token); err != nil {
-		return exchange.Claims{}, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
-	claims, err := provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+	origin, err := p.platformOrigin(tokenType, token)
 	if err != nil {
-		return exchange.Claims{}, fmt.Errorf("%w: %w", ErrMachineRefused, err)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
-	return claims, nil
+	claims, err = provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+	if err != nil {
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineRefused, err)
+	}
+	return claims, origin.Platform(), nil
 }
 
 // numericDate reads the NumericDate claim name of token, as a claim map decoded from JSON holds
@@ -141,7 +149,7 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
 // bound before names were bound to a person belongs to the person its machine's entry names under
 // the deciding policy (entryPerson). The registration holds that policy's head through its write.
-func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
+func (p *Provider) RegisterPaneSession(ctx context.Context, machine string, from serviceends.Origin, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
 	}
@@ -154,7 +162,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 		return oauthstore.PaneSessionRegistration{}, err
 	}
 	for tries := (policy.Tries{}); tries.Under(set); {
-		stored, err := p.registerPaneUnder(ctx, set, listing, session, jkt, generation)
+		stored, err := p.registerPaneUnder(ctx, set, listing, from, session, jkt, generation)
 		if !errors.Is(err, ErrRegistrationOvertaken) {
 			return stored, err
 		}
@@ -165,7 +173,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	return oauthstore.PaneSessionRegistration{}, policyUnusable(errPolicyMoved)
 }
 
-func (p *Provider) registerPaneUnder(ctx context.Context, set *policy.Set, listing exchange.Listing, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
+func (p *Provider) registerPaneUnder(ctx context.Context, set *policy.Set, listing exchange.Listing, from serviceends.Origin, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	machine := listing.Principal
 	if !machineListed(set, listing) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the committed policy lists %s for no service", ErrMachineRefused, machine)
@@ -180,18 +188,15 @@ func (p *Provider) registerPaneUnder(ctx context.Context, set *policy.Set, listi
 	}
 	registrant := oauthstore.PaneRegistrant{
 		Machine: machine,
+		Origin:  from,
 		Person:  listing.Person,
 		PersonOf: func(holder string) string {
 			return p.entryPerson(set, holder)
 		},
 	}
 	return p.store.RegisterPaneSessionWithFence(ctx, registrant, session, jkt, generation, func(tx context.Context) error {
-		holds, err := headHolds(tx, set)
-		if err != nil {
+		if err := holdRegistrationPolicy(tx, set); err != nil {
 			return err
-		}
-		if !holds {
-			return ErrRegistrationOvertaken
 		}
 		return p.heldForAnotherPerson(tx, set, session, listing.Person)
 	})

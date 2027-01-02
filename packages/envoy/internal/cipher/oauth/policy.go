@@ -188,10 +188,10 @@ var errPolicyMoved = fmt.Errorf("%w: it moved again each time the request was de
 // refusal. ask runs outside any transaction, and more than once where more than one policy
 // activates. It answers an OAuth error or ask's.
 //
-// person is whose sign-in the trade records, "" for a trade that records none. Recording it takes
-// that person's lock, so the transaction takes it first and the head's share second, in each try. A
-// trade that shared the head while it waited for its person would hold an activation up for as long.
-func (p *Provider) beginUnder(ctx context.Context, person string, ask func(context.Context) error) (context.Context, error) {
+// admit discovers and admits the trade's origins before any row lock. person is whose sign-in the
+// trade records, "" for a trade that records none. That person's lock comes before the head's share
+// so a trade waiting for a person does not hold up an activation.
+func (p *Provider) beginUnder(ctx context.Context, person string, admit, ask func(context.Context) error) (context.Context, error) {
 	set, err := p.policySet(ctx)
 	if err != nil {
 		return nil, err
@@ -200,6 +200,12 @@ func (p *Provider) beginUnder(ctx context.Context, person string, ask func(conte
 		tx, err := p.store.BeginTX(ctx)
 		if err != nil {
 			return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+		if admit != nil {
+			if err := admit(tx); err != nil {
+				_ = p.store.Rollback(tx)
+				return nil, err
+			}
 		}
 		holds := false
 		if err = lockPerson(tx, person); err == nil {
@@ -254,15 +260,7 @@ func headHolds(tx context.Context, set *policy.Set) (bool, error) {
 // longer the committed one. It wrote nothing, and its registrar is to be checked again.
 var ErrRegistrationOvertaken = fmt.Errorf("%w: it moved after the registrar was checked", policy.ErrPolicyStale)
 
-// registerUnder runs write, a registration, in a transaction that holds the committed head's row
-// first. under is the policy its registrar was checked with, so no activation that takes the
-// registrar out commits between that check and the registration.
-func (p *Provider) registerUnder(ctx context.Context, under *policy.Set, write func(tx context.Context) error) error {
-	tx, err := p.store.BeginTX(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = p.store.Rollback(tx) }()
+func holdRegistrationPolicy(tx context.Context, under *policy.Set) error {
 	holds, err := headHolds(tx, under)
 	if err != nil {
 		return err
@@ -270,8 +268,5 @@ func (p *Provider) registerUnder(ctx context.Context, under *policy.Set, write f
 	if !holds {
 		return ErrRegistrationOvertaken
 	}
-	if err := write(tx); err != nil {
-		return err
-	}
-	return p.store.Commit(tx)
+	return nil
 }

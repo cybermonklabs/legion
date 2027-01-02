@@ -21,6 +21,7 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"authelia.com/provider/oauth2/storage"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -639,8 +640,12 @@ func (s *Store) insertAccessToken(ctx context.Context, signature string, request
 	if err != nil {
 		return err
 	}
+	origin, err := storedOrigin(request)
+	if err != nil {
+		return err
+	}
 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_access_tokens (signature, request_id, credential_id, request, expires_at, signer_key_id)
-		values ($1, $2, $3, $4, $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer)
+		values ($1, $2, $3, jsonb_set($4, '{session,origin}', $7), $5, $6)`, signature, request.GetID(), credential, raw, expiry(session, oauth2.AccessToken), signer, origin)
 	if err != nil {
 		return fmt.Errorf("store access token: %w", err)
 	}
@@ -664,14 +669,18 @@ func (s *Store) insertNarrowedToken(ctx context.Context, signature string, reque
 	if err != nil {
 		return err
 	}
+	origin, err := storedOrigin(request)
+	if err != nil {
+		return err
+	}
 	var named any
 	if credential != "" {
 		named = credential
 	}
 	_, err = s.db(ctx).Exec(ctx, `insert into oauth_narrowed_access_tokens
 		(signature, request_id, credential_id, request, expires_at, subject_signature, jwk_thumbprint, signer_key_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint(), signer)
+		values ($1, $2, $3, jsonb_set($4, '{session,origin}', $9), $5, $6, $7, $8)`,
+		signature, request.GetID(), named, raw, expiry(session, oauth2.AccessToken), subject, session.GetDPoPJWKThumbprint(), signer, origin)
 	if err != nil {
 		return fmt.Errorf("store narrowed access token: %w", err)
 	}
@@ -698,25 +707,35 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 	return nil
 }
 
-const NarrowedLive = `n.active and n.expires_at > now()
+// NarrowedLive is the SQL condition that the row n of oauth_narrowed_access_tokens is a live token: neither it
+// nor the access token that it was traded from comes from an authority that has ended.
+var NarrowedLive = narrowedLive(`(select origin.live from ` + originSQL("n.request") + ` origin)`)
+
+func narrowedLive(origin string) string {
+	return `n.active and n.expires_at > now() and ` + origin + `
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
 	and (n.subject_signature is null or exists (select 1 from oauth_access_tokens subject
-		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()))`
+		where subject.signature = n.subject_signature and subject.active and subject.expires_at > now()
+			and (select origin.live from ` + originSQL("subject.request") + ` origin)))`
+}
 
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
 	return s.getToken(ctx, accessTokenRow("$1"), signature, session)
 }
 
 // accessTokenRow is the query that reads the row of the access token whose signature is the SQL
-// expression signature, from either table: its stored request and whether it is live, by the
-// liveness rule of its table (GetAccessTokenSession). It is the one text of that read, which a
-// single token's read (GetAccessTokenSession) and a batch's (GetAccessTokenSessions) share. A
-// signature names at most one row: each is the HMAC of a token's own random key.
+// expression signature, from either table: its stored request, whether it is live, by the
+// liveness rule of its table (GetAccessTokenSession), and its origin (originSQL). It is the one
+// text of that read, which a single token's read (GetAccessTokenSession) and a batch's
+// (GetAccessTokenSessions) share. A signature names at most one row: each is the HMAC of a token's
+// own random key.
 func accessTokenRow(signature string) string {
-	return `select a.request, a.active from oauth_access_tokens a where a.signature = ` + signature + `
+	return `select a.request, a.active and origin.live as active, origin.origin
+		from oauth_access_tokens a cross join lateral ` + originSQL("a.request") + ` origin where a.signature = ` + signature + `
 		union all
-		select n.request, ` + NarrowedLive + ` from oauth_narrowed_access_tokens n where n.signature = ` + signature
+		select n.request, ` + narrowedLive("origin.live") + `, origin.origin
+		from oauth_narrowed_access_tokens n cross join lateral ` + originSQL("n.request") + ` origin where n.signature = ` + signature
 }
 
 // TokenSession is what GetAccessTokenSessions reads for one signature: what GetAccessTokenSession
@@ -766,7 +785,7 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 	}
 	var both pgx.Batch
 	both.Queue(findByKeys)
-	both.Queue(`select t.position, state.request, state.active
+	both.Queue(`select t.position, state.request, state.active, state.origin
 		from unnest($1::text[]) with ordinality as t(signature, position)
 		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures).Query(func(rows pgx.Rows) error {
 		decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
@@ -795,6 +814,7 @@ type tokenRow struct {
 	at      *TokenSession
 	raw     []byte
 	active  bool
+	origin  *Origin
 	session oauth2.Session
 }
 
@@ -811,7 +831,7 @@ func (s *Store) decodeTokenRow(ctx context.Context, row tokenRow) {
 			row.at.Request, row.at.Err = nil, err
 		}
 	}()
-	row.at.Request, row.at.Err = s.tokenOf(ctx, row.raw, row.active, row.session)
+	row.at.Request, row.at.Err = s.tokenOf(ctx, row.raw, row.active, row.origin, row.session)
 }
 
 // readTokenRows reads GetAccessTokenSessions's rows into undecoded, each with the TokenSession of
@@ -826,8 +846,9 @@ func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.
 			position int64
 			raw      []byte
 			active   bool
+			origin   *Origin
 		)
-		if err := rows.Scan(&position, &raw, &active); err != nil {
+		if err := rows.Scan(&position, &raw, &active, &origin); err != nil {
 			return err
 		}
 		if position < 1 || position > int64(len(read)) {
@@ -837,7 +858,7 @@ func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.
 			return fmt.Errorf("the statement answered position %d twice", position)
 		}
 		given[position-1] = true
-		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
+		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, origin: origin, session: newSession()}
 	}
 	return rows.Err()
 }
@@ -896,7 +917,7 @@ func (s *Store) CreateRefreshTokenSession(ctx context.Context, signature string,
 }
 
 func (s *Store) GetRefreshTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
-	return s.getToken(ctx, `select request, active and (grace_until is null or grace_until >= now())
+	return s.getToken(ctx, `select request, active and (grace_until is null or grace_until >= now()), null::jsonb
 		from oauth_refresh_tokens where signature = $1`, signature, session)
 }
 
@@ -904,23 +925,27 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 	var (
 		raw    []byte
 		active bool
+		origin *Origin
 	)
-	err := ReadByKey(ctx, s.db(ctx), query, signature, &raw, &active)
+	err := ReadByKey(ctx, s.db(ctx), query, signature, &raw, &active, &origin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, oauth2.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read token session: %w", err)
 	}
-	return s.tokenOf(ctx, raw, active, session)
+	return s.tokenOf(ctx, raw, active, origin, session)
 }
 
 // tokenOf decodes one token row and applies its liveness result. Both scalar and batch reads
 // hydrate before testing active, so an unreadable stored row is never reported as inactive.
-func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oauth2.Session) (oauth2.Requester, error) {
+func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, origin *Origin, session oauth2.Session) (oauth2.Requester, error) {
 	request := oauth2.NewRequest()
 	if err := s.hydrate(ctx, raw, session, &storedRequest{Request: request}); err != nil {
 		return nil, err
+	}
+	if exchanged, ok := session.(*ExchangeSession); ok && origin != nil {
+		exchanged.Origin = *origin
 	}
 	if !active {
 		return request, oauth2.ErrInactiveToken
@@ -1086,17 +1111,21 @@ func EndCredential(ctx context.Context, tx pgx.Tx, credentialID string) (int, er
 	return int(tag.RowsAffected()), nil
 }
 
-// RetireCredentialTokens ends the credential's access tokens and leaves their rows to the sweep, since a
+// RetireCredentialTokens ends the access tokens of credentials and leaves their rows to the sweep, since a
 // later loss names a token by its row. It deletes the refresh tokens: one that has only ended counts as
-// reused when it comes again, and revokes the login.
-func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentialID string) error {
-	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = $1`, credentialID); err != nil {
-		return fmt.Errorf("delete the credential's refresh tokens: %w", err)
+// reused when it comes again, and revokes the login. Connections can stand on a credential that still runs or
+// that had an active token, so those are the ended rights.
+func RetireCredentialTokens(ctx context.Context, tx pgx.Tx, credentials []uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `delete from oauth_refresh_tokens where credential_id = any($1)`, credentials); err != nil {
+		return fmt.Errorf("delete the credentials' refresh tokens: %w", err)
 	}
-	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
-		return fmt.Errorf("end the credential's access tokens: %w", err)
+	if _, err := tx.Exec(ctx, `with ended as (`+EndTokensSQL(`credential_id = any($1)`)+` returning t.credential_id)
+		insert into ended_rights (kind, record, cause)
+		select 'credential', id::text, 'credential_retired' from launcher_credentials
+			where id = any($1) and (expires_at > now() or id in (select credential_id from ended)) order by id`, credentials); err != nil {
+		return fmt.Errorf("end the credentials' access tokens: %w", err)
 	}
-	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")
+	return nil
 }
 
 const jtiRetentionMargin = time.Minute

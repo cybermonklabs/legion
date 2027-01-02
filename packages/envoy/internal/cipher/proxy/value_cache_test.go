@@ -1247,9 +1247,9 @@ func (g *gatedGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder str
 	return g.fakeGrants.ProxyPlaceholderGrant(ctx, placeholder)
 }
 
-func (g *gatedGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
+func (g *gatedGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollmentID, name, slot string) (string, error) {
 	if err := g.waitUnlessEnded(ctx, "access "+name); err != nil {
 		return "", err
 	}
-	return g.fakeGrants.AirlockAccessPlaceholder(ctx, grantID, name, slot)
+	return g.fakeGrants.AirlockAccessPlaceholder(ctx, grantID, enrollmentID, name, slot)
 }

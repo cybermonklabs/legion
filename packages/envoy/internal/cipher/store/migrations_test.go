@@ -62,7 +62,7 @@ func TestPolicyActivationRefusesADatabaseWithASilentProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const activation = "0090_policy_activation.up.sql"
+	const activation = "0093_policy_activation.up.sql"
 	older, newer := fstest.MapFS{}, fstest.MapFS{}
 	for _, migration := range migrations {
 		name := "migrations/" + migration.Name

@@ -420,8 +420,6 @@ func (f *fakeGrants) AirlockConnection(ctx context.Context, placeholder string) 
 	}
 	conn.Policy = f.policyLocked()
 	if conn.Paused != nil {
-		// A paused grant (pauseGrant) opens no connection of its own: the broker's read refuses it
-		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
 		return conn, *conn.Paused
 	}
 	return conn, nil
@@ -538,7 +536,7 @@ func (f *fakeGrants) connectionReads() int {
 // string for one (grant, name, slot) however often it is asked for, and written into the
 // grant's names, as the broker's own row is, so a connection opened after it carries it and one
 // opened before does not.
-func (f *fakeGrants) AirlockAccessPlaceholder(_ context.Context, grantID, name, slot string) (string, error) {
+func (f *fakeGrants) AirlockAccessPlaceholder(_ context.Context, grantID, _, name, slot string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.accessCalls++

@@ -894,12 +894,12 @@ Lower the budget only in a later apply, after the old pods have stopped.
 When splitting an all-role Deployment into separate API/rooms and worker Deployments, budget the old all-role pods at their old build's `dispatchConnectionsPerPod` and configured pool sizes until they stop, not at the new API pods' demand.
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
-the other databases keep 171, four Legion daemons at a pool of 32 each, the secrets broker's 39 during its roll (two replicas and a surge pod, each at 10 pooled connections and three `LISTEN` connections) and 1 for its lock watch, and 3 of `cloudsqladmin`.
+The other databases keep 174 connections. Four Legion daemons have pools of 32 each. The secrets broker uses 42 connections during its roll, with two replicas and one surge pod. Each pod can open 10 pooled connections, three `LISTEN` connections and one separate connection to record the end of a pod or account. The broker adds one connection for its migration lock watch, and `cloudsqladmin` uses three.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
 Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
 The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
 This account assumes `migrateStep` off.
-With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1015` with the bridge, and raise `maxConnections` by twice that bound, from 916 to 1206 in the block below.
+With it on, the two migrate Jobs are a sixth and a seventh process. Set `roles.server: 1015` with the bridge to cover seven processes, and raise `maxConnections` by twice the per-process bound, from 919 to 1209 in the block below.
 The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 11 together.
 With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
@@ -911,14 +911,14 @@ Declare each concurrently running operator in `otherProcesses`, with its command
 `lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
-The instance's budget is 800 less 171 less 3, 626.
-With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 626, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+The instance's budget is 800 less 174 less 3, leaving 623 connections.
+With no backfill Job or other operator declared, the account holds `roles.server` + 11, or 736 at the bridge bound. At that `max_connections` the component refuses the account until `maxConnections` covers it.
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
 connectionBudget:
-  maxConnections: 916
-  otherDatabases: 171
+  maxConnections: 919
+  otherDatabases: 174
   roles:
     server: 725
   otherProcesses:
@@ -930,11 +930,11 @@ connectionBudget:
 ```
 
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 53 }` or `- { kind: backfill-graph-store, count: 1, connections: 53 }` adds 53 to the account, and with both 106; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
-The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
+The other databases' backends also exceed 174 while the daemons roll. Over 24 hours the four daemon databases each reached 53 to 63 connections, and all the other databases together reached 193. At `max_connections` 800 that leaves a budget of 604.
 So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 53 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` (Dispatch role Deployments), setting `shared` to the `requests` pool's peak (the server's system pool) that a measurement under the deployment's own load reads, plus the 4 connections of the request pool (`store.requestPartSize`), or 2 in an entry that runs `worker` alone, and plus `store.IndexBuildConnections` in an entry whose roles include `worker`, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.
-Keeping the daemons' pools within the example's budget keeps the other databases' backends within what `otherDatabases` declares.
+Use the peak number of connections during the daemon rollout when setting `otherDatabases` for that apply.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -103,31 +104,32 @@ type paneSessionResponse struct {
 // because its issuer's discovery document or key set could not be read, is 503
 // ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable); and a verified token the
 // exchange's own decision refuses, an identity no entry lists among them, is 403 MACHINE_REFUSED,
-// with the decision's words, which name the identity and never repeat the token.
-func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.Claims, bool) {
+// with the decision's words, which name the identity and never repeat the token. A machine that the
+// operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE while that cannot be read.
+func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (machine exchange.Claims, from serviceends.Origin, ok bool) {
 	recorder := answer.FromContext(r.Context())
 	recorder.NoteCaller(answer.CallerUnauthenticated, "")
 	if s.refuseAccountAddress(w, r, noPower) {
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	}
-	claims, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
+	machine, from, err := s.deps.OAuth.VerifyMachineToken(r.Context(), r.Header.Get(subjectTokenTypeHeader), bearer(r))
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the machine subject token", err)
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	case errors.Is(err, oauth.ErrMachineTokenExpired):
 		writeError(w, http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED", "the machine subject token has expired")
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	case errors.Is(err, oauth.ErrMachineRefused):
 		writeError(w, http.StatusForbidden, "MACHINE_REFUSED", err.Error())
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID",
 			"the machine subject token does not verify as the token exchange verifies the subject token of the type "+subjectTokenTypeHeader+" names")
-		return exchange.Claims{}, false
+		return exchange.Claims{}, from, false
 	}
-	recorder.NoteCaller(answer.CallerService, claims.Principal)
-	return claims, true
+	recorder.NoteCaller(answer.CallerService, machine.Principal)
+	return machine, from, !s.refuseServiceEnded(w, r, from)
 }
 
 // registerPaneSession is POST /v1/oauth/exchange/pane-sessions: a box's own daemon, presenting
@@ -169,7 +171,7 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // replaced when it took a key off a live row, since the registrar is the authority here and these
 // lines are the one record of which pane may trade under which name.
 func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
-	machine, ok := s.paneMachine(w, r)
+	machine, from, ok := s.paneMachine(w, r)
 	if !ok {
 		return
 	}
@@ -182,7 +184,10 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("%s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", machine.Principal))
 		return
 	}
-	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, body.Session, body.Thumbprint, body.Generation)
+	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, from, body.Session, body.Thumbprint, body.Generation)
+	if refuseEndedRight(w, err) {
+		return
+	}
 	var held *oauthstore.PaneSessionHeldError
 	switch {
 	case errors.Is(err, oauth.ErrPaneRegistrarNotListed):
@@ -278,7 +283,7 @@ type paneSessionReleaseResponse struct {
 // commits lives to its own expiry. Each release is logged at Info naming the machine, the session,
 // the generation and the count.
 func (s *server) releasePaneSession(w http.ResponseWriter, r *http.Request) {
-	machine, ok := s.paneMachine(w, r)
+	machine, _, ok := s.paneMachine(w, r)
 	if !ok {
 		return
 	}

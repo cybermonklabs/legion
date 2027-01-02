@@ -5,12 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -229,7 +229,7 @@
+@@ -241,7 +241,7 @@
  	defer w.mu.Unlock()
  	w.seq++
  	call.joined = w.seq
--	call.presented = s.joinLocked(now, admitted.presented, presented.GrantID, info.password, holdSubjectOf(presented), call)
-+	call.presented = s.joinLocked(now, now, presented.GrantID, info.password, holdSubjectOf(presented), call)
+-	call.presented = s.joinLocked(now, admitted.presented, presented, info.password, call)
++	call.presented = s.joinLocked(now, now, presented, info.password, call)
  	call.handled = call.presented
  	if info.handledBy != "" {
- 		call.handled = s.joinLocked(now, admitted.handled, info.grant.GrantID, info.handledBy, holdSubjectOf(info.grant), call)
+ 		call.handled = s.joinLocked(now, admitted.handled, info.grant, info.handledBy, call)

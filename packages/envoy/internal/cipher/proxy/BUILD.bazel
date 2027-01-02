@@ -1,6 +1,8 @@
 load("//bazel:controls.bzl", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+_PROXY_HTTP1_ENV = {"AIRLOCK_PROXY_TEST_PROTOCOL": "http/1.1"}
+
 # The tests of the last check before a send, in a target of their own that the controls below run.
 _SEND_TESTS = [
     "TestAHeadThatCannotBeReadSendsNothing",
@@ -72,6 +74,7 @@ go_library(
         "intermediate.go",
         "leftover.go",
         "legion_full_suite_status.go",
+        "plain.go",
         "proxy.go",
         "proxy_caller.go",
         "record.go",
@@ -175,6 +178,7 @@ go_test(
         "roster_unavailable_test.go",
         "scope_token_test.go",
         "send_test.go",
+        "service_end_open_calls_test.go",
         "slack_test.go",
         "slow_reading_test.go",
         "trailer_test.go",
@@ -189,7 +193,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [],  # keep
     embed = [":proxy"],
-    env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "http/1.1"},  # keep
+    env = _PROXY_HTTP1_ENV,  # keep
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
@@ -203,6 +207,8 @@ go_test(
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthstore",
@@ -221,6 +227,7 @@ go_test(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/serviceends",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
@@ -282,6 +289,7 @@ go_test_part(
         name = "control_" + fault.replace("-", "_") + "_run",
         size = "small",
         deadline = 60,
+        env = _PROXY_HTTP1_ENV,
         filter = test,
         library = ":proxy",
         message = printed,

@@ -231,8 +231,6 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 					return struct{}{}, left < watchInterval || read()
 				})
 				if reading.ended == "" && reading.want != "" {
-					// A command that has not read its answer closeBound after the cut loses it with its
-					// connection, so the clock waits for the answers.
 					awaitEnds("at the reading whose values read is refused", func(i int, call openCall) bool {
 						return i < len(dependency.open) && call.carries
 					}, read)
@@ -252,7 +250,7 @@ func TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt(t *testing.T)
 func watchHasRead(s *Server, grantID string, fake *clocktest.Fake) bool {
 	now := fake.Now()
 	s.carried.mu.Lock()
-	g := s.carried.watches[grantID]
+	g := watchOf(s.carried, grantID)
 	read := g == nil || g.due.After(now)
 	s.carried.mu.Unlock()
 	return read && readingsEnded(s, now)
@@ -285,7 +283,6 @@ func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 			return grants.readsOf(workerPlaceholder)[from:]
 		}
 	}
-	// ends revokes the grant and moves the clock on by after, to a moment of the grid.
 	ends := func(t *testing.T, r *rig, call *heldCall, after time.Duration) {
 		t.Helper()
 		r.grants.endGrant(workerPlaceholder, testGrantID)
@@ -336,7 +333,7 @@ func TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid(t *testing.T) {
 		awaitWatchesArmed(t, r, first.Add(watchInterval))
 		fake.Advance(time.Second)
 		for _, age := range []time.Duration{0, 2 * time.Second, 3 * time.Second, time.Second, 2 * time.Second, watchInterval + time.Second} {
-			standingCall(t, r, workerPlaceholder, requests.AirlockConnection{GrantID: testGrantID}, fake.Now().Add(-age), func(*cutCall) {})
+			standingCall(t, r, workerPlaceholder, testConnection(), fake.Now().Add(-age), func(*cutCall) {})
 		}
 		forward := first.Add(2 * time.Second)
 		if due := nextReadings(r.proxy)[testGrantID]; !due.Equal(forward) {

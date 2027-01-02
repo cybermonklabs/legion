@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/enroll/enroll.go
 +++ b/packages/envoy/internal/cipher/enroll/enroll.go
-@@ -274,9 +274,7 @@
+@@ -284,9 +284,7 @@
  	if person == "" || set == nil || s.ServiceLogins == nil && set.Attribution().Machines == nil {
  		return person
  	}

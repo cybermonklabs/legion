@@ -919,7 +919,7 @@ func readPolicyAddresses(ctx context.Context, q policyReader) ([]PolicyAddress, 
 
 // RetirePolicyAddress takes an address with no registered process off the inventory. It refuses one
 // with any, a silent one included, since silence does not prove that its process cannot still
-// answer. Since migration 0090, the table also keeps that row when its address is retired.
+// answer. Since migration 0093, the table also keeps that row when its address is retired.
 // The method answers whether the address went and how many processes were registered at it.
 func (s *Store) RetirePolicyAddress(ctx context.Context, serves string) (retired bool, registered int, err error) {
 	err = s.retiring(ctx, func(tx pgx.Tx) error {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -647,6 +648,12 @@ func TestAirlockConnectionNamesTheEndOfAGrantThatIsNotLive(t *testing.T) {
 					update grants set revoked_at = (select revoked_at from ended), revoked_by = 'broker' where id = $1 returning revoked_at`, grantID, enr)
 			},
 			revokedBy: func(string) string { return "broker" },
+		},
+		{
+			name: "a grant whose enrollment the end of its pod took, which cut its lease first", why: GrantEnrollmentEnded,
+			end: func(t *testing.T, m *Machine, enr, _ string) time.Time {
+				return at(t, m, `update enrollments set lease_expires_at = $2, revoked_at = now() where id = $1 returning revoked_at`, enr, enroll.LeaseCut)
+			},
 		},
 		{
 			name: "a grant a person revoked an hour before its enrollment ended", why: GrantRevoked,

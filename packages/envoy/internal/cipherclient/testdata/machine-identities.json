@@ -57,9 +57,7 @@
     {
       "kind": "aws",
       "clients": ["go"],
-      "variables": [
-        { "name": "AGENT_SECRETS_MACHINE_AUDIENCE", "example": "cipher-aws-example" }
-      ]
+      "variables": [{ "name": "AGENT_SECRETS_MACHINE_AUDIENCE", "example": "cipher-aws-example" }]
     },
     {
       "kind": "device-login",

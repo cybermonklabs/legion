@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -26,6 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // activatingClock is an exchange's clock at whose first read an activation lands. A trade reads it
@@ -307,6 +312,66 @@ func TestASignInWaitsForItsPersonBeforeItSharesTheHead(t *testing.T) {
 	}
 }
 
+func TestATradeWaitsForItsOriginBeforeItSharesTheHead(t *testing.T) {
+	t.Parallel()
+	const daemonPod, delegated = "pod-uid-daemon", "legion-acme-acme-1-implementer"
+	for _, row := range []struct {
+		name, kind, origin string
+		form               func(*testing.T, *signInFixture, *ecdsa.PrivateKey) url.Values
+	}{
+		{"sign-in", serviceends.KindAccount, signInMachine, func(t *testing.T, f *signInFixture, _ *ecdsa.PrivateKey) url.Values {
+			return f.personTrade(t, "example-box-session")
+		}},
+		{"delegation", serviceends.KindPod, daemonPod, func(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey) url.Values {
+			daemonToken := f.exchanged(t, exchangeForm(f.podTokenOf(t, daemonAccount, daemonPod), oauthwire.SubjectTokenTypeKubernetes, ""), key)
+			if _, err := f.provider.RegisterPodSession(t.Context(), nil, daemonAccount, serviceends.Origin{},
+				oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, issuePod, delegated, "", 0); err != nil {
+				t.Fatal(err)
+			}
+			return ciphertest.DelegationForm(delegated, daemonToken)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			f := newSignInFixtureWith(t, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{
+				{Account: account, Project: project, Person: person},
+				{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+			}, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
+			machines := map[string]string{signInMachine: signInFleet}
+			machineSwitch(t, f, machines, machines)
+			key := newKey(t)
+			form, proof := row.form(t, f, key), dpopProof(t, key, f.url+"/token")
+			end, err := f.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer end.Rollback(context.Background())
+			if err := serviceends.LockEnd(ctx, end, row.kind, row.origin); err != nil {
+				t.Fatalf("lock the end of %s: %v", row.origin, err)
+			}
+			blocker := end.Conn().PgConn().PID()
+			traded := make(chan tokenAnswer, 1)
+			go func() { traded <- postToken(f.url+"/token", form, proof) }()
+			testwait.UntilBeforeAnswer(t, "the trade to wait for the service end", "the trade", traded, func() ([]int32, bool) {
+				waiting := storetest.LockWaitersBehind(t, f.pool, blocker)
+				return waiting, len(waiting) == 1
+			})
+			if _, err := end.Exec(ctx, `select from policy_head where singleton for update nowait`); err != nil {
+				t.Errorf("lock the head while the trade waits for the end of %s: %v", row.origin, err)
+			}
+			if err := end.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			answer := testwait.Receive(t, "the trade", traded)
+			if answer.err != nil {
+				t.Fatal(answer.err)
+			}
+			accessTokenOf(t, answer.status, answer.body)
+		})
+	}
+}
+
 // TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder: a pod's registration whose
 // registrar was checked under a policy that is no longer the committed one writes nothing. One whose
 // registrar was checked under the committed policy keeps it committed until the registration is, here
@@ -326,7 +391,7 @@ func TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder(t *testing.T) {
 	}{
 		{"a pod", "pod_session_registrars", func(_ *testing.T, f *signInFixture) func(context.Context, *policy.Set) error {
 			return func(ctx context.Context, under *policy.Set) error {
-				_, err := f.provider.RegisterPodSession(ctx, under, registrar, oauthstore.PodEvidence{Account: account}, issuePod, roleA, "", 0)
+				_, err := f.provider.RegisterPodSession(ctx, under, registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, issuePod, roleA, "", 0)
 				return err
 			}
 		}, func(t *testing.T, _ *signInFixture, tx pgx.Tx) error {
@@ -402,6 +467,51 @@ func TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder(t *testing.T) {
 	}
 }
 
+func TestAPodRegistrationWaitsForBothOriginsBeforeItSharesTheHead(t *testing.T) {
+	t.Parallel()
+	const registrarPod = "registrar-pod"
+	for _, pod := range []string{registrarPod, issuePod} {
+		t.Run(pod, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			f := newSignInFixtureWith(t, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{{Account: account, Project: project, Person: person}}, nil))
+			machines := map[string]string{signInMachine: signInFleet}
+			machineSwitch(t, f, machines, machines)
+			under, err := oauth.HeadPolicy(ctx, f.provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end, err := f.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer end.Rollback(context.Background())
+			if err := serviceends.LockEnd(ctx, end, serviceends.KindPod, pod); err != nil {
+				t.Fatalf("lock the end of %s: %v", pod, err)
+			}
+			blocker := end.Conn().PgConn().PID()
+			registered := make(chan error, 1)
+			go func() {
+				_, err := f.provider.RegisterPodSession(ctx, under, registrar, serviceends.Origin{Pod: registrarPod}, oauthstore.PodEvidence{Account: account}, issuePod, roleA, "", 0)
+				registered <- err
+			}()
+			testwait.UntilBeforeAnswer(t, "the registration to wait for the service end", "the registration", registered, func() ([]int32, bool) {
+				waiting := storetest.LockWaitersBehind(t, f.pool, blocker)
+				return waiting, len(waiting) == 1
+			})
+			if _, err := f.pool.Exec(ctx, `select from policy_head where singleton for update nowait`); err != nil {
+				t.Errorf("lock the head while the registration waits for the end of %s: %v", pod, err)
+			}
+			if err := end.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the registration", registered); err != nil {
+				t.Fatalf("register the pod after releasing the end lock: %v", err)
+			}
+		})
+	}
+}
+
 // TestAMachineTheNextPolicyAddsLogsInFromTheSwitch: a process that holds the next policy ready refuses
 // a machine only that policy lists until the switch, and takes its first login right after it, with no
 // restart and before the process has published the new policy itself.
@@ -457,7 +567,7 @@ func TestAPaneTradesWhileThePolicyListsItsMachine(t *testing.T) {
 				activate := machineSwitch(t, f, map[string]string{signInMachine: signInFleet}, row.next)
 				clk.activate = activate
 				key, machine := newKey(t), google.Principal(signInMachine)
-				if stored, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, key), 1); err != nil || !stored.Applied {
+				if stored, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, key), 1); err != nil || !stored.Applied {
 					t.Fatalf("register the pane = %+v, %v; want it applied", stored, err)
 				}
 				form := exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, session)

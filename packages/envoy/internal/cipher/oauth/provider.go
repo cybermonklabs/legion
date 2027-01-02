@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 type Config struct {
@@ -66,6 +67,7 @@ type Provider struct {
 	airlock        *AirlockSettings
 	approve        *ApproveSettings
 	accessLifetime time.Duration
+	proofSkew      time.Duration
 	policy         *policy.Current
 
 	introspectionNow func() time.Time
@@ -213,7 +215,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
-		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime, policy: c.Policy,
+		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime, proofSkew: c.ProofSkew, policy: c.Policy,
 		introspectionNow: c.IntrospectionNow,
 		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
@@ -430,7 +432,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 			return nil
 		}
 		_ = ask(ctx)
-		if txCtx, err = p.beginUnder(ctx, "", ask); err != nil {
+		if txCtx, err = p.beginUnder(ctx, "", nil, ask); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
@@ -537,9 +539,9 @@ func (p *Provider) Instances() []identity.InstanceVerifier {
 	return p.exchange.Registry.Instances()
 }
 
-// RegisterPodSession checks the verified issuer's pod registration rule and writes under
-// the committed policy that admitted the registrar (registerUnder).
-func (p *Provider) RegisterPodSession(ctx context.Context, under *policy.Set, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (stored oauthstore.PodSessionRegistration, err error) {
+// RegisterPodSession runs the verified issuer's registration rule, falling back to the Kubernetes
+// provider for an issuer no provider names. It writes under the policy that admitted the registrar.
+func (p *Provider) RegisterPodSession(ctx context.Context, under *policy.Set, registrar string, from serviceends.Origin, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
 	pods := podsOf(p.exchange.Registry, verified.Issuer)
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
@@ -547,11 +549,18 @@ func (p *Provider) RegisterPodSession(ctx context.Context, under *policy.Set, re
 	if err := pods.Registration(verified.Account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	err = p.registerUnder(ctx, under, func(tx context.Context) (err error) {
-		stored, err = p.store.RegisterPodSession(tx, registrar, verified, podUID, session, jkt, generation)
-		return err
+	tx, err := p.store.BeginTX(ctx)
+	if err != nil {
+		return oauthstore.PodSessionRegistration{}, err
+	}
+	defer func() { _ = p.store.Rollback(tx) }()
+	stored, err := p.store.RegisterPodSessionWithFence(tx, registrar, from, verified, podUID, session, jkt, generation, func(joined context.Context) error {
+		return holdRegistrationPolicy(joined, under)
 	})
-	return stored, err
+	if err != nil {
+		return oauthstore.PodSessionRegistration{}, err
+	}
+	return stored, p.store.Commit(tx)
 }
 
 func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (int, error) {
@@ -643,6 +652,7 @@ func refusedGrant(cause string, refusal *oauth2.RFC6749Error) error {
 }
 
 const (
+	causeServiceEnded         = "the operator ended the pod or the account of the trade"
 	causeSessionHeld          = "the session name belongs to another identity"
 	causeMachineLoginEnded    = "the machine login ended"
 	causeMachineKeyTaken      = "another live machine login holds the key of the proof"

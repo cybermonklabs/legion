@@ -39,6 +39,7 @@ var policyRoutes = []string{
 	http.MethodPost + " /v1/grants/{id}/values",
 	http.MethodPost + " /v1/grants/{id}/revoke",
 	http.MethodGet + " /v1/pending",
+	http.MethodGet + " /v1/pending/count",
 	http.MethodPost + " /v1/credential-requests/{record}/approve",
 	http.MethodPost + " /v1/credential-requests/{record}/deny",
 	http.MethodPost + " /v1/credential-requests/{record}/dismiss",

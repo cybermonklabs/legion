@@ -13,7 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -122,8 +124,8 @@ func (m *Machine) HoldsPolicy(ctx context.Context, decided AirlockPolicy) (bool,
 var ErrAirlockNoNames = errors.New("this grant holds no airlock name the session may still have")
 
 // EndedGrantError is AirlockConnection's refusal of a placeholder whose own row it found, of a
-// grant that has ended: revoked, expired, of an enrollment revoked or whose lease lapsed, or ended
-// for good by the read itself. GrantID is that row's grant, so a refusal names a grant only once
+// grant that has ended: revoked, expired, of an enrollment revoked, whose lease lapsed or that the
+// stored end of its pod or account takes, or ended for good by the read itself. GrantID is that row's grant, so a refusal names a grant only once
 // the placeholder resolved: a placeholder no row holds is the bare ErrGrantNotLive and names none.
 // Reason is the refusal the caller is answered in: ErrGrantNotLive, the *EndedGrant of a grant the
 // read found not live, or an error that wraps ErrGrantNotLive; nil is ErrGrantNotLive itself.
@@ -242,8 +244,8 @@ func placeholdersOf(ctx context.Context, q querier, grantID string) (map[string]
 // is the placeholder prefix of each name whose kind sets one (proxyrules.Kind.PlaceholderPrefix),
 // for a client that checks a key's shape; every other name's placeholder opens with
 // placeholder.Prefix.
-func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires *time.Time, want map[string][]string, prefixes map[string]string) (map[string]map[string]string, error) {
-	held, err := placeholdersOf(ctx, m.Store.Pool, grantID)
+func mintPlaceholders(ctx context.Context, db oauthstore.Querier, grantID string, expires *time.Time, want map[string][]string, prefixes map[string]string) (map[string]map[string]string, error) {
+	held, err := placeholdersOf(ctx, db, grantID)
 	if err != nil {
 		return nil, err
 	}
@@ -264,12 +266,12 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 	if len(names) == 0 {
 		return held, nil
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
+	if _, err := db.Exec(ctx, `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
 		select hash, placeholder, $1, name, slot, $6 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as minted(name, slot, placeholder, hash)
 		on conflict (grant_id, name, slot) do nothing`, grantID, names, slots, texts, hashes, expires); err != nil {
 		return nil, err
 	}
-	return placeholdersOf(ctx, m.Store.Pool, grantID)
+	return placeholdersOf(ctx, db, grantID)
 }
 
 // AirlockAccessPlaceholder answers the placeholder that stands for one access token of grantID's
@@ -281,23 +283,29 @@ func (m *Machine) mintPlaceholders(ctx context.Context, grantID string, expires 
 //
 // The row is one of the grant's own, written with the grant's expiry like every other: it opens
 // a connection of that grant while it lives, it goes when the grant's rows go
-// (deleteSpentPlaceholders), and AirlockConnection answers it among the name's slots.
-func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
+// (deleteSpentPlaceholders), and AirlockConnection answers it among the name's slots. enrollmentID is
+// the enrollment that held the grant when the exchange began: where it has ended or lost the grant
+// since, the exchange gets no placeholder (lockHeldGrant), which would open the grant for it again.
+func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollmentID, name, slot string) (string, error) {
 	if _, _, minted := m.mintedKindOfGrant(grantID); minted {
 		return "", ErrGrantNotLive
 	}
 	if !strings.HasPrefix(slot, SlotAzureAccessPrefix) {
 		return "", fmt.Errorf("airlock: %q is no access-token slot", slot)
 	}
-	var expires *time.Time
-	if err := m.Store.Pool.QueryRow(ctx, `select expires_at from grants where id=$1`, grantID).Scan(&expires); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", ErrGrantNotLive
+	var minted map[string]map[string]string
+	if err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := m.lockHeldGrant(ctx, tx, grantID, enrollmentID); err != nil {
+			return err
 		}
-		return "", err
-	}
-	minted, err := m.mintPlaceholders(ctx, grantID, expires, map[string][]string{name: {slot}}, nil)
-	if err != nil {
+		var expires *time.Time
+		if err := tx.QueryRow(ctx, `select expires_at from grants where id=$1`, grantID).Scan(&expires); err != nil {
+			return err
+		}
+		var err error
+		minted, err = mintPlaceholders(ctx, tx, grantID, expires, map[string][]string{name: {slot}}, nil)
+		return err
+	}); err != nil {
 		return "", err
 	}
 	placeholder := minted[name][slot]
@@ -314,7 +322,8 @@ func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, name, s
 // again on every call until someone fixes it, often for hours, and that line is where an operator
 // learns whose it is. A kept placeholder opens nothing, since every read of one checks its
 // grant's liveness first (AirlockConnection), and its row is no more of a secret than a live
-// grant's.
+// grant's. The end of a pod or of a Google account keeps none of its sessions' (enroll's EndService),
+// since a session of the account can get its grants back.
 const endedPlaceholdersKept = 24 * time.Hour
 
 // deleteSpentPlaceholders deletes the placeholders of every grant that was revoked or expired
@@ -623,7 +632,7 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 			prefixes[name] = kind.PlaceholderPrefix
 		}
 	}
-	minted, err := m.mintPlaceholders(ctx, grantID, expires, want, prefixes)
+	minted, err := mintPlaceholders(ctx, m.Store.Pool, grantID, expires, want, prefixes)
 	if err != nil {
 		return nil, err
 	}
@@ -783,7 +792,8 @@ type grantEnds struct {
 // ends records, since that one ended it and any later one came to a grant already ended. Two ends
 // at one moment are named in the order below, the enrollment's first: an enrollment's end revokes
 // its grants in its own transaction, at the same now(), and the enrollment's end is the one that
-// says why. A row that records none of the ends the liveness test reads is ErrGrantNotLive alone.
+// says why. So does a lease that the end of a pod or an account cut short (enroll.LeaseCut) once
+// that enrollment has ended. A row that records none of the ends the liveness test reads is ErrGrantNotLive alone.
 func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 	ended := &EndedGrant{GrantID: conn.GrantID, SessionID: conn.SessionID, RuntimeID: conn.RuntimeID, RevokedBy: ends.revokedBy}
 	first := func(why string, at time.Time) {
@@ -794,7 +804,7 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 	if ends.enrollmentRevokedAt != nil {
 		first(GrantEnrollmentEnded, *ends.enrollmentRevokedAt)
 	}
-	if !ends.leaseLive {
+	if !ends.leaseLive && (ends.enrollmentRevokedAt == nil || !ends.leaseExpires.Equal(enroll.LeaseCut)) {
 		first(GrantLeaseLapsed, ends.leaseExpires)
 	}
 	if ends.revokedAt != nil {
@@ -852,7 +862,10 @@ func endedGrantOf(conn AirlockConnection, ends grantEnds) error {
 // grant, its enrollment and its request, which says who decided it, joined in, the grant's other
 // placeholders by grant_id, and the enrollment's withheld names by enrollment_id. Each name's type
 // comes from the policy snapshot already in memory, which costs no query. The ends of a grant
-// that is not live are read in that same first read, from the rows it joins already. The checks a
+// that is not live are read in that same first read, from the rows it joins already, and so is the
+// stored end of the enrollment's pod. Only a session under a machine login costs one read more, for the
+// end of the login's account (enroll.SessionEnded). The grant counts as ended from that stored end on,
+// also while nobody has cleaned up after it. The checks a
 // release makes besides — the approval chain, the policy re-evaluation, the max-grant and the
 // profile fingerprint — are AirlockValues's, once per grant per pod.
 //
@@ -898,14 +911,16 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	conn := AirlockConnection{Policy: m.airlockPolicyOf(set)}
 	var reason, decidedBy string
-	var live bool
+	var live, ended bool
+	var login *string
 	var enr enrollmentRow
 	var ends grantEnds
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
 		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
-		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
+		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now(),
+		`+enroll.EndColumns+`
 		from airlock_placeholders p
 		join grants g on g.id = p.grant_id
 		join enrollments e on e.id = g.enrollment_id
@@ -914,7 +929,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
 			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
-			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
+			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now, &ended, &login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
@@ -923,6 +938,14 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	}
 	if !live {
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
+	}
+	if !ended {
+		if ended, err = enroll.SessionEnded(ctx, m.Store.Pool, m.Subjects, conn.EnrollmentID, login); err != nil {
+			return AirlockConnection{}, err
+		}
+	}
+	if ended {
+		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID}
 	}
 	enr.ID = conn.EnrollmentID
 	enr.roster = m.rosterRead(set, enr)
@@ -953,9 +976,6 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	var paused RequesterGroupUnread
 	switch {
 	case errors.As(err, &paused):
-		// Paused, not ended: the refusal comes with the grant and its names, Paused set, so the
-		// proxy's watch of a call it already carries for the grant reads on to the grant's values
-		// read, which a real end of another of its names reaches (proxy's pausedRead).
 		conn.Paused = &paused
 		return conn, err
 	case err != nil:
@@ -1021,8 +1041,6 @@ func (m *Machine) proxyNamesOf(ctx context.Context, set *policy.Set, grantID, de
 				return nil, asEndedGrant(grantID, m.endFenced(ctx, set, projectFacts{}, grantID, requesterNotListed(name)))
 			case policy.ReasonRequesterGroupUnread:
 				if paused == nil {
-					// The groups the one look that decided the pause found unread: a read landing
-					// after it must not leave a pause that names no group.
 					paused = &RequesterGroupUnread{Name: name, Groups: strings.Join(unread, ", ")}
 				}
 			}

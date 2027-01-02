@@ -385,8 +385,8 @@ func testValueCarrierSwitch(t *testing.T, checked bool) {
 	w := r.proxy.carried
 	w.mu.Lock()
 	second := w.policies[policyKey{generation: 2}]
-	presentedWatch := w.watches[testGrantID]
-	handledWatch := w.watches[peerGrantID]
+	presentedWatch := watchOf(w, testGrantID)
+	handledWatch := watchOf(w, peerGrantID)
 	w.mu.Unlock()
 	if second == nil || presentedWatch == nil || handledWatch == nil {
 		t.Fatal("the value carrier has no generation-2 policy or one of its grant watches")

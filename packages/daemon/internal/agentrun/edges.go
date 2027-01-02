@@ -96,12 +96,27 @@ type CallLimits struct {
 	Model time.Duration
 }
 
-// Command is a command with its whole environment.
+// Command is a command with its whole environment. Output gets the standard output of Host.Run's command,
+// and is nil when only the error matters. The error output can have words of the host too.
 type Command struct {
 	Argv        []string
 	Environment []string
 	Directory   string
+	Output      io.Writer
 }
+
+// ExitError is the error of Host.Run for a command that ended by itself with a Code other than 0. The
+// Code is 128 and the number of the signal when a signal ended the command.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+// Error is the text of Err.
+func (e *ExitError) Error() string { return e.Err.Error() }
+
+// Unwrap gives Err.
+func (e *ExitError) Unwrap() error { return e.Err }
 
 // Host is the program that holds the runner: the launcher in a pod, or the one in a pane. It knows
 // how a process starts there, and as whom.
@@ -109,8 +124,9 @@ type Command struct {
 // Start starts the agent program and returns when it runs. Its context bounds the start, and not
 // the program. The error output of the program is the host's.
 //
-// Run runs a command to its end, and its error says what the command wrote. When the context ends,
-// Run ends the command and returns. The runner calls it also before the program starts, and after
+// Run runs a command to its end, as a process of the agent, and its error says what the command wrote.
+// When the command is over, Run ends each process that it left. When the context ends, Run ends the
+// command and returns the context's error. The runner calls it also before the program starts, and after
 // Process.End.
 type Host interface {
 	Start(ctx context.Context, command Command) (Process, error)

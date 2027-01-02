@@ -73,7 +73,7 @@ func TestATradeAnActivationOvertakesIsMintedUnderTheNewPolicy(t *testing.T) {
 				t.Fatalf("activate generation 2: %v", err)
 			}
 			asked := 0
-			tx, err := p.beginUnder(ctx, "", func(ctx context.Context) error {
+			tx, err := p.beginUnder(ctx, "", nil, func(ctx context.Context) error {
 				asked++
 				if set, err := p.policySet(ctx); err != nil || set.Head.ProfileGeneration != 2 {
 					t.Errorf("the trade is decided again under %+v, %v; want generation 2", set, err)

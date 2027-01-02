@@ -452,7 +452,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if p.launcher(subjectTokenType) == identity.LauncherSignIn {
 		signsIn = decided.Person
 	}
-	txCtx, err := p.beginUnder(ctx, signsIn, func(ctx context.Context) error {
+	admit := func(tx context.Context) error {
+		return p.admitTrade(tx, subjectTokenType, session)
+	}
+	txCtx, err := p.beginUnder(ctx, signsIn, admit, func(ctx context.Context) error {
 		switch {
 		case subjectTokenType == tokenTypeAccessToken, subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 			// The member kind of a machine login's approver decides the scopes, which decide only
@@ -665,7 +668,8 @@ func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, d
 	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
 }
 
-// holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
+// holdAccess is the first statement of a trade's transaction after the lock of the ends
+// (oauthstore.Store.HoldAccess).
 func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
 	err := p.store.HoldAccess(tx, claims)
 	if errors.Is(err, accesscount.ErrMoved) {
@@ -823,6 +827,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused
 		}
+		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
@@ -842,6 +847,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			if actorType, _, known := p.exchange.Registry.TokenType(tt.Actor); err == nil && actor != nil && known {
 				err = p.audience(actorType, actor)
 			}
+		}
+		if err == nil {
+			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
 		}
 		if err == nil {
 			claims, err = provider.Decide(identity.Trade{
@@ -1498,7 +1506,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		if errors.Is(err, ErrMachineKeyBindsReadToken) {
 			return "", MachineCredential{}, refusedGrant(causeKeyBindsReadToken, oauth2.ErrInvalidGrant.WithHint(keyBindsReadTokenHint).WithWrap(err).WithDebugError(err))
 		}
-		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		return "", MachineCredential{}, refusedByEnd(err)
 	}
 	decided.CredentialID = id
 	return id, cred, nil

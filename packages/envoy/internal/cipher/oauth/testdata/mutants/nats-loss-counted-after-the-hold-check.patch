@@ -27,12 +27,12 @@
  		asking := ctx
  		if held == nil {
  			asking = projectaccess.OrKeptPublic(ctx)
-@@ -452,7 +457,7 @@
- 	if p.launcher(subjectTokenType) == identity.LauncherSignIn {
- 		signsIn = decided.Person
+@@ -455,7 +460,7 @@
+ 	admit := func(tx context.Context) error {
+ 		return p.admitTrade(tx, subjectTokenType, session)
  	}
--	txCtx, err := p.beginUnder(ctx, signsIn, func(ctx context.Context) error {
-+	txCtx, err := p.beginUnder(tracked, signsIn, func(ctx context.Context) error {
+-	txCtx, err := p.beginUnder(ctx, signsIn, admit, func(ctx context.Context) error {
++	txCtx, err := p.beginUnder(tracked, signsIn, admit, func(ctx context.Context) error {
  		switch {
  		case subjectTokenType == tokenTypeAccessToken, subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
  			// The member kind of a machine login's approver decides the scopes, which decide only

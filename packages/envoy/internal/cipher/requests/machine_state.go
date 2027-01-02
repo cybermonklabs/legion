@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -3156,7 +3157,8 @@ func (d decider) maySettle(policyApprover, recordApprover string, groups record.
 // dormancy probe, which decides whether an end of the box leaves the row dormant instead of
 // revoking what it holds, adopt's predecessor query, and mayGrant's third case below — and
 // mayGrant's job is to grant on a lapsed row exactly when the end the sweep is about to write
-// would leave that row dormant. Were this copy the wider of the two, an approval would be
+// would leave that row dormant, save on a row of an ended pod (enrollmentWouldGoDormant). Were
+// this copy the wider of the two, an approval would be
 // granted onto a row the sweep then revokes; were it the narrower, an approval would be denied
 // on a row the sweep then carries. Either way the answer a person gets would turn on which of
 // the two ran first.
@@ -3182,7 +3184,9 @@ const enrollmentHoldsForItsSession = `exists (select 1 from grants g where g.enr
 // belongs to, and still holds a live grant or a request nobody has answered. It is
 // enroll.endEnrollment's own dormancy probe — the same two tests, in the same order, around the
 // same holdsForItsSession text — because it has to answer what that probe will answer about the
-// same row a moment later. Where that end finds a live pod of the row's claim it hands what the
+// same row a moment later. endEnrollment also asks whether the operator has ended the row's pod
+// (enroll's ofEndedPod) and then revokes what it holds, so applyDecisionAttempt asks that itself
+// (enroll.EndTakes), before it grants. Where that end finds a live pod of the row's claim it hands what the
 // row holds to that pod instead of leaving it dormant (enroll.handOver), which is a carry all the
 // same: a grant minted here moves with the rest.
 const enrollmentWouldGoDormant = `coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
@@ -3282,6 +3286,13 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		left join launcher_credentials c on c.id = e.launcher_credential_id where req.record_id=$1 for share of e`, recordID).
 		Scan(&enr.ID, &mayGrant, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.RuntimeID, &enr.SessionID, &enr.LauncherSubject); err != nil {
 		return Decision{}, false, err
+	}
+	if mayGrant && enr.Kind == "pod" {
+		ended, err := enroll.EndTakes(ctx, tx, m.Subjects, enr.ID)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		mayGrant = !ended
 	}
 	if m.testAdoptionHook != nil {
 		m.testAdoptionHook()
@@ -3849,10 +3860,17 @@ func (m *Machine) enrollment(ctx context.Context, set *policy.Set, id string) (e
 // request or grant row, the order applyDecisionAttempt takes them in, it keeps endEnrollment off
 // the row until tx commits: EndLapsed skips the locked row and Revoke waits for it, and either
 // then cancels what tx wrote. An enrollment ended while tx waited for the lock is no longer live
-// once Postgres rechecks the row, so tx writes nothing on it.
-func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
+// once Postgres rechecks the row, so tx writes nothing on it. Nor does it on one whose pod or
+// account the operator has ended, whose own end can still be waiting for the row (enroll.EndTakes).
+func (m *Machine) lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
 	var one int
-	return tx.QueryRow(ctx, `select 1 from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at) for share`, id).Scan(&one)
+	if err := tx.QueryRow(ctx, `select 1 from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at) for share`, id).Scan(&one); err != nil {
+		return err
+	}
+	if ended, err := enroll.EndTakes(ctx, tx, m.Subjects, id); err != nil || ended {
+		return cmp.Or(err, pgx.ErrNoRows)
+	}
+	return nil
 }
 
 // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is

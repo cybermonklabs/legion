@@ -256,8 +256,6 @@ func TestALimitedSlackPostWaitsForItsBodyDuringAGrantWatch(t *testing.T) {
 // rather than for the question.
 func TestARevokedGrantEndsWhatTheProxyAsksForACall(t *testing.T) {
 	other := placeholder.Prefix + "otherotherotherotherotherother03"
-	// unanswered has c's service hold each request until it ends, and answers c with the wait for the
-	// first.
 	unanswered := func(c grantedCall) (grantedCall, func(*testing.T)) {
 		c.r.answerWith(func(_ http.ResponseWriter, request *http.Request, _ proxyrulestest.Request) bool {
 			<-request.Context().Done()
@@ -265,8 +263,6 @@ func TestARevokedGrantEndsWhatTheProxyAsksForACall(t *testing.T) {
 		})
 		return c, func(t *testing.T) { c.r.awaitSent(t, "the proxy to ask the service") }
 	}
-	// unread has the store hold its read of key until it ends, and answers c with the wait for it to
-	// begin.
 	unread := func(t *testing.T, c grantedCall, key string) (grantedCall, func(*testing.T)) {
 		gate := c.watched.shut(t, key)
 		return c, func(t *testing.T) { testwait.Receive(t, "the store's read of "+key+" to begin", gate.arrived) }
@@ -284,7 +280,7 @@ func TestARevokedGrantEndsWhatTheProxyAsksForACall(t *testing.T) {
 		{"the token endpoint, for the access token a call carries", func(t *testing.T) (grantedCall, func(*testing.T)) {
 			r, watched, registry := newCarriedAzureRig(t)
 			slot := azureAccessSlot(azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID})
-			access, err := watched.AirlockAccessPlaceholder(t.Context(), testGrantID, azureName, slot)
+			access, err := watched.AirlockAccessPlaceholder(t.Context(), testGrantID, "", azureName, slot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -404,7 +400,7 @@ func TestATokenRequestThatOutlivesItsCommandAndItsGrantIsRefused(t *testing.T) {
 	ended := make(chan struct{})
 	watch := c.r.proxy.carried
 	watch.mu.Lock()
-	for member := range watch.watches[testGrantID].members {
+	for member := range watchOf(watch, testGrantID).members {
 		end := member.end
 		member.end = func(why *cutCall) { end(why); close(ended) }
 	}
@@ -813,7 +809,6 @@ func TestABufferedCallSendsOnlyTheValuesReadAfterItsBody(t *testing.T) {
 			c.limit = &limited
 			got := c.send(t, c.refreshed, tenMinutes)
 			refusedCall(t, got, http.StatusServiceUnavailable, codeGrantUnreadable, credentialChangedWords)
-			// The proxy's own question about the channel comes before the last look.
 			if seen := c.r.requests(); len(seen) != 1 || seen[0].Path != "/api/conversations.info" {
 				t.Fatalf("Slack was sent %+v; want the proxy's question about the channel, and no post", seen)
 			}

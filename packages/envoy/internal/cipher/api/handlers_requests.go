@@ -836,10 +836,13 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if r.ContentLength != 0 && !readJSON(w, r, &body, "INVALID_RELEASE") {
 		return
 	}
-	call := requests.ReleaseCall{Command: body.Command, Reason: body.Reason,
-		CheckedAt: answer.FromContext(r.Context()).Arrived(s.clock)}
+	call := requests.ReleaseCall{
+		Command: body.Command,
+		Reason:  body.Reason,
+		Checked: &requests.CallerCheck{Began: answer.FromContext(r.Context()).Arrived(s.clock)},
+	}
 	if s.deps.Hold != nil {
-		call.Recheck = s.checkReleaseHold
+		call.Checked.Again = s.checkReleaseHold
 	}
 	var release requests.Release
 	var err error

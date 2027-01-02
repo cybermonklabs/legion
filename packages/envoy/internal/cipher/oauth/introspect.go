@@ -266,6 +266,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account, lega
 	answer.Records = oauthwire.TokenRecords{
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
 		Registration: claims.Registration,
+		Pod:          session.Origin.Pod, Account: session.Origin.Account, Issued: session.Origin.Issued,
 	}
 	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
 		answer.Authority = authority

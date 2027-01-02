@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/oauth/policy.go
 +++ b/packages/envoy/internal/cipher/oauth/policy.go
-@@ -246,7 +246,8 @@
+@@ -252,7 +252,8 @@
  	if !ok {
  		return false, errors.New("oauth: the policy is held in the store's transaction")
  	}

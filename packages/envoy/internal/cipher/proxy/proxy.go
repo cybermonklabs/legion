@@ -12,10 +12,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -103,8 +100,9 @@ type GrantSource interface {
 	// AirlockAccessPlaceholder is the placeholder that stands for one access token the proxy
 	// exchanged a grant's federated token for (azure.go): minted on the first exchange of that
 	// name and slot and answered again after, so a command that asks for one scope twice - and
-	// a second pod that exchanges that scope for itself - reads back the same string.
-	AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error)
+	// a second pod that exchanges that scope for itself - reads back the same string. It is
+	// requests.ErrGrantNotLive where enrollment enrollmentID no longer holds the grant.
+	AirlockAccessPlaceholder(ctx context.Context, grantID, enrollmentID, name, slot string) (string, error)
 	// ProxyGrantsOfEnrollment is the live grants of enrollment enrollmentID, but exceptGrantID,
 	// that hold a placeholder of one of names - the secrets whose entries bind the host the proxy
 	// decides for (boundEntries) - each as AirlockConnection answers a connection opened with one
@@ -678,8 +676,6 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveDecidedProxy(w http.ResponseWriter, r *http.Request, user proxyCaller, placeholder string, tries *policyTries) (again bool) {
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
-	// before the 407, which says how many entries that took out (readConnection).
 	var admitted admission
 	admitted.presented = s.clock.Now()
 	admitted.handled = admitted.presented
@@ -971,177 +967,6 @@ func (s *Server) holdRefusal(ctx context.Context, person string) (int, string, s
 		s.logHoldUnread(ctx, person, v.Err)
 	}
 	return v.Refusal()
-}
-
-// servePlain answers an absolute-URL proxy request, which is plain HTTP: a command that asked
-// for http:// rather than https://, or that sent an https URL to the proxy as it is rather than
-// as a CONNECT. reads is the context of the request's grant reads (grantReads), which its
-// enrollment read runs under; the forward keeps the request's own. user is the caller the
-// request's proxy credential named, which each refusal of it names. placeholder is the password it
-// proved grant with and admitted when it did: the watch holds the forward to that grant until its
-// service has answered whole, as it holds a call to a bound host, for an answer can stream and an
-// upgrade joins the two connections.
-func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) (again bool) {
-	host := netaddr.Host(fold.ASCII(r.URL.Hostname()))
-	port := r.URL.Port()
-	if port == "" {
-		port = "80"
-		if r.URL.Scheme == "https" {
-			port = "443"
-		}
-	}
-	number, ok := portNumber(port)
-	if !ok {
-		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusBadRequest, codeProxyTarget, "the request to "+host+" names no port from 1 to 65535")
-		return
-	}
-	port = strconv.FormatUint(uint64(number), 10)
-	if s.mintedHostOnly(w, r, user, grant, host, number) {
-		return
-	}
-	if onBoundOnlyPort(r.Context()) {
-		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeHostNotBound,
-			"this airlock port carries only TLS to hosts a grant binds: refusing plain http to "+host)
-		return
-	}
-	forwarded := *r.URL
-	forwarded.Host = net.JoinHostPort(host, port)
-	r.URL = &forwarded
-	bound, err := s.sessionBinds(reads, grant.Policy.Rules, grant, host, 443)
-	if err != nil {
-		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
-		return
-	}
-	if bound {
-		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codePlainHTTP, plainHTTPRefused(host))
-		return
-	}
-	if _, err := s.checkedAddresses(r.Context(), host, port); err != nil {
-		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
-		return
-	}
-	info := connInfo{host: host, password: placeholder, caller: user, grant: grant, unbound: true, answer: answerOf(w)}
-	carried, cut := context.WithCancelCause(r.Context())
-	defer cut(nil)
-	r = r.WithContext(carried)
-	toCommand := &commandSide{w: w}
-	defer toCommand.finish()
-	end := func(why *cutCall) { cut(why); toCommand.stop(why) }
-	joined := s.watchCarried(grant, admitted, info, r, pair{}, answerOf(w).ID(), plainCutMessage, end)
-	defer s.leaveCarried(joined)
-	if !s.mayLeave(w, r, joined, info, pair{}, "") {
-		return
-	}
-	leave := s.watchUnread(s.clock.Now(), joined, &unreadCall{
-		grant: grant, placeholder: placeholder, rec: answerOf(w), host: host, port: 443,
-		bound: &cutCall{http.StatusForbidden, codePlainHTTP, plainHTTPRefused(host)}, end: end,
-	})
-	defer leave()
-	s.track(toCommand, func() {
-		end(&cutCall{http.StatusServiceUnavailable, codeUpstream, "the broker is shutting down"})
-	})
-	defer s.forget(toCommand)
-	out, check := s.beforeSend(w, r, grant.Policy)
-	proxy := &httputil.ReverseProxy{
-		Transport:     s.forward,
-		FlushInterval: -1,
-		ErrorLog:      s.errorLog,
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL = r.URL
-			for _, name := range proxyOnlyHeaders {
-				pr.Out.Header.Del(name)
-			}
-		},
-		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
-			why := cutOf(sent.Context())
-			if why == nil && !errors.As(err, &why) {
-				moved, status, code, words := s.refusedSend(r.Context(), check)
-				switch {
-				case moved:
-					why = s.releaseCarried(joined, toCommand)
-					if why == nil {
-						cause := context.Cause(r.Context())
-						if cause == nil {
-							again = true
-							return
-						}
-						if !errors.As(cause, &why) {
-							s.badGateway(host, r.URL.Path)(w, sent, err)
-							return
-						}
-					}
-				case status != 0:
-					fail(w, http.StatusServiceUnavailable, code, words)
-					return
-				default:
-					s.badGateway(host, r.URL.Path)(w, sent, err)
-					return
-				}
-			}
-			s.refuseCut(w, r, info, pair{}, why)
-		},
-		// The service's own Cipher-Proxy-Values-Removed never reaches the command, here as on a
-		// bound host, so no answer of a service reads as the proxy's removal; an informational
-		// answer's goes in plainWriter.
-		ModifyResponse: func(answer *http.Response) error {
-			if ended := s.startCarriedAnswer(joined, toCommand); ended != nil {
-				return ended
-			}
-			answer.Header.Del(valuesRemovedHeader)
-			return nil
-		},
-	}
-	answerOf(w).carry()
-	proxy.ServeHTTP(plainWriter{
-		ResponseWriter: w,
-		hints:          informationalWrite{ctx: carried, server: s, call: joined, command: toCommand},
-	}, out)
-	return again
-}
-
-// plainHTTPRefused is the words plain HTTP to a bound host is refused in, and a plain forward to a
-// host the policy came to bind is ended in.
-func plainHTTPRefused(host string) string {
-	return "refusing plain http to " + host + ", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https"
-}
-
-// plainCutMessage is the message of the line the end of a plain forward whose grant stopped carrying
-// it logs, as cutMessage is for a call to a bound host.
-const plainCutMessage = "airlock proxy: a plain forward its grant no longer carries"
-
-type plainWriter struct {
-	http.ResponseWriter
-	hints informationalWrite
-}
-
-func (w plainWriter) WriteHeader(status int) {
-	if informational(status) {
-		if !w.hints.start() {
-			return
-		}
-		defer w.hints.finish()
-		w.Header().Del(valuesRemovedHeader)
-	}
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-type informationalWrite struct {
-	ctx     context.Context
-	server  *Server
-	call    *carriedCall
-	command *commandSide
-}
-
-func (w informationalWrite) start() bool {
-	w.server.carried.mu.Lock()
-	defer w.server.carried.mu.Unlock()
-	return w.ctx.Err() == nil && w.call.cutReason() == nil && w.command.startInformational()
-}
-
-func (w informationalWrite) finish() {
-	w.command.finishInformational()
 }
 
 // hijack takes the client's connection over from the outer server, with whatever the client

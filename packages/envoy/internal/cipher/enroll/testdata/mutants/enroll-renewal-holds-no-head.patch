@@ -5,10 +5,11 @@
 
 --- a/packages/envoy/internal/cipher/enroll/enroll.go
 +++ b/packages/envoy/internal/cipher/enroll/enroll.go
-@@ -1208,9 +1208,7 @@
+@@ -1373,10 +1373,8 @@
+ 	login, credLive, err := s.admitRenewal(ctx, tx, id)
+ 	if err != nil {
  		return Renewal{}, err
  	}
- 	defer tx.Rollback(ctx)
 -	if err := holdPolicy(ctx, tx, set); err != nil {
 -		return Renewal{}, err
 -	}

@@ -204,7 +204,7 @@ func TestALoginEndsWhileTheSecretStoreIsDown(t *testing.T) {
 // first one after it is the new policy's: it extends the lease of a machine that policy still lists
 // for its service, and no other's.
 //
-// Control: take holdPolicy out of renewUnder, and the overtaken renewal extends the lease.
+// Control: take holdPolicy out of renewAttempt, and the overtaken renewal extends the lease.
 func TestARenewalIsDecidedUnderTheCommittedPolicy(t *testing.T) {
 	listed := map[string]string{machineAccountEmail: machineFleet}
 	for _, row := range []struct {
