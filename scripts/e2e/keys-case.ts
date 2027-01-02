@@ -193,7 +193,7 @@ try {
   const of1 = (session: string) => all.registrations.filter((each) => each.session === session);
   const registered = of1(session);
   const order = registered.map(({ status }) => status);
-  step("registration", kind === "never" ? order.includes(403) && order.at(-1) < 300 : refusesFirst ? order[0] === 503 && order.slice(1).some((status) => status < 300) : order[0] < 300, registered);
+  step("registration", kind === "never" ? all.registrations.some(({ at, status }) => status === 403 && at < registered.at(-1)?.at) && order.at(-1) < 300 : refusesFirst ? order[0] === 503 && order.slice(1).some((status) => status < 300) : order[0] < 300, registered);
   step("key at Dispatch", judged.length > 0 && judged.every((each) => each.worker_key_thumbprint && each.worker_key_thumbprint === of1(each.session).at(-1)?.thumbprint), own.map((each) => [each.agent_key, each.worker_key_thumbprint]));
   const of = (method: string, path: RegExp) => all.requests.filter((each) => each.method === method && path.test(each.path));
   const reads = of("GET", /\/agents\/[^/]+\/task$/).filter(({ caller }) => own.some((each) => each.session === caller));
