@@ -129,8 +129,6 @@ func TestPodUpdateAsksNoRoleOverTenSweeps(t *testing.T) {
 			t.Errorf("the %s was sent %d prompts while the round ran, want none", role, n-before[role])
 		}
 	}
-	for _, role := range inRound {
-	}
 }
 
 func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T) {

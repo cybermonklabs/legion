@@ -110,11 +110,22 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
-	got := machine.Claim()
+	got, task := machine.Claim(), waitingStart(t, pool, issue.Key)
+	if task.Task != held || task.PlanTask != "b" {
+		t.Fatalf("the implementer's start waits with %q of plan task %q, want the task of b's step, %q", task.Task, task.PlanTask, held)
+	}
 	if len(runtime.Calls()) != 0 {
 		t.Fatalf("the start made %d runtime calls, want none: the claim was ready and only owed its task", len(runtime.Calls()))
 	}
 	sender := &workflowRuntime{pool: pool, records: records}
+	sent, err := sender.taskText(ctx, got, task)
+	if err != nil {
+		t.Fatalf("the send-time read of the implementer's task: %v", err)
+	}
+	holdsText(t, "sent implementer of b", sent, bNow, bWas)
+	if strings.Contains(sent, aText) {
+		t.Fatalf("the task sent to b's implementer = %q, want no text of a, %q", sent, aText)
+	}
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, clock, true); err != nil {
@@ -134,6 +145,11 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
+	resent, err := sender.taskText(ctx, got, task)
+	if err != nil || !strings.Contains(resent, "Check the rework for malformed input.") || strings.Contains(resent, "Old return report.") {
+		t.Fatalf("task text for the current return = %q (%v), want only the new report", resent, err)
+	}
+	holdsText(t, "resent implementer of b", resent, bNow, bWas)
 
 	t.Run("shared_report_keeps_working_copy_at_send", func(t *testing.T) {
 		const opening = "Continue Workflow. Issue: LEGION-208. Phase: implementing."
@@ -145,16 +161,21 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 			dottedRoot + "zeta/tools/LEGION-208. Resume the existing phase work."
 		for _, tc := range []struct{ name, root, repo, kept, want string }{
 			{"first_line", dottedRoot, "zeta/tools",
-				"Working copy: branch legion/LEGION-208.b, directory " + dottedRoot + "acme/widgets/LEGION-208.b.\n" + held},
+				"Working copy: branch legion/LEGION-208.b, directory " + dottedRoot + "acme/widgets/LEGION-208.b.\n" + held,
+				"Working copy: branch legion/LEGION-208.b, directory " + dottedRoot + "zeta/tools/LEGION-208.b.\n" + report + sent},
 			{"earlier_inline_copy", "/work/", "zeta/tools",
-				opening + " Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208." + strings.TrimPrefix(held, opening)},
+				opening + " Working copy: branch legion/LEGION-208, directory /work/acme/widgets/LEGION-208." + strings.TrimPrefix(held, opening),
+				opening + " Working copy: branch legion/LEGION-208, directory /work/zeta/tools/LEGION-208.\n" + report + strings.TrimPrefix(sent, opening)},
 			{"earlier_inline_copy_with_full_stop_changed_repository", dottedRoot, "zeta/tools",
-				earlierDotted + strings.TrimPrefix(held, opening)},
+				earlierDotted + strings.TrimPrefix(held, opening),
+				earlierDottedMoved + "\n" + report + strings.TrimPrefix(sent, opening)},
 			{"earlier_inline_copy_with_full_stop_same_repository", dottedRoot, "acme/widgets",
-				earlierDotted + strings.TrimPrefix(held, opening)},
+				earlierDotted + strings.TrimPrefix(held, opening),
+				earlierDotted + "\n" + report + strings.TrimPrefix(sent, opening)},
 			{"earlier_inline_copy_with_full_stop_and_line_break", dottedRoot, "zeta/tools",
-				earlierDotted + "\n" + strings.TrimPrefix(held, opening)},
-			{"no_working_copy", "/work/", "zeta/tools", held},
+				earlierDotted + "\n" + strings.TrimPrefix(held, opening),
+				earlierDottedMoved + "\n" + report + strings.TrimPrefix(sent, opening)},
+			{"no_working_copy", "/work/", "zeta/tools", held, report + sent},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sender.engine = workflow.New(records, workflow.Config{WorkspaceDir: func(key string, repo ghrepo.Repository) string {
@@ -163,6 +184,18 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 				worker := got
 				repo := ghrepo.MustParse(tc.repo)
 				worker.WorkingRepository = &repo
+				d := task
+				d.Task = tc.kept
+				if d.Task, err = sender.taskText(ctx, worker, d); err != nil {
+					t.Fatal(err)
+				}
+				if d.Task, err = sender.workingCopy(ctx, worker, d.Task); err != nil || d.Task != tc.want {
+					t.Fatalf("task sent to %s = %q (%v), want %q", tc.repo, d.Task, err, tc.want)
+				}
+				again, err := sender.taskText(ctx, worker, d)
+				if err != nil || again != d.Task {
+					t.Fatalf("shared report was not kept exactly once: task = %q (%v), want %q", again, err, d.Task)
+				}
 			})
 		}
 	})
@@ -172,6 +205,24 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
+	afterMoveBack, err := sender.taskText(ctx, got, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterMoveBack != resent {
+		t.Fatalf("task text after a move back at the same passed head = %q, want the unchanged text %q", afterMoveBack, resent)
+	}
+}
+
+func waitingStart(t *testing.T, pool *store.Pool, issue string) supervise.StartTask {
+	t.Helper()
+	var row int64
+	var message record.AgentMessage
+	if err := pool.QueryRow(t.Context(), "select id, payload from outbox where issue = $1 and kind = $2", issue, string(record.OutboxKindAgentMessage)).
+		Scan(&row, &message); err != nil || message.Of == nil {
+		t.Fatalf("read the message of the start of %s: %+v, %v", issue, message, err)
+	}
+	return taskOfStartRow(row, message.Of.Request)
 }
 
 func TestVerifiedCloseRetroSendsTheMergingTasksOwnBrief(t *testing.T) {
@@ -400,10 +451,6 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					" && jj workspace add \"$d\" --name legion-208.work --revision legion/LEGION-208.work --sparse-patterns full; }; })`.\n"
 			}
 			held := copy + legacyOffer + body
-			queuedBody := body
-			if tc.role == claim.RoleReviewer {
-				queuedBody += " Last reviewed commit: none."
-			}
 			if want := tc.at != phase.Merging; workflow.HoldsTaskText(held) != want {
 				t.Fatalf("queued brief owner part: want present = %t, got %q", want, held)
 			}
@@ -496,25 +543,63 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Returns(t, "the outbox delivery to reach the claim", machine.Wait)
-			_ = machine.Claim()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+			worker, d := machine.Claim(), waitingStart(t, pool, key)
+			if d.Task != held || d.PlanTask != taskID {
+				t.Fatalf("the start waits with %q of plan task %q, want the queued brief of %s", d.Task, d.PlanTask, taskID)
+			}
+			sender := &workflowRuntime{pool: pool, records: records}
+			got, err := sender.taskText(ctx, worker, d)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, control := range []struct {
-				name string
+				name   string
+				change func(*supervise.StartTask)
 			}{
-				{"opaque_owner_text"},
-				{"stale_generation"},
-				{"superseded_entry"},
-				{"next_change"},
+				{"opaque_owner_text", func(d *supervise.StartTask) { d.Task = copy + "Keep these operator words." + ownersPart }},
+				{"stale_generation", func(d *supervise.StartTask) { d.Generation++ }},
+				{"superseded_entry", func(d *supervise.StartTask) {
+					if d.RetroRun != 0 {
+						d.RetroRun++
+						return
+					}
+					d.Entry++
+					d.PhaseAssignmentEntry = d.Entry
+				}},
 			} {
 				t.Run(control.name, func(t *testing.T) {
+					saved := d
+					control.change(&saved)
+					want := saved.Task
 					if control.name == "opaque_owner_text" {
+						want = strings.Replace(want, owner, blockText, 1)
 					}
-					if control.name == "next_change" && tc.at != phase.Implementing {
+					sent, err := sender.taskText(ctx, worker, saved)
+					if err != nil || sent != want {
+						t.Fatalf("sent brief = %q (%v), want %q", sent, err, want)
 					}
 				})
 			}
 
-			_ = strings.Replace(queuedBody, owner, blockText, 1)
+			sentBody := strings.Replace(body, owner, blockText, 1)
+			if !strings.HasPrefix(got, copy+tc.want) || !strings.HasSuffix(got, sentBody) {
+				t.Fatalf("sent brief = %q, want %q after the working copy line followed by %q", got, tc.want, sentBody)
+			}
+			offer := strings.TrimSuffix(strings.TrimPrefix(got, copy), sentBody)
+			if tc.at == phase.Implementing && !strings.Contains(offer, "git ls-remote --exit-code origin refs/heads/main") {
+				t.Errorf("implementation offer did not name the assigned input: %q", offer)
+			}
+			if tc.at != phase.Implementing && (!strings.Contains(offer, "git fetch") ||
+				!strings.Contains(offer, tc.branch) || strings.Contains(offer, "gh api") || strings.Contains(offer, "--from")) {
+				t.Errorf("later offer must check out the assigned branch without creating it: %q", offer)
+			}
+			saved := d
+			saved.Task = got
+			again, err := sender.taskText(ctx, worker, saved)
+			if err != nil || again != got {
+				t.Fatalf("resent brief = %q (%v), want the same bytes: %q", again, err, got)
+			}
 			if tc.at == phase.Implementing {
 				t.Run("own_branch_already_merged", func(t *testing.T) {
 					if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -524,7 +609,13 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					}); err != nil {
 						t.Fatal(err)
 					}
-					for _, saved := range []string{held} {
+					for _, saved := range []string{held, got} {
+						merged := d
+						merged.Task = saved
+						sent, err := sender.taskText(ctx, worker, merged)
+						if err != nil || sent != held {
+							t.Fatalf("brief on a branch already merged = %q (%v), want no branch command: %q", sent, err, held)
+						}
 					}
 				})
 			}
@@ -616,6 +707,11 @@ func TestTaskTextSkipsReportReadsOutsideTheReworkStep(t *testing.T) {
 				t.Fatal(err)
 			}
 			counted := &taskTextReads{Store: records}
+			sender := &workflowRuntime{pool: pool, records: counted}
+			if _, err := sender.taskText(ctx, supervise.Claim{Issue: issue.Key, Token: token, Role: role},
+				supervise.StartTask{Task: tc.body, PlanTask: taskID, Generation: issue.Generation, Entry: entry}); err != nil {
+				t.Fatal(err)
+			}
 			if counted.issues != tc.issueReads || counted.runs != tc.reportReads || counted.reports != tc.reportReads {
 				t.Fatalf("task send made %d issue, %d entry and %d report reads, want %d, %d and %d",
 					counted.issues, counted.runs, counted.reports, tc.issueReads, tc.reportReads, tc.reportReads)

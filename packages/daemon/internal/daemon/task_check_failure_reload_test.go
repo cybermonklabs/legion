@@ -2567,7 +2567,7 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	attempt.Definition.Repository, attempt.Definition.PullRequest = liveRepo, reloadFailurePull
 	attempt.PreparedPlacement = &report.Placement{Workspace: "issue", PlaceKey: snapshot.Issue, Repository: liveRepo,
 		PullRequest: reloadFailurePull, Revision: reloadFailureHead}
-	client := ciFailureBriefConfirmation{placement: *attempt.PreparedPlacement}
+	client := &ciFailureBriefConfirmation{placement: *attempt.PreparedPlacement, refuse: refuse}
 	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: client, dispatchProject: r.cfg.Project,
 		projectID: r.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -2579,11 +2579,7 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	}
 	defer unpin()
 	c := m.Claim()
-	conn := fake.NewConn()
-	if refuse {
-		conn.RefusePrompt("prompt refused")
-	}
-	rig.conns.Register(next.Claim, conn)
+	rig.conns.Register(next.Claim, fake.NewConn())
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: next.Claim, Generation: c.Generation, Session: session,
 			SessionFile: "/sessions/" + session + ".jsonl"},
@@ -2595,38 +2591,42 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	}
 	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: next.Launch,
 		Placement: &client.placement, ReportWriteRoute: report.DurableWriteRoute})
-	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Returns(t, "B's task brief", m.Wait)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 || prompts[0].DeliveryID != next.BindingID {
-		latest, _, err := r.st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
-		worker := m.Claim()
-		t.Fatalf("successor prompts = %+v, want one for %s (state=%s, session=%q, pending=, launch=%+v, err=%v)",
-			prompts, next.BindingID, worker.State, worker.Session, latest, err)
-	}
+	err = w.launchSelectedTask(ctx, snapshot, slot)
+	testwait.Returns(t, "the successor's machine to settle its launch", m.Wait)
 	if refuse {
+		if client.saved != nil {
+			t.Fatalf("Dispatch saved the brief that it refused: %q", client.saved.Text)
+		}
 		return ""
+	}
+	if err != nil || client.saved == nil {
+		latest, _, readErr := r.st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+		worker := m.Claim()
+		t.Fatalf("Dispatch saved no brief of %s (%v) (state=%s, session=%q, launch=%+v, err=%v)",
+			next.BindingID, err, worker.State, worker.Session, latest, readErr)
 	}
 	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: next.Claim}); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := r.st.ReadClaim(ctx, next.Claim)
-	if err != nil {
-		t.Fatalf("B's confirmed prompt was not stored: (%v)", err)
-	}
-	return prompts[0].Message
+	return client.saved.Text
 }
 
 type ciFailureBriefConfirmation struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
 	placement report.Placement
+	refuse    bool
+	saved     *report.SavedTaskText
 }
 
-func (c ciFailureBriefConfirmation) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
-	return report.Confirmation{Placement: &c.placement, ReportWriteRoute: report.DurableWriteRoute}, nil
+func (c *ciFailureBriefConfirmation) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	if binding.TaskText != nil && c.saved == nil {
+		if c.refuse {
+			return report.Confirmation{}, &dispatch.Error{Status: http.StatusServiceUnavailable}
+		}
+		c.saved = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: new(time.Now())}
+	}
+	return report.Confirmation{Placement: &c.placement, ReportWriteRoute: report.DurableWriteRoute, TaskText: c.saved}, nil
 }
 
 func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T) {

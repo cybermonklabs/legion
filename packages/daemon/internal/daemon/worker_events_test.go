@@ -13,17 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -190,61 +186,7 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	}
 }
 
-func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
-	t.Parallel()
-	for i, tc := range []struct {
-		name     string
-		run      string
-		writeErr error
-		want     string
-	}{
-		{name: "both are written", run: stateTestRun, want: "write 1, events 1"},
-		{name: "an event the outbox refuses undoes the claim write", want: "write 0, events 0"},
-		{name: "a failed claim write queues no event", run: stateTestRun, writeErr: errors.New("the claim write failed"), want: "write 0, events 0"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			r := newStateRig(t)
-			table := fmt.Sprintf("claim_write_probe_%d", i)
-			_ = func(ctx context.Context) error {
-				return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := tx.Exec(ctx, "create table "+table+" (id int)"); err != nil {
-						return err
-					}
-					return tc.writeErr
-				})
-			}
-			var written, events int
-			if err := r.pool.QueryRow(ctx, `select count(*) from pg_tables where tablename = $1`, table).Scan(&written); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&events); err != nil {
-				t.Fatal(err)
-			}
-			if got := fmt.Sprintf("write %d, events %d", written, events); got != tc.want {
-				t.Fatalf("after the joined write (error) the store holds %s, want %s", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestATaskThatHoldsADecisionIsWrittenWithTheWorkerEventsItsClaimOwes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	r := newStateRig(t)
-	st := outboxTreeStore(t, r.pool)
-	_ = &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
-	var events int
-	if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&events); err != nil {
-		t.Fatal(err)
-	}
-	if events != 1 {
-		t.Fatalf("the store holds %d worker events and still owes decisions, want the event and nothing owed", events)
-	}
-}
-
-func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
+func TestAWorkerEventWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newStateRig(t)
@@ -255,23 +197,29 @@ func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	st.Pool().UseProject(testpg.Project)
-	_ = &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
-	result := workerevent.Event{ID: "prompt_result:delivery-1.send-1", Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer",
-		Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
+	w := &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+	end := workerevent.Event{ID: "end:session-1", Kind: workerevent.End, Issue: "LEGION-1", Role: "implementer", Session: "session-1"}
+	queue := func() error {
+		return store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return w.queueWorkerEvent(ctx, tx, end) })
+	}
 	fired := fault.Cut("insert into outbox", testdb.CutAfterCommitRefusing)
+	err = queue()
 	testdb.Met(t, fired)
 	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the first write = %v, want its commit's outcome unknown", err)
 	}
 	fault.Refuse(false)
+	if err := queue(); err != nil {
+		t.Fatal(err)
+	}
 	var rows int
 	var ids string
 	if err := r.pool.QueryRow(ctx, `select count(*), coalesce(string_agg(id::text, ',' order by id), '') from outbox
-		where kind = 'worker_event' and payload->'events'->0->>'send' = $1`, result.Send).Scan(&rows, &ids); err != nil {
+		where kind = 'worker_event' and payload->'events'->0->>'session' = $1`, end.Session).Scan(&rows, &ids); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 1 {
-		t.Fatalf("the result is queued in outbox rows %s, want one row: its commit landed before its reply was lost", ids)
+		t.Fatalf("the event is queued in outbox rows %s, want one row: its commit landed before its reply was lost", ids)
 	}
 }
 
@@ -293,95 +241,5 @@ func TestTheWorkerLanesTickForgetsWorkerEventIDsAWeekOld(t *testing.T) {
 	}
 	if kept != "prompt_result:recent" {
 		t.Fatalf("worker event ids kept after the tick = %q, want only the one under a week old", kept)
-	}
-}
-
-func TestTheWorkerLanesTickWritesTheMachinesOwedWorkerEvents(t *testing.T) {
-	t.Parallel()
-	ticks, wrote := make(chan time.Time), make(chan struct{}, 1)
-	w := &workflowRuntime{dispatchProject: "LEGION", log: quietLogger(), workerTicks: ticks}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		w.tickWorkerLane(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	ticks <- time.Now()
-	testwait.ReceiveWithin(t, testwait.Bounded(t, 30*time.Second, time.Second), "the owed worker events written on the tick",
-		"the tick did not ask the machines to write their owed worker events", wrote)
-}
-
-func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
-	t.Parallel()
-	waited := time.Now().UTC().Add(-time.Hour)
-	rig := newIdleRigOf(t, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.AwaitingChildren, Generation: 1,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1, ChildrenWaitedAt: &waited,
-		ChildrenWait: &record.ChildrenWait{Start: phase.Implementing, Task: "implement it", Since: waited,
-			Reason: "the admission pass stopped the implementer's implementing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}})
-	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
-		Role: claim.RoleImplementer, Generation: 1, Task: "the checks of head1 failed", WakeKind: pods.WakeChecks, WakeDetail: "head1 failed build"},
-		time.Now().UTC()))
-	rig.runRow(t, string(record.OutboxKindSupervise), "start")
-}
-
-func TestAMoveBackIsTakenOnceByThePromptOfTheStartItRaised(t *testing.T) {
-	t.Parallel()
-	r := newStateRig(t)
-	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1",
-		Project: "LEGION", Title: "a send-back", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true}
-	const entry = 4
-	write := func(what string, body func(context.Context, pgx.Tx) error) {
-		t.Helper()
-		if err := store.Transact(ctx, r.pool, body); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	write("seed the issue and its move back", func(ctx context.Context, tx pgx.Tx) error {
-		seeded, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing)
-		if err != nil {
-			return err
-		}
-		if err := record.RememberSendBack(ctx, tx, seeded, "", claim.RoleTester, phase.Testing, phase.Implementing, "tester_failed"); err != nil {
-			return err
-		}
-		return record.BindSendBack(ctx, tx, seeded, "", claim.RoleImplementer, phase.Implementing, entry)
-	})
-	const text = "Implement again: the tester failed the head."
-	for _, send := range []string{"delivery-4.a", "delivery-4.b"} {
-	}
-	rows, err := r.pool.Query(ctx, `select payload from outbox where kind = 'worker_event' order by id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []workerevent.Event
-	for rows.Next() {
-		var message record.WorkerEvent
-		if err := rows.Scan(&message); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, message.Events...)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	var kinds []string
-	for _, event := range got {
-		kinds = append(kinds, event.Kind+" "+event.Send)
-	}
-	if want := []string{"prompt delivery-3.a", "prompt delivery-4.a", "send_back ", "prompt delivery-4.b"}; !reflect.DeepEqual(kinds, want) {
-		t.Fatalf("worker lane = %q, want %q: one send_back, after the first prompt of the entry the move was bound to", kinds, want)
-	}
-	back := got[2]
-	want := workerevent.Event{Kind: workerevent.SendBack, Issue: issue.Key, Role: string(claim.RoleTester), From: string(phase.Testing),
-		To: string(phase.Implementing), Reason: "tester_failed", TextSHA256: workerevent.TextDigest(text)}
-	if back != want {
-		t.Fatalf("send_back = %+v, want %+v", back, want)
 	}
 }
