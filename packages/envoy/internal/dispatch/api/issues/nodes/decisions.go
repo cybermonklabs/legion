@@ -51,7 +51,7 @@ var decisionsIndexOwedSQL = `
 func (s *Server) DecisionsIndexOwed(ctx context.Context, who model.Actor, key string) (*displaymodel.IndexOwed, error) {
 	types := append([]string{refs.DecisionSupertag}, pmdoc.WaitingTypes()...)
 	var owed *displaymodel.IndexOwed
-	if err := s.Deps.Store.Pool.QueryRow(ctx, decisionsIndexOwedSQL, key, refs.VisibilityArg(who), types).Scan(&owed); err != nil {
+	if err := s.StoreOf(ctx).Pool.QueryRow(ctx, decisionsIndexOwedSQL, key, refs.VisibilityArg(who), types).Scan(&owed); err != nil {
 		return nil, fmt.Errorf("read which documents of %s owe their block index: %w", key, err)
 	}
 	return owed, nil
@@ -121,7 +121,7 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 
 func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
 	var refKey string
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err := s.StoreOf(ctx).Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
 		where a.issue_key = $1 and a.kind = 'doc' and a.is_primary
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
@@ -142,7 +142,7 @@ func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*st
 	var primary bool
 	var deletedAt *time.Time
 	_, atCut := asof.CutFrom(ctx)
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err := s.StoreOf(ctx).Pool.QueryRow(ctx, `
 		select a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
 		       (select d.deleted_at from artifact_deletions d where d.artifact_id = a.id)
 		`+refs.DecisionsDocumentOf("$1", atCut), key).Scan(&issueKey, &project, &session, &slug, &kind, &primary, &deletedAt)
@@ -160,7 +160,7 @@ func (s *Server) StandingDecisionsDocument(ctx context.Context, key string) (*st
 }
 
 func (s *Server) IssueSpecDocument(ctx context.Context, key string) (model.Artifact, bool, error) {
-	artifact, err := core.ScanArtifactOrNotFound(s.Deps.Store.Pool.QueryRow(ctx, `
+	artifact, err := core.ScanArtifactOrNotFound(s.StoreOf(ctx).Pool.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where issue_key = $1 and is_primary and kind = 'doc'
 	`, key))
@@ -184,7 +184,7 @@ func artifactMissing(err error) bool {
 func (s *Server) specOpenQuestions(
 	ctx context.Context, who model.Actor, key, specID string, reader *texttrees.Reader,
 ) ([]displaymodel.IssueAskRow, error) {
-	answer, err := s.AskReads().Read(ctx, asks.Reader{Who: who}, asks.OpenQuestions(key, specID))
+	answer, err := s.AskReadsOf(ctx).Read(ctx, asks.Reader{Who: who}, asks.OpenQuestions(key, specID))
 	if err != nil {
 		return nil, err
 	}

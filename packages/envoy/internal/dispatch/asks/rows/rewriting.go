@@ -35,14 +35,18 @@ func Interval(d time.Duration) string {
 }
 
 // RewordingsUnchecked selects the newest rewording of each ask whose id $1 holds (text[]), with the run that
-// reworded it or tried to, $2 being how long a run without a heartbeat counts as running. The edits
-// are read by the ids in a step of their own, so the read seeks events_ask_payload_id rather than
-// scan the events in the order of their ids for each ask.
+// reworded it or tried to, $2 being how long a run without a heartbeat counts as running. The ids of
+// the asks' events come from dispatch_ask_event_keys: under a row policy PostgreSQL searches no index
+// by what a payload holds. The type is compared outside the read by id: inside it, PostgreSQL can
+// read the whole of an index that holds the edits alone.
 var RewordingsUnchecked = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
-		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = any($1::uuid[]::text[])
+		from public.dispatch_ask_event_keys($1::uuid[]::text[]) found
+		cross join lateral (
+			select e.id, e.type, e.created_at, e.payload from events e where e.id = found.id offset 0
+		) e
+		where e.type = 'ask.edited'
 	),
 	newest as (
 		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload

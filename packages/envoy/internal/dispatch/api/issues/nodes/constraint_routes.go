@@ -214,11 +214,10 @@ func (s *Server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readIssueConstraints(ctx context.Context, reader model.Actor, key string) ([]issuekit.ConstraintRead, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
+	if _, err := s.ReadyPool(); err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader))
+	rows, err := s.StoreOf(ctx).Pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader))
 	if err != nil {
 		return nil, err
 	}

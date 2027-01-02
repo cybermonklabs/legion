@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -198,18 +199,21 @@ func decisionEntriesSQL(scope string) string {
 		        	where held.asserted order by held.seq desc limit 1
 		        ) author on true
 		        where part.asserted
-		          and not exists (select 1 from artifacts reading_document
+		          and not exists (select 1 from ` + store.RowByKey(`artifacts`, `reading_document`, `ref_key`, `split_part(r.id, '#', 1)`) + `
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
-		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
+		                          where reading_deletion.deleted_at is not null)),
 		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
 		from members m
-		left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID) + ` q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
+		left join lateral (
+			select q.* from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID), `q`, `id`,
+		`case when m.kind = '`+graphstore.KindAsk+`' then m.id::uuid end`) + `
+		) q on true
 		left join lateral (
 			select a.* from artifacts a
 			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
 			union all
-			select a.* from artifacts a
-			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
+			select a.* from ` + store.RowByKey(`artifacts`, `a`, `ref_key`, `split_part(m.id, '#', 1)`) + `
+			where m.kind = '` + refs.BlockNodeKind + `'
 		) doc on true
 		` + scope + `
 		order by m.kind, m.id`
@@ -220,7 +224,7 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}

@@ -17,10 +17,11 @@ import (
 // counts the others.
 const owedIndexesNamed = 20
 
-// BlockIndexBehind is true of an artifact while the block index does not hold its newest version.
+// BlockIndexBehind is true of an artifact while the block index does not hold its newest version. The offset keeps it a
+// search by the artifact: without it PostgreSQL can join every document that is behind.
 func BlockIndexBehind(artifact string) string {
 	return `(exists (select 1 from document_block_versions behind_version
-		where behind_version.artifact_id = ` + artifact + ` and behind_version.version is null)
+		where behind_version.artifact_id = ` + artifact + ` and behind_version.version is null offset 0)
 		and not ` + DocumentRetired(artifact) + `)`
 }
 
