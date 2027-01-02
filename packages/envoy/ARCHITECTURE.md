@@ -2867,7 +2867,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A name can pass to another repository, so what is stored under a name other than the asked one only hides: no issue, link, commit or read of the words under it shows anything.
   Which projects use a repository is judged by one rule (`delivery.HidesRepository`, and in SQL the admission of a request): the asked name decides, and so does the last one that GitHub is known to have given the repository, each by itself.
   Only where no project uses either does another name of the repository count, and then it hides the repository where only projects that the reader does not see use it.
-  The GitHub proxy counts a project's default repository and an issue's own as use, so a link to one pull request does not open the whole repository, and the admission counts every live link (`store.RepositoryNamingSQL`).
+  The GitHub proxy counts a project's default repository and an issue's own as use, so a link to one pull request does not open the whole repository; the admission and the forward-merge read (`delivery.HidesLinkedRepository`) count every live link (`store.RepositoryNamingSQL`).
   The delivery reconcile asks for 25 of those names a pass and starts again after the last one, because a name can pass to another repository.
   The rows are evidence alone: they give nobody access and choose no present name.
   They need a table of their own: `github_repository_visibility`, the nearest one, keeps a single id for each name and overwrites it.
@@ -4434,7 +4434,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader for whom everything is public is read again only at a `project.created` that does not say `public`, because a project that the database had lost is made again as a private one (`access.RestorePrivate`).
 
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
-  It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
+  It judges each read before it asks GitHub, and again by the address that answered (`redirectedSight`): GitHub sends a read under the old name of a repository, or under the old number of a transferred issue, on to the new one.
+  A failure or an empty list from that address tells of it too, so this comes before the proxy looks at the answer, a kept one included.
+  GitHub's redirect names a repository by its id alone, so the proxy reads its name, and a repository that GitHub does not name counts as hidden.
+  Where that read fails, the failure is the answer, the same for a hidden repository and for one in sight.
+  A pull request or an issue is judged once more by the title and the branch that GitHub gives it (`answeredSightOfNumber`).
+
+- The forward-merge read answers for a repository that only hidden projects name as for one without the App (`delivery.HidesLinkedRepository`), before it asks for a token, so it asks neither GitHub nor the conflict worker.
+  A repository that no live link names is read, and so is one that a project in the caller's sight names.
 
 - While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
   While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.

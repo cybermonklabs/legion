@@ -3,9 +3,11 @@ package githubapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -48,33 +50,53 @@ func answersPullAsIssue(answer proxyResponse) bool {
 	return json.Unmarshal(answer.body, &issue) == nil && issue.PullRequest != nil
 }
 
-func answeredSightOfNumber(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error) {
+func answeredSightOfNumber(ctx context.Context, reader Reader, answer proxyResponse) (Sight, error) {
 	var named struct {
-		Number        int    `json:"number"`
-		Title         string `json:"title"`
-		RepositoryURL string `json:"repository_url"`
-		Head          struct {
+		Title string `json:"title"`
+		Head  struct {
 			Ref string `json:"ref"`
 		} `json:"head"`
-		Base struct {
-			Repo struct {
-				FullName string `json:"full_name"`
-			} `json:"repo"`
-		} `json:"base"`
 	}
 	if err := json.Unmarshal(answer.body, &named); err != nil {
 		return Seen, err
 	}
-	answered := named.Base.Repo.FullName
-	if _, issueIn, ok := strings.Cut(named.RepositoryURL, "/repos/"); ok {
-		answered = issueIn
+	return reader.Titled(ctx, named.Title, named.Head.Ref)
+}
+
+type namedRepository struct {
+	FullName string `json:"full_name"`
+}
+
+var errAnswered = errors.New("the request is answered")
+
+var redirected = regexp.MustCompile(`^/(?:repositories/(?<id>[1-9][0-9]*)|repos/(?<name>[^/]+/[^/]+))/(?<rest>.+)$`)
+
+func redirectedSight(r *http.Request, reader Reader, read kind, asked, final string, nameOf func(id string) (string, error)) (Sight, error) {
+	asked, _, _ = strings.Cut(asked, "?")
+	if strings.EqualFold(final, asked) {
+		return Seen, nil
 	}
-	if !strings.EqualFold(answered, repository) {
-		if sight, err := reader.Number(ctx, answered, named.Number); err != nil || sight != Seen {
-			return Hidden, err
+	to := redirected.FindStringSubmatch(final)
+	if to == nil {
+		return Hidden, nil
+	}
+	id, repository, rest := to[redirected.SubexpIndex("id")], to[redirected.SubexpIndex("name")], to[redirected.SubexpIndex("rest")]
+	var err error
+	if id != "" {
+		if repository, err = nameOf(id); err != nil {
+			return Seen, err
 		}
 	}
-	return reader.Titled(ctx, named.Title, named.Head.Ref)
+	sight := HiddenRepository
+	if match := readable.FindStringSubmatch("repos/" + repository + "/" + rest); match != nil && match[read.group] != "" {
+		if sight, err = read.sight(r, reader, repository, match); err != nil {
+			return Seen, err
+		}
+	}
+	if sight == HiddenRepository && !strings.HasSuffix(asked, "/"+rest) {
+		return Hidden, nil
+	}
+	return sight, nil
 }
 
 func answeredUnseen(w http.ResponseWriter, r *http.Request, read kind, repository string, match []string, sight Sight, err error) bool {

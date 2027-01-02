@@ -720,7 +720,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 				limit = responseLimit
 			}
 			read := func(ctx context.Context) string {
-				body, status, _, err := client.ReadConditionalWithin(ctx, "installation-token", tc.path, tc.etag, limit)
+				body, status, _, _, err := client.ReadConditionalWithin(ctx, "installation-token", tc.path, tc.etag, limit)
 				return fmt.Sprintf("status %d, body %q, error %v", status, body, err)
 			}
 			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)

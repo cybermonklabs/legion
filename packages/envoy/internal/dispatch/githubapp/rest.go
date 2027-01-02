@@ -39,6 +39,7 @@ type restOptions struct {
 	// streamLimit, where it is not 0, bounds a body the caller reads as it arrives
 	// (readRESTStream) in place of limit, which still bounds every answer read whole.
 	streamLimit int64
+	final       *string
 }
 
 type restCallKey struct{}
@@ -473,10 +474,16 @@ func (c *Client) buildREST() error {
 			req = req.Clone(req.Context())
 			req.Header.Del("Authorization")
 		}
+		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call != nil && call.final != nil {
+			*call.final = req.URL.String()
+			if c.isAPIOrigin(req.URL) {
+				*call.final = strings.TrimPrefix(req.URL.EscapedPath(), prefix)
+			}
+		}
 		// arch: sends id=dispatch-github-read in="Dispatch server" to="GitHub" via="HTTP or HTTPS REST and GraphQL" crosses="Repositories, pull requests, checks, workflow runs, and code or artifact content" direction="two-way" when="DISPATCH_APP_PEM_B64 or app.json"
 		// arch: sends id=dispatch-github-direct in="Dispatch server" to="GitHub" via="HTTP or HTTPS REST and GraphQL" crosses="Repository, pull request, check and workflow run reads with installation tokens the broker released" direction="two-way" when="DISPATCH_GITHUB_READ_BROKER_PROFILE"
 		response, err := shared.RoundTrip(req)
-		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil || err != nil || call.answer == nil && call.readErr == nil {
 			return response, err
 		}

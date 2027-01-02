@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -509,7 +510,8 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 	database := storetest.Open(t)
 	rig := testserver.SnippetRigOn(t, testserver.TestServerOptions{
 		Store: storetest.TracedStore(t, database, gates), Metrics: metrics.New(), Serve: gates.Serve,
-		Identity: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: "alice", PrincipalField: apitest.DrivePrincipal},
+		Identity:       &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: "alice", PrincipalField: apitest.DrivePrincipal},
+		ConflictWorker: conflicts.NewClient("http://127.0.0.1:1", nil),
 	})
 	rig.Github.Private = true
 	rig.PrivateProjectNaming(t, "VAULT", apitest.SnippetRepository)
@@ -522,6 +524,10 @@ func snippetGateRows(t *testing.T, gates *testserver.GateReads) []apitest.GateRo
 	}
 	return []apitest.GateRow{
 		{What: "a person's snippet of a repository no project they see names", Gate: "github.(*Server).getGitHubSnippet", Status: http.StatusOK, Send: read("bob")},
+		{What: "a person's forward-merge read of that repository", Gate: "delivery.HidesLinkedRepository", Status: http.StatusOK, Send: func() *httptest.ResponseRecorder {
+			query := url.Values{"base": {"main"}, "from": {apitest.SnippetCommit}, "to": {apitest.SnippetCommit}}
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/repositories/"+apitest.SnippetRepository+"/forward-merge?"+query.Encode(), nil, "bob")
+		}},
 		{What: "a person's snippet through their linked account", Gate: "github.(*Server).linkedConnection", Status: http.StatusOK, Send: read("alice")},
 		{What: "their linked account's token", Gate: "github.(*Server).snippetReader", Status: http.StatusOK, Send: read("alice")},
 		{What: "their linked account, read again", Gate: "github.(*Server).currentSnippetReader", Status: http.StatusOK, Send: read("alice")},

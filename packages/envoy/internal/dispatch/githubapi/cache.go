@@ -34,6 +34,7 @@ type proxyResponse struct {
 	status      int
 	contentType string
 	etag        string
+	final       string
 }
 
 type proxyRead struct {
@@ -129,8 +130,9 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	}
 	answer, err := fetch(ctx, etag)
 	if err == nil && answer.status == http.StatusNotModified && held != nil {
-		nextETag := answer.etag
+		nextETag, final := answer.etag, answer.final
 		answer = *held
+		answer.final = final
 		if nextETag != "" {
 			answer.etag = nextETag
 		}

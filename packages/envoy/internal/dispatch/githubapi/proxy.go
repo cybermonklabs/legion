@@ -112,7 +112,7 @@ type kind struct {
 	// spelling: a changed check-runs answer stales the workflow runs of its own spelling only.
 	sharesSpellings bool
 	sight           func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
-	answeredSight   func(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error)
+	answeredSight   func(ctx context.Context, reader Reader, answer proxyResponse) (Sight, error)
 	missing         func(match []string) proxyResponse
 }
 
@@ -236,8 +236,11 @@ func (u *undecodable) Unwrap() error { return u.err }
 //
 // What reader hides (nil hides nothing) answers what GitHub answers for a number or a commit that it
 // does not have, or for a repository that it does not know, before the facts or GitHub are asked. So
-// does a pull request or an issue that reader hides by its repository, its number, its title or its
-// branch, as GitHub answers them.
+// does a pull request or an issue that reader hides by its title or its branch, as GitHub answers them.
+//
+// GitHub sends a read under a repository's old name, or of an issue that moved, on to another address. What reader hides at the
+// address that answered answers as missing too, whatever GitHub answered there, a failure included. Where GitHub fails to name the
+// repository that answered, that failure is the answer, whether reader hides the repository or not.
 func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader) {
 	proxyREST(w, r, client, facts, reader, proxyResponses)
 }
@@ -313,22 +316,17 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			return
 		}
 	}
-	limit := int64(proxyResponseLimit)
-	if read.trim != nil {
-		limit = trimmedResponseLimit
-	}
 	var stales func(path string) bool
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	ask := func(target string) (proxyRead, error) {
-		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
-		key := responseKey{client: client, path: target}
-		if read.sharesSpellings {
-			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
+	fetch := func(target string, trim func(body []byte) ([]byte, error)) func(context.Context, string) (proxyResponse, error) {
+		limit := int64(proxyResponseLimit)
+		if trim != nil {
+			limit = trimmedResponseLimit
 		}
-		return cache.read(r.Context(), key, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
-			body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
+		return func(ctx context.Context, etag string) (proxyResponse, error) {
+			body, status, header, final, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 			if err == nil {
 				if limited := githubapp.RateLimit(status, header, body); limited != nil {
 					err = limited
@@ -337,43 +335,66 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			if err != nil {
 				var incomplete *githubapp.ResponseReadError
 				if errors.As(err, &incomplete) {
-					return proxyResponse{status: incomplete.Status}, err
+					return proxyResponse{status: incomplete.Status, final: final}, err
 				}
-				return proxyResponse{}, err
+				return proxyResponse{final: final}, err
 			}
 			contentType := header.Get("Content-Type")
-			if status == http.StatusOK && read.trim != nil {
-				if body, err = read.trim(body); err != nil {
-					return proxyResponse{}, err
+			if status == http.StatusOK && trim != nil {
+				if body, err = trim(body); err != nil {
+					return proxyResponse{final: final}, err
 				}
 				contentType = "application/json"
 			}
-			return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
-		})
+			return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag"), final: final}, nil
+		}
 	}
-	answer, err := ask(target)
-	if answeredFailure(w, r, target, answer, err) {
+	nameOf := func(id string) (string, error) {
+		target := "/repositories/" + id
+		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
+		answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, nil, fetch(target, trimmedTo[namedRepository]("repository")))
+		if answeredFailure(w, r, target, answer, err) {
+			return "", errAnswered
+		}
+		var named namedRepository
+		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &named) != nil || named.FullName == "" {
+			slog.Warn("dispatch: GitHub names no repository for a redirected read, so the proxy answers it as missing", "path", target, "status", answer.status)
+		}
+		return named.FullName, nil
+	}
+	unseen := func(sight Sight, err error) bool {
+		return errors.Is(err, errAnswered) || answeredUnseen(w, r, read, name, match, sight, err)
+	}
+	ask := func(target string) (answer proxyRead, answered bool) {
+		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
+		key := responseKey{client: client, path: target}
+		if read.sharesSpellings {
+			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
+		}
+		answer, err := cache.read(r.Context(), key, stales, fetch(target, read.trim))
+		if reader != nil && answer.final != "" && unseen(redirectedSight(r, reader, read, target, answer.final, nameOf)) {
+			return answer, true
+		}
+		return answer, answeredFailure(w, r, target, answer, err)
+	}
+	answer, answered := ask(target)
+	if answered {
 		return
 	}
 	if reader != nil && read.answeredSight != nil && answer.status == http.StatusOK {
-		unseen := func(answer proxyResponse) bool {
-			sight, err := read.answeredSight(r.Context(), reader, name, answer)
-			return answeredUnseen(w, r, read, name, match, sight, err)
-		}
-		if unseen(answer.proxyResponse) {
+		if unseen(read.answeredSight(r.Context(), reader, answer.proxyResponse)) {
 			return
 		}
 		if match[referenceGroup] != "" && answersPullAsIssue(answer.proxyResponse) {
-			target := "/repos/" + name + "/pulls/" + numberNamed(match)
-			pull, err := ask(target)
-			if answeredFailure(w, r, target, pull, err) {
+			pull, answered := ask("/repos/" + name + "/pulls/" + numberNamed(match))
+			if answered {
 				return
 			}
 			if pull.status != http.StatusOK {
 				pull.write(w)
 				return
 			}
-			if unseen(pull.proxyResponse) {
+			if unseen(read.answeredSight(r.Context(), reader, pull.proxyResponse)) {
 				return
 			}
 		}
