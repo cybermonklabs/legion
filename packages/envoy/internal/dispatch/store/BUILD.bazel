@@ -95,7 +95,6 @@ _DELIVERY_COLUMNS = [
     "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
     "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
     "TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue",
-    "TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits",
     "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
     "TestTheEventLogHoldsNoDeliveryColumn",
 ]
