@@ -179,6 +179,7 @@ func TestAHiddenFailAfterTheMergeHoldsAVerifiedClose(t *testing.T) {
 		}
 		return nil
 	}
+	storetest.OpenTaskTables(t, rig.Database)
 	system, requests := rig.Handler, testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues/{key}/close", "PUT /api/v2/issues/{key}/plans/{id}")
 	for _, pool := range []struct {
 		name    string

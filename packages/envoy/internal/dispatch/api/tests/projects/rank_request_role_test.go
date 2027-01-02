@@ -106,6 +106,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 		}
 	}
 
+	storetest.OpenTaskTables(t, rig.Database)
 	requests, outsider := rankOutsiderOn(t, rig)
 	ctx := store.WithViewer(t.Context(), outsider)
 	if err := pgx.BeginFunc(ctx, requests, func(tx pgx.Tx) error {
@@ -454,6 +455,7 @@ func TestIssueReadsAnswerTheRankRevisionsThatTheirReaderSees(t *testing.T) {
 	seen := map[string]int64{revised: 4100041, unrevised: 0}
 	every := maps.Clone(seen)
 	every[hidden] = 9700097
+	storetest.OpenTaskTables(t, rig.Database)
 	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues", "GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}")
 	for _, reader := range rankReaders {
 		want := seen

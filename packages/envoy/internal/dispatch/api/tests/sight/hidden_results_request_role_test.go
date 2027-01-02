@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const supersedeRoute = "PUT /api/v2/results/{id}/supersession"
 
 func (results *hiddenResults) onRequests(t *testing.T, names ...string) http.Handler {
 	t.Helper()
+	storetest.OpenTaskTables(t, results.Rig.Database)
 	return testserver.RoutesOnRequests(t, results.Rig.Database, results.Rig.Served, names...)
 }
 

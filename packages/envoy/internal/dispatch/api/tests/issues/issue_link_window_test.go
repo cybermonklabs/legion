@@ -188,6 +188,7 @@ func TestALinkSavedAsTheRoleOfARequestOwesTheMergeWindowItsRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{MergeWindowRepos: []string{mergewindowtest.Repo}})
 	issue := testserver.CreateTestIssue(t, handler, "LINK", "An issue whose work is in a pull request")
+	storetest.OpenTaskTables(t, database)
 	requests := testserver.RoutesOnRequests(t, database, served, "PATCH /api/v1/issues/{key}", "PATCH /api/v2/issues/{key}")
 	for number, version := range map[int]string{401: "/api/v1", 402: "/api/v2"} {
 		links := []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, number)}}

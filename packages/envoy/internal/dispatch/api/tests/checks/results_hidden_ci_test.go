@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type hiddenCICheck struct {
@@ -82,6 +83,7 @@ func TestAHiddenResultDecidesAWriteOnARequestPoolForEverybody(t *testing.T) {
 			t.Parallel()
 			c := newHiddenCICheck(t, row.conclusion)
 			c.seedHiddenPass(t, row.ciAbsent, row.superseded)
+			storetest.OpenTaskTables(t, c.rig.Database)
 			handler := testserver.RoutesOnRequests(t, c.rig.Database, c.rig.Served, resultWriteRoutes...)
 			for _, route := range resultWriteRoutes {
 				path, want := strings.Replace(strings.TrimPrefix(route, "POST "), "{key}", c.owner, 1), http.StatusCreated
@@ -110,6 +112,7 @@ func TestAHiddenResultThatCIReplacedDuringAReadOnARequestPoolLeavesTheCheckUnrea
 	t.Parallel()
 	c := newHiddenCICheck(t, "")
 	testserver.EachHeadResult(t, c.rig.Handler, c.owner, "k1", "tester", "pass", apitest.HeadCommit)
+	storetest.OpenTaskTables(t, c.rig.Database)
 	handler := testserver.RoutesOnRequests(t, c.rig.Database, c.rig.Served, "GET /api/v1/issues/{key}/results")
 	read := func(login string) (displaymodel.CheckBlock, *httptest.ResponseRecorder) {
 		t.Helper()

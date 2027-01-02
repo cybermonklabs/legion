@@ -29,7 +29,6 @@ func closedTablesRig(t *testing.T) testserver.TaskWorkflowRig {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	storetest.OpenTaskTables(t, rig.Database)
-	storetest.OpenToRequests(t, rig.Database, "check_state_pull_scope_owed")
 	rig.ServeRepositoryRead(apitest.ProtectedDeliveryRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOf(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
 	now := time.Now().UTC()
