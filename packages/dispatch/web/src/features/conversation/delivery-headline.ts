@@ -1,9 +1,8 @@
+import type { Actor, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
-
-import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import {
   acceptedParts,

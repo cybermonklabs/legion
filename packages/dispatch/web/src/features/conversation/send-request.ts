@@ -1,5 +1,11 @@
+import type {
+  AnchorInput,
+  AskOption,
+  AskUrgency,
+  CreateCommentInput,
+  DeliveryCapability,
+} from "@legion/contracts";
 import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
-
 import {
   type AgentMessageSource,
   type ArtifactOwner,
@@ -12,13 +18,6 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import type {
-  AnchorInput,
-  AskOption,
-  AskUrgency,
-  CreateCommentInput,
-  DeliveryCapability,
-} from "../../api/types";
 import { ownWords } from "../../lib/own-words";
 import { newSendKey } from "../../lib/send-key";
 import { loadDraftParties, loadedDraftPartyReader } from "../refs/draft-party-reader";

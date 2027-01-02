@@ -1,6 +1,6 @@
+import type { Comment, Message } from "@legion/contracts";
 import { createContext, useContext } from "react";
 
-import type { Comment, Message } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import type { AgentPart } from "../refs/AgentName";
 import { targetPart } from "./delivery";

@@ -494,8 +494,12 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			}
 			sql.WriteString(")))")
 		} else {
-			sql.WriteString(` and not (kind = 'answers' and exists (
-				select 1 from comments c where c.id::text = ` + id + ` and (c.reply_to::text = other_id or exists (
+			whole, besideHead := edgeAnswers, `c.reply_to::text = other_id or `
+			if !listsEdges(query, edgeAnswers) {
+				whole, besideHead = edgeRepliesTo, `c.reply_to is distinct from c.answers and c.answers::text = other_id and `
+			}
+			sql.WriteString(` and not (kind = '` + whole + `' and exists (
+				select 1 from comments c where c.id::text = ` + id + ` and (` + besideHead + `exists (
 					select 1 from comment_blocks b where b.node_id = c.replies_to_block
 					and b.comment_id::text = other_id and b.position is not null))))`)
 		}

@@ -1,10 +1,10 @@
+import type { CommentDelivery, DisplayTree } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { api } from "../../api/client";
-import type { CommentDelivery, DisplayTree } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";

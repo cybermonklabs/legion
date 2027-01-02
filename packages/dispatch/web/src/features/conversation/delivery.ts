@@ -1,4 +1,4 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { AgentStateRow, CommentDelivery, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
@@ -8,7 +8,6 @@ import {
   sendNeverTried,
 } from "@legion/contracts/dispatch-api-constants";
 
-import type { AgentStateRow, CommentDelivery } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { AgentPart } from "../refs/AgentName";
