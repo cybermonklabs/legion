@@ -74,6 +74,8 @@ const STALE_BY_MS = 10 * 60_000
 
 const LAG_MS = 1_500
 
+const STEP_MS = 1
+
 const TEAM = "notifications.team.claude-explore"
 
 const ISSUE_KEY = "INFRA-13"
@@ -145,6 +147,8 @@ function openRun(run: number): ExploreRun {
     [...hosts.values()].filter(
       ({ claude }) => claude.process.alive() && !stopping.has(claude.process.name),
     )
+
+  const elapse = () => scheduler.advance(STEP_MS)
 
   const inject = async (
     { claude: { process } }: Pick<Host, "claude">,
@@ -269,9 +273,11 @@ function openRun(run: number): ExploreRun {
 
   const removalBetweenFollows = async (host: Host): Promise<void> => {
     await act(host, "follow", ISSUE, "hold")
+    await elapse()
     await removal(host, false)
     while (scheduler.choices().some(choicesOf(host.claude.process.name, "frame")))
       await takeFrame(host)
+    await elapse()
     await act(host, "follow", ISSUE, undefined)
   }
 
@@ -361,6 +367,7 @@ function openRun(run: number): ExploreRun {
         .map(({ id }) => id),
     ],
     play: async (id) => {
+      if (!SCHEDULER_CHOICE.test(id)) await elapse()
       if (id === "start" || id === "start:handoff") return await startProcess(id !== "start")
       const [name = "", verb, topic, mode] = id.split(":")
       if (SCHEDULER_CHOICE.test(id)) {
@@ -496,6 +503,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
 
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
+  })
+
+  test("a topic that one process leaves after it was followed does not come back through the other one, since no two steps have the same time", async () => {
+    const steps = ["start", "p2:unfollow:team", "p1:unfollow:issue", "p2:mail", "kill:p2"]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
   })
 
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {

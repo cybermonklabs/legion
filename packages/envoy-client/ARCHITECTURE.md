@@ -1978,6 +1978,7 @@ Run the suite through the package's `test` script, which sets the guard; the pac
 
 The tests of what a session follows run the real Pi and Claude hosts in simulated processes, against a model of the listener (`test/listener-model.ts`).
 One scheduler (`test/harness-scheduler.ts`) decides the order of each call, frame, timer and crash on virtual time, so a schedule plays the same way again.
+Each step of a person or an agent in the search of a host takes 1 ms, so a follow and its end never have the same time.
 The model follows the Go listener: a change to how the listener applies a subscribe, an unsubscribe or a role claim changes the model in the same pull request.
 A plugin can meet a listener of either age, so the model has both rules for an unfollow that names an ordinary topic.
 The newer listener applies it for 3.5 seconds after it arrived and not once its caller has hung up; the older one applies it for 12 seconds, also after a hang-up.

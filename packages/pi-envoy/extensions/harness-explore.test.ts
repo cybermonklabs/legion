@@ -59,6 +59,8 @@ const STALE_BY_MS = 10 * 60_000;
 
 const LAG_MS = 1_500;
 
+const STEP_MS = 1;
+
 const TEAM = "notifications.team.explore";
 
 const ISSUE_KEY = "INFRA-12";
@@ -137,6 +139,8 @@ function openRun(run: number): ExploreRun {
 
   const live = () =>
     [...hosts.values()].filter((host) => host.process.alive() && !stopping.has(host.process.name));
+
+  const elapse = () => scheduler.advance(STEP_MS);
 
   const inject = async ({ process }: PiHost, what: string, work: () => Promise<unknown>) => {
     steps += 1;
@@ -266,8 +270,10 @@ function openRun(run: number): ExploreRun {
 
   const removalBetweenFollows = async (host: PiHost): Promise<void> => {
     await act(host, "follow", ISSUE, "hold");
+    await elapse();
     await removal(host, false);
     await takeEveryFrame(scheduler, host);
+    await elapse();
     await act(host, "follow", ISSUE, undefined);
   };
 
@@ -338,6 +344,7 @@ function openRun(run: number): ExploreRun {
         .map(({ id }) => id),
     ],
     play: async (id) => {
+      if (!SCHEDULER_CHOICE.test(id)) await elapse();
       if (id === "start" || id === "start:controller") return await startProcess(id !== "start");
       const [name = "", verb, topic, mode] = id.split(":");
       if (SCHEDULER_CHOICE.test(id)) {
@@ -503,7 +510,7 @@ describe("the explorer over Pi hosts in simulated processes", () => {
 
   test("a topic that is followed a second time stays where a removal stored between the two follows comes after a move and a clock set back twice", async () => {
     const steps = [
-      "advance:4000",
+      "advance:",
       "p1:follow:issue",
       "p1:visit",
       "lag:p1:-500",
