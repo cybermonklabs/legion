@@ -25,7 +25,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import {
   type ConversationPinKind,
   conversationItemId,
@@ -69,11 +69,7 @@ export function usePin(
   const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
   const pinned = pinId !== undefined && isPinnedConversation(dismissed ?? [], pinId);
   const toggle = useCallback(() => {
-    if (pinId === undefined) return;
-    writePin(queryClient, issueKey, (now) => ({
-      id: pinId,
-      op: isPinnedConversation(now, pinId) ? "unpin" : "pin",
-    }));
+    if (pinId !== undefined) togglePinnedItem(queryClient, issueKey, pinId);
   }, [issueKey, pinId, queryClient]);
   return [pinned, toggle];
 }

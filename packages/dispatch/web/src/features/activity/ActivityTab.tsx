@@ -18,7 +18,7 @@ import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
-import { writePin } from "../issue/pin-write";
+import { togglePinnedItem } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 
@@ -140,10 +140,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const after = queryContinuation(queryClient, query, String, log, ONE_POPULATION);
 
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (dismissed) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
-    }));
+    togglePinnedItem(queryClient, issueKey, eventItemId({ id: eventId }));
 
   const { onPagePress, pageControlRef, section } = useNextPageFocus({
     hasMore: after.cursor !== undefined,
