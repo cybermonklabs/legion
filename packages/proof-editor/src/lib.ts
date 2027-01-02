@@ -1025,6 +1025,7 @@ async function theConstruction(
     }
     if (!alive) return handle;
     await endOfTask();
+    await new Promise((done) => setTimeout(done, (globalThis as unknown as { apHold?: { afterJoin?: number } }).apHold?.afterJoin ?? 0));
     if (!alive) return handle;
 
     if (opts.awareness) {

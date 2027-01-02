@@ -481,6 +481,7 @@ export async function buildTheDocumentInBatches({
       if (built < fragment.length) await betweenBatches(batchesDone);
     } while (built < fragment.length);
     await endOfTask();
+    await new Promise((done) => setTimeout(done, (globalThis as unknown as { apHold?: { beforeJoin?: number } }).apHold?.beforeJoin ?? 0));
     if (view.composing && !view.isDestroyed) await afterTheComposition(view);
     if (view.isDestroyed) return;
     while (built < fragment.length) batchOfBlocks();
