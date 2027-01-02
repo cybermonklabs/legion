@@ -5238,7 +5238,7 @@ test.each([
       const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
       await waitFor(() => expect(second().checked).toBe(true));
       expect(page.setPriority).not.toHaveBeenCalled();
-      expect(page.focused()).toBe("ask-1");
+      expect(page.focused()).toBe(width < 1_000 ? "inbox-pane-scroller" : "ask-1");
       await page.user.keyboard("1");
       expect(second().checked).toBe(false);
       expect(page.setPriority).not.toHaveBeenCalled();
@@ -5643,7 +5643,7 @@ test.each([
   ["Approve", "later"],
   ["Approve", "at once"],
 ])(
-  "beside the list, the answer “%s” to the last open question, which the tab opened by itself, with the list read %s, leaves the focus on the list",
+  "beside the list, the answer “%s” to the last open question, which the tab opened by itself, with the list read %s, leaves the focus on the list or its tab",
   async (pick, when) => {
     const row = askWithOptions("ask-1", 6, [pick, "Leave them out"]);
     const open: Ask = { ...row.thread.ask, id: row.id, issue_key: ISSUE.key };
@@ -5698,7 +5698,10 @@ test.each([
       );
       await afterFrameAndTasks();
       expect(screen.queryByTestId("inbox-pane-scroller")).toBeNull();
-      expect(document.querySelector("[data-issue-threads-scroller]")).toHaveFocus();
+      const stays = '[data-issue-threads-scroller], section[aria-label="Issue threads"]';
+      expect(document.activeElement?.matches(stays), "the focus left the list and its tab").toBe(
+        true
+      );
     } finally {
       page.restore();
     }

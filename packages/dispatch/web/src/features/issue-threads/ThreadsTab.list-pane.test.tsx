@@ -14,7 +14,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import { keepItemRefusals } from "../../api/item-refusals";
@@ -278,6 +278,7 @@ function drawThreadsTab({
       if (ask === undefined) throw absent();
       return askRead(ask);
     }),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "getMessage").mockRejectedValue(absent()),
     spyOn(api, "getHandoff").mockRejectedValue(absent()),
   ];
@@ -781,3 +782,163 @@ test("a server that keeps listing a comment whose read it refuses gets one more 
   expect(tab.commentReadsOf("c-4"), "reads of the row").toBe(readsBefore + 1);
   expect(rowIds()).toEqual(["reply:c-5", "reply:c-4", "reply:c-3"]);
 });
+
+function repliedTo(id: string, reply: string): CommentRead["comment"] {
+  return { ...commentRead("c-5").comment, body: "Thanks.", id: reply, parent_id: id };
+}
+
+async function openedAlone(tab: ReturnType<typeof drawThreadsTab>, width: number, id: string) {
+  if (width !== WIDE) await tab.user.click(await rowDrawn(id === "ask-1" ? id : `reply:${id}`));
+  await waitFor(() => expect(opened()).toBe(id));
+}
+
+async function refuseOpened(tab: ReturnType<typeof drawThreadsTab>, id: string) {
+  const refused = new ApiError(403, { code: "FORBIDDEN", error: "forbidden" });
+  const lost = Promise.reject<never>(refused);
+  lost.catch(() => undefined);
+  tab.withdraw(id, lost);
+  const asks = spyOn(api, "getAsk").mockImplementation(async () => {
+    throw refused;
+  });
+  undo.push(() => asks.mockRestore());
+  tab.listAgain(["c-5", "c-4", "c-3"].filter((each) => each !== id));
+  await act(afterFrameAndTasks);
+  await act(async () => {
+    await tab.client.invalidateQueries({ queryKey: commentQuery("c-5").queryKey });
+    await tab.client.invalidateQueries({ queryKey: askThreadQuery("ask-1").queryKey });
+  });
+  await act(afterFrameAndTasks);
+}
+
+for (const width of [WIDE, 1_000]) {
+  for (const sends of ["reply", "answer"] as const) {
+    for (const order of ["before it lands", "after it landed"] as const) {
+      test(`at ${width} px, a thread refused after the reader sent its ${sends}, ${order}, leaves the focus in the pane`, async () => {
+        const out = Promise.withResolvers<never>();
+        const question = askWithOptions("ask-1", 6);
+        const sent = (
+          sends === "answer" ? answerAskAnswers() : answerIssueComments()
+        ).mockReturnValue(out.promise);
+        const id = sends === "answer" ? "ask-1" : "c-5";
+        const tab = drawThreadsTab({ asks: sends === "answer" ? [question] : [], width });
+        await openedAlone(tab, width, id);
+        if (sends === "answer") {
+          await tab.user.click(await waitFor(() => option(/Keep them/)));
+        } else {
+          await tab.user.click(await screen.findByRole("textbox", { name: /Reply/ }));
+          await tab.user.paste("Thanks.");
+        }
+        act(() =>
+          screen.getByRole("button", { name: sends === "answer" ? "Answer" : "Send" }).focus()
+        );
+        await tab.user.keyboard("{Enter}");
+        await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+        const land = async () => {
+          const answer =
+            sends === "answer" ? { ...question, state: "answered" } : repliedTo("c-5", "r-1");
+          await act(async () => out.resolve(answer as never));
+          await act(afterFrameAndTasks);
+        };
+        if (order === "after it landed") await land();
+
+        await refuseOpened(tab, id);
+        if (order === "before it lands") {
+          expect(screen.getByText(WITHDRAWN)).toBeVisible();
+          expect(pane()).toHaveFocus();
+          await land();
+        }
+
+        const pageHolds = pane() ?? document.querySelector('section[aria-label="Issue threads"]');
+        expect(pageHolds).toHaveFocus();
+      });
+    }
+  }
+
+  for (const typesOn of [false, true]) {
+    test(`at ${width} px, a thread refused under a reader who ${typesOn ? "typed on after a save" : "saved nothing"} moves no focus`, async () => {
+      const sent = answerIssueComments().mockResolvedValue(repliedTo("c-5", "r-1") as never);
+      const tab = drawThreadsTab({ width });
+      await openedAlone(tab, width, "c-5");
+      await tab.user.click(await screen.findByRole("textbox", { name: /Reply/ }));
+      if (typesOn) {
+        await tab.user.paste("Thanks.");
+        await tab.user.keyboard("{Control>}{Enter}{/Control}");
+        await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+        await act(afterFrameAndTasks);
+        await tab.user.click(screen.getByRole("textbox", { name: /Reply/ }));
+        await tab.user.keyboard("And one more");
+      }
+
+      await refuseOpened(tab, "c-5");
+
+      expect(screen.getByText(WITHDRAWN)).toBeVisible();
+      expect(document.body).toHaveFocus();
+    });
+  }
+}
+
+for (const width of [WIDE, 800, 390]) {
+  for (const by of ["the button", "Control+Enter"] as const) {
+    test(`at ${width} px, a new thread sent with ${by} gets the focus once its slow read draws it`, async () => {
+      const sent = answerIssueComments().mockResolvedValue({
+        ...commentRead("c-9").comment,
+        body: "A new thread.",
+      } as never);
+      const people = spyOn(api, "getIssueCollaborators").mockResolvedValue({
+        agents: [],
+        issue_key: ISSUE.key,
+        legion_registry: "ok",
+        people: [],
+      } as never);
+      undo.push(() => people.mockRestore());
+      const tab = drawThreadsTab({ width });
+      const read = Promise.withResolvers<CommentRead>();
+      await rowDrawn("reply:c-5");
+      tab.withdraw("c-9", read.promise);
+      await tab.user.click(screen.getByRole("button", { name: "New thread" }));
+      await tab.user.click(await screen.findByRole("textbox", { name: /comment/i }));
+      await tab.user.paste("A new thread.");
+      if (by === "the button") {
+        const send = document.activeElement
+          ?.closest("form")
+          ?.querySelector<HTMLElement>('button[type="submit"]');
+        act(() => send?.focus());
+        await tab.user.keyboard("{Enter}");
+      } else {
+        await tab.user.keyboard("{Control>}{Enter}{/Control}");
+      }
+      await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+      await act(afterFrameAndTasks);
+      expect(document.body).not.toHaveFocus();
+
+      await act(async () => read.resolve(commentRead("c-9")));
+      await act(afterFrameAndTasks);
+      expect(opened()).toBe("c-9");
+      expect(pane()).toHaveFocus();
+    });
+  }
+}
+
+for (const key of ["1", "y"]) {
+  test(`in the single list, ${key} on a question's row puts the focus in the question it opens, also while the question is read`, async () => {
+    const asked = askWithOptions("ask-1", 6);
+    const tab = drawThreadsTab({ asks: [asked], width: 800 });
+    const question = await rowDrawn("ask-1");
+    const read = Promise.withResolvers<AskRead>();
+    const reads = spyOn(api, "getAsk").mockReturnValue(read.promise);
+    undo.push(() => reads.mockRestore());
+    act(() => {
+      tab.client.removeQueries({ queryKey: askThreadQuery("ask-1").queryKey });
+      tab.client.removeQueries({ queryKey: askQuery("ask-1").queryKey });
+      question.focus();
+    });
+    await tab.user.keyboard(key);
+
+    await waitFor(() => expect(opened()).toBe("ask-1"));
+    expect(pane()).toHaveFocus();
+    await act(async () => read.resolve(askRead(asked)));
+    if (key === "1") await waitFor(() => expect(option(/Leave them out/).checked).toBe(true));
+    else expect(await navigator.clipboard.readText()).toContain("ask-1");
+    expect(pane()).toHaveFocus();
+  });
+}

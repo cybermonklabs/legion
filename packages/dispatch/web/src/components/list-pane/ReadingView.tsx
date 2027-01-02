@@ -6,7 +6,7 @@ import { ROW_SNOOZE_SELECTOR } from "../../features/inbox/SnoozeControl";
 import { COPY_REF_SELECTOR } from "../../features/refs/CopyRefButton";
 import { closestMatching } from "../../features/shell/roving";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { focusLost } from "../focus-place";
+import { focusLost, focusNoScroll } from "../focus-place";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 
@@ -23,6 +23,12 @@ export type ReadingViewTarget =
 export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
 
 export const INBOX_REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
+
+interface PendingLanding {
+  readonly id: string;
+  readonly target: ReadingViewTarget;
+  scroller?: HTMLElement | undefined;
+}
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
 
@@ -159,11 +165,7 @@ export function useReadingViewLanding({
   openId: string | undefined;
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
-  const pending = useLeavingWatch<{
-    id: string;
-    target: ReadingViewTarget;
-    scroller?: HTMLElement;
-  }>();
+  const pending = useLeavingWatch<PendingLanding>();
   const [, requestLanding] = useState(0);
   useLayoutEffect(() => {
     const want = pending.held();
@@ -174,8 +176,19 @@ export function useReadingViewLanding({
       return;
     }
     if (view === null) return;
+    const keepFocus = () => {
+      if (columns) return;
+      const active = document.activeElement;
+      const stop = view.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+      if (stop === null || active === stop) return;
+      const onRow = active !== null && closestMatching(active, ROW_SELECTOR) !== null;
+      if (!onRow && !focusLost()) return;
+      want.scroller = stop;
+      focusNoScroll(stop);
+    };
     const land = (): boolean => {
       if (pending.held() !== want) return true;
+      keepFocus();
       const active = document.activeElement;
       if (
         active !== null &&
@@ -211,8 +224,9 @@ export function useReadingViewLanding({
         viewRef.current?.contains(active)
           ? active
           : undefined;
-      pending.start({ id, target, scroller }, (node) => {
-        if (node === scroller) return true;
+      const want: PendingLanding = { id, target, scroller };
+      pending.start(want, (node) => {
+        if (node === want.scroller) return true;
         const row = node instanceof Element ? closestMatching(node, ROW_SELECTOR) : null;
         return row !== null && (!columns || row.getAttribute("data-inbox-row") === id);
       });

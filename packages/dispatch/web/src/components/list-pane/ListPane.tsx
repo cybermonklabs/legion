@@ -16,6 +16,8 @@ import {
   focusLost,
   focusNoScroll,
   focusOwnStop,
+  oweFocusOfReplaced,
+  passFocusGiven,
   scrollToNearest,
   takeFocusOfReplaced,
   useFocusOfReplaced,
@@ -690,17 +692,26 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     landing.take();
     if (readsThePage() || focusLost()) focusNoScroll(stop);
   });
-  const lastStop = useRef<HTMLElement | null>(null);
-  const goes = useFocusOfReplaced();
+  const replacedPane = useFocusOfReplaced();
+  const drawnPane = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const went = lastStop.current;
-    lastStop.current = paneScroller();
-    if (focusEndsWithPress || went === null || went.isConnected) return;
-    const stop = lastStop.current ?? listScroller.current;
-    if (stop === null) return;
-    takeFocusOfReplaced(stop, goes.current, () => {
-      focusOwnStop(stop);
-      return document.activeElement === stop ? stop : null;
+    const stop = paneScroller();
+    if (drawnPane.current === stop) return;
+    drawnPane.current = stop;
+    if (focusEndsWithPress) return;
+    if (stop !== null) {
+      takeFocusOfReplaced(stop, replacedPane.current, () => (focusNoScroll(stop) ? stop : null));
+      if (regionRef.current !== null) passFocusGiven(regionRef.current, stop);
+      return;
+    }
+    oweFocusOfReplaced(replacedPane.current);
+    queueMicrotask(() => {
+      const region = regionRef.current;
+      if (region === null || paneScroller() !== null) return;
+      takeFocusOfReplaced(region, { goes: false }, () => {
+        focusOwnStop(region);
+        return document.activeElement === region ? region : null;
+      });
     });
   });
   const focusRow = (id: string) => {

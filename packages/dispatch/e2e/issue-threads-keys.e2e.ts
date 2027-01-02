@@ -586,13 +586,13 @@ const BESIDE: readonly Step[] = [
   {
     act: press("2"),
     differs: OPENED_BY_DIGIT,
-    inbox: at("none", "nothing", { picked: "Hold", search: SEARCHED, shows: "question" }),
+    inbox: at("none", "open thread", { picked: "Hold", search: SEARCHED, shows: "question" }),
     name: "2 on the question's row in the single list",
   },
   {
     act: press("1"),
     differs: OPENED_BY_DIGIT,
-    inbox: at("none", "nothing", { picked: "Ship", search: SEARCHED, shows: "question" }),
+    inbox: at("none", "open thread", { picked: "Ship", search: SEARCHED, shows: "question" }),
     name: "1 in the question that 2 opened",
   },
   {
@@ -632,7 +632,7 @@ const SINGLE: readonly Step[] = [
   { act: press("Escape"), inbox: at("none", "row question"), name: "Escape from the Snooze" },
   {
     act: press("y"),
-    inbox: at("none", "nothing", { copied: COPIED, shows: "question" }),
+    inbox: at("none", "open thread", { copied: COPIED, shows: "question" }),
     name: "y on the question's row",
   },
   {

@@ -480,6 +480,10 @@ Each concern goes through one module (paths under `web/src/`):
   An action in the Threads tab is offered no more once an act that this page sent on the comment was saved, was already decided or got no answer, until a read of the thread that began after the act ended succeeds; after any other failed read the actions stay (`actNotReadBack` in `api/query-client.ts`).
   The focus on the Retry of a thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
+  In the list and pane that the Inbox and the Threads tab share (`components/list-pane/ListPane.tsx`), a loss of the focus after the press belongs to the Inbox's rule only where the page sets `focusEndsWithPress`.
+  Elsewhere the pane hands its focus on after the reader's own save: to the pane drawn in its place, also the one that says that the item can no longer be seen, else to the tab's own section, and from there to the next pane that is drawn in the time of that save (`passFocusGiven`).
+  The focus of a new thread's box waits on the page's `main` until the thread is drawn.
+  In the single-item layout a key on a row that opens the item puts the focus in its pane at once, also while the item is read (`useReadingViewLanding` in `components/list-pane/ReadingView.tsx`).
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 
 - A press or a key that takes its own control off the page and writes nothing hands the focus on too, through `useFocusAfterPress` (`components/press-focus.ts`), which the shell installs once; the sign-in page has no shell, and its kept changes hand the focus on themselves (`features/writes/KeptWrites.tsx`).

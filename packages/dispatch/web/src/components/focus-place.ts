@@ -2220,6 +2220,12 @@ export function takeFocusOfReplaced(
   if (landing !== null) noteFocusGiven(landing, () => savesHoldUntil(saves));
 }
 
+export function passFocusGiven(from: HTMLElement, to: HTMLElement): void {
+  const given = focusGiven;
+  if (given?.control !== from || document.activeElement !== from) return;
+  if (Date.now() <= given.until() && focusNoScroll(to)) noteFocusGiven(to, given.until);
+}
+
 export function handFocusOn(
   control: HTMLElement,
   press: WritePress,

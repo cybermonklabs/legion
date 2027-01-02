@@ -1,4 +1,4 @@
-import type { UserState } from "@legion/contracts";
+import type { CommentWithTrees, UserState } from "@legion/contracts";
 import { Button, type Segment } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
