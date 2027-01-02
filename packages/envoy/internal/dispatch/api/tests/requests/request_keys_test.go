@@ -1171,10 +1171,10 @@ func TestACommentPostedAgainUnderItsKeyLandsOnce(t *testing.T) {
 func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 	t.Parallel()
 	for _, unavailable := range []bool{true, false} {
-		t.Run(fmt.Sprintf("GitHub unavailable %t", unavailable), func(t *testing.T) {
+		t.Run(fmt.Sprintf("the CI record's read fails %t", unavailable), func(t *testing.T) {
 			t.Parallel()
-			checks := apitest.NewCheckRunsFake()
-			standIn := testserver.NewReadThroughStandInWithChecks(t, checks.Serve, apitest.CloseCheckRepo)
+			ci := apitest.NewCIFake(t)
+			standIn := testserver.NewReadThroughStandInWithCI(t, ci, apitest.CloseCheckRepo)
 			handler, database, served := standIn.Process(t, nil)
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Retry a refused close after head discovery").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("manual", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("job", apitest.CiCheckKept))
@@ -1189,11 +1189,8 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 
 			close := apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
 			const key = "retry-close-after-discovery"
-			passed := apitest.CompletedRun(91, apitest.CiCheckRun, "success")
 			if unavailable {
-				checks.FailWith(http.StatusBadGateway)
-			} else {
-				checks.Set(apitest.HeadCommit, passed)
+				ci.Fail()
 			}
 			apitest.RequireRefused(t, close(key), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
 			apitest.CloseCheckStatus(t, database, issue, "triage", false)
@@ -1208,9 +1205,8 @@ func TestAKeyedCloseCanRetryAfterDiscoveryAndAnUnreadableCheck(t *testing.T) {
 				apitest.RequireRefused(t, preview, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "job (unknown, read_failed)")
 			}
 
-			checks.FailWith(0)
-			checks.Set(apitest.HeadCommit, passed)
-			apitest.DeliverListenerCIRuns(t, standIn.Records, apitest.CloseCheckRepo, 91, apitest.HeadCommit, []map[string]any{passed})
+			ci.Heal()
+			apitest.DeliverCIRuns(t, ci.Record, apitest.CloseCheckRepo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(91, apitest.CiCheckRun, "success")})
 			apitest.RequireTaken(t, "retry the close under the same key", close(key), http.StatusOK)
 			apitest.CloseCheckStatus(t, database, issue, "done", true)
 			apitest.RequireTaken(t, "replay the successful close under the same key", close(key), http.StatusOK)
@@ -1226,8 +1222,8 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 	for _, route := range []string{"results", "close preflight", "keyed close"} {
 		t.Run(route, func(t *testing.T) {
 			t.Parallel()
-			checks := apitest.NewCheckRunsFake()
-			standIn := testserver.NewReadThroughStandInWithChecks(t, checks.Serve, apitest.CloseCheckRepo)
+			ci := apitest.NewCIFake(t)
+			standIn := testserver.NewReadThroughStandInWithCI(t, ci, apitest.CloseCheckRepo)
 			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}}
 			database := storetest.Open(t)
 			handler, database, served := standIn.Process(t, storetest.TracedStore(t, database, fault))
@@ -1241,7 +1237,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			`, issue)
 			standIn.Fake.Answers(apitest.OpenPullAt(91, issue))
 			testserver.ForgetCommitPullReads(t, served)
-			checks.Set(apitest.HeadCommit, apitest.CompletedRun(91, apitest.CiCheckRun, "success"))
+			apitest.DeliverCIRuns(t, ci.Record, apitest.CloseCheckRepo, apitest.HeadCommit, []map[string]any{apitest.CompletedRun(91, apitest.CiCheckRun, "success")})
 			fault.Armed.Store(true)
 			ctx := t.Context()
 			switch route {

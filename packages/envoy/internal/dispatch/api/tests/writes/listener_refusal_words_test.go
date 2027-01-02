@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -146,41 +145,6 @@ func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 		t.Run(pattern, func(t *testing.T) {
 			holdPlantedRefusal(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
 				"dispatch: read the CI record for an absent-job result", apicode.CheckProvedByCI,
-				func(w http.ResponseWriter, r *http.Request) {
-					api.ServerWriteHandlerErrorForTest(s, w, r, api.ServerRequireCIAbsenceForTest(s, r.Context(), check, subject))
-				})
-		})
-	}
-}
-
-type plantedCIRecords struct{ canary string }
-
-func (p plantedCIRecords) Head(context.Context, string, string, string, string) (cirecord.State, bool, error) {
-	return cirecord.State{}, false, errors.New("the listener's CI bucket did not answer: " + p.canary)
-}
-
-// A result of a check CI proves is refused 409 CHECK_PROVED_BY_CI in Dispatch's own words on
-// /api/v1 and /api/v2 when Dispatch serves CI from the listener's records and cannot read the
-// head's record. The record's error reaches neither the answer nor the API's log, and the log
-// records the code, the operation and the error's fields.
-//
-//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
-func TestAnUnreadListenerCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
-	const canary = "ghs_" + "canaryOfAnUnreadListenerCIRecord"
-	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	logged := apitest.CaptureDebugLog(t)
-	s := testserver.DirectServer(core.Deps{Store: database, StagedCI: true, CIRecords: plantedCIRecords{canary: canary}})
-	var check results.ResolvedCheckForTest
-	check.BlockID, check.Attributes.CICheck = "c1", "test"
-	subject := *checkkit.NewCheckStateSubjectForTest(checkkit.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("cd", 20), PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})}})
-	bucket := checkkit.ReadHeadCIRecordsForTest(context.Background(), api.ServerDepsForTest(s).CIRecords, *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: checkkit.CheckStateSubjectRepoForTest(&subject), Sha: checkkit.CheckStateSubjectHeadForTest(&subject), PullRequests: checkkit.CheckStateSubjectPullRequestsForTest(&subject)}))
-	if checkkit.HeadCIRecordsReadErrForTest(&bucket) == nil || !strings.Contains(checkkit.HeadCIRecordsReadErrForTest(&bucket).Error(), canary) {
-		t.Fatalf("the listener's record read failed with %v, want it to carry the canary", checkkit.HeadCIRecordsReadErrForTest(&bucket))
-	}
-	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
-		t.Run(pattern, func(t *testing.T) {
-			holdPlantedRefusal(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
-				"dispatch: read the listener's CI record for an absent-job result", apicode.CheckProvedByCI,
 				func(w http.ResponseWriter, r *http.Request) {
 					api.ServerWriteHandlerErrorForTest(s, w, r, api.ServerRequireCIAbsenceForTest(s, r.Context(), check, subject))
 				})

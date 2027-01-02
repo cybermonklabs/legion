@@ -19,13 +19,13 @@ func readinessReadsOfSeven(fake *windowTestGitHub) int {
 }
 
 // A read after a ruleset wake can keep the rules and still leave a pull request uncovered, as where
-// GitHub's check rollup answers another commit than the head. The facts then stay owed: the
+// GitHub's test merge is of another head. The facts then stay owed: the
 // readiness repair reads the pull request again on its own, with no wake to come, at the time it
 // asked for, though the pull request had no fence before the wake.
 //
 // Fails where only a read that kept no rules makes the facts owed (Retry): the facts that kept the
 // rules are newer than the wake and the repair never selects the pull request again.
-func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t *testing.T) {
+func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherHeadsTestMerge(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	clk := clocktest.New(windowTestStart)
@@ -42,17 +42,17 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 	deliverRulesetWake(t, r)
 	settleRulesetWake(t, r)
 	fake.mu.Lock()
-	pull["statusCheckRollup"] = readinessCheckRollup("head-6", "ci-ok", "COMPLETED", "SUCCESS", 1)
+	pull["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-6"}}}
 	fake.mu.Unlock()
 	next, _ := r.refreshGitHubReadiness(ctx)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-ok"}) {
-		t.Fatalf("setup: the read whose check rollup answered another commit stored the rules %v, want [ci-ok]", required)
+		t.Fatalf("setup: the read whose test merge is of another head stored the rules %v, want [ci-ok]", required)
 	}
-	if checks := readGitHubReadinessTest(t, r)["head_checks"]; checks != nil {
-		t.Fatalf("setup: the read whose check rollup answered another commit stored the head's checks %v", checks)
+	if conflict := readGitHubReadinessTest(t, r)["conflict"]; conflict != "UNKNOWN" {
+		t.Fatalf("setup: the read whose test merge is of another head stored the conflict result %v", conflict)
 	}
 	fake.mu.Lock()
-	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 2)
+	pull["potentialMergeCommit"] = readinessTestPull("MERGEABLE", "base")["potentialMergeCommit"]
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
 	if next.After(clk.Now()) {
@@ -60,11 +60,10 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 	}
 	_, _ = r.refreshGitHubReadiness(ctx)
 	if again := readinessReadsOfSeven(fake); again == reads {
-		t.Fatalf("after a read that kept the rules and not the head's checks, the next repair at %v did not ask GitHub for #7", clk.Now())
+		t.Fatalf("after a read that kept the rules and no conflict result, the next repair at %v did not ask GitHub for #7", clk.Now())
 	}
-	checks, _ := readGitHubReadinessTest(t, r)["head_checks"].(map[string]any)
-	if checks["commit"] != "head-7" {
-		t.Fatalf("the repair's read after the check rollup answered the head stored the head's checks %v, want those of head-7", checks)
+	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_commit"] != "test-merge" {
+		t.Fatalf("the repair's read of the head's own test merge stored the conflict result %v of %v, want MERGEABLE of test-merge", got["conflict"], got["merge_commit"])
 	}
 }
 
@@ -390,7 +389,7 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	pull := readinessTestPull("MERGEABLE", "base")
-	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+	recordReadinessChecks(t, r.pool, readinessRun("head-7", "ci-ok", 1, "success"))
 	fake.pulls = []map[string]any{pull}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	primeReadiness(t, r)
@@ -463,7 +462,7 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *
 			r, fake := newReadinessTestReconcile(t)
 			pull := readinessTestPull("MERGEABLE", "older-base")
 			pull["baseRefOid"] = c.baseRefOID
-			pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
+			recordReadinessChecks(t, r.pool, readinessRun("head-7", "ci-ok", 1, "success"))
 			pull["potentialMergeCommit"].(map[string]any)["parents"].(map[string]any)["nodes"].([]any)[1] =
 				map[string]any{"oid": c.head}
 			fake.pulls = []map[string]any{pull}

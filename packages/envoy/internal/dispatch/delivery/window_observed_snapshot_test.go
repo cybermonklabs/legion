@@ -116,9 +116,12 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	mu.Lock()
 	graphql, rest := strings.Join(queries, "\n"), strings.Join(urls, "\n")
 	mu.Unlock()
-	if !strings.Contains(graphql, "reviewDecision") || !strings.Contains(graphql, "statusCheckRollup") ||
+	if !strings.Contains(graphql, "reviewDecision") || !strings.Contains(graphql, "potentialMergeCommit") ||
 		!strings.Contains(rest, "/rules/branches/main") {
-		t.Fatal("the probe did not observe GitHub's rules, review and check reads")
+		t.Fatal("the probe did not observe GitHub's rules, review and conflict reads")
+	}
+	if strings.Contains(graphql, "statusCheckRollup") || strings.Contains(rest, "/check-runs") {
+		t.Fatalf("admission asked GitHub for checks: GraphQL=%s REST=%s", graphql, rest)
 	}
 	t.Run("no_review_records", func(t *testing.T) {
 		if slices.Contains(audit.legacy, "pull_request_reviews") || slices.Contains(audit.legacy, "approval_check_name") ||

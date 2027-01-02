@@ -138,14 +138,12 @@ type startupState struct {
 	privateProjects         *privateprojects.Writer
 	registered              atomic.Pointer[processes.Registration]
 
-	recordGitHubRead       githubreads.Recorder
-	gitHubReadCopy         *githubreads.Copy
-	sweeper                *redeliver.Sweeper
-	ciRecordClock          clock.Clock
-	ciVerifyAvailable      bool
-	windowRecords          delivery.CIRecords
-	windowReconcileRecords delivery.CIRecords
-	reconcile              *delivery.Reconcile
+	recordGitHubRead  githubreads.Recorder
+	gitHubReadCopy    *githubreads.Copy
+	sweeper           *redeliver.Sweeper
+	ciRecordClock     clock.Clock
+	ciVerifyAvailable bool
+	reconcile         *delivery.Reconcile
 
 	intakes            *intakeJoin
 	waitFill           func()

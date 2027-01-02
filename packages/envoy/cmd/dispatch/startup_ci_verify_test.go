@@ -32,8 +32,8 @@ func TestDispatchAnswersTheListenersReadRequestInBothServingModes(t *testing.T) 
 		name          string
 		startsServing bool
 	}{
-		{"in a process that the switch finds running", false},
-		{"in a process that starts after the switch", true},
+		{"in a process that the first serving finds running", false},
+		{"in a process that starts while the lane serves", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -91,18 +91,18 @@ func TestDispatchAnswersTheListenersReadRequestInBothServingModes(t *testing.T) 
 			}
 
 			if row.startsServing {
-				cieventstest.ServeForTest(t, database.Pool)
+				cieventstest.ActivateLongAgo(t, database.Pool)
 			}
 			t.Cleanup(s.startCIVerify(t.Context()))
 			if !row.startsServing {
-				answersRead("legacy serving")
-				cieventstest.ServeForTest(t, database.Pool)
+				answersRead("no serving")
+				cieventstest.ActivateLongAgo(t, database.Pool)
 			}
 			answersRead("event serving")
 			if err := cievents.SetServing(t.Context(), database.Pool, 0, false); err != nil {
-				t.Fatalf("return to legacy serving: %v", err)
+				t.Fatalf("end the serving: %v", err)
 			}
-			answersRead("legacy serving after the return")
+			answersRead("no serving after the return")
 		})
 	}
 }

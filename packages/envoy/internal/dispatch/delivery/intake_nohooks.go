@@ -31,8 +31,6 @@ func (*intakeHooks) runBeforeSettingsWait() {}
 
 func (*intakeHooks) runAfterSettingsPass(bool) {}
 
-func (*intakeHooks) runAfterRecordWatchAttach() {}
-
 type ciIntakeHooks struct{}
 
 func (*ciIntakeHooks) runBeforeCommit(err error) error { return err }

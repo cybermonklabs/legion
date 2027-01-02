@@ -114,7 +114,7 @@ Of those that no backfill has covered since the latest activation it reads a com
 It reads no head of an open pull request, and no other commit that merged after the activation, because events and the [repair](/legion/dispatch/server/ci-repair/) finish those.
 
 Run it once an hour.
-Until Dispatch answers from its record (`ci-lane serve`) it reads nothing, says so and exits 0.
+Until the lane serves (`ci-lane serve`) it reads nothing, says so and exits 0.
 It exits 1 if it could not read a commit, and the next run reads that commit again.
 A commit that GitHub does not hold, or holds no CI for, is no failure; the run names it each time, with the issues that need it:
 

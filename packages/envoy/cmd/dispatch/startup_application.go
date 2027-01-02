@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -24,13 +25,10 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
-		built.CIRecords = settlerRecords
-		built.CIStamps = ciRecordStamps{records: windowRecords}
+		built.CIStamps = ciRecordStamps{records: cistore.NewClientReader(natsClient)}
 	}
 	built.ParentStatusRule = parentStatusRule
-	built.StagedCI = true
 	processIDTestHook(startup, &built)
 	recipientDeps := startup.roleHolderDeps(database)
 	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
@@ -71,7 +69,5 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	startup.appCtx = appCtx
 	startup.ciVerifyAvailable = natsClient != nil && appCfg != nil && appCfg.PEM != ""
-	startup.windowRecords = windowRecords
-	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true
 }

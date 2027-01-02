@@ -183,9 +183,9 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	})
 	pipe.follow(p)
 	p.waitHealthy(t)
-	server := &rulesServer{process: p, database: database}
+	server := &rulesServerEvent{process: p, database: database}
 	server.project(t, "FLP", "acme/widgets")
-	issue := server.issue(t, "FLP", "A log pipe that takes nothing", "", rulesCheckBlock("c-pipe", "", "The server builds at the head."))
+	issue := server.issue(t, "FLP", "A log pipe that takes nothing", "", rulesCheckBlockEvent("c-pipe", "", "The server builds at the head."))
 	_, artifactID := p.createIssue(t)
 	p.editOwingSettlement(t, database, artifactID)
 	cursor, err := database.Pool.Begin(t.Context())
@@ -257,7 +257,7 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the shutdown refusal body: %v", err)
 	}
-	requireRefusal(t, httpAnswer{status: response.StatusCode, header: response.Header, body: body}, http.StatusServiceUnavailable, "NOT_READY")
+	requireRefusalEvent(t, httpAnswer{status: response.StatusCode, header: response.Header, body: body}, http.StatusServiceUnavailable, "NOT_READY")
 	if !response.Close {
 		t.Error("the shutdown refusal kept its connection available for another request")
 	}

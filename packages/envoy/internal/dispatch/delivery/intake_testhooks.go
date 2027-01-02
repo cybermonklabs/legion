@@ -12,17 +12,16 @@ import (
 )
 
 type intakeHooks struct {
-	shortHolds          bool
-	reportEveryStandby  bool
-	stopArmed           atomic.Pointer[func()]
-	beforeRelease       atomic.Pointer[func()]
-	attempted           atomic.Pointer[func(d *heldDurable)]
-	retrying            atomic.Pointer[func(d *heldDurable, wait time.Duration)]
-	checked             atomic.Pointer[func()]
-	awaitingSettings    atomic.Pointer[func()]
-	settingsWaiting     atomic.Pointer[func(retrying bool)]
-	recordWatchAttached atomic.Pointer[func()]
-	takeDeadline        clock.Deadline
+	shortHolds         bool
+	reportEveryStandby bool
+	stopArmed          atomic.Pointer[func()]
+	beforeRelease      atomic.Pointer[func()]
+	attempted          atomic.Pointer[func(d *heldDurable)]
+	retrying           atomic.Pointer[func(d *heldDurable, wait time.Duration)]
+	checked            atomic.Pointer[func()]
+	awaitingSettings   atomic.Pointer[func()]
+	settingsWaiting    atomic.Pointer[func(retrying bool)]
+	takeDeadline       clock.Deadline
 }
 
 // ShortTestIntakeRenewal is the renewal and check period used with WithShortTestHolds.
@@ -128,8 +127,6 @@ func (h *intakeHooks) runAfterSettingsPass(retrying bool) {
 		(*hook)(retrying)
 	}
 }
-
-func (h *intakeHooks) runAfterRecordWatchAttach() { runHook(&h.recordWatchAttached) }
 
 type ciIntakeHooks struct {
 	offset            atomic.Int64

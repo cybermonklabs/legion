@@ -46,12 +46,10 @@ type dbSample struct {
 }
 
 // CIReceipts is one read of the receipts of CI messages that the event-fed record does not hold
-// yet (cievents.ReadCIReceipts). Serving is whether event-fed CI serves, and the other fields are
-// read only where it does: Oldest is when the stream stored the oldest receipt that Dispatch still
-// tries to cover, nil where none waits, and SetAside counts the receipts that nothing will cover, up
-// to 100,000.
+// yet (cievents.ReadCIReceipts): Oldest is when the stream stored the oldest receipt that Dispatch
+// still tries to cover, nil where none waits, and SetAside counts the receipts that nothing will
+// cover, up to 100,000.
 type CIReceipts struct {
-	Serving  bool
 	ReadAt   time.Time
 	Oldest   *time.Time
 	SetAside int64
@@ -68,10 +66,9 @@ type ciReceiptsSample struct {
 //
 // DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric and DBSampledAtMetric are one group, written
 // from one read (metrics.Registry.NewGaugeGroupFunc), so a scrape never pairs one read's id
-// with another's time. The two CI series are another. While event-fed CI serves,
-// CIOldestUnreadHeadMetric is the age of the oldest receipt that Dispatch still awaits, 0 where it
-// awaits none, and CIReceiptsSetAsideMetric counts those that nothing will cover, both from the last
-// read of the CI receipts. Neither is served where that read finds that event-fed CI does not serve.
+// with another's time. The two CI series are another: CIOldestUnreadHeadMetric is the age of the
+// oldest receipt that Dispatch still awaits, 0 where it awaits none, and CIReceiptsSetAsideMetric
+// counts those that nothing will cover, both from the last read of the CI receipts.
 // None of the six is served before the first read it comes from, nor once the last is older than
 // dbSampleStale.
 type DBSampler struct {
@@ -100,7 +97,7 @@ func NewDBSampler(
 		{Name: DBSampledAtMetric, Help: "The Unix time of the sampler's read on the database's clock, which the other database series were read at"},
 	}, s.database)
 	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
-		{Name: CIOldestUnreadHeadMetric, Help: "While event-fed CI serves, seconds since the stream stored the oldest receipt of a CI message that Dispatch still awaits, 0 where it awaits none"},
+		{Name: CIOldestUnreadHeadMetric, Help: "Seconds since the stream stored the oldest receipt of a CI message that Dispatch still awaits, 0 where it awaits none"},
 		{Name: CIReceiptsSetAsideMetric, Help: "Receipts of CI messages that the event-fed record lacks and that no delivery and no repair will bring, up to 100000, which means that many or more: the oldest unread head leaves them out"},
 	}, s.ciSeries)
 	return s
@@ -171,7 +168,7 @@ func (s *DBSampler) database() [][]metrics.GaugeSample {
 
 func (s *DBSampler) ciSeries() [][]metrics.GaugeSample {
 	receipts := s.receipts.Load()
-	if receipts == nil || !receipts.Serving || s.clock.Now().Sub(receipts.takenAt) > dbSampleStale {
+	if receipts == nil || s.clock.Now().Sub(receipts.takenAt) > dbSampleStale {
 		return nil
 	}
 	return [][]metrics.GaugeSample{ageSample(receipts.ReadAt, receipts.Oldest), {{Value: receipts.SetAside}}}

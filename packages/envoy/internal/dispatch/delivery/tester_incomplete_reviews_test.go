@@ -43,7 +43,7 @@ func TestReadinessBatchKeepsNewSubjects(t *testing.T) {
 						t.Errorf("decode the GraphQL request: %v", err)
 						return
 					}
-					if reject && strings.Contains(body.Query, "p0:pullRequest(number:$n0)") && strings.Contains(body.Query, "statusCheckRollup") {
+					if reject && strings.Contains(body.Query, "p0:pullRequest(number:$n0)") && strings.Contains(body.Query, "potentialMergeCommit") {
 						batches++
 						if refused {
 							mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": wantError}}})

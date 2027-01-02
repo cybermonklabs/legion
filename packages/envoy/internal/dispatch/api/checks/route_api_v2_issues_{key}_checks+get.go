@@ -100,7 +100,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
 			"retracted where a retraction stands against it, which makes it no evidence, and supersession where " +
 			"an explanation names an earlier measurement. Both measurements remain readable. A check CI proves carries ci, " +
-			"read from that check run in legacy mode and from Dispatch's CI record in event mode, at the head of each open pull request of " +
+			"read from Dispatch's CI record at the head of each open pull request of " +
 			"the issue, each in that pull request's own repository, or with none open at the final head of the " +
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
@@ -114,11 +114,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the head it was read at. ci_unread is true on a check while its ci, or the read at any of its subjects, " +
 			"has state unread, whatever pass_stands answers; with at, the CI of that commit counts in each repository, and that of another commit does not. Any " +
 			"other check carries no ci_unread. One selection decides each check at each head, as the check-state settler " +
-			"and the merge bot gate decide it: in legacy mode from the listener's CI record, and in event mode from " +
-			"Dispatch's CI record, which only the CI lane's events write " +
+			"and the merge bot gate decide it from Dispatch's CI record, which only the CI lane's events write " +
 			"(GitHub's check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs of " +
-			"them and the backfill) when event serving is enabled. In event mode the read sends GitHub no request for CI; " +
-			"in legacy mode it reads each head's check runs from GitHub and each GitHub Actions suite's facts from the listener's record. In event mode a run Dispatch writes itself is " +
+			"them and the backfill). The read sends GitHub no request for CI. A run Dispatch writes itself is " +
 			"never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the server " +
 			"names one, and the merge window's approval check by its App where the server names both. A run " +
 			"of a name counts only by the CI App of that name: " +
@@ -155,8 +153,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that repository; for two or more runs of the name in one attempt of one suite, distinct job names or " +
 			"a new head; where earlier attempts of the suite are not recorded, a new head; for two suites of one " +
 			"workflow file that give two outcomes, a re-run of the job in the newest workflow run or a new head. " +
-			"In legacy mode, where the listener's record lacks " +
-			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed. In event mode, a name a gap of the " +
+			"A name a gap of the " +
 			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +
 			"carried without its body, an expired copy whose repair is unreadable, a check suite whose completion, " +
 			"workflow run, attempts or runs the record lacks, a fact made before the CI lane's latest activation " +
@@ -164,7 +161,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every name) reads unread for read_failed whatever its runs say, " +
 			"and its detail names the gap, where a gap of a suite the record knows touches only a name whose CI " +
 			"App is that suite's App; so does every name at a head the record holds no row of, or only commit " +
-			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. So in event mode a run that " +
+			"statuses of, and a name whose GitHub Actions suite's facts the record lacks. So a run that " +
 			"has not concluded reads unread for read_failed, not no_result for not_completed, while its check suite has " +
 			"not completed, and no_result for not_completed, its detail naming the run, once the suite's completion " +
 			"reaches the record before the run's own. A name the record " +

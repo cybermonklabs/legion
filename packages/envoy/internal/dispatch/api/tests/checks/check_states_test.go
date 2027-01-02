@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
@@ -31,13 +30,6 @@ func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, e
 
 func (r failingCIReader) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
 	return nil, r.err
-}
-
-func newCheckStatesRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *testserver.CheckStatesRig {
-	t.Helper()
-	listener := apitest.NewListenerCIRig(t, cirecordtest.WithVerify(options.CiVerify))
-	listener.Reader = listener.Open(listener.Conn)
-	return testserver.NewCheckStatesRigOf(t, verification, options, apitest.SettlerServerOptions{CiRecords: listener.Reader}, listener)
 }
 
 func markIDs(marks []apitest.CheckStateMark) []int64 {

@@ -59,7 +59,7 @@ import (
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		update delivery_settings set population_authors = array['octocat'];
@@ -334,7 +334,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			Rank:             mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		base := strings.Repeat("c", 40)
 		mergewindowtest.SetGitHubInputs(&pr, base)
-		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, EventCIEvidence: true,
+		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
 			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)

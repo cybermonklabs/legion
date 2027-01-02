@@ -151,7 +151,7 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 			},
 		})
 		written()
-		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-ci-record-watch", "dispatch-legion-intake", roleServiceConnection} {
+		for _, name := range []string{"dispatch", "dispatch-outbox", "dispatch-agent-stream", "dispatch-rooms", "dispatch-ci-intake", "dispatch-legion-intake", roleServiceConnection} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))

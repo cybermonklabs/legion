@@ -85,7 +85,7 @@ func openHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Run)
 	if err != nil {
 		t.Fatalf("Parse(%q): %v", mapText, err)
 	}
-	return Head{Map: ciMap, Runs: runs, Suites: suites, OpenCurrent: true, RunsWhole: true, Repo: selectRepo, Place: selectPlace}
+	return Head{Map: ciMap, Runs: runs, Suites: suites, OpenCurrent: true, Repo: selectRepo, Place: selectPlace}
 }
 
 func closedHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Run) Head {
@@ -100,7 +100,6 @@ type answerWant struct {
 	runs       []int64
 	conclusion string
 	mapped     bool
-	missing    []int64
 	unrecorded bool
 	says       []string
 	saysNot    []string
@@ -138,10 +137,10 @@ func checkRows(t *testing.T, rows []selectRow) {
 				ids[index] = run.ID
 			}
 			if got.Case != row.want.ciCase || !slices.Equal(ids, row.want.runs) || got.Conclusion != row.want.conclusion ||
-				got.Mapped != row.want.mapped || !slices.Equal(got.Missing, row.want.missing) || got.AttemptsUnrecorded != row.want.unrecorded {
-				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, missing %v, attempts unrecorded %t; want case %q, runs %v, conclusion %q, mapped %t, missing %v, attempts unrecorded %t\ndetail: %s",
-					got.Case, ids, got.Conclusion, got.Mapped, got.Missing, got.AttemptsUnrecorded,
-					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.missing, row.want.unrecorded, got.Detail)
+				got.Mapped != row.want.mapped || got.AttemptsUnrecorded != row.want.unrecorded {
+				t.Errorf("Select answers case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t; want case %q, runs %v, conclusion %q, mapped %t, attempts unrecorded %t\ndetail: %s",
+					got.Case, ids, got.Conclusion, got.Mapped, got.AttemptsUnrecorded,
+					row.want.ciCase, row.want.runs, row.want.conclusion, row.want.mapped, row.want.unrecorded, got.Detail)
 			}
 			for _, part := range row.want.says {
 				if !strings.Contains(got.Detail, part) {
@@ -223,17 +222,6 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 			want: answerWant{runs: []int64{50}, conclusion: "success"},
 		},
 	})
-}
-
-func TestRunsThatAreNotWholeDecideNothing(t *testing.T) {
-	t.Parallel()
-	head := openHead(t, "", map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}, ran(10, selectName, 100, "success", 0))
-	head.RunsWhole = false
-	checkRows(t, []selectRow{{
-		name: "a pass in a record whose runs are not whole reads unread",
-		head: head,
-		want: answerWant{ciCase: CaseReadFailed},
-	}})
 }
 
 func touching(head Head, reason string, names ...string) Head {
@@ -413,28 +401,23 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 		{
 			name: "at an open head, a suite whose event the record lacks holds the name unread",
 			head: openHead(t, "", counted, ran(10, selectName, 100, "success", 0), ran(20, selectName, 200, "success", 1)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{200}, says: []string{id(200)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(200)}},
 		},
 		{
 			name: "INFRA-6274 with its deliveries withheld reads unread",
 			ask:  shareName,
 			head: openHead(t, "", nil, shareRuns()...),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{shareSkippedSuite, shareHandSuite}},
-		},
-		{
-			name: "a suite the listing did not give holds the name unread and asks no second read",
-			head: openHead(t, "", map[int64]Suite{100: counted[100], 200: {State: SuiteListed}}, ran(10, selectName, 100, "success", 0), ran(20, selectName, 200, "success", 1)),
-			want: answerWant{ciCase: CaseReadFailed, says: []string{id(200)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(shareSkippedSuite), id(shareHandSuite)}},
 		},
 		{
 			name: "at an open head, the one run of a suite whose delivery is late reads unread",
 			head: openHead(t, "", nil, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}, says: []string{id(300)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300)}},
 		},
 		{
-			name: "at an open head, a run that names no check suite reads unread and asks a whole read",
+			name: "at an open head, a run that names no check suite reads unread",
 			head: openHead(t, "", nil, ran(30, selectName, 0, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{0}, says: []string{id(30)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(30)}},
 		},
 		{
 			name: "at a closed head, the one suite whose event is not known counts",
@@ -445,7 +428,7 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 			name: "at a closed head, runs in two suites need their facts",
 			ask:  shareName,
 			head: closedHead(t, "", nil, shareRuns()...),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{shareSkippedSuite, shareHandSuite}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(shareSkippedSuite), id(shareHandSuite)}},
 		},
 		{
 			name: "at a closed head, the facts of the two suites decide",
@@ -464,7 +447,7 @@ func TestARunGitHubDoesNotCountNeverDecidesWithoutAnEntry(t *testing.T) {
 		selectRow{
 			name: "at a closed head, two runs not completed of a suite the record lacks need its facts",
 			head: closedHead(t, "", nil, running(30, selectName, 300, 0), running(31, selectName, 300, 1)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}, says: []string{id(300)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300)}},
 		},
 		selectRow{
 			name: "a run of a suite whose facts hold no workflow file, of an event GitHub does not count, reads absent",
@@ -547,7 +530,7 @@ func TestTheMapsWorkflowProvesTheCheckAtEveryHead(t *testing.T) {
 			name: "at a closed head, the entry needs the suite's facts",
 			ask:  linuxName,
 			head: closedHead(t, linuxEntry, nil, prRun),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{linuxPRSuite}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(linuxPRSuite)}},
 		},
 	})
 }
@@ -558,22 +541,16 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 	ossEntry := "apps:\n  test: 5447700\n" + entry
 	checkRows(t, []selectRow{
 		{
-			name: "a run whose suite the listing did not give reads unread and asks no second read",
-			head: openHead(t, entry, map[int64]Suite{300: {State: SuiteListed}}, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300), "not known"}},
-		},
-		{
-			name: "the named workflow's pass beside a run whose suite the listing did not give",
+			name: "the named workflow's pass beside a run whose suite the record lacks",
 			head: openHead(t, entry, map[int64]Suite{
 				300: facts(handWorkflow, "workflow_dispatch", 3003, attempt(1, 0)),
-				400: {State: SuiteListed},
 			}, ran(30, selectName, 300, "success", 0), ran(40, selectName, 400, "failure", 1)),
 			want: answerWant{ciCase: CaseReadFailed, says: []string{id(400), "not known"}},
 		},
 		{
-			name: "a run whose suite the record lacks reads unread and asks a read",
+			name: "a run whose suite the record lacks reads unread",
 			head: openHead(t, entry, nil, ran(30, selectName, 300, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300}, says: []string{id(300), "not known"}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(300), "not known"}},
 		},
 		{
 			name: "a run whose suite's facts hold no workflow file reads unread",
@@ -588,12 +565,12 @@ func TestAnUnknownWorkflowNeverProvesASelectedCheck(t *testing.T) {
 		{
 			name: "the detail of suites the record lacks names the runs of each",
 			head: openHead(t, "", nil, ran(30, selectName, 300, "success", 0), ran(31, selectName, 300, "failure", 1), ran(40, selectName, 400, "success", 2)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{300, 400}, says: []string{"check suite 300 (check runs 30 and 31)", "check suite 400 (check run 40)"}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{"check suite 300 (check runs 30 and 31)", "check suite 400 (check run 40)"}},
 		},
 		{
 			name: "a run with no check suite is named in the detail",
 			head: openHead(t, "", nil, ran(50, selectName, 0, "success", 0)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{0}, says: []string{"the check suite of check run 50, which is not known"}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{"the check suite of check run 50, which is not known"}},
 		},
 		{
 			name: "a skipped run of another App holds nothing",
@@ -1156,7 +1133,7 @@ func TestARunOfNoRecordedAttemptStopsTheAttemptsFromReplacingRuns(t *testing.T) 
 		{
 			name: "at a closed head, runs of one suite that did not conclude alike need its facts",
 			head: closedHead(t, "", nil, ran(10, selectName, 100, "failure", 1), ran(11, selectName, 100, "success", 2)),
-			want: answerWant{ciCase: CaseReadFailed, missing: []int64{100}, says: []string{id(100)}},
+			want: answerWant{ciCase: CaseReadFailed, says: []string{id(100)}},
 		},
 	})
 }
@@ -1298,19 +1275,19 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 			name: "a fail precedes an unread name",
 			ask:  old,
 			head: at(unitUnread, raceFail),
-			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true, missing: []int64{400}},
+			want: answerWant{runs: []int64{11}, conclusion: "failure", mapped: true},
 		},
 		{
 			name: "an ambiguous name precedes an unread one",
 			ask:  old,
 			head: at(append(ambiguousUnit, raceUnread)...),
-			want: answerWant{ciCase: CaseAmbiguous, mapped: true, missing: []int64{400}},
+			want: answerWant{ciCase: CaseAmbiguous, mapped: true},
 		},
 		{
 			name: "an unread name precedes one not completed",
 			ask:  old,
 			head: at(unitRunning, raceUnread),
-			want: answerWant{ciCase: CaseReadFailed, mapped: true, missing: []int64{400}, says: []string{id(400)}},
+			want: answerWant{ciCase: CaseReadFailed, mapped: true, says: []string{id(400)}},
 		},
 		{
 			name: "a name not completed precedes one with no run",

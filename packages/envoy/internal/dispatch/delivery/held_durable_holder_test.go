@@ -303,12 +303,6 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 	merged := created.Add(2 * time.Hour)
 	mergedPull := DeliveryPullRequest{Repo: deliveryRepo, Number: 42, Title: "feat: a widget", URL: "https://github.com/acme/widgets/pull/42",
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, Attribution: &AttributionInputs{}}
-	exec := func(t *testing.T, ctx context.Context, pool *store.Pool, sql string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
 	text := func(statement string) func(*testing.T, context.Context, *store.Pool) string {
 		return func(t *testing.T, ctx context.Context, pool *store.Pool) string {
 			t.Helper()
@@ -397,11 +391,6 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				return joined(failures)
 			}
 		}, text(`select count(*)::text from applied_deliveries where effect = 'github_authority'`)},
-		{"a settlement over an unread one", func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			exec(t, ctx, pool, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
-				values ('acme/widgets', 7, 'h1', $1, '{build}', true)`, windowOlderBuildsView)
-		}, route([]string{deliveryRepo}, contracts.Envelope{SourceEventID: "late", Topic: "notifications.github.acme.widgets.pr.7.checks",
-			Payload: settlementPayload(deliveryRepo, 7, "h1")}), text(`select case when unread then 'unread' else 'read' end from pull_request_window_checks`)},
 		{"a parked event of the merge window", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
 				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, nil)

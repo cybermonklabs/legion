@@ -3,7 +3,6 @@
 package writes_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -192,34 +190,17 @@ func TestAResultReadsItsStoredCIAbsence(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	issue := matrixRecord(matrixCIChecks)
-	for _, reader := range []struct {
-		name   string
-		staged bool
-	}{
-		{name: "default"},
-		{name: "store-value"},
-		{name: "store-pointer"},
-		{name: "staged-event", staged: true},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
+	for _, reader := range []string{"default", "store-value", "store-pointer"} {
+		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
-			family := writeMatrixFamilies["records"]
-			family.options = func(t *testing.T) testserver.TestServerOptions {
-				options := matrixRecordsServers(t, nil)
-				options.StagedCI = reader.staged
-				return options
-			}
-			rig := newWriteMatrixRig(t, family, "browser")
+			rig := newWriteMatrixRig(t, writeMatrixFamilies["records"], "browser")
 			ci := apitest.NewCIRecordRig(t)
 			ci.Attach(rig.Database.Pool)
-			switch reader.name {
+			switch reader {
 			case "store-value":
 				api.ServerDepsForTest(rig.Served).CIEvidence = cievents.StoreReader{Queryer: rig.Database.Pool}
 			case "store-pointer":
 				api.ServerDepsForTest(rig.Served).CIEvidence = &cievents.StoreReader{Queryer: rig.Database.Pool}
-			}
-			if reader.staged {
-				cieventstest.ServeForTest(t, rig.Database.Pool)
 			}
 			t.Run("missing-evidence", func(t *testing.T) {
 				requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallAnswers(http.StatusConflict, "CHECK_PROVED_BY_CI"))
@@ -335,7 +316,6 @@ func TestAResultsCIAbsenceOfEachEvent(t *testing.T) {
 func TestAResultsCIAbsenceByAnotherReader(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
-	issue := matrixRecord(matrixCIChecks)
 	t.Run("custom-reader", func(t *testing.T) {
 		t.Parallel()
 		rig := newWriteMatrixRig(t, writeMatrixFamilies["records"], "browser")
@@ -350,61 +330,6 @@ func TestAResultsCIAbsenceByAnotherReader(t *testing.T) {
 			t.Fatal("the write read nothing from its configured CI reader")
 		}
 		requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 1)
-	})
-	t.Run("listener-record", func(t *testing.T) {
-		t.Parallel()
-		var reads atomic.Int64
-		listener := &apitest.ListenerBridgeFixture{Repository: matrixCIRepo, Commit: apitest.HeadCommit, BeforeRead: func(context.Context) {
-			reads.Add(1)
-		}}
-		state := cirecord.State{Owner: "acme", Repo: "matrix-records", Number: "70", SHA: apitest.HeadCommit, RunsWhole: true}
-		state.SettledHash = state.Hash()
-		listener.Set(state, true, nil)
-		family := writeMatrixFamilies["records"]
-		family.options = func(t *testing.T) testserver.TestServerOptions {
-			options := matrixRecordsServers(t, nil)
-			options.StagedCI, options.CiRecords = true, listener
-			return options
-		}
-		rig := newWriteMatrixRig(t, family, "browser")
-		apitest.WriteHeadOf(t, rig.Database, matrixCIRepo, 70, issue, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
-		ci := apitest.NewCIRecordRig(t)
-		ci.Attach(rig.Database.Pool)
-		ci.W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.HeadCommit, Name: apitest.CiCheckRun, ID: 31, SuiteID: 301,
-			Conclusion: "failure", StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-		if err := cievents.SetServing(t.Context(), rig.Database.Pool, 1, false); err != nil {
-			t.Fatalf("select listener CI serving: %v", err)
-		}
-		requireCIResultCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.CallAnswers(http.StatusCreated, ""))
-		if reads.Load() == 0 {
-			t.Fatal("the real write invoked no configured listener")
-		}
-		requireCIAbsencesStored(t, rig, apitest.HeadCommit, 1)
-		t.Run("unsettled-record", func(t *testing.T) {
-			unsettled := state
-			unsettled.SettledHash = ""
-			listener.Set(unsettled, true, nil)
-			requireCIResultCall(t, rig, matrixCIResult(apitest.HeadCommit), apitest.CallAnswers(http.StatusConflict, "CHECK_PROVED_BY_CI"))
-		})
-	})
-	t.Run("without-listener-bucket", func(t *testing.T) {
-		t.Parallel()
-		family := writeMatrixFamilies["records"]
-		family.options = func(t *testing.T) testserver.TestServerOptions {
-			options := matrixRecordsServers(t, nil)
-			options.StagedCI = true
-			return options
-		}
-		rig := newWriteMatrixRig(t, family, "browser")
-		api.ServerDepsForTest(rig.Served).CIRecords = nil
-		ci := apitest.NewCIRecordRig(t)
-		ci.Attach(rig.Database.Pool)
-		if err := cievents.SetServing(t.Context(), rig.Database.Pool, 1, false); err != nil {
-			t.Fatalf("select listener CI serving without a bucket: %v", err)
-		}
-		requireCIResultCall(t, rig, matrixCIResult(apitest.NewHeadCommit), apitest.CallWant{Status: http.StatusConflict, Code: "CHECK_PROVED_BY_CI",
-			Message: "Dispatch runs with no CI bucket, so it holds no verified listener record"})
-		requireCIAbsencesStored(t, rig, apitest.NewHeadCommit, 0)
 	})
 }
 

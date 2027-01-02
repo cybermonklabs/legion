@@ -60,7 +60,6 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 		{"a row that another writer's row refuses", partChecks, refusal(pgerrcode.UniqueViolation), handBack, keep},
 		{"a push that no importer took", partPush, errors.New("refused"), handBack, keep},
 		{"a window write that did not commit", partMergeWindow, errWindowNotRecorded, handBack, keep},
-		{"a settlement whose older completion times were not read", partMergeWindow, fmt.Errorf("%w: %w", errWindowNotRecorded, errWindowLegacyUnread), handBack, handBack},
 		{"a merge group event that was not recorded", partMergeGroup, context.DeadlineExceeded, handBack, giveUp},
 		{"a merge group event that another writer's row refuses", partMergeGroup, refusal(pgerrcode.UniqueViolation), handBack, giveUp},
 	} {

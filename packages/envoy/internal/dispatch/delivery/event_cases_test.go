@@ -179,7 +179,6 @@ var eventTables = []struct{ name, key string }{
 	{"merge_window_repairs", "number"},
 	{"pull_request_former_heads", "number"},
 	{"pull_request_heads", "number"},
-	{"pull_request_window_checks", "number"},
 	{"pull_request_window_facts", "number"},
 	{"pushed_branches_test", "branch"},
 }
@@ -196,7 +195,6 @@ var (
 		"merge_window_events.id":                  true,
 		"pull_request_heads.read_inputs_digest":   true,
 		"pull_request_heads.unread_marks":         true,
-		"pull_request_window_checks.version":      true,
 		"pull_request_window_facts.queue_request": true,
 	}
 	marksOfAnIssue = map[string]bool{"check_state_pull_scope_owed": true, "check_states_owed": true}

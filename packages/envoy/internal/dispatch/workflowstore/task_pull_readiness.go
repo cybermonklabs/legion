@@ -21,10 +21,6 @@ type taskPullWindowReadiness struct {
 	AllApprovalsCurrent bool                  `json:"all_approvals_current"`
 	OpenReviewRequests  *int                  `json:"open_review_requests"`
 	Rules               *taskPullReviewPolicy `json:"rules"`
-	HeadChecks          *struct {
-		Commit   string          `json:"commit"`
-		Contexts []taskPullCheck `json:"contexts"`
-	} `json:"head_checks"`
 }
 
 type taskPullReviewPolicy struct {
@@ -41,21 +37,21 @@ type taskPullReviewPolicy struct {
 }
 
 type taskPullCheck struct {
-	Name  string    `json:"name"`
-	App   int64     `json:"app"`
-	Run   int64     `json:"run"`
-	State string    `json:"state"`
-	At    time.Time `json:"at"`
+	Name  string
+	App   int64
+	Run   int64
+	State string
+	At    time.Time
 }
 
-func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
+func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, baseCurrent, policyCurrent bool) (fact *report.GitHubReadiness, awaitsChecks bool) {
 	if !configured {
-		return nil
+		return nil, false
 	}
 	if o == nil {
-		return &report.GitHubReadiness{State: report.GitHubReadinessUnknown}
+		return &report.GitHubReadiness{State: report.GitHubReadinessUnknown}, false
 	}
-	fact := &report.GitHubReadiness{Head: o.Head, State: report.GitHubReadinessUnknown}
+	fact = &report.GitHubReadiness{Head: o.Head, State: report.GitHubReadinessUnknown}
 	switch {
 	case o.Head != p.Head || o.BaseRef != p.Base:
 		fact.State = report.GitHubReadinessStale
@@ -63,10 +59,10 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, b
 		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING"):
 		fact.State = report.GitHubReadinessNo
 	case sameSubject && !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
-		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
-		fact.State = report.GitHubReadinessYes
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet():
+		return fact, true
 	}
-	return fact
+	return fact, false
 }
 
 func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
@@ -84,15 +80,7 @@ func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
 	return o.Review == "APPROVED" && o.HeadApprovals >= max(1, reviews.Approvals)
 }
 
-func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
-	return len(o.unfinishedRequiredChecks(nil)) == 0
-}
-
-func (o *taskPullWindowReadiness) unfinishedRequiredChecks(observed []taskPullCheck) []string {
-	checks := observed
-	if o.HeadChecks != nil && o.HeadChecks.Commit == o.Head {
-		checks = append(slices.Clone(observed), o.HeadChecks.Contexts...)
-	}
+func (o *taskPullWindowReadiness) unfinishedRequiredChecks(checks []taskPullCheck) []string {
 	var unfinished []string
 	for _, name := range o.Rules.Required {
 		if !checknames.DispatchWritten(name) && !requiredCheckEnded(name, o.Rules.Checks.CheckApps[name], checks) {

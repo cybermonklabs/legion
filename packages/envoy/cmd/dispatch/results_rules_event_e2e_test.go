@@ -80,7 +80,7 @@ func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, SigningKey: rulesSigningKeyEvent})
 	logOutputOnFailureEvent(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	listener := startRulesListenerFromEvent(t, natsURL, "", "results-rules")
 	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {

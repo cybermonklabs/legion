@@ -116,13 +116,12 @@ func TestAReadAtASHA256HeadAnswersACheckFromStoredCI(t *testing.T) {
 
 func TestAReadAtASHA256HeadAnswersItsCheckCIProves(t *testing.T) {
 	t.Parallel()
-	github := newLegacyEachHeadGitHub()
-	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true}, github)
+	github := newCIEachHeadGitHub()
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := testserver.IssueInRepository(t, handler, "RESCI256", "acme/widgets", "A check CI proves at a SHA-256 head")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	apitest.WriteHead(t, database, "acme/widgets", 70, sha256Head, "open", issue.Key)
-	github.Set("acme/widgets", sha256Head, apitest.CompletedRun(81, "go-checks", "success"))
-	github.Deliver(t, "acme/widgets", 70, sha256Head)
+	github.Deliver(t, "acme/widgets", sha256Head, apitest.CompletedRun(81, "go-checks", "success"))
 
 	want := &model.CheckCI{
 		Run: "go-checks", State: model.CIStatePass, Case: "success",

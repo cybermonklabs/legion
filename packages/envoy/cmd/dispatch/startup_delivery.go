@@ -80,7 +80,6 @@ func (state *startupState) startDelivery() {
 				Pushes:       appCtx.Architecture(),
 				Attributor:   attributor,
 				WindowRepos:  state.mergeWindow,
-				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,

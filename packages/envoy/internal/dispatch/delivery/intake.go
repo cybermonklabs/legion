@@ -57,12 +57,10 @@ type Intake struct {
 	github      *githubapp.Client
 	events      *events.Broker
 	windowRepos []string
-	windowCI    CIRecords
 	cancels     []cancel.Entry
 	pushes      ArchitectureImports
 	settings    *SettingsCache
 	attributor  *Attributor
-	records     heldRecordWatch
 	openHeads   openHeadMarks
 	projections *ProjectionTimer
 	outcomes    *EventOutcomes
@@ -87,7 +85,6 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
 	in.fencedHold = true
-	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.openHeads = openHeadMarks{pool: pool, log: tuning.log.With("name", bus.DispatchDeliveryDurable), intake: "dispatch delivery"}
 	in.heldDurable.createdPast = in.recordCreatedPast
@@ -211,10 +208,8 @@ const pushSourceTimeout = 5 * time.Second
 // rather than ignored because it is the only live-update path for the fork case, which does reach
 // it.
 //
-// While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
-// take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
-// (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
-// client nor the pool under them.
+// While it holds the durable's hold it also runs the marking each take-over starts (openHeadMarks);
+// Run returns once that has stopped, so the caller's stop does not close the pool under it.
 func (in *Intake) Run(ctx context.Context) {
 	in.tuning.runBeforeSettingsWait()
 	select {
@@ -224,11 +219,9 @@ func (in *Intake) Run(ctx context.Context) {
 	}
 	in.bound = func() {
 		in.openHeads.start(ctx, in.hold)
-		in.records.start(ctx, in.hold)
 	}
 	in.run(ctx)
 	in.openHeads.running.Wait()
-	in.records.running.Wait()
 }
 
 // routeWithinHold routes envelope under ctx, which ends at the message's deadline. handling is the

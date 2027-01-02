@@ -30,7 +30,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	_, natsURL := testnats.Start(t)
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
@@ -116,7 +116,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');

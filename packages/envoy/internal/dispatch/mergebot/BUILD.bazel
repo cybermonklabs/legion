@@ -59,7 +59,7 @@ go_library(
         "tester.go",
         "testhooks.go",
         "types.go",
-        "window_ci_serving.go",
+        "window_check_failures.go",
     ],
     embedsrcs = [
         "build_command/common.sh",
@@ -268,7 +268,6 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/cirecord",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",

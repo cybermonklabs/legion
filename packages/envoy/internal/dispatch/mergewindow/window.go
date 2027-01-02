@@ -27,11 +27,9 @@ import (
 // require (Evaluator.ReadBranchRules), or the recorded rules where the evaluator has no reader.
 // Private is whether the last read of the repository found it private: false where it found it
 // public or no read recorded it, so the check run
-// writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
-// the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
-// is one for the whole read, so a repository with no pull request, or none whose facts were read,
-// carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
-// (BotView.Facts), nil for any other; the evaluator fills it too.
+// writes rank text for every reader of a public repository (rankText). Bot is the merge bot's facts
+// of a repository whose bot mode is not off (BotView.Facts), nil for any other; the evaluator fills
+// it too.
 // RunningHolderLimit is the repository's running-holder limit (RunningHolderLimits.Apply).
 // A zero limit disables running holders.
 type Snapshot struct {
@@ -43,7 +41,6 @@ type Snapshot struct {
 	Admission                    AdmissionPolicy   `json:",omitzero"`
 	BotRoute                     bool              `json:",omitzero"`
 	BotHeadChecks                bool              `json:",omitempty"`
-	EventCIEvidence              bool              `json:",omitempty"`
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry

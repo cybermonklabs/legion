@@ -304,7 +304,7 @@ func TestACIFactSettlesAnIssueWhoseApprovalMovedWhileItsChecksWereRead(t *testin
 			tc.prepare(t, rig, documents)
 
 			gate := storetest.NewStatementGate()
-			served, _ := testserver.NewSettlerServerWith(t, storetest.TracedStore(t, rig.Database, gate), apitest.SettlerServerOptions{})
+			served, _ := testserver.NewSettlerServer(t, storetest.TracedStore(t, rig.Database, gate))
 			leases, err := rig.Callers.For("this process")
 			if err != nil {
 				t.Fatal(err)

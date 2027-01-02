@@ -9,9 +9,10 @@
  *  (`verifiedGithubSpecs`, e2e/configurations.ts), whose stack runs the real listener with the CI
  *  copies on (e2e/run-github-listener.sh) on the bus both Dispatch processes read, and they post
  *  each head's CI to it as GitHub delivers it (e2e/github-events.ts), after recording an activation
- *  of Dispatch's CI lane long before that CI (activateCILane): the record reads no head whole
- *  before an activation, nor a fact GitHub made before one. A run without that profile fails each
- *  row at `waitForListener`, naming the profile. */
+ *  of Dispatch's CI lane long before that CI, with its full backfill recorded (activateCILane): the
+ *  record reads no head whole before an activation or its full backfill, nor a fact GitHub made
+ *  before one. A run without that profile fails each row at `waitForListener`, naming the
+ *  profile. */
 import {
   createIssue,
   createIssueArtifact,

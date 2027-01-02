@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"errors"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -545,6 +547,87 @@ func RespellVerification(t *testing.T, database *store.Store, artifactID string,
 	storeBlocksRespelled(t, database, artifactID, number, RespelledCheck, map[string]string{"k1": RespelledCheckBlock, paragraph: RespelledCheckParagraph})
 }
 
+// CIFake is Dispatch's CI record of a test server, whose reads a test counts, fails or holds. Hold
+// runs before a read, and Answered once the read of the head sha has its answer. A read of many heads
+// counts once for each head.
+type CIFake struct {
+	Record   *CiRecordRig
+	Inner    cievents.HeadsReader
+	Hold     func(context.Context)
+	Answered func(sha string)
+	mu       sync.Mutex
+	failAll  bool
+	failing  map[string]bool
+	asked    map[string]int
+}
+
+func NewCIFake(t *testing.T) *CIFake {
+	return &CIFake{Record: NewCIRecordRig(t), failing: map[string]bool{}, asked: map[string]int{}}
+}
+
+// Fail makes each later read of the heads shas fail, or of every head where shas is empty.
+func (c *CIFake) Fail(shas ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failAll = c.failAll || len(shas) == 0
+	for _, sha := range shas {
+		c.failing[sha] = true
+	}
+}
+
+func (c *CIFake) Heal() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failAll, c.failing = false, map[string]bool{}
+}
+
+func (c *CIFake) Reads(sha string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asked[sha]
+}
+
+func (c *CIFake) AllReads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	total := 0
+	for _, asked := range c.asked {
+		total += asked
+	}
+	return total
+}
+
+func (c *CIFake) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	heads, err := c.ReadHeads(ctx, []cievents.HeadRef{{Repo: repo, SHA: sha}})
+	if err != nil {
+		return cievents.Head{}, err
+	}
+	return heads[0], nil
+}
+
+func (c *CIFake) ReadHeads(ctx context.Context, refs []cievents.HeadRef) ([]cievents.Head, error) {
+	c.mu.Lock()
+	failed := c.failAll
+	for _, ref := range refs {
+		c.asked[ref.SHA]++
+		failed = failed || c.failing[ref.SHA]
+	}
+	c.mu.Unlock()
+	if c.Hold != nil {
+		c.Hold(ctx)
+	}
+	if failed {
+		return nil, errors.New("the database did not answer")
+	}
+	heads, err := c.Inner.ReadHeads(ctx, refs)
+	if c.Answered != nil {
+		for _, ref := range refs {
+			c.Answered(ref.SHA)
+		}
+	}
+	return heads, err
+}
+
 // RespellText stores version number of a document and each block that last changed in it as another
 // renderer wrote them, with respelled where this build writes written.
 func RespellText(t *testing.T, database *store.Store, artifactID string, number int, written, respelled string) {
@@ -587,106 +670,6 @@ func storeBlocksRespelled(t *testing.T, database *store.Store, artifactID string
 			t.Fatalf("record block %s as %q at version %d: %d rows (%v)", id, body, number, recorded.RowsAffected(), err)
 		}
 	}
-}
-
-type CheckRunsFake struct {
-	mu        sync.Mutex
-	runs      map[string][]map[string]any
-	fault     int
-	faultBody string
-	hold      *CiHeldRead
-	asked     map[string]int
-	Record    *ListenerCIRig
-}
-
-func NewCheckRunsFake() *CheckRunsFake {
-	return &CheckRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
-}
-
-func (f *CheckRunsFake) Set(sha string, runs ...map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.runs[sha] = runs
-}
-
-func (f *CheckRunsFake) Deliver(t *testing.T, number int, sha string) {
-	t.Helper()
-	f.mu.Lock()
-	runs := f.runs[sha]
-	f.mu.Unlock()
-	DeliverListenerCIRuns(t, f.Record, "acme/widgets", number, sha, runs)
-}
-
-func (f *CheckRunsFake) FailWith(status int) {
-	f.FailWithBody(status, "")
-}
-
-func (f *CheckRunsFake) FailWithBody(status int, body string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fault, f.faultBody = status, body
-}
-
-func (f *CheckRunsFake) HoldEveryRead(t *testing.T) *CiHeldRead {
-	t.Helper()
-	held := NewCIHeldRead(t)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.hold = held
-	return held
-}
-
-func (f *CheckRunsFake) Reads(sha string) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.asked[sha]
-}
-
-func (f *CheckRunsFake) AllReads() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	total := 0
-	for _, asked := range f.asked {
-		total += asked
-	}
-	return total
-}
-
-func (f *CheckRunsFake) Serve(w http.ResponseWriter, r *http.Request) {
-	sha := r.PathValue("sha")
-	page, err := strconv.Atoi(r.URL.Query().Get("page"))
-	if err != nil || page < 1 || r.URL.Query().Get("filter") != "all" {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = fmt.Fprintf(w, `{"message":"want filter=all and a page, got %s"}`, r.URL.RawQuery)
-		return
-	}
-	f.mu.Lock()
-	f.asked[sha]++
-	fault, faultBody, hold, runs := f.fault, f.faultBody, f.hold, f.runs[sha]
-	f.mu.Unlock()
-	if hold != nil {
-		hold.Wait(r)
-		return
-	}
-	if fault != 0 {
-		w.WriteHeader(fault)
-		if faultBody != "" {
-			_, _ = fmt.Fprint(w, faultBody)
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
-		return
-	}
-	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
-	if to < len(runs) {
-		githubtest.LinkNextPage(w, r, page+1)
-	}
-	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs[from:to]})
-	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	_, _ = w.Write(body)
 }
 
 const CiRunCompletedAt = "2026-11-12T10:00:00Z"

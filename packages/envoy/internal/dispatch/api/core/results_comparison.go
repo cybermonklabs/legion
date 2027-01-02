@@ -14,7 +14,6 @@ type GitHubFacts struct {
 	Commits        map[[3]string]ComparedBranchCommit  `json:"-" dispatch:"private"`
 	ExactCommits   map[[3]string]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	ExactConfirmed map[[3]string]bool                  `json:"-" dispatch:"private"`
-	CiRuns         map[string]CiHeadRead               `json:"-" dispatch:"private"`
 	Fills          MergeTimeFills                      `json:"-" dispatch:"private"`
 	Answers        delivery.HeadAnswers                `json:"-" dispatch:"private"`
 	Carried        delivery.BranchCarry                `json:"-" dispatch:"private"`

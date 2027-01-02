@@ -252,10 +252,6 @@ var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
 func ServerV2RoutesForTest(v *server) []core.ApiRoute { return v.V2Routes }
 
-func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
-	return &v.CiReadHold
-}
-
 func ServerClaimWalkBoundForTest(v *server) *time.Duration { return &v.ClaimWalkBound }
 
 func ServerClaimWalkStatementForTest(v *server) *string { return &v.ClaimWalkStatement }

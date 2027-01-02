@@ -61,6 +61,10 @@ const (
 	// GapLaneSuspended: the lane's latest control is a suspension, recorded before copies went off,
 	// so the record reads no head whole until the next activation. It touches every name.
 	GapLaneSuspended = "lane_suspended"
+	// GapLaneNotServing: the operator has not recorded that the latest activation serves
+	// (SetServing), which needs its full backfill, so the record reads no head whole. It touches
+	// every name. The backfill that comes before that record asks without it (Head.AsServed).
+	GapLaneNotServing = "lane_not_serving"
 	// GapBeforeActivation: a stored fact whose GitHub source time is not more than 5 minutes after
 	// the latest activation's time, or unknown: no proof that it is the newest
 	// of its name or context, since a newer one may have come while the lane did not carry every
@@ -96,21 +100,24 @@ type Gap struct {
 // ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
 // its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
+// UnheldAttempts, the newest workflow-run attempt it holds of each suite that a run names and it
+// does not hold;
 // Statuses, the newest status of each context the record holds a status of, in any state, with no
 // creator, by context;
 // Known, whether the record holds any row of the head; StatusOnly, whether its only rows are
 // commit statuses; Missing, its gaps; and Generation, the stream sequence of the newest stream
 // position among its rows, epoch first.
 type Head struct {
-	Runs        []cievidence.CheckRun
-	Suites      []Suite
-	Placed      map[int64]int
-	Statuses    []cievidence.Status
-	Known       bool
-	StatusOnly  bool
-	Missing     []Gap
-	Generation  uint64
-	StreamEpoch int64
+	Runs           []cievidence.CheckRun
+	Suites         []Suite
+	Placed         map[int64]int
+	UnheldAttempts map[int64]int
+	Statuses       []cievidence.Status
+	Known          bool
+	StatusOnly     bool
+	Missing        []Gap
+	Generation     uint64
+	StreamEpoch    int64
 }
 
 // Suite is one check suite as the record holds it: the fields check_suite owns; its
@@ -158,6 +165,13 @@ type Attempt struct {
 
 // Whole reports whether no gap touches any name of the head.
 func (h Head) Whole() bool { return len(h.Missing) == 0 }
+
+// AsServed is h as it reads once the operator serves the latest activation: without the gap of a
+// lane that does not serve.
+func (h Head) AsServed() Head {
+	h.Missing = slices.DeleteFunc(slices.Clone(h.Missing), func(gap Gap) bool { return gap.Reason == GapLaneNotServing })
+	return h
+}
 
 // Touched is the first gap that touches the check-run name or status context name, and whether one
 // does. A gap of a name touches that name; a gap whose names are not known touches every name of its
@@ -325,7 +339,8 @@ const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where 
 //     context; a check run, and a job, its run's name; a suite, and a workflow run attempt, its
 //     suite's names;
 //   - the lane's gap, added after every other gap, so a name's own gap is the one Touched answers:
-//     before the first activation (GapLaneNotActive) or while suspended (GapLaneSuspended).
+//     before the first activation (GapLaneNotActive), while suspended (GapLaneSuspended) or until
+//     the operator serves the latest activation (GapLaneNotServing).
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
@@ -639,8 +654,15 @@ func (r *headRecord) addSuiteGaps(bySuite map[int64][]attemptRow, whole map[int6
 			continue
 		}
 		reason := GapSuiteRunning
-		if attempts := bySuite[id]; len(attempts) > 0 && attempts[len(attempts)-1].Status == statusCompleted {
-			reason = GapSuiteMissing
+		if attempts := bySuite[id]; len(attempts) > 0 {
+			newest := attempts[len(attempts)-1]
+			if r.UnheldAttempts == nil {
+				r.UnheldAttempts = map[int64]int{}
+			}
+			r.UnheldAttempts[id] = int(newest.Attempt)
+			if newest.Status == statusCompleted {
+				reason = GapSuiteMissing
+			}
 		}
 		r.Missing = append(r.Missing, Gap{SuiteID: id, Reason: reason})
 	}

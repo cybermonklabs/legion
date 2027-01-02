@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -49,128 +48,22 @@ type windowEvent struct {
 	at             *time.Time
 }
 
-type legacyCheckRuns struct {
-	outcome   legacyRunsOutcome
-	completed map[uint64]*time.Time
-}
-
-type legacyRunsOutcome int
-
-const (
-	legacyRunsNoReader legacyRunsOutcome = iota
-	legacyRunsEventServing
-	legacyRunsRead
-	legacyRunsIneligible
-)
-
-var errWindowLegacyUnread = errors.New("the merge window needs legacy CI completion times that were not read")
-
-const legacyWindowCheckRunQuery = `
+const windowRequiredChecksQuery = `
 	select w.required_checks, w.required_check_apps from merge_window_repositories w
 	join pull_request_window_facts f on f.repo = w.repo
 	where w.repo = $1 and f.number = $2 and f.head_sha = $3
 		and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`
 
-func windowJournal(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
+func windowJournal(ctx context.Context, db pgx.Tx, e windowEnvelope, formerBase string, queueAt *time.Time) ([]windowEvent, error) {
 	switch e.p["kind"] {
 	case "pr":
 		return windowPullRequestEvents(e, formerBase, queueAt)
 	case "review":
 		return windowReviewEvents(e)
-	case "checks":
-		if runs.outcome == legacyRunsNoReader {
-			return nil, nil
-		}
-		event, err := cievents.Serving(ctx, db)
-		if err != nil || event {
-			return nil, err
-		}
-		if runs.outcome == legacyRunsEventServing {
-			return nil, errWindowLegacyUnread
-		}
-		return legacyWindowCheckRunEvents(ctx, db, runs, e)
 	case "push":
 		return windowMainPush(ctx, db, e)
 	}
 	return nil, nil
-}
-
-func windowLegacyCheckRuns(ctx context.Context, q store.Queryer, windowRepo string, ci CIRecords, log *slog.Logger, p map[string]string, fields map[string]json.RawMessage) (legacyCheckRuns, error) {
-	if ci == nil || p["kind"] != "checks" {
-		return legacyCheckRuns{outcome: legacyRunsNoReader}, nil
-	}
-	event, err := cievents.Serving(ctx, q)
-	if err != nil {
-		return legacyCheckRuns{}, err
-	}
-	if event {
-		return legacyCheckRuns{outcome: legacyRunsEventServing}, nil
-	}
-	number, err := (windowEnvelope{p: p}).number()
-	if err != nil {
-		return legacyCheckRuns{}, err
-	}
-	if _, err := decodeLegacyWindowSettlement(fields); err != nil {
-		return legacyCheckRuns{outcome: legacyRunsRead}, nil
-	}
-	var eligible bool
-	if err := q.QueryRow(ctx, "select exists ("+legacyWindowCheckRunQuery+")", windowRepo, number, p["sha"]).Scan(&eligible); err != nil {
-		return legacyCheckRuns{}, err
-	}
-	if !eligible {
-		return legacyCheckRuns{outcome: legacyRunsIneligible}, nil
-	}
-	owner, repo, err := refs.SplitGitHubRepo(p["repo"])
-	if err != nil {
-		return legacyCheckRuns{}, err
-	}
-	state, readErr := readWindowCIRecord(ctx, log, ci, owner, repo, p["number"], p["sha"])
-	if readErr != nil {
-		log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", "checks", "error", readErr)
-	}
-	completed := make(map[uint64]*time.Time)
-	for _, run := range state.Checks {
-		if run.Status == "completed" {
-			completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
-		}
-	}
-	for _, apps := range state.ChecksByApp {
-		for _, run := range apps {
-			if run.Status == "completed" {
-				completed[uint64(run.CheckRunID)] = envelopeTime(run.ObservedAt)
-			}
-		}
-	}
-	return legacyCheckRuns{outcome: legacyRunsRead, completed: completed}, nil
-}
-
-func legacyWindowCheckRunEvents(ctx context.Context, db pgx.Tx, runs legacyCheckRuns, e windowEnvelope) ([]windowEvent, error) {
-	number, err := e.number()
-	if err != nil {
-		return nil, err
-	}
-	view, err := decodeLegacyWindowSettlement(e.fields)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errWindowMalformed, err)
-	}
-	var required []string
-	var apps map[string][]int64
-	head := e.p["sha"]
-	if err := db.QueryRow(ctx, legacyWindowCheckRunQuery, e.repo, number, head).Scan(&required, &apps); errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	if runs.outcome != legacyRunsRead {
-		return nil, errWindowLegacyUnread
-	}
-	var journal []windowEvent
-	for _, run := range windowAppRuns(view) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputRun(run.Name, int64(run.AppID), apps[run.Name]) {
-			journal = append(journal, windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run.ID, 10), at: runs.completed[run.ID]})
-		}
-	}
-	return journal, nil
 }
 
 func windowRepoOf(repos []string, repo string) (string, bool) {
@@ -318,7 +211,7 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
 	var apps map[string][]int64
-	err := pool.QueryRow(ctx, legacyWindowCheckRunQuery, repo, number, head).Scan(&required, &apps)
+	err := pool.QueryRow(ctx, windowRequiredChecksQuery, repo, number, head).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

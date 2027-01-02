@@ -1,12 +1,7 @@
 package core
 
 import (
-	"context"
-
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 const CiResultRole = "ci"
@@ -29,17 +24,4 @@ type CiRun struct {
 type CiApp struct {
 	Id   int64  `json:"-" dispatch:"private"`
 	Slug string `json:"-" dispatch:"private"`
-}
-
-func (d Deps) EventCIServing(ctx context.Context, q Queryer) (bool, error) {
-	if !d.StagedCI {
-		return true, nil
-	}
-	return cievents.Serving(ctx, q)
-}
-
-type CiHeadRead struct {
-	Runs []cichecks.Run   `json:"-" dispatch:"private"`
-	ByID map[int64]*CiRun `json:"-" dispatch:"private"`
-	Err  error            `json:"-" dispatch:"private"`
 }

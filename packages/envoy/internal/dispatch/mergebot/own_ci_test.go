@@ -1116,7 +1116,7 @@ func TestMergeBotViewAsksGitHubForTheOwnCIOnceWhileItReadsTheResultsAgain(t *tes
 	pass := func(what, revision string, take, unread bool, wantResults, wantRuns int) {
 		t.Helper()
 		got := view.WouldTake(t.Context(), mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
-			EventCIEvidence: true, PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: revision}}}, pr, ownCIBase)
+			PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: revision}}}, pr, ownCIBase)
 		if got.Take != take || (got.Unread != "") != unread {
 			t.Fatalf("%s: WouldTake answered %+v; want take %t, unread %t", what, got, take, unread)
 		}
@@ -1152,18 +1152,18 @@ func ownCIReadiness(t *testing.T, reads mergebotgithub.Reads, pr mergewindow.Pul
 // ci that failed for a test look the same to it: failure both times. When a later attempt of the
 // run fails, so that the fact no longer passes, the next pass must read the fact again and not take
 // the pull request. A view that keeps the first answer takes it on the stale fact. The control: an
-// answer that rests on ci's pass is kept, and the next pass reads no fact. In the event serving mode
-// the answer rests on CI, and the fact alone is kept and dropped by the same rule.
+// answer that rests on ci's pass is kept, and the next pass reads no fact. Where the
+// issue's results rest on CI, the fact alone is kept and dropped by the same rule.
 func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 	t.Parallel()
-	for _, event := range []bool{false, true} {
-		t.Run(fmt.Sprintf("event serving mode %t", event), func(t *testing.T) {
+	for _, onCI := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the issue's results rest on CI %t", onCI), func(t *testing.T) {
 			t.Parallel()
 			pr := ownCIPullRequest(ownCINumber, ownCIHead, ownCIHeadBranch, "main")
-			pr.Rank.HasIssue, pr.Rank.IssueKey = event, "ACME-1"
+			pr.Rank.HasIssue, pr.Rank.IssueKey = onCI, "ACME-1"
 			pr.FailedChecks = []string{mergebot.CICheck}
 			pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CICheck, Conclusion: "failure", Failed: true}}
-			snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"}, EventCIEvidence: event,
+			snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: []string{"private-names"},
 				PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{pr.Number: "revision-1"}}}
 			var mu sync.Mutex
 			fact := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: 1001}
@@ -1176,7 +1176,7 @@ func TestMergeBotViewKeepsNoTakeThatRestsOnCIStoppedAtItsLimit(t *testing.T) {
 					return fact
 				},
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: event}, nil
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: onCI}, nil
 				}}
 			setFact := func(f mergebot.OwnCI) {
 				mu.Lock()

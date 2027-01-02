@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -214,13 +215,7 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 					}
 					checks.Contexts[index].State, checks.Contexts[index].Conclusion = tc.state, tc.conclusion
 					updated.HeadChecks = &checks
-					assertLandingWaitsAtPublisher(t, r, g, after, func() {
-						tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts
-							set github_readiness=$3::jsonb where repo=$1 and number=1 and head_sha=$2`, stagingRepo, p.Head, updated)
-						if err != nil || tag.RowsAffected() != 1 {
-							t.Fatalf("record the same-head %s change: %d rows, %v", tc.check, tag.RowsAffected(), err)
-						}
-					})
+					assertLandingWaitsAtPublisher(t, r, g, after, func() { r.storeGitHubFacts(t, 1, p.Head, &updated) })
 				})
 			}
 		})
@@ -331,18 +326,9 @@ func TestMergeBotLandsOnACompletedReadOfAnyAge(t *testing.T) {
 
 func TestMergeBotWaitsWhenARecordedEventInvalidatesItsJudgement(t *testing.T) {
 	r, g := newLandingRigWithSize(t, 2)
-	if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
-		values ($1,1,'head-1',$2)
-		on conflict (repo,number) do update set github_readiness=excluded.github_readiness`,
-		stagingRepo, r.readiness.Snapshot.PullRequests[0].GitHubReadiness); err != nil {
-		t.Fatal(err)
-	}
-	tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts
-		set github_readiness=github_readiness || '{"head_checks":null}'
-		where repo=$1 and number=1 and github_readiness->'head_checks' is not null`, stagingRepo)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("did not invalidate exactly the passing head: %v, %v", tag, err)
-	}
+	invalidated := *r.readiness.Snapshot.PullRequests[0].GitHubReadiness
+	invalidated.Conflict, invalidated.MergeCommit, invalidated.MergeChecks = "UNKNOWN", "", nil
+	r.storeGitHubFacts(t, 1, "head-1", &invalidated)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
 	if slices.Contains(g.calls, "post #1 head-1 success") || len(g.merges()) != 0 || landingFailure(t, r) != "" {
 		t.Fatalf("a same-head invalidation must wait without posting or rejecting: %v", g.calls)
@@ -597,27 +583,46 @@ func TestLandingWaitsWhenGitHubEvidenceIsReplacedAtSend(t *testing.T) {
 			r, g := newLandingRigWithSize(t, 1)
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			replaced := replaceRequiredRun(t, pr.GitHubReadiness, "pr-title")
-			assertLandingWaitsAtPublisher(t, r, g, after, func() {
-				tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
-					where repo=$1 and number=1`, stagingRepo, replaced)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("replace #1's GitHub evidence: %d rows, %v", tag.RowsAffected(), err)
-				}
-			})
+			assertLandingWaitsAtPublisher(t, r, g, after, func() { r.storeGitHubFacts(t, 1, pr.Head, replaced) })
 			pr.GitHubReadiness = replaced
 			reread, rules := *replaced, *replaced.Rules
 			at := time.Now().UTC()
 			reread.ReadAt, rules.ReadAt = at, at
 			reread.Rules = &rules
-			if tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
-				where repo=$1 and number=1`, stagingRepo, &reread); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("reread #1's GitHub evidence: %d rows, %v", tag.RowsAffected(), err)
+			r.storeGitHubFacts(t, 1, pr.Head, &reread)
+			if err := delivery.ReadRequiredChecks(t.Context(), r.p, stagingRepo, []*mergewindow.GitHubReadiness{replaced}); err != nil {
+				t.Fatal(err)
 			}
 			mergebot.StagingEvaluationForTest(r.b, r.group.Repo, r.readiness.Snapshot, r.readiness.Evaluation)
 			mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
 				t.Fatalf("the evaluated replacement did not permit landing: %v", g.calls)
 			}
+		})
+	}
+}
+
+// The bot decides by what the CI record held, and asks the record again before each write. A newer
+// run of a required check that failed between the two stops the landing, with no read of GitHub and
+// no change of the stored facts.
+func TestALandingWaitsWhenARequiredCheckTurnedRed(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 1)
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("control: #1 with its required checks passed did not land: %v", g.calls)
+	}
+	for _, after := range []bool{false, true} {
+		boundary := "before_success"
+		if after {
+			boundary = "after_success"
+		}
+		t.Run(boundary, func(t *testing.T) {
+			const newerRun = int64(5) << 50
+			r, g := newLandingRigWithSize(t, 1)
+			assertLandingWaitsAtPublisher(t, r, g, after, func() {
+				cieventstest.New(t, r.p).Head(cieventstest.Run{Repo: stagingRepo, SHA: "head-1", Name: "pr-title",
+					ID: newerRun, SuiteID: newerRun, AppID: actionsApp, Conclusion: "failure"})
+			})
 		})
 	}
 }
@@ -867,10 +872,7 @@ func TestLandingWaitsWhenGitHubEvidenceIsReplacedDuringTheGuardsCIRead(t *testin
 			r, g, _, head := issueCILanding(t)
 			replaced := replaceRequiredRun(t, r.readiness.Snapshot.PullRequests[0].GitHubReadiness, "pr-title")
 			hook := &ciReadHook{landingStore: r.b.Stagings.(landingStore), at: tc.at, hook: func() {
-				if tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
-					where repo=$1 and number=1`, stagingRepo, replaced); err != nil || tag.RowsAffected() != 1 {
-					t.Errorf("replace #1's GitHub evidence: %d rows, %v", tag.RowsAffected(), err)
-				}
+				r.storeGitHubFacts(t, 1, head, replaced)
 			}}
 			r.b.Stagings = hook
 			r.step(t)

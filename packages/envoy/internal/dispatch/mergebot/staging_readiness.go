@@ -137,7 +137,7 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	if !found && !peerPending {
 		return Readiness{}, nil, errNoWindowAdmission
 	}
-	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester, nil)
+	results, err := b.readIssueForTester(ctx, staging.Repo, pr, member.Head, base, staging.Tester, nil)
 	if err != nil {
 		return Readiness{}, nil, err
 	}
@@ -160,16 +160,16 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 	return false
 }
 
-func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	tester, err := b.newStagingTester()
 	if err != nil {
 		return IssueResults{}, err
 	}
-	return b.readIssueForTester(ctx, repo, event, pr, head, base, tester, nil)
+	return b.readIssueForTester(ctx, repo, pr, head, base, tester, nil)
 }
 
-func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string, kept *OwnCI) (IssueResults, error) {
-	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
+func (b *Bot) readIssueForTester(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base, tester string, kept *OwnCI) (IssueResults, error) {
+	results, err := b.readIssueResults(ctx, repo, pr, head, base)
 	if err != nil {
 		return results, err
 	}
@@ -197,7 +197,7 @@ func (b *Bot) readOwnCI(ctx context.Context, repo string, pr mergewindow.PullReq
 	return new(b.OwnCI(githubrate.WithCaller(ctx, GitHubCaller), repo, pr.Number, head, pr.BaseRef))
 }
 
-func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
+func (b *Bot) readIssueResults(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
@@ -214,7 +214,7 @@ func (b *Bot) readIssueResults(ctx context.Context, repo string, event bool, pr 
 	if b.Results == nil {
 		return IssueResults{}, errors.New("the bot has no issue results reader")
 	}
-	ctx = withWindowCIServing(githubrate.WithCaller(ctx, GitHubCaller), event)
+	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	if pr.ChecksHead == head && len(pr.FailedChecks) > 0 {
 		ctx = WithWindowCheckFailures(ctx, repo, head, pr.FailedChecks)
 	}

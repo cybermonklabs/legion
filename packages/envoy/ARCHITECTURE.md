@@ -66,8 +66,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Publication of a settlement also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end, and a zero later than that end leaves the suite's jobs unresolved.
   A workflow run with no job holds it until the run or its suite ends, while nothing failed.
-  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; Dispatch's CI verify loop answers it, in both CI serving modes.
-  Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; Dispatch's CI verify loop answers it, whether or not Dispatch's CI lane serves.
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
   A change of which recorded runs are replaced settles the head once more, a replaced run that is current again included, since no consumer may keep a result that the record has reversed.
   A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
@@ -1894,11 +1893,6 @@ The six share one module, which pins their dependency versions, and one image; t
   The route that writes an approved claim uses the same answer and does not ask again whether the holder still works (`issuekit.WithHeldJudgement`).
   The transaction that orders a run's approved rows (`serializeGoingWrites` in `internal/dispatch/api/going/going_plan_caller.go`) holds the run's own advisory lock and a connection and writes nothing; it stays open while the route of a row runs, also while a close reads GitHub and while the questions to Envoy name a stored write's recipients, and an undo of the same run waits for it.
 
-- The merge window reads a legacy CI settlement's completion times only for an open pull request at its recorded head, before the write transaction.
-  The transaction checks eligibility and the CI serving mode again.
-  If it needs completion times that the earlier check left unread, the delivery returns to NATS without committing its window writes.
-  A settlement that creates the pull request's first window-facts row commits that unread row without journalling or handing the delivery back.
-
 - Build announcements publish under a session advisory lock that excludes the announcing transactions of every process.
   The publisher holds no transaction during a bus call and marks each acknowledgement on the connection that holds that lock.
   A publish pass ends at the first failure so announcements reach the stream in their order.
@@ -2726,10 +2720,12 @@ The six share one module, which pins their dependency versions, and one image; t
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - No Dispatch process reads the CI of every open head from GitHub on a timer: the CI verify (`internal/dispatch/cireconcile`) reads only the heads that a listener's verify or read request names.
-  Only the merge window's readiness sweep asks GitHub for checks every 5 minutes, those of its merge candidates, in both serving modes.
-  While `ci-lane legacy` serves, Dispatch decides by the listener's record, and a result whose event was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit read.
+  Dispatch decides by its own CI record alone (`cievents.ReadHeads`), and the merge window's readiness sweep and repair ask GitHub for no check.
+  While the lane does not serve, every head reads unread (`GapLaneNotServing`), because there is no second reader to fall back to.
+  The listener's record serves the daemon's events alone, and a result whose event was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit read.
   A record that has ended, 7 days after its last write (`bus.CIStateBucketMaxAge`), comes back only with a new CI run at the commit, because the listener folds a backfill's answers only into records that it holds.
-  A change of the serving mode still sends the notice `dispatch_ci_serving`, and the table `ci_reconcile_passes` with its route, the columns of a whole read and the column `pull_request_heads.ci_record_expires_at` stay, because a Dispatch of the release before, which a rolling deploy or a rollback runs on the same database, reads them.
+  A change of the serving still sends the notice `dispatch_ci_serving` and, with `ci-lane legacy`, marks the rows of `pull_request_window_checks` unread, and the merge window still stores the checks it read from the record in `github_readiness` (`storeReadinessSubjects`, `storeHeadChecksForOlderServer`), without deciding by them.
+  These, the table `ci_reconcile_passes` with its route, the columns of a whole read and the column `pull_request_heads.ci_record_expires_at` stay, because a Dispatch of the release before, which a rolling deploy or a rollback runs on the same database, reads them.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.

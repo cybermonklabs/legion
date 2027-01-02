@@ -34,9 +34,9 @@ func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			const repo = "acme/widgets"
 			const session = "ses-bridge-reviewer"
-			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			f := &bridgeRecord{}
+			f.Set(settledBridgeHead(""), nil)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiEvidence: f})
 			issue := testserver.IssueInRepository(t, handler, "CIATTEST", repo, "An absent job is the assigned tester's check")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			testserver.CreateIssueDocument(t, handler, issue.Key, "plan.md",
@@ -61,7 +61,7 @@ func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
 			}
 			gate, err := readBridgeGateChecks(t, served, repo, gatePullRequest(issue.Key, apitest.HeadCommit, 70))
 			if err != nil || len(gate.Checks) != 1 {
-				t.Fatalf("read legacy gate: %+v, %v", gate, err)
+				t.Fatalf("read the gate: %+v, %v", gate, err)
 			}
 			t.Logf("steps=%q, only the reviewer recorded pass at %s: results=%s gate=%s", row.steps, apitest.HeadCommit, result.PassStands.Answer, gate.Checks[0].PassStands.Answer)
 			if result.PassStands.Answer != row.want || gate.Checks[0].PassStands.Answer != row.want {
@@ -85,9 +85,9 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 			t.Parallel()
 			const repo = "acme/widgets"
 			const project = "CIPLAN"
-			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			f := &bridgeRecord{}
+			f.Set(settledBridgeHead(""), nil)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiEvidence: f})
 			issue := testserver.IssueInRepository(t, handler, project, repo, "The selected plan assigns the absent-job check")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			body := apitest.DefaultPlanBody(apitest.DaemonSessionOf(project), 1)
@@ -118,7 +118,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 			}
 			gate, err := readBridgeGateChecks(t, served, repo, gatePullRequest(issue.Key, apitest.HeadCommit, 70))
 			if err != nil || len(gate.Checks) != 1 || gate.Checks[0].PassStands.Answer != row.want {
-				t.Errorf("legacy gate before the custom step starts: %+v (%v), want standing=%s", gate.Checks, err, row.want)
+				t.Errorf("the gate before the custom step starts: %+v (%v), want standing=%s", gate.Checks, err, row.want)
 			}
 			if row.startedType != "" {
 				apitest.SeedExec(t, database, "the merge window's read of the check's repository", `
@@ -192,9 +192,9 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			const repo = "acme/widgets"
 			const role = "checker"
 			const session = "ses-ci-checker"
-			f := &apitest.ListenerBridgeFixture{}
-			f.Set(settledBridgeFixture(""), true, nil)
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
+			f := &bridgeRecord{}
+			f.Set(settledBridgeHead(""), nil)
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiEvidence: f})
 			issue := testserver.IssueInRepository(t, handler, project, repo, "An absent job uses the role type of the recorded step")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 			daemon := apitest.DaemonSessionOf(project)
@@ -235,7 +235,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			}
 			gate, err := readBridgeGateChecks(t, served, repo, gatePullRequest(issue.Key, apitest.HeadCommit, 70))
 			if err != nil || len(gate.Checks) != 1 {
-				t.Fatalf("read the legacy gate: %+v, %v", gate, err)
+				t.Fatalf("read the gate: %+v, %v", gate, err)
 			}
 			if read, gate := result.PassStands.Answer, gate.Checks[0].PassStands.Answer; read != row.standing || gate != row.standing {
 				t.Errorf("%s held by the %s step: results=%s gate=%s; want %s", role, row.stepType, read, gate, row.standing)

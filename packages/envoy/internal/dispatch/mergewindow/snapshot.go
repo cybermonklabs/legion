@@ -53,8 +53,7 @@ type SnapshotPullRequest struct {
 // SnapshotInput is every fact the snapshot's rules read: the start time of the last read that
 // renewed the repository's read_at (ReadAt, nil before the first; GitHubReadBound), its default
 // branch and that branch's head, the effective rules, merge groups, queue, pull requests and linked
-// issues, and the CI serving mode of the read (Snapshot.EventCIEvidence). QueueReadAt is nil until
-// the first queue read completes.
+// issues. QueueReadAt is nil until the first queue read completes.
 type SnapshotInput struct {
 	Repo                      string
 	ReadAt                    *time.Time
@@ -63,7 +62,6 @@ type SnapshotInput struct {
 	RequiredChecks            []string
 	Rules                     BranchRules
 	Private                   bool
-	EventCIEvidence           bool
 	MergeGroups               []string
 	Queue                     []QueueEntry
 	QueueReadAt               *time.Time
@@ -96,7 +94,7 @@ type SnapshotInput struct {
 // positions disagree (queueDisorder), the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
-		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA, EventCIEvidence: in.EventCIEvidence,
+		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
 		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, MergeGroups: in.MergeGroups, Queue: in.Queue,
 		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
 		PullRequests:              make([]PullRequest, len(in.PullRequests)),

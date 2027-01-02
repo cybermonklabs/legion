@@ -21,7 +21,6 @@ type BotFacts struct {
 	InFlight  []HeadRef
 	Excluded  []HeadRef
 	Revisions map[int]string
-	Records   map[int]string
 	Unread    string
 	Takes     map[int]BotTake `json:"-"`
 }

@@ -74,31 +74,28 @@ readonly suite_created_at="2026-11-12T09:00:00Z"
 readonly lane_activated_at="2000-01-01T00:00:00Z"
 
 lane_active() {
-  local serving activated after
-  sql setup "seed an already-serving CI generation if the test database has no controls" \
+  local activated after backfilled
+  sql setup "seed a CI lane activation with its full backfill recorded if the test database has no controls" \
     -v at="$lane_activated_at" <<'SQL'
-with seeded as (
-  insert into ci_lane_controls
-    (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
-  select 1, 'activate', 'ci-check-long-ago', 'ci-check', :'at'::timestamptz, 0, 0,
-    'lane-control:1:ci-check-long-ago', '{}'::jsonb, clock_timestamp(), true
-  where not exists (select 1 from ci_lane_controls)
-  returning generation
-)
-select pg_notify('dispatch_ci_serving', '') from seeded;
+insert into ci_lane_controls
+  (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
+select 1, 'activate', 'ci-check-long-ago', 'ci-check', :'at'::timestamptz, 0, 0,
+  'lane-control:1:ci-check-long-ago', '{}'::jsonb, clock_timestamp()
+where not exists (select 1 from ci_lane_controls);
 SQL
-  sql setup "read the serving CI generation" -v created="$suite_created_at" <<'SQL'
-select s.serving || '|' || coalesce(c.recorded_at::text, '') || '|' ||
-  coalesce(c.recorded_at + interval '5 minutes' < :'created'::timestamptz, false)
-from ci_lane_serving s
-left join lateral (select recorded_at from ci_lane_controls order by generation desc limit 1) c on true;
+  sql setup "read the CI lane's latest control" -v created="$suite_created_at" <<'SQL'
+select coalesce(c.recorded_at::text, '') || '|' ||
+  coalesce(c.op = 'activate' and c.recorded_at + interval '5 minutes' < :'created'::timestamptz, false) || '|' ||
+  coalesce(c.backfill_completed_at is not null, false)
+from (select 1) one
+left join lateral (select op, recorded_at, backfill_completed_at from ci_lane_controls order by generation desc limit 1) c on true;
 SQL
-  IFS='|' read -r serving activated after <"$work/sql"
-  [[ "$serving" == true ]] ||
-    fail setup "Dispatch serves event CI evidence" "the existing CI lane controls do not select event evidence"
+  IFS='|' read -r activated after backfilled <"$work/sql"
   [[ "$after" == true ]] ||
-    fail setup "Dispatch's CI lane is active from before the run's CI" "its latest activation, at $activated, is not more than 5 minutes before $suite_created_at, the earliest GitHub time the run's deliveries carry, so every name the run feeds would read unread"
-  pass setup "Dispatch's CI lane is active since $activated, before every GitHub time the run's deliveries carry"
+    fail setup "Dispatch's CI lane is active from before the run's CI" "its latest control, at $activated, is not an activation more than 5 minutes before $suite_created_at, the earliest GitHub time the run's deliveries carry, so every name the run feeds would read unread"
+  [[ "$backfilled" == true ]] ||
+    fail setup "Dispatch's CI lane's latest activation has its full backfill recorded" "its activation at $activated records no full backfill, so every name the run feeds would read unread"
+  pass setup "Dispatch's CI lane is active since $activated, with its full backfill recorded, before every GitHub time the run's deliveries carry"
 }
 
 posted=()

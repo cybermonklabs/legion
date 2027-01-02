@@ -3,6 +3,7 @@
 package closes_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -124,22 +125,21 @@ func TestAStatusCloseAnInstallOvertakesReadsItsChecksAgain(t *testing.T) {
 }
 
 // An issue state write that an install overtakes at its commit closes the issue and its child once,
-// with one message for its reason, and asks GitHub nothing that its first attempt had asked.
+// with one message for its reason.
 //
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestARepeatedIssueStateCloseStoresOnceAndReadsGitHubOnce(t *testing.T) {
-	write := func(t *testing.T, installs ...pmdoc.BlockSchema) (reads, commits int) {
+func TestARepeatedIssueStateCloseStoresOnce(t *testing.T) {
+	write := func(t *testing.T, installs ...pmdoc.BlockSchema) int {
 		t.Helper()
 		pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-		github := apitest.NewCheckRunsFake()
-		handler, database, served := closeCheckRunsServed(t, github.Serve, nil)
+		ci := apitest.NewCIFake(t)
+		handler, database, _, served := testserver.NewRegisteredTestServer(t, closeCheckCIOptions(t, ci))
 		head := strings.Repeat("c", 40)
 		issues := mergedAtOneHead(t, handler, database, head)
 		issue := issues[0]
-		github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+		deliverCloseCheckRuns(t, ci, head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
 		testserver.AwaitBackgroundWrites(t, served)
 		testserver.AwaitSettledDocuments(t, database)
-		before := github.AllReads()
 		checks := apitest.InstallAtDirectCommit(t, installs...)
 		response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue),
 			map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice")
@@ -151,18 +151,15 @@ func TestARepeatedIssueStateCloseStoresOnceAndReadsGitHubOnce(t *testing.T) {
 				t.Errorf("the state write stored %d issue.closed events of %s, want one", closed, issue)
 			}
 		}
-		return github.AllReads() - before, int(checks.Load())
+		return int(checks.Load())
 	}
-	var reads, commits, repeatedReads, repeatedCommits int
-	t.Run("no install", func(t *testing.T) { reads, commits = write(t) })
+	var commits, repeatedCommits int
+	t.Run("no install", func(t *testing.T) { commits = write(t) })
 	t.Run("an install at its commit", func(t *testing.T) {
-		repeatedReads, repeatedCommits = write(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+		repeatedCommits = write(t, pmdoctest.CalloutKindCreatableSince(t, 1))
 	})
 	if repeatedCommits <= commits {
 		t.Fatalf("the overtaken write reached %d commits and the undisturbed one %d, want a repeat", repeatedCommits, commits)
-	}
-	if reads != 2 || repeatedReads != reads {
-		t.Errorf("the overtaken write read %d GitHub check-run pages and the undisturbed one %d, want one for each issue in both", repeatedReads, reads)
 	}
 }
 
@@ -185,25 +182,24 @@ func TestACloseJudgesItsChecksOnceForEachRunOfItsWrite(t *testing.T) {
 			t.Helper()
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 			installed := pmdoctest.CalloutKindCreatableSince(t, 1)
-			github, sent := apitest.NewCheckRunsFake(), &storetest.SentStatements{}
+			ci, sent := apitest.NewCIFake(t), &storetest.SentStatements{}
 			var install atomic.Bool
-			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" },
-				apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: func(w http.ResponseWriter, r *http.Request) {
-					if install.CompareAndSwap(true, false) {
-						if err := pmdoc.Install(installed); err != nil {
-							t.Errorf("install while the close reads its checks: %v", err)
-						}
+			ci.Hold = func(context.Context) {
+				if install.CompareAndSwap(true, false) {
+					if err := pmdoc.Install(installed); err != nil {
+						t.Errorf("install while the close reads its checks: %v", err)
 					}
-					github.Serve(w, r)
-				}})
-			options.StagedCI = true
+				}
+			}
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			options.Store = storetest.SentStore(t, storetest.Open(t), sent)
+			options = testserver.ServeCIFake(t, ci, options)
 			options.Identity = apitest.HeaderIdentity(options.Store)
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Merged with its check passed").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
-			github.Set(apitest.CloseCheckStoredMerge(t, database, issue), apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+			deliverCloseCheckRuns(t, ci, apitest.CloseCheckStoredMerge(t, database, issue), apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
 			testserver.AwaitBackgroundWrites(t, served)
 			testserver.AwaitSettledDocuments(t, database)
 			from := sent.StatementCount()
@@ -212,7 +208,7 @@ func TestACloseJudgesItsChecksOnceForEachRunOfItsWrite(t *testing.T) {
 				t.Fatalf("the close = %d %s, want 200", response.Code, response.Body.String())
 			}
 			if install.Load() {
-				t.Fatal("the close read no check run from GitHub, so no install overtook it")
+				t.Fatal("the close read no CI record, so no install overtook it")
 			}
 			for _, statement := range sent.StatementsSince(from) {
 				if strings.Contains(statement.SQL, inputs) {

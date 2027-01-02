@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,14 +53,14 @@ const (
 	windowOffContentsFetch             = "origin accepted a contents-token upload-pack"
 	windowOffReaderFetchDenied         = "origin denied a reader-token fetch"
 	windowOffReadinessRead             = "POST /graphql (readiness)"
+	windowOffReadinessField            = "baseRefOid"
 )
 
 // TestWindowWithNoRepositoryPostsNothing: with acme/window named, the window reads the merge
 // queue and the branch rules, asks GitHub the App of build run 1, which Dispatch's CI record holds
 // with no App id while GitHub's rollup shows App 15368's later run 7001, and posts its check. With
 // no repository named, Dispatch records the default branch and makes no window request. Fails when
-// the named window posts no check, or holds the head checks behind run 1 without asking its App,
-// or when Dispatch makes a window request with no repository named.
+// the named window posts no check, or when Dispatch makes a window request with no repository named.
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatal("the merge window test needs its declared database")
@@ -69,12 +70,10 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		t.Parallel()
 		process, github, _ := startWindowOffRun(t, true, false)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
-		app := "GET " + windowOffRepoPath + "/check-runs/1"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
-		testwait.Until(t, "the named repository's queue read, rules read, read of build run 1's App and posted check", func() (withOutput[[]string], bool) {
+		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
 			got := github.requests(true)
-			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, app) &&
-				slices.Contains(got, post)
+			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
 		})
 		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
 			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
@@ -334,22 +333,21 @@ func startWindowOffRun(t *testing.T, enabled, brokerRead bool) (*dispatchProcess
 		}
 	}
 	_, natsURL := testnats.Start(t)
-	ci := makeCIStateBucket(t, natsURL)
+	makeCIStateBucket(t, natsURL)
+	record := cieventstest.New(t, database.Pool)
 	if brokerRead {
-		for i, head := range []string{subjectHead, github.broker.peer} {
-			if _, err := ci.Record(t.Context(), contracts.CIObservation{
-				Owner: windowOffOwner, Repo: windowOffName, Number: fmt.Sprint(7 + i), SHA: head,
-				AppID: "15368", CheckName: "gate", CheckRunID: uint64(7001 + i*2),
-				Status: "completed", Conclusion: "success", ObservedAt: github.broker.at, CompletedAt: github.broker.at,
-			}); err != nil {
-				t.Fatalf("record the passing gate for pull #%d: %v", 7+i, err)
-			}
+		passedAt, err := time.Parse(time.RFC3339, github.broker.at)
+		if err != nil {
+			t.Fatal(err)
 		}
-	} else if _, err := ci.Record(t.Context(), contracts.CIObservation{
-		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
-		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("record a passing build for the pull request head: %v", err)
+		for i, head := range []string{subjectHead, github.broker.peer} {
+			record.Head(cieventstest.Run{Repo: windowOffRepo, SHA: head, Name: "gate", ID: int64(7001 + i*2), SuiteID: int64(7101 + i*2),
+				AppID: cieventstest.GitHubActionsApp, Conclusion: "success", StartedAt: passedAt.Add(-time.Minute), CompletedAt: passedAt})
+			record.Statuses(cieventstest.Status{Repo: windowOffRepo, SHA: head, Context: "gate", State: "success", CreatedAt: passedAt})
+		}
+	} else {
+		record.Head(cieventstest.Run{Repo: windowOffRepo, SHA: windowOffHead, Name: "build", ID: 1, SuiteID: 2,
+			AppID: cieventstest.GitHubActionsApp, Conclusion: "success"})
 	}
 	publisher := connectEventPublisher(t, natsURL)
 
@@ -681,8 +679,6 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if g.broker != nil {
 			answer = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"gate","integration_id":15368}]}},{"type":"pull_request","parameters":{"required_approving_review_count":1}},{"type":"merge_queue"}]`
 		}
-	case "GET " + windowOffRepoPath + "/check-runs/1":
-		answer = `{"id":1,"name":"build","head_sha":"` + windowOffHead + `","status":"completed","conclusion":"success","app":{"id":15368}}`
 	case "GET " + windowOffRepoPath + "/commits/" + windowOffHead + "/check-runs":
 		name := r.URL.Query().Get("check_name")
 		label += " (check_name=" + name + ")"
@@ -724,22 +720,16 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 	const page = `"pageInfo":{"hasNextPage":false}`
 	const approval = `"databaseId":701,"state":"APPROVED","submittedAt":"2026-01-01T00:00:00Z","author":{"login":"alice"},"commit":{"oid":"` + windowOffHead + `"}`
 	const merge = "cccccccccccccccccccccccccccccccccccccccc"
-	rollup := func(sha string, run int) string {
-		return fmt.Sprintf(`{"commit":{"oid":%q},"contexts":{"totalCount":1,"pageInfo":{"hasNextPage":false,"endCursor":null},
-			"nodes":[{"__typename":"CheckRun","id":"check-%d","databaseId":%d,"name":"build","status":"COMPLETED","conclusion":"SUCCESS",
-			"startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:00Z","checkSuite":{"app":{"databaseId":15368}}}]}}`, sha, run, run)
-	}
-	pull := func(rollups bool) string {
-		withHead, withMerge := "", ""
-		if rollups {
-			withHead = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `","readinessHead":` + rollup(windowOffHead, 7001)
-			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
+	pull := func(readiness bool) string {
+		identity := ""
+		if readiness {
+			identity = `,"fullDatabaseId":"9007199254740993","repository":{"fullDatabaseId":"1"},"baseRefOid":"` + windowOffBase + `"`
 		}
 		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
 			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
 			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
 			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
-			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
+			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}}` + identity + `}`
 	}
 	const repo = `"repository":{"nameWithOwner":"` + windowOffRepo + `"`
 	if variables["owner"] == windowOffOwner && variables["name"] == windowOffName {
@@ -750,7 +740,7 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 			return "merge queue", repo + `,"defaultBranchRef":{"name":"main","target":{"oid":"` + windowOffBase + `"}},"mergeQueue":{"entries":{` + page + `,"nodes":[]}}}`
 		}
 		if strings.Contains(query, "p0:pullRequest(") && variables["n0"] == float64(7) {
-			if strings.Contains(query, "readinessHead:statusCheckRollup") {
+			if strings.Contains(query, windowOffReadinessField) {
 				return "readiness", repo + `,"p0":` + pull(true) + `}`
 			}
 			return "direct pull request read", repo + `,"p0":` + pull(false) + `}`
@@ -773,9 +763,9 @@ func (g *windowOffGitHub) brokerGraphQL(query string, variables map[string]any) 
 		return "open pull request list", repo + `,"pullRequests":{` + page + `,"totalCount":2,"nodes":[` +
 			f.pull(7, false) + `,` + f.pull(8, false) + `]}}`
 	case strings.Contains(query, "p0:pullRequest("):
-		rollups := strings.Contains(query, "readinessHead:statusCheckRollup")
+		readiness := strings.Contains(query, windowOffReadinessField)
 		kind := "direct pull request read"
-		if rollups {
+		if readiness {
 			if strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}") {
 				g.t.Error("the broker readiness query omitted the pull or repository database ID")
 			}
@@ -791,7 +781,7 @@ func (g *windowOffGitHub) brokerGraphQL(query string, variables map[string]any) 
 				g.t.Errorf("unexpected pull request in broker query alias p%d", i)
 				return "unexpected query", `"repository":null`
 			}
-			batch += fmt.Sprintf(`,"p%d":%s`, i, f.pull(int(number), rollups))
+			batch += fmt.Sprintf(`,"p%d":%s`, i, f.pull(int(number), readiness))
 		}
 		return kind, batch + `}`
 	}
@@ -805,33 +795,23 @@ type windowOffBrokerFixture struct {
 	merge, group, at string
 }
 
-func (f *windowOffBrokerFixture) pull(number int, rollups bool) string {
+func (f *windowOffBrokerFixture) pull(number int, readiness bool) string {
 	const page = `"pageInfo":{"hasNextPage":false,"endCursor":null}`
 	head, ref, merge := f.head, "feature", f.merge
 	if number == 8 {
 		head, ref, merge = f.peer, "queued", f.group
 	}
-	withHead, withMerge := "", ""
-	if rollups {
-		withHead = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"1"},"baseRefOid":%q,"readinessHead":%s`,
-			9007199254740993+int64(number-7), f.base, f.rollup(head, 7001+(number-7)*2))
-		withMerge = `,"readinessMerge":` + f.rollup(merge, 7002+(number-7)*2)
+	identity := ""
+	if readiness {
+		identity = fmt.Sprintf(`,"fullDatabaseId":"%d","repository":{"fullDatabaseId":"1"},"baseRefOid":%q`, 9007199254740993+int64(number-7), f.base)
 	}
 	return fmt.Sprintf(`{"number":%d,"state":"OPEN","updatedAt":%q,"headRefOid":%q,"headRefName":%q,
 		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":%t,
 		"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,"lastEditedAt":null,
 		"labels":{%s,"nodes":[]},"latestOpinionatedReviews":{%s,"nodes":[{"databaseId":%d,"state":"APPROVED",
 		"submittedAt":%q,"author":{"id":"alice-node","login":"alice"},"commit":{"oid":%q}}]},
-		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}%s}%s}`,
-		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, withMerge, withHead)
-}
-
-func (f *windowOffBrokerFixture) rollup(sha string, run int) string {
-	return fmt.Sprintf(`{"commit":{"oid":%q},"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false,"endCursor":null},
-		"nodes":[{"__typename":"CheckRun","id":%q,"databaseId":%d,"name":"gate","status":"COMPLETED","conclusion":"SUCCESS",
-		"startedAt":%q,"completedAt":%q,"checkSuite":{"app":{"databaseId":15368}}},
-		{"__typename":"StatusContext","id":%q,"context":"gate","state":"SUCCESS","createdAt":%q}]}}`,
-		sha, fmt.Sprintf("check-%d", run), run, f.at, f.at, fmt.Sprintf("status-%d", run), f.at)
+		"potentialMergeCommit":{"oid":%q,"parents":{"nodes":[{"oid":%q},{"oid":%q}]}}%s}`,
+		number, f.at, head, ref, f.base, number == 8, page, page, 700+number, f.at, head, merge, f.base, head, identity)
 }
 
 func (g *windowOffGitHub) publishBrokerReview(ctx context.Context, publisher *envoybustest.Client) {

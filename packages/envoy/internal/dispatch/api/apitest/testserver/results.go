@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -445,15 +447,15 @@ func ReadThroughGitHub(t *testing.T, repos ...string) (http.Handler, *store.Stor
 type ReadThroughStandIn struct {
 	Pem, Upstream string
 	Fake          *apitest.CommitPullsFake
-	Records       *apitest.ListenerCIRig
+	Ci            *apitest.CIFake
 }
 
 func NewReadThroughStandIn(t *testing.T, repos ...string) ReadThroughStandIn {
 	t.Helper()
-	return NewReadThroughStandInWithChecks(t, nil, repos...)
+	return NewReadThroughStandInWithCI(t, nil, repos...)
 }
 
-func NewReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repos ...string) ReadThroughStandIn {
+func NewReadThroughStandInWithCI(t *testing.T, ci *apitest.CIFake, repos ...string) ReadThroughStandIn {
 	t.Helper()
 	installed := map[string]bool{}
 	for _, repo := range repos {
@@ -480,16 +482,11 @@ func NewReadThroughStandInWithChecks(t *testing.T, checks http.HandlerFunc, repo
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", fake.ServeCommit)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", fake.ServeCommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/commits", fake.ServeCommitList)
-	var records *apitest.ListenerCIRig
-	if checks != nil {
-		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checks)
-		records = apitest.NewListenerCIRig(t)
-	}
 	return ReadThroughStandIn{
 		Pem:      apitest.FixtureAppPEM(t),
 		Upstream: githubtest.Server(t, githubtest.Spec{Record: fake.Record, Handle: mux.ServeHTTP}),
 		Fake:     fake,
-		Records:  records,
+		Ci:       ci,
 	}
 }
 
@@ -500,11 +497,21 @@ func (s ReadThroughStandIn) Process(t *testing.T, database *store.Store) (http.H
 		GithubAPIBase: s.Upstream,
 		Store:         database,
 	}
-	if s.Records != nil {
-		options.StagedCI, options.CiRecords = true, s.Records.Reader
+	if s.Ci != nil {
+		options = ServeCIFake(t, s.Ci, options)
 	}
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	return handler, database, served
+}
+
+func ServeCIFake(t *testing.T, ci *apitest.CIFake, options TestServerOptions) TestServerOptions {
+	t.Helper()
+	if options.Store == nil {
+		options.Store = storetest.Open(t)
+	}
+	ci.Inner = cievents.StoreReader{Queryer: options.Store.Pool}
+	options.CiRecord, options.CiEvidence = ci.Record, ci
+	return options
 }
 
 func ForgetCommitPullReads(t *testing.T, served *api.ServerForTest) {

@@ -10,16 +10,15 @@ import (
 )
 
 type ServerResultsState struct {
-	SpecReads           specresults.Reads                                               `json:"-" dispatch:"private"`
-	ProcessLiveWindow   time.Duration                                                   `json:"-" dispatch:"private"`
-	ResultsClock        func() time.Time                                                `json:"-" dispatch:"private"`
-	CiReadHold          func(ctx context.Context) (context.Context, context.CancelFunc) `json:"-" dispatch:"private"`
-	Branches            delivery.Branches                                               `json:"-" dispatch:"private"`
-	CommitPulls         delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
-	CheckStatesSchedule CheckStatesSchedule                                             `json:"-" dispatch:"private"`
-	CheckStatesHooks    CheckStatesHooks                                                `json:"-" dispatch:"private"`
-	ResultsReads        resultsReadLimit                                                `json:"-" dispatch:"private"`
-	CheckReads          resultsReadLimit                                                `json:"-" dispatch:"private"`
+	SpecReads           specresults.Reads        `json:"-" dispatch:"private"`
+	ProcessLiveWindow   time.Duration            `json:"-" dispatch:"private"`
+	ResultsClock        func() time.Time         `json:"-" dispatch:"private"`
+	Branches            delivery.Branches        `json:"-" dispatch:"private"`
+	CommitPulls         delivery.CommitPullReads `json:"-" dispatch:"private"`
+	CheckStatesSchedule CheckStatesSchedule      `json:"-" dispatch:"private"`
+	CheckStatesHooks    CheckStatesHooks         `json:"-" dispatch:"private"`
+	ResultsReads        resultsReadLimit         `json:"-" dispatch:"private"`
+	CheckReads          resultsReadLimit         `json:"-" dispatch:"private"`
 	resultsLearningMu   sync.Mutex
 	resultsLearning     map[string]chan struct{}
 }

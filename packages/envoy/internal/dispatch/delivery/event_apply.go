@@ -175,7 +175,12 @@ func (a eventApply) handPushOff(ctx context.Context, repo, branch string) error 
 	return nil
 }
 
-var settledPullRequestOwed = recordedPullRequestOwed("true")
+const settledPullRequestOwed = `select check_states_owe_ci_pull_request(owed.repo, owed.number) from (
+		select $1::text as repo, $2::integer as number
+		union all
+		select h.repo, h.number from pull_request_heads h
+		where lower(h.read_via) = any(check_states_repo_spellings($1)) and h.number = $2
+	) owed`
 
 func (a eventApply) settlement(ctx context.Context, _ *DeliverySettings, payload map[string]string) (wrote bool, failures []error) {
 	repo := payload["repo"]

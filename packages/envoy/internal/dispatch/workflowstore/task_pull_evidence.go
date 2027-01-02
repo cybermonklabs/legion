@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -103,6 +104,12 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return err
 	}
 	defer rows.Close()
+	type awaitedChecks struct {
+		repository string
+		readiness  *taskPullWindowReadiness
+		fact       *report.GitHubReadiness
+	}
+	var awaiting []awaitedChecks
 	for rows.Next() {
 		var p TaskPull
 		var facts taskPullState
@@ -125,7 +132,11 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
-		p.GitHubReadiness = readiness.forPull(p, configured, sameReadinessSubject, baseCurrent, rulesRefCurrent)
+		var awaitsChecks bool
+		p.GitHubReadiness, awaitsChecks = readiness.forPull(p, configured, sameReadinessSubject, baseCurrent, rulesRefCurrent)
+		if awaitsChecks {
+			awaiting = append(awaiting, awaitedChecks{p.Repository, readiness, p.GitHubReadiness})
+		}
 		facts.currentConflict = sameReadinessSubject && latestIdentity && baseCurrent &&
 			(conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
 		if sameReadinessSubject && rulesRefCurrent &&
@@ -138,6 +149,15 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return err
 	}
 	rows.Close()
+	for _, pull := range awaiting {
+		held, err := cievents.ReadEvidence(ctx, q, pull.repository, pull.readiness.Head)
+		if err != nil {
+			return err
+		}
+		if len(pull.readiness.unfinishedRequiredChecks(ReviewCIEvidence(held).checks())) == 0 {
+			pull.fact.State = report.GitHubReadinessYes
+		}
+	}
 	return w.readOtherPullObservations(ctx, q)
 }
 

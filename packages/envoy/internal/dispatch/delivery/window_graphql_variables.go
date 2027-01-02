@@ -18,13 +18,6 @@ type windowQueueEventVariables struct {
 	Type   string `json:"type"`
 }
 
-type windowCheckPageVariables struct {
-	After string `json:"after"`
-	Name  string `json:"name"`
-	OID   string `json:"oid"`
-	Owner string `json:"owner"`
-}
-
 type windowReviewNodeVariables struct {
 	ID string `json:"id"`
 }

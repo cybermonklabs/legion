@@ -4,6 +4,7 @@ package checks_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -55,12 +57,12 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 	})
 	t.Run("interim_unread", func(t *testing.T) {
 		t.Parallel()
-		r := newMatrixLegacyGateRig(t, ciEachHeadVerification, func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, `{"message":"Forbidden"}`, http.StatusForbidden)
-		})
-		recordMatrixAssigneeAcceptance(t, r, 70, apitest.HeadCommit)
+		r := newMatrixGateRig(t, ciEachHeadVerification)
+		unreadable := &bridgeRecord{}
+		unreadable.Set(cievents.Head{}, errors.New("the CI record's tables do not answer"))
+		api.ServerDepsForTest(r.served).CIEvidence = unreadable
 		check := apitest.CheckOf(t, readResultsAt(t, r.handler, r.issue, apitest.HeadCommit), "c1")
-		requireMatrixCI(t, check, "github_unreadable", model.PassStandsUnknown, model.PassStandsReasonReadFailed)
+		requireMatrixCI(t, check, "read_failed", model.PassStandsUnknown, model.PassStandsReasonReadFailed)
 		requireMatrixGate(t, r, apitest.HeadCommit, 70, []displaymodel.CheckBlock{check}, unread, c1, nil)
 	})
 	t.Run("interim_in_progress", func(t *testing.T) {
@@ -185,41 +187,38 @@ func TestReadinessDirectResultsMatrix(t *testing.T) {
 	t.Run("ci_ok_cutover", func(t *testing.T) {
 		t.Parallel()
 		end := contracts.CIOKEvidenceEnd
-		r := newLegacyGateRig(t, "# Verification\n")
-		r.legacy.Set(r.repo, apitest.HeadCommit, ciOKRunStarted(81, "ci-ok", "success", end.Add(-time.Hour)))
-		r.legacy.Set(r.repo, apitest.NewHeadCommit, ciOKRunStarted(82, "ci-ok", "success", end))
+		r := newMatrixGateRig(t, "# Verification\n")
+		r.github.Deliver(t, r.repo, apitest.HeadCommit, ciOKRunStarted(81, "ci-ok", "success", end.Add(-time.Hour)))
+		r.github.Deliver(t, r.repo, apitest.NewHeadCommit, ciOKRunStarted(82, "ci-ok", "success", end))
 		r.Head(t, 70, gateBranch, apitest.HeadCommit, nil)
-		r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
-		recordMatrixAssigneeAcceptance(t, r, 70, apitest.HeadCommit)
-		legacy := ciOKCheckOf(r.issue, "ci-ok")
-		legacy.Branches = []string{gateBranch}
-		before := matrixReadLegacyCheck(t, t.Context(), r, apitest.HeadCommit, legacy, nil)
+		ciOK := ciOKCheckOf(r.issue, "ci-ok")
+		ciOK.Branches = []string{gateBranch}
+		before := matrixReadCheck(t, t.Context(), r, apitest.HeadCommit, ciOK, nil)
 		ciOKWants(t, "ci-ok before the cutover", before, apitest.HeadCommit, "pass", "success", "pass", 81)
 		requireMatrixGate(t, r, apitest.HeadCommit, 70, []displaymodel.CheckBlock{before}, ready, nil, nil)
 
 		r.Head(t, 70, gateBranch, apitest.NewHeadCommit, nil)
-		r.legacy.Deliver(t, r.repo, 70, apitest.NewHeadCommit)
 		recordMatrixAssigneeAcceptance(t, r, 70, apitest.NewHeadCommit)
-		after := matrixReadLegacyCheck(t, t.Context(), r, apitest.NewHeadCommit, legacy, nil)
+		after := matrixReadCheck(t, t.Context(), r, apitest.NewHeadCommit, ciOK, nil)
 		ciOKWants(t, "ci-ok at the cutover", after, apitest.NewHeadCommit, "no_result", "absent", "", 0)
 		requireMatrixGate(t, r, apitest.NewHeadCommit, 70, []displaymodel.CheckBlock{after}, notPassed, c1, nil)
 
-		var fromSnapshot displaymodel.CheckBlock
+		var fromBot displaymodel.CheckBlock
 		view := mergebot.View{Bot: &mergebot.Bot{
 			Modes: mergebot.Modes{r.repo: mergebot.ModePrint},
 			Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
-				fromSnapshot = matrixReadLegacyCheck(t, ctx, r, head, legacy, &checkkit.CiGate{})
+				fromBot = matrixReadCheck(t, ctx, r, head, ciOK, &checkkit.CiGate{})
 				return r.gate.ResultsAt(ctx, issue, head, repo, base, number)
 			},
 		}}
 		pr := gatePullRequest(r.issue, apitest.NewHeadCommit, 70)
 		pr.SuccessfulChecks = []string{"ci-ok"}
 		view.WouldTake(t.Context(), mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main"}, pr, "base")
-		if fromSnapshot.CI == nil {
-			t.Fatal("the merge bot did not read its legacy CI snapshot")
+		if fromBot.CI == nil {
+			t.Fatal("the merge bot did not read the check")
 		}
-		ciOKWants(t, "ci-ok success in the snapshot without a run start", fromSnapshot, apitest.NewHeadCommit, "no_result", "absent", "", 0)
-		requireMatrixGate(t, r, apitest.NewHeadCommit, 70, []displaymodel.CheckBlock{fromSnapshot}, notPassed, c1, nil)
+		ciOKWants(t, "ci-ok among the successful checks of the merge bot's snapshot", fromBot, apitest.NewHeadCommit, "no_result", "absent", "", 0)
+		requireMatrixGate(t, r, apitest.NewHeadCommit, 70, []displaymodel.CheckBlock{fromBot}, notPassed, c1, nil)
 	})
 
 	for _, row := range []struct {
@@ -312,21 +311,6 @@ func newMatrixGateRig(t *testing.T, verification string) gateRig {
 	return r
 }
 
-func newMatrixLegacyGateRig(t *testing.T, verification string, checkRuns http.HandlerFunc) gateRig {
-	t.Helper()
-	const repo = "acme/widgets"
-	options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: checkRuns})
-	options.StagedCI = true
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
-	issue := testserver.IssueInRepository(t, handler, "GATE", repo, "The gate's answer at a head")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	r := gateRig{handler: handler, served: served, gate: delivery.NewGateReader(*api.ServerDepsForTest(served), nil), issue: issue.Key, repo: repo}
-	r.Head(t, 70, "legion/work", apitest.HeadCommit, nil)
-	return r
-}
-
 func requireMatrixGate(t *testing.T, r gateRig, head string, number int, checks []displaymodel.CheckBlock, want mergebot.Readiness, failing, exempt []string) {
 	t.Helper()
 	var result mergebot.IssueResults
@@ -369,7 +353,7 @@ func requireMatrixNoResult(t *testing.T, check displaymodel.CheckBlock) {
 	}
 }
 
-func matrixReadLegacyCheck(t *testing.T, ctx context.Context, r gateRig, head string, check displaymodel.CheckBlock, gate *checkkit.CiGate) displaymodel.CheckBlock {
+func matrixReadCheck(t *testing.T, ctx context.Context, r gateRig, head string, check displaymodel.CheckBlock, gate *checkkit.CiGate) displaymodel.CheckBlock {
 	t.Helper()
 	result, heads, err := checkkit.ReadCheckAtHeadForTest(ctx, r.served.Server, r.issue, head, check, &checkkit.GateOpenHeads{Repo: r.repo, Number: 70}, gate)
 	if err != nil || heads != 1 || result.CI == nil {

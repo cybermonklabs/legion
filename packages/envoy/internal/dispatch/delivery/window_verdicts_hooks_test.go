@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -1097,36 +1096,6 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 			windowRecordRun{"neutral", 104, "neutral"}),
 			cievents.WindowStatus{Context: "legacy", State: "success"},
 			cievents.WindowStatus{Context: "old", State: "failure"})
-		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
-			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
-		}
-		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
-			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
-		}
-		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
-			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
-		}
-	})
-
-	t.Run("the checks that passed at the head of the legacy view", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, cirecord.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
-			CheckRuns: []cirecord.CheckRunRef{
-				{Name: "ci-ok", ID: 100, Conclusion: "success"},
-				{Name: "lint", ID: 101, Conclusion: "failure"},
-				{Name: "slow", ID: 102},
-				{Name: "optional", ID: 103, Conclusion: "skipped"},
-				{Name: "neutral", ID: 104, Conclusion: "neutral"},
-			},
-			Failed: cirecord.StatusGroup{Count: 1, Checks: []string{"lint"}},
-			Statuses: []cirecord.StatusRef{
-				{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
-				{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
-			}})
 		pr := windowSnapshotPull(t, ctx, pool, 7)
 		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
 			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,14 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
-
-func recordsOfOneSuccess() CIRecords {
-	return windowLegacyRead(func() (cirecord.State, bool, error) {
-		return cirecord.State{Checks: map[string]cirecord.Check{"acme-unit": {
-			Name: "acme-unit", CheckRunID: 901, Status: "completed", Conclusion: "success", AppID: "15368",
-		}}}, true, nil
-	})
-}
 
 func oweEventCase(t *testing.T, pool *store.Pool, name string, number int) {
 	t.Helper()

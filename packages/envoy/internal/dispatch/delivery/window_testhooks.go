@@ -69,8 +69,7 @@ func ApplyWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, 
 }
 
 // ReadWindow reads stored facts for the window without deriving eligibility, with the open merge
-// groups and the CI serving mode (WindowRead.EventCIEvidence). CI evidence is looked up by
-// repository, pull request and head. The selected raw projection is materialized before its
+// groups. CI evidence is looked up by repository, pull request and head. The selected raw projection is materialized before its
 // freshness check so malformed historical or unselected payloads cannot fail a current head's read.
 func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, error) {
 	return readWindow(ctx, q, windowPullRequests, repo, false)
@@ -111,28 +110,19 @@ func recordWindowEventFacts(ctx context.Context, tx pgx.Tx, source windowSource)
 }
 
 // RecordWindowEvents journals an envelope without writing facts or claiming delivery.
-// Intake writes all three in one transaction. When event CI serves, required checks
-// are journalled by the CI intake, not from legacy settlements.
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string, legacy ...CIRecords) error {
+// Intake writes all three in one transaction. The CI intake journals the required checks.
+func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, github, slog.Default(), windowSource{repo: repo, p: p, fields: fields})
-	var ci CIRecords
-	if len(legacy) > 0 {
-		ci = legacy[0]
-	}
-	runs, err := windowLegacyCheckRuns(ctx, pool, repo, ci, slog.Default(), p, fields)
-	if err != nil {
-		return err
-	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	journal, err := windowJournal(ctx, tx, runs, windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
+	journal, err := windowJournal(ctx, tx, windowEnvelope{repo: repo, p: p, fields: fields}, formerBase, queueAt)
 	if err != nil {
 		return err
 	}

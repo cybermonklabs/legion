@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -389,7 +390,8 @@ func (r *stagingRig) step(t *testing.T) {
 func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
 	t.Helper()
 	if b.Writes != nil {
-		for _, p := range r.readiness.Snapshot.PullRequests {
+		for i := range r.readiness.Snapshot.PullRequests {
+			p := &r.readiness.Snapshot.PullRequests[i]
 			issue := ""
 			if p.Rank.HasIssue {
 				issue = p.Rank.IssueKey
@@ -408,15 +410,23 @@ func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
 				r.group.Repo, p.Number, p.Head, p.StoredHeadRef, p.BaseRef, issue); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
-				values ($1,$2,$3,$4) on conflict (repo,number) do update set
-					head_sha=excluded.head_sha, github_readiness=excluded.github_readiness`,
-				r.group.Repo, p.Number, p.Head, p.GitHubReadiness); err != nil {
+			r.storeGitHubFacts(t, p.Number, p.Head, p.GitHubReadiness)
+			if err := delivery.ReadRequiredChecks(t.Context(), r.p, r.group.Repo, []*mergewindow.GitHubReadiness{p.GitHubReadiness}); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	mergebot.StagingEvaluationForTest(b, r.group.Repo, r.readiness.Snapshot, r.readiness.Evaluation)
+}
+
+func (r *stagingRig) storeGitHubFacts(t *testing.T, number int, head string, o *mergewindow.GitHubReadiness) {
+	t.Helper()
+	mergewindowtest.HoldChecks(t, r.p, r.group.Repo, o)
+	if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
+		values ($1,$2,$3,$4) on conflict (repo,number) do update set head_sha=excluded.head_sha, github_readiness=excluded.github_readiness`,
+		r.group.Repo, number, head, o); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (r *stagingRig) freezeReadinessClock() {

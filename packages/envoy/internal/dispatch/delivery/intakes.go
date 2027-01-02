@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -18,9 +16,8 @@ import (
 )
 
 const (
-	intakeConnectionName        = "dispatch-intake"
-	pullIntakeConnectionName    = "dispatch-pull-intake"
-	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
+	intakeConnectionName     = "dispatch-intake"
+	pullIntakeConnectionName = "dispatch-pull-intake"
 )
 
 const IntakeWriteDeadline = 5 * time.Second
@@ -35,9 +32,7 @@ func DurableLeaseCallers(durable string) []string {
 }
 
 func IntakeLeaseCallers() []string {
-	// Each process runs one delivery consumer. Without a reader, the CI record
-	// watch takes and renews a separate hold while the pull consumer runs.
-	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), ciRecordWatchHoldName, ciRecordWatchHoldName+" renewal")
+	return DurableLeaseCallers(bus.DispatchDeliveryDurable)
 }
 
 func DurableDuties(durable string) []string {
@@ -45,8 +40,7 @@ func DurableDuties(durable string) []string {
 }
 
 func IntakeDuties() []string {
-	duties := append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchPullRequestDurable)...)
-	return append(duties, ciRecordWatchHoldName)
+	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchPullRequestDurable)...)
 }
 
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
@@ -77,7 +71,6 @@ type IntakeDeps struct {
 	Pushes       ArchitectureImports
 	Attributor   *Attributor
 	WindowRepos  []string
-	WindowCI     CIRecords
 	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
 	Outcomes     *EventOutcomes
@@ -109,13 +102,13 @@ func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption)
 func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (stop func(), err error) {
 	if deps.GitHub == nil {
 		if deps.Connect == nil || deps.Pool == nil {
-			tuning.log.Info("dispatch delivery: the pull request intake and CI record watch require an event bus and database")
+			tuning.log.Info("dispatch delivery: the pull request intake requires an event bus and database")
 			return func() {}, nil
 		}
 		if missing := deps.missing(); missing != nil {
-			return nil, fmt.Errorf("%w: the CI record watch and pull request intake need %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
+			return nil, fmt.Errorf("%w: the pull request intake needs %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
 		}
-		return startPullIntakeAndRecordWatch(ctx, tuning, deps)
+		return startPullIntakeAlone(ctx, tuning, deps)
 	}
 	if missing := deps.missing(); missing != nil {
 		return nil, fmt.Errorf("%w: the intakes need %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
@@ -128,7 +121,6 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake := newIntake(tuning, intakeClient, deps.Pool, deps.Leases.events, deps.GitHub, deps.Broker, settings, deps.Attributor)
 	intake.pushes = deps.Pushes
 	intake.windowRepos = deps.WindowRepos
-	intake.windowCI = deps.WindowCI
 	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
@@ -140,28 +132,17 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	}), nil
 }
 
-func startPullIntakeAndRecordWatch(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (stop func(), err error) {
-	client, err := deps.Connect(ciRecordWatchConnectionName)
-	if err != nil {
-		return nil, fmt.Errorf("connect the CI record watch: %w", err)
-	}
+func startPullIntakeAlone(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (stop func(), err error) {
 	pulls, err := deps.Connect(pullIntakeConnectionName)
 	if err != nil {
-		client.Close()
 		return nil, fmt.Errorf("connect the pull request intake: %w", err)
 	}
 	intake := newPullIntake(tuning, pulls, deps)
-	tuning.log.Info("dispatch delivery: starting the pull request intake and CI record watch without a GitHub reader. The shared delivery intake waits for a reader")
-	watch := &watchOnlyRecords{
-		watch:  &recordWatch{nats: client, pool: deps.Pool, markAll: true, tuning: tuning},
-		leases: deps.Leases.events, holder: uuid.New(), throttle: &bindThrottle{},
-	}
+	tuning.log.Info("dispatch delivery: starting the pull request intake without a GitHub reader. The shared delivery intake waits for a reader")
 	var running sync.WaitGroup
-	running.Go(func() { watch.run(ctx) })
 	running.Go(func() { intake.run(ctx) })
 	return sync.OnceFunc(func() {
 		stopIntakes(&running, &intake.heldDurable)
-		client.Close()
 	}), nil
 }
 

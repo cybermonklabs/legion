@@ -182,7 +182,7 @@ func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
 	const suite, lost = 77, 903
 	seedWindowRepository(t, ctx, r.pool)
 	seedApprovedSeven(t, ctx, r.pool, head)
-	cieventstest.ServeForTest(t, r.pool)
+	cieventstest.ActivateLongAgo(t, r.pool)
 	startWindowIntake(r, CIWindow{Repos: []string{"acme/widgets"}})
 	repository := `"repository":{"id":3,"full_name":"acme/widgets","default_branch":"main"}`
 	check := func(name string, id int64, status, conclusion string) uint64 {

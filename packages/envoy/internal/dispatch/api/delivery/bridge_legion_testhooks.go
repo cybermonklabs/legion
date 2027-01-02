@@ -3,10 +3,7 @@
 package delivery
 
 import (
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -24,8 +21,6 @@ type CheckStateKeyFieldsForTest struct {
 func CheckStatesComputedArtifactForTest(v *checkStatesComputed) *string { return v.artifact }
 
 func CheckStatesComputedBasisOwedForTest(v *checkStatesComputed) **string { return &v.basisOwed }
-
-func CheckStatesComputedExpiresAtForTest(v *checkStatesComputed) time.Time { return v.expiresAt }
 
 type CheckStatesComputedForTest = checkStatesComputed
 

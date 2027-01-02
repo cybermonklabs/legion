@@ -14,10 +14,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -30,6 +33,8 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -878,8 +883,10 @@ func deliverOutsideTaskCIFailure(t *testing.T, source testserver.TaskWorkflowRig
 		"latest_check_runs_count": 1, "app": run["app"], "created_at": apitest.CiAttemptStartedAt,
 		"updated_at": apitest.CiRunCompletedAt, "pull_requests": pulls}
 	publisher := &outsideTaskCICopies{}
-	listener := apitest.NewListenerCIRig(t)
-	route := webhooktest.GitHubHandler(secret, "@legion", "", publisher, listener.Store,
+	conn := testnats.Connect(t, testnats.URL(t))
+	testcleanup.Add(t, conn.Close)
+	recorder := cirecordtest.OpenStore(t, envoybustest.Fixture(conn), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour))
+	route := webhooktest.GitHubHandler(secret, "@legion", "", publisher, recorder,
 		webhooktest.WithCICopies(true, func() int64 { return epoch }, func(context.Context) (int64, error) { return epoch, nil }))
 	var copies []contracts.Envelope
 	for _, delivery := range []struct {

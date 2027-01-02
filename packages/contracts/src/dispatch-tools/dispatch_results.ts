@@ -41,12 +41,11 @@ export function dispatch_results() {
       "\n\nCI can prove a before_merge check only when it has a negative control and no run command. " +
       `${CHECK_PROVED_BY_CI}. Dispatch reads the named check run at each required head. ` +
       "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
-      "One selection rule serves the results, the stored check states and the merge gate in both event mode and legacy mode. " +
-      "In event mode, Dispatch uses its CI record of GitHub events, repairs and backfills. It does not query GitHub for CI. " +
-      "A GitHub commit status proves no check. In event mode, neither does a run that Dispatch writes itself. " +
-      "In legacy mode, this read takes check runs from GitHub. The stored check states and the merge gate take them from the listener's CI record. " +
+      "One selection rule serves the results, the stored check states and the merge gate. " +
+      "Dispatch uses its CI record of GitHub events, repairs and backfills. It does not query GitHub for CI. " +
+      "A GitHub commit status proves no check, and neither does a run that Dispatch writes itself. " +
       "Each GitHub Actions suite's workflow file, event and attempts also come from that record. " +
-      "\n\nIn both modes, only the selected GitHub App's runs count. " +
+      "\n\nOnly the selected GitHub App's runs count. " +
       "In .dispatch/ci-checks.yaml, an entry in apps overrides app_id. The default is GitHub Actions (App 15368). " +
       "Dispatch uses the version of .dispatch/ci-checks.yaml from the newest import of the repository's default branch, not the pull request's copy. It keeps each version, so a check resolves the same at a head before and after a rename. " +
       "The named run takes precedence over the checks map. If Dispatch uses the map, every mapped run must pass, and a missing mapped run reads absent. " +
@@ -68,7 +67,7 @@ export function dispatch_results() {
       "\n\nDispatch reads again when a push changes the head. " +
       "Read each head's `Pull request line:` and the run's conclusion, output and URL when available. " +
       "The line keeps the complete CI run name, or says `the CI run the check names` if the name holds a detected credential or cannot be scanned in full. " +
-      "An unfinished, neutral, skipped, cancelled or missing run supplies no result. A failed GitHub CI read in legacy mode is github_unreadable. " +
+      "An unfinished, neutral, skipped, cancelled or missing run supplies no result. " +
       "With no eligible head, the check reports no_head and prints no pull request line. " +
       "\n\nUse --project and --commit for stored CI results from jobs or from Dispatch's former reader of their runs. " +
       "Each line shows the record number, check, verdict, job, matrix leg, run, attempt and commit in newest-first order.",
@@ -89,7 +88,7 @@ export function dispatch_results() {
           `Compare against this commit alone: ${COMMIT_ID_RULE_WORDS}. This ignores branch filters and current deployments. ` +
             "For CI checks, Dispatch reads open heads or the latest merged head. It also reads the named commit if it is an open or merged head for the issue. " +
             "A check with ci_repo reads only that repository. Only runs at the named commit count. " +
-            "In event mode, runs come from Dispatch's CI record. In legacy mode, Dispatch can list runs from GitHub. " +
+            "Runs come from Dispatch's CI record. " +
             "When no eligible pull request is open, Dispatch can ask GitHub for missing merge times to order merged heads. " +
             "A result you record for an absent job counts only at the repository and commit Dispatch verified. " +
             "At the named commit, no_head means no eligible pull request head exists. not_derived_at means no eligible head matches the commit."

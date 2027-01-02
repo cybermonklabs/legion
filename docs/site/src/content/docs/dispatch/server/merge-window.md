@@ -7,9 +7,9 @@ title: Merge window
 A repository with no entry has no running holder, and Dispatch refuses to start on any other entry, naming the setting and the entry.
 A running holder is a pull request of higher effective delivery rank that GitHub's facts at its head and base would make ready if each required check that is queued or runs had passed (`mergewindow.RunningHolder` judges a copy of those facts with `mergewindow.GitHubAdmission`, the readiness rule): GitHub's review decision is `APPROVED`, or empty where the rules require no approving review, its conflict result is `MERGEABLE`, every other fact holds, and no required check failed, was cancelled or ended without passing; a neutral or skipped conclusion passes, as it does for readiness.
 A queued pull request, or one whose queue place was not read, is no running holder.
-A required check runs where the newest run that readiness reads of it has not completed, or its commit status is pending or expected: readiness reads a check at the merge commit where GitHub's rollup there has it, and `ci-ok` under the merge bot's strict head checks also at the head.
+A required check runs where the newest run that readiness reads of it has not completed, or its commit status is pending or expected: readiness reads a check at GitHub's test merge commit where [Dispatch's CI record](/legion/dispatch/server/ci-lane/) has it there, and `ci-ok` under the merge bot's strict head checks also at the head.
 A check that the window or the merge bot posts itself, from that App, is skipped as readiness skips it, so it is no input of a running holder.
-A required check with no run yet runs where another required check's run in the same rollup has not completed, from the App the rules pin the check to, or from any App where they pin none: that run's name is the check's evidence.
+A required check with no run yet runs where another required check's run at the same commit has not completed, from the App the rules pin the check to, or from any App where they pin none: that run's name is the check's evidence.
 A `before_merge` result whose answer at the head is `not_completed`, a CI run there that has not concluded with no failure standing for the check (`mergebot.IssueResults.NotCompleted`), is no missing fact either, so the window asks the merge bot about such a pull request (`BotTake.Running`).
 A running holder holds lower pull requests whose merge would add a conflict to it, as a ready holder does, until the first window pass after the limit from the head's first required-check start, and the held line names it, the check that shows its CI runs, and the end of its limit.
 For a `before_merge` result it names the GitHub check of the repository whose run the result waits for (its `ci_check`, `mergebot.IssueResults.NotCompletedRuns`), where the result's `ci_repo` names no repository or names this one, in any case; it never names the result's block id: GitHub shows the check run to every reader of the repository, and the issue's project can be private.
@@ -30,7 +30,7 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 - Grant the listener's App Merge queues read and subscribe it to `merge_group`: GitHub sends the event only to an App with both.
   Without them, the window learns of a merge group only from its own queue reads.
 
-- Check that the deployed App can read `mergeQueue`, `stack`, `reviewDecision`, the branch rules and the check rollup, since a refused read fails or leaves its facts unread at every pass.
+- Check that the deployed App can read `mergeQueue`, `stack`, `reviewDecision`, and the branch rules, since a refused read fails or leaves its facts unread at every pass.
   Use the deployed App's own installation token for this check, not a `gh` credential, which can hold other permissions.
 
 - Grant the App Checks write, so the evaluator can post the `merge-window` check run.
@@ -214,8 +214,12 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 
 ### GitHub readiness observations
 
-GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
-A required check run that a CI record of the head holds and the rollup does not show yet keeps the head's checks unread too: a run in the listener's record, and, after [`ci-lane serve`](/legion/dispatch/server/ci-lane/), a run in Dispatch's own record.
+GitHub's review aggregate and effective rules can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
+The readiness reader asks GitHub for no check run and no commit status.
+Each pass of the window reads the required checks from [Dispatch's CI record](/legion/dispatch/server/ci-lane/), at the pull request's head and at GitHub's test merge commit, in one snapshot.
+Where the record holds a gap that touches a required check, or does not hold the head, the required checks read unread.
+A suite that still runs is no such gap: the check then counts as running.
+Where the record does not hold the test merge commit, as is normal, the head's checks count.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 A sweep that leaves a retry mark wakes the readiness repair, which can run in another process and sleeps while nothing is owed.

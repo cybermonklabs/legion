@@ -7,9 +7,6 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -63,10 +60,6 @@ func CheckStatesSerialForTest(ctx context.Context, q core.Queryer, issue string)
 func CheckStatesSettledEventsForTest(v *checkStatesSettled) int { return v.events }
 
 func CheckStatesSettledPartsForTest(v *checkStatesSettled) int { return v.parts }
-
-func CheckStatesSettlerCiRecordsForTest(v *checkStatesSettler) *delivery.CIRecords {
-	return &v.ciRecords
-}
 
 var CheckStatesSettlerComputeForTest = (*checkStatesSettler).compute
 

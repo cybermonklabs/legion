@@ -296,62 +296,62 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 	})
 	t.Run("a run of the head turns red after the first issue's read", func(t *testing.T) {
 		t.Parallel()
-		github := apitest.NewCheckRunsFake()
+		ci := apitest.NewCIFake(t)
 		head := strings.Repeat("c", 40)
 		var writing atomic.Bool
-		handler, database, served := closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
-			github.Serve(w, r)
-			if writing.Load() {
-				github.Set(head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
+		ci.Answered = func(string) {
+			if writing.CompareAndSwap(true, false) {
+				deliverCloseCheckRuns(t, ci, head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
 			}
-		}, nil)
+		}
+		handler, database, _, served := testserver.NewRegisteredTestServer(t, closeCheckCIOptions(t, ci))
 		issues := mergedAtOneHead(t, handler, database, head)
-		github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+		deliverCloseCheckRuns(t, ci, head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
 		testserver.AwaitBackgroundWrites(t, served)
 		testserver.AwaitSettledDocuments(t, database)
-		before := github.Reads(head)
+		before := ci.Reads(head)
 		writing.Store(true)
 		requireTheStateWriteRefused(t, handler, database, issues, "k1")
-		if reads := github.Reads(head) - before; reads != len(issues) {
-			t.Errorf("the write listed the head's runs %d times, want once for each issue", reads)
+		if reads := ci.Reads(head) - before; reads != len(issues) {
+			t.Errorf("the write read the head's runs %d times, want once for each issue", reads)
 		}
 	})
 	t.Run("a run of the head turns red and the document changes after the issue's read", func(t *testing.T) {
 		t.Parallel()
-		github := apitest.NewCheckRunsFake()
+		ci := apitest.NewCIFake(t)
 		head := strings.Repeat("c", 40)
 		var handler http.Handler
 		var issue string
 		var writing atomic.Bool
-		options := closeCheckRunsOptions(t, func(w http.ResponseWriter, r *http.Request) {
-			github.Serve(w, r)
+		ci.Answered = func(string) {
 			if !writing.CompareAndSwap(true, false) {
 				return
 			}
-			github.Set(head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
+			deliverCloseCheckRuns(t, ci, head, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
 			changed := apitest.CiCheckBlock("k1", apitest.CiCheckKept) + "\nA note beside the check, changed.\n"
 			if response := apitest.UploadVerification(t, handler, issue, changed); response.Code >= http.StatusMultipleChoices {
 				t.Errorf("change the document during the close: %d %s", response.Code, response.Body.String())
 			}
-		})
+		}
+		options := closeCheckCIOptions(t, ci)
 		options.DocumentClock = clocktest.Held()
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 		issue = testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Read twice by one write").Key
 		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept)+"\nA note beside the check.\n")
 		apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12, head, "merged", issue, "main")
-		github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+		deliverCloseCheckRuns(t, ci, head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
 		testserver.AwaitBackgroundWrites(t, served)
 		testserver.AwaitSettledDocuments(t, database)
-		before := github.Reads(head)
+		before := ci.Reads(head)
 		writing.Store(true)
 		requireTheStateWriteRefused(t, handler, database, []string{issue}, "k1")
-		if reads := github.Reads(head) - before; reads != 2 {
-			t.Errorf("the write listed the head's runs %d times, want again for its second read of the issue", reads)
+		if reads := ci.Reads(head) - before; reads != 2 {
+			t.Errorf("the write read the head's runs %d times, want again for its second read of the issue", reads)
 		}
 	})
 }
 
-func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
+func TestAStateWriteReadsItsChecksAgainOnceItsDocumentHasSettled(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, typed string
@@ -364,20 +364,23 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			github := apitest.NewCheckRunsFake()
+			ci := apitest.NewCIFake(t)
 			parentHead, childHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
 			var writing atomic.Bool
+			var turnsRed sync.Once
 			var documentSettles func()
-			options := closeCheckRunsOptions(t, func(w http.ResponseWriter, r *http.Request) {
-				github.Serve(w, r)
+			ci.Answered = func(sha string) {
 				switch {
 				case !writing.Load():
-				case r.PathValue("sha") == childHead:
+				case sha == childHead:
 					documentSettles()
 				case row.turnsRed:
-					github.Set(parentHead, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
+					turnsRed.Do(func() {
+						deliverCloseCheckRuns(t, ci, parentHead, apitest.CompletedRun(14, apitest.CiCheckRun, "failure"))
+					})
 				}
-			})
+			}
+			options := closeCheckCIOptions(t, ci)
 			options.BrowserPeers, options.DocumentClock = true, clocktest.Held()
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 			documents := deps.Docs.(*docs.Service)
@@ -386,7 +389,7 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 			for index, head := range []string{parentHead, childHead} {
 				apitest.CloseCheckDocument(t, handler, issues[index], apitest.CiCheckBlock("k1", apitest.CiCheckKept))
 				apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12+index, head, "merged", issues[index], "main")
-				github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+				deliverCloseCheckRuns(t, ci, head, apitest.CompletedRun(int64(12+index), apitest.CiCheckRun, "success"))
 			}
 			testserver.AwaitBackgroundWrites(t, served)
 			testserver.AwaitSettledDocuments(t, database)
@@ -414,7 +417,7 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 					t.Errorf("the document settled as version %d, want version %d, which the write had judged", newest, judged)
 				}
 			}
-			parentReads, childReads := github.Reads(parentHead), github.Reads(childHead)
+			parentReads, childReads := ci.Reads(parentHead), ci.Reads(childHead)
 			writing.Store(true)
 			if row.refusedBy != "" {
 				requireTheStateWriteRefused(t, handler, database, issues, row.refusedBy)
@@ -425,8 +428,8 @@ func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
 					apitest.CloseCheckStatus(t, database, issue, "done", true)
 				}
 			}
-			if parentReads, childReads = github.Reads(parentHead)-parentReads, github.Reads(childHead)-childReads; parentReads != 2 || childReads != 1 {
-				t.Errorf("the write listed the runs of the parent's head %d times and of the child's head %d times, want 2 and 1", parentReads, childReads)
+			if parentReads, childReads = ci.Reads(parentHead)-parentReads, ci.Reads(childHead)-childReads; parentReads != 2 || childReads != 1 {
+				t.Errorf("the write read the runs of the parent's head %d times and of the child's head %d times, want 2 and 1", parentReads, childReads)
 			}
 		})
 	}
