@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -118,6 +119,9 @@ func TestAnUnmountedServerHoldsAnOperationAsItHoldsARow(t *testing.T) {
 		return api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: t.Context()})
 	}
 	table := api.ServerRoutesForTest(app.UnmountedForTest([]app.Module{scratchModule()}, core.Deps{}, build))
+	reader := core.ResolvedCaller{Human: true, Actor: model.Actor{
+		Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: []string{model.ScopePerson}},
+	}}
 	for _, version := range []int{1, 2} {
 		name := fmt.Sprintf("GET /api/v%d/scratch/paints/{name}", version)
 		at := slices.IndexFunc(table, func(route core.ApiRoute) bool { return route.Method+" "+route.Pattern == name })
@@ -127,7 +131,7 @@ func TestAnUnmountedServerHoldsAnOperationAsItHoldsARow(t *testing.T) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v%d/scratch/paints/red", version), nil)
 		request.SetPathValue("name", "red")
 		response := httptest.NewRecorder()
-		table[at].Handler(response, request)
+		table[at].Handler(response, core.AdmitCaller(request, reader))
 		if response.Code != http.StatusOK || !strings.HasPrefix(response.Body.String(), `{"name":"red",`) {
 			t.Errorf("%s answered %d %s, want the paint", name, response.Code, response.Body.String())
 		}
