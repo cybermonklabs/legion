@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"os"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -106,6 +107,15 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	answer.TaskWorkflow.Tasks = slots
+	if os.Getenv("LEGION_CONTROL") == "other-attempt" {
+		for i := range answer.Attempts {
+			inputs := slices.Clone(answer.Attempts[i].Inputs)
+			for j := range inputs {
+				inputs[j].Attempt = answer.Attempts[i].ID
+			}
+			answer.Attempts[i].Inputs = inputs
+		}
+	}
 	w.Header().Add("Vary", report.TaskReturnModeHeader)
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)

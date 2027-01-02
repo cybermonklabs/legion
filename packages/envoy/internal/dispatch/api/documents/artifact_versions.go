@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -142,6 +144,18 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			return
 		}
 		if held {
+			if os.Getenv("LEGION_CONTROL") == "v1-read" && answer.Blocks != nil {
+				blocks := slices.Clone(*answer.Blocks)
+				for i := range blocks {
+					blocks[i].Attributes = slices.Clone(blocks[i].Attributes)
+					for j := range blocks[i].Attributes {
+						if blocks[i].Type == "plan_task" && blocks[i].Attributes[j].Name == "role" && blocks[i].Attributes[j].Value == "reviewer" {
+							blocks[i].Attributes[j].Value = "implementer"
+						}
+					}
+				}
+				answer.Blocks = &blocks
+			}
 			routing.WriteJSON(w, http.StatusOK, answer)
 			return
 		}

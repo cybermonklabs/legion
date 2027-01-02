@@ -463,6 +463,130 @@ _BROKER_PROOFS = {
     for part, test_name in _BROKER_PROOFS.items()
 ]
 
+_SUPPLIED_PLAN_CONTROLS = [
+    "baseline",
+    "v1-read",
+    "event-graph",
+    "early-step",
+    "step-position",
+    "row-owner",
+    "no-direct-selector",
+    "public-hidden",
+    "no-report",
+    "other-attempt",
+    "test-identity",
+    "replaced-architect",
+    "drop-relay-architect",
+    "test-identity-actor",
+    "replaced-architect-held",
+]
+
+_SUPPLIED_PLAN_ENV = {
+    "LEGION_E2E_BROKER_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
+    "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
+    "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
+    "LEGION_TEST_BUILD_BAZEL": "1",
+    "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+}
+
+# keep
+[
+    with_tools_test(
+        name = "dispatch_broker_supplied_plan_control_" + control + "_test",
+        size = "small",
+        args = ["TestPrivateSuppliedPlanSelectionThroughTheBroker"],
+        data = [
+            ":dispatch_broker_clients_bundle",
+            "//:bazel_pins",
+            "//packages/daemon/internal/daemon:rig_binary",
+            "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//plugins/pi-dispatch:dispatch_cli_bundle",
+            "//scripts/e2e/lib:reads_live_daemon_proof",
+        ],
+        deadline = 300,
+        env = _SUPPLIED_PLAN_ENV if control == "baseline" else dict(
+            _SUPPLIED_PLAN_ENV,
+            LEGION_CONTROL = control,
+        ),
+        services = [
+            "postgres_dispatch",
+            "nats_jetstream",
+        ],
+        tags = ["cpu:4"],
+        test = ":e2e/dispatch-broker.sh",
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "loopback_libpq",
+            "postgresql",
+            "tmux",
+        ],
+    )
+    for control in _SUPPLIED_PLAN_CONTROLS
+]
+
+_SUPPLIED_PLAN_WITNESS_CONTROLS = {
+    "baseline": [
+        "TestSuppliedPlanWitnessReadsTheSuppliedGraphInEitherView",
+        "TestSuppliedPlanWitnessRefusesAViewThatOmitsMerges",
+        "TestSuppliedPlanWitnessRefusesASelectionWithoutItsEvidence",
+        "TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows",
+    ],
+    "witness-display-keys": ["TestSuppliedPlanWitnessReadsTheSuppliedGraphInEitherView"],
+    "witness-merges-value": ["TestSuppliedPlanWitnessRefusesAViewThatOmitsMerges"],
+    "witness-public-weak": ["TestSuppliedPlanWitnessRefusesASelectionWithoutItsEvidence"],
+    "witness-relay-no-plan": ["TestSuppliedPlanWitnessRefusesASelectionWithoutItsEvidence"],
+    "witness-direct-no-project": ["TestSuppliedPlanWitnessRefusesASelectionWithoutItsEvidence"],
+    "witness-no-log-check": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-no-step-required": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-step-no-id-order": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-step-no-time-order": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-report-no-id-order": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-report-no-time-order": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-report-matching-only": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+    "witness-launch-startless": ["TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows"],
+}
+
+# keep
+[
+    with_tools_test(
+        name = "supplied_plan_witness_control_" + control + "_test",
+        size = "small",
+        args = tests,
+        data = [
+            ":dispatch_broker_clients_bundle",
+            "//:bazel_pins",
+            "//packages/daemon/internal/daemon:rig_binary",
+            "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//plugins/pi-dispatch:dispatch_cli_bundle",
+            "//scripts/e2e/lib:reads_live_daemon_proof",
+        ],
+        deadline = 300,
+        env = _SUPPLIED_PLAN_ENV if control == "baseline" else dict(
+            _SUPPLIED_PLAN_ENV,
+            LEGION_CONTROL = control,
+        ),
+        services = [
+            "postgres_dispatch",
+            "nats_jetstream",
+        ],
+        tags = ["cpu:4"],
+        test = ":e2e/supplied-plan-witness-control.sh",
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "loopback_libpq",
+            "postgresql",
+            "tmux",
+        ],
+    )
+    for control, tests in _SUPPLIED_PLAN_WITNESS_CONTROLS.items()
+]
+
 broker_runfiles(
     name = "broker_role_runfiles",
     testonly = True,

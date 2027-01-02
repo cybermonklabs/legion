@@ -3,6 +3,7 @@ package issues
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -102,6 +103,12 @@ const (
 )
 
 func (typing planRoleTyping) admits(given, resolved string) bool {
+	switch control := os.Getenv("LEGION_CONTROL"); {
+	case control == "no-role-type",
+		control == "untyped-role-credited" && typing == roleTypedByNobody,
+		control == "no-builtin-role-type" && typing == roleTypedByName:
+		return true
+	}
 	switch typing {
 	case roleTypedByNobody:
 		return false

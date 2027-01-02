@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -269,11 +270,21 @@ func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string
 	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
-var visiblePlanSelectorsSQL = `select receipt.event_id, to_jsonb(receipt.selector_session)
+func visiblePlanSelectorsSQL() string {
+	selector := "\n\t\tand not " + access.HiddenSessionClause("receipt.selector_session", "$2")
+	writer := ` and not ` + access.HiddenSessionClause("event.actor->>'id'", "$2")
+	switch os.Getenv("LEGION_CONTROL") {
+	case "hidden-selector":
+		selector = ""
+	case "hidden-writer":
+		writer = ""
+	case "hidden-both":
+		selector, writer = "", " and $2::jsonb is not null"
+	}
+	return `select receipt.event_id, to_jsonb(receipt.selector_session)
 	from public.plan_selection_receipts receipt join public.events event on event.id = receipt.event_id
-	where receipt.event_id = any($1::bigint[])
-		and not ` + access.HiddenSessionClause("receipt.selector_session", "$2") +
-	` and not ` + access.HiddenSessionClause("event.actor->>'id'", "$2")
+	where receipt.event_id = any($1::bigint[])` + selector + writer
+}
 
 // The identity is not in the event sent to listeners or stored for earlier log readers.
 func (s *Server) projectPlanSelectionReceipts(ctx context.Context, page []model.Event, viewer model.Viewer) error {
@@ -295,7 +306,7 @@ func (s *Server) projectPlanSelectionReceipts(ctx context.Context, page []model.
 	}
 	ctx = asof.WithoutCut(ctx)
 	return store.AsOwnerIn(ctx, s.Database(), store.OwnerReadsAccess, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, visiblePlanSelectorsSQL, ids, access.VisibilityArgument(viewer))
+		rows, err := q.Query(ctx, visiblePlanSelectorsSQL(), ids, access.VisibilityArgument(viewer))
 		if err != nil {
 			return err
 		}

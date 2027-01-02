@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -392,6 +393,12 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 func (c *HTTPClient) PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error {
 	if holders == nil {
 		holders = []RoleHolder{}
+	}
+	if os.Getenv("LEGION_CONTROL") == "replaced-architect-held" {
+		holders = slices.Clone(holders)
+		for i := range holders {
+			holders[i].Session += "-replaced"
+		}
 	}
 	return c.request(ctx, http.MethodPut, "/api/v2/issues/"+url.PathEscape(key)+"/role-holder-session-set", roleHoldersWrite{
 		Holders: holders,
