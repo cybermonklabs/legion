@@ -2670,7 +2670,12 @@ func servedSuppliedPlanPages(pages [][]byte) []byte {
 	return append(append([]byte("[\n"), bytes.Join(pages, []byte(",\n"))...), "\n]\n"...)
 }
 
-func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness suppliedPlanWitness) map[string][]byte {
+type suppliedPlanCapture struct {
+	files            map[string][]byte
+	through, lastSeq int64
+}
+
+func (r *dispatchBrokerRig) captureSuppliedPlan(who string, client *http.Client, witness suppliedPlanWitness) suppliedPlanCapture {
 	t := r.t
 	t.Helper()
 	issue, artifact := witness.issue, witness.artifact
@@ -2682,10 +2687,11 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 		LastSeq *int64 `json:"last_seq"`
 	}
 	if err := json.Unmarshal(issueBody, &held); err != nil || held.Status == "" || held.LastSeq == nil {
-		t.Fatalf("the public reader's read of %s holds no status and last_seq: %v", issue, err)
+		t.Fatalf("%s's read of %s holds no status and last_seq: %v", who, issue, err)
 	}
 	const eventPageSize = 200
 	var events []json.RawMessage
+	var history []suppliedPlanIssueEvent
 	var eventPages [][]byte
 	var seq, lastEvent int64
 	for {
@@ -2693,17 +2699,15 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 		eventPages = append(eventPages, body)
 		var page []json.RawMessage
 		if err := json.Unmarshal(body, &page); err != nil {
-			t.Fatalf("the public reader's events of %s are no list: %v", issue, err)
+			t.Fatalf("%s's events of %s are no list: %v", who, issue, err)
 		}
 		for _, item := range page {
-			var event struct {
-				Seq int64 `json:"seq"`
-				ID  int64 `json:"id"`
-			}
+			var event suppliedPlanIssueEvent
 			if err := json.Unmarshal(item, &event); err != nil || event.Seq != seq+1 {
-				t.Fatalf("the public reader's events of %s skip a sequence after %d: %v", issue, seq, err)
+				t.Fatalf("%s's events of %s skip a sequence after %d: %v", who, issue, seq, err)
 			}
 			seq, lastEvent = event.Seq, max(lastEvent, event.ID)
+			history = append(history, event)
 		}
 		events = append(events, page...)
 		if len(page) < eventPageSize {
@@ -2711,20 +2715,17 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 		}
 	}
 	files["issue-events.json"] = servedSuppliedPlanPages(eventPages)
-	var created struct {
-		Type string `json:"type"`
-		ID   int64  `json:"id"`
+	if len(history) == 0 || history[0].Type != "issue.created" || history[0].ID <= 0 || seq < *held.LastSeq {
+		t.Fatalf("%s's events of %s do not run from issue.created through last_seq %d", who, issue, *held.LastSeq)
 	}
-	if len(events) == 0 || json.Unmarshal(events[0], &created) != nil || created.Type != "issue.created" || created.ID <= 0 || seq < *held.LastSeq {
-		t.Fatalf("the public reader's events of %s do not run from issue.created through last_seq %d", issue, *held.LastSeq)
-	}
+	created := history[0]
 	workflowBody := servedSuppliedPlanRead(t, client, r.url+"/api/v2/issues/"+issue+"/workflow")
 	files["workflow.json"] = workflowBody
 	var workflow dispatch.WorkflowSnapshot
 	if err := json.Unmarshal(workflowBody, &workflow); err != nil || workflow.Issue != issue || workflow.Plan == nil ||
 		workflow.Plan.ID != witness.planID || workflow.Plan.ArtifactID == nil || *workflow.Plan.ArtifactID != artifact ||
 		workflow.Plan.Version == nil || *workflow.Plan.Version != 1 {
-		t.Fatalf("the public reader's workflow of %s does not name the supplied plan: %v", issue, err)
+		t.Fatalf("%s's workflow of %s does not name the supplied plan: %v", who, issue, err)
 	}
 	const logPageSize = 1000
 	from := created.ID - 1
@@ -2740,12 +2741,12 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 			Items []json.RawMessage `json:"items"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
-			t.Fatalf("the public reader's event log is no list: %v", err)
+			t.Fatalf("%s's event log is no list: %v", who, err)
 		}
 		for _, item := range page.Items {
 			var row suppliedPlanLogRow
 			if err := json.Unmarshal(item, &row); err != nil || row.ID <= through {
-				t.Fatalf("the public reader's event log is out of order after %d: %v", through, err)
+				t.Fatalf("%s's event log is out of order after %d: %v", who, through, err)
 			}
 			through = row.ID
 			var record struct {
@@ -2772,26 +2773,35 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 	}
 	files["events-log.json"] = servedSuppliedPlanPages(logPages)
 	if selection.ID == 0 || through < lastEvent {
-		t.Fatalf("the public reader's event log after %d does not show the selection of %s by %s through the issue's last event", from, issue, witness.selector)
+		t.Fatalf("%s's event log after %d does not show the selection of %s by %s through the issue's last event", who, from, issue, witness.selector)
 	}
 	if err := witness.selectionHolds(selection); err != nil {
-		t.Fatalf("the public reader's selection of %s: %v", issue, err)
+		t.Fatalf("%s's selection of %s: %v", who, issue, err)
 	}
 	if err := witness.logHolds(selection, rows); err != nil {
-		t.Fatalf("the public reader's event log of %s: %v", issue, err)
+		t.Fatalf("%s's event log of %s: %v", who, issue, err)
 	}
 	if err := witness.logHolds(selection, suppliedPlanEarlyStep(t, issue, selection, rows)); err == nil {
-		t.Fatalf("the public reader's event log of %s admits a positional step before its selection", issue)
+		t.Fatalf("%s's event log of %s admits a positional step before its selection", who, issue)
 	}
 	if err := witness.logHolds(selection, suppliedPlanWithoutStep(rows, witness.step)); err == nil {
-		t.Fatalf("the public reader's event log of %s admits a log with no positional step", issue)
+		t.Fatalf("%s's event log of %s admits a log with no positional step", who, issue)
+	}
+	if err := witness.closeHolds(held.Status, history, through); err != nil {
+		t.Fatalf("%s's reads of %s: %v", who, issue, err)
+	}
+	if err := witness.closeHolds(held.Status, suppliedPlanWithoutClose(history), through); err == nil {
+		t.Fatalf("%s's reads of %s admit its events with no issue.closed", who, issue)
+	}
+	if err := witness.closeHolds(held.Status, history, from); err == nil {
+		t.Fatalf("%s's reads of %s admit an event log that stops before its close", who, issue)
 	}
 	documentBody := servedSuppliedPlanRead(t, client, r.url+"/api/v1/artifacts/"+artifact+"/versions/1?blocks=true&task-identities=true")
 	files["plan-v1.json"] = documentBody
 	version, graph, err := suppliedPlanDocumentGraph(issue, documentBody)
 	if err != nil || version.Number != 1 || !sameSuppliedPlanGraph(graph, witness.graph) {
-		t.Fatalf("the public reader's version 1 of the plan of %s is %s, want %s: %v",
-			issue, suppliedPlanGraphText(graph), suppliedPlanGraphText(witness.graph), err)
+		t.Fatalf("%s's version 1 of the plan of %s is %s, want %s: %v",
+			who, issue, suppliedPlanGraphText(graph), suppliedPlanGraphText(witness.graph), err)
 	}
 	var blocks struct {
 		Blocks json.RawMessage `json:"blocks"`
@@ -2800,7 +2810,7 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 		t.Fatal(err)
 	}
 	observed, err := json.MarshalIndent(map[string]any{
-		"workflow": json.RawMessage(workflowBody), "events": events, "log": issueLog,
+		"issue": json.RawMessage(issueBody), "workflow": json.RawMessage(workflowBody), "events": events, "log": issueLog,
 		"log_from": from, "log_through": through, "issue_last_seq": *held.LastSeq,
 		"supplied_artifact_id": artifact, "supplied_plan_blocks": blocks.Blocks,
 	}, "", "  ")
@@ -2808,7 +2818,7 @@ func (r *dispatchBrokerRig) publicSuppliedPlanRead(client *http.Client, witness 
 		t.Fatal(err)
 	}
 	files["observed.json"] = observed
-	return files
+	return suppliedPlanCapture{files: files, through: through, lastSeq: *held.LastSeq}
 }
 
 func (r *dispatchBrokerRig) uploadSuppliedPlan(issue, text string) string {
@@ -2884,6 +2894,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	worker := r.registeredRole("supplied-plan-worker")
 	reviewer := r.registeredRole("supplied-plan-reviewer")
 	directWorker := r.registeredRole("supplied-plan-direct-worker")
+	directReviewer := r.registeredRole("supplied-plan-direct-reviewer")
 	subject, _ := r.daemonSubject()
 	writer, transport := r.daemonClient(subject)
 	reader := &http.Client{Transport: transport}
@@ -3151,10 +3162,11 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if err != nil || len(view.Tasks) != 2 || view.Tasks[1].ID != "r" {
 		t.Fatalf("read the review before launching it: %v", err)
 	}
-	if _, err := writer.ConfirmTaskLaunch(ctx, issue, reviewGrant.Attempt, 1, report.Binding{
+	reviewBinding := report.Binding{
 		TeamRun: team, BindingID: uuid.NewString(), Session: reviewer.session,
 		ReadinessRevision: view.Tasks[1].ReadinessRevision, Revision: rigCommit,
-	}); err != nil {
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, issue, reviewGrant.Attempt, 1, reviewBinding); err != nil {
 		t.Fatalf("confirm the dependent review launch: %v", err)
 	}
 	view, err = writer.WorkflowSnapshot(ctx, issue)
@@ -3174,6 +3186,18 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		!slices.Equal(review.Inputs, []dispatch.WorkflowInput{{Attempt: start.ID, Attests: true}}) {
 		t.Fatal("the review did not start on the supplied version after the exact report with its implementation as input")
 	}
+	reviewed := func(issue string, attempt dispatch.WorkflowAttempt, binding report.Binding) report.Receipt {
+		t.Helper()
+		receipt, err := writer.SubmitRunReport(ctx, issue, attempt.ID, report.Submission{
+			Launch: 1, BindingID: binding.BindingID, Session: binding.Session,
+			Facts: report.Facts{Summary: "Reviewed the supplied widget.", Verdict: "pass", Commit: rigCommit, Body: `{}`},
+		})
+		if err != nil || receipt.Status != report.Accepted || !receipt.ForLaunch(issue, attempt.ID, 1, binding.Session) {
+			t.Fatalf("Dispatch did not accept the review report of %s: %v", issue, err)
+		}
+		return receipt
+	}
+	reviewReceipt := reviewed(issue, review, reviewBinding)
 	sealed := witness
 	sealed.receipt, sealed.run, sealed.step, sealed.task, sealed.started = receipt.ID, start.ID, stepID, "i", start.StartedAt
 	rows := testwait.Until(t, "the sealed log to show the accepted report and positional start", func() ([]suppliedPlanLogRow, bool) {
@@ -3241,13 +3265,6 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		me.ProjectScope == nil || *me.ProjectScope != "public" {
 		t.Fatalf("Dispatch does not take the public reader for a public-scope job with no person: %v", err)
 	}
-	if status := readSuppliedPlanProof(t, public, r.url+"/api/v2/issues/"+hiddenIssue, nil); status != http.StatusNotFound {
-		t.Fatalf("the public reader could read %s of the second private project: status %d", hiddenIssue, status)
-	}
-	publicReads := map[string]map[string][]byte{issue: r.publicSuppliedPlanRead(public, sealed)}
-	if bytes.Contains(publicReads[issue]["events-log.json"], []byte(hiddenIssue)) {
-		t.Fatalf("the public reader's event log names %s of the second private project", hiddenIssue)
-	}
 	if err := writer.PutRoleHolders(ctx, direct, []dispatch.RoleHolder{{Role: "architect", Session: architect.session}}); err != nil {
 		t.Fatal(err)
 	}
@@ -3293,10 +3310,11 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" {
 		t.Fatalf("read the direct attempt before launching it: %v", err)
 	}
-	if _, err := writer.ConfirmTaskLaunch(ctx, direct, directGrant.Attempt, 1, report.Binding{
+	directLaunch := report.Binding{
 		TeamRun: directTeam, BindingID: uuid.NewString(), Session: directWorker.session,
 		ReadinessRevision: view.Tasks[0].ReadinessRevision, Revision: rigCommit,
-	}); err != nil {
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, direct, directGrant.Attempt, 1, directLaunch); err != nil {
 		t.Fatalf("confirm the direct issue's first launch: %v", err)
 	}
 	view, err = writer.WorkflowSnapshot(ctx, direct)
@@ -3331,7 +3349,58 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if err := directWitness.logHolds(directEvent, suppliedPlanWithoutStep(directRows, directStepID)); err == nil {
 		t.Fatalf("the direct event log of %s admits a log with no positional step", direct)
 	}
-	publicReads[direct] = r.publicSuppliedPlanRead(public, directWitness)
+	directReceipt, err := writer.SubmitRunReport(ctx, direct, directStart.ID, report.Submission{
+		Launch: 1, BindingID: directLaunch.BindingID, Session: directWorker.session,
+		Facts: report.Facts{Summary: "Implemented the supplied widget.", Commit: rigCommit, Body: `{}`},
+	})
+	if err != nil || directReceipt.Status != report.Accepted || !directReceipt.ForLaunch(direct, directStart.ID, 1, directWorker.session) {
+		t.Fatalf("Dispatch did not accept the direct issue's implementation report: %v", err)
+	}
+	directWitness.receipt, directWitness.run = directReceipt.ID, directStart.ID
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[1].ID != "r" || !view.Tasks[1].Ready {
+		t.Fatalf("the direct issue's accepted report did not make its reviewer ready: %v", err)
+	}
+	directReviewGrant, err := writer.TakeTask(ctx, direct, view.Tasks[1].Key, dispatch.TaskTake{
+		TeamRun: directTeam, RequestID: uuid.NewString(), ReadinessRevision: view.Tasks[1].ReadinessRevision,
+	})
+	if err != nil || directReviewGrant.Attempt == "" {
+		t.Fatalf("take the direct issue's review: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	if err != nil || len(view.Tasks) != 2 || view.Tasks[1].ID != "r" {
+		t.Fatalf("read the direct issue's review before launching it: %v", err)
+	}
+	directReviewBinding := report.Binding{
+		TeamRun: directTeam, BindingID: uuid.NewString(), Session: directReviewer.session,
+		ReadinessRevision: view.Tasks[1].ReadinessRevision, Revision: rigCommit,
+	}
+	if _, err := writer.ConfirmTaskLaunch(ctx, direct, directReviewGrant.Attempt, 1, directReviewBinding); err != nil {
+		t.Fatalf("confirm the direct issue's review launch: %v", err)
+	}
+	view, err = writer.WorkflowSnapshot(ctx, direct)
+	second = slices.IndexFunc(view.Attempts, func(a dispatch.WorkflowAttempt) bool { return a.ID == directReviewGrant.Attempt })
+	if err != nil || second < 0 {
+		t.Fatalf("read the direct issue's review start: %v", err)
+	}
+	directReviewReceipt := reviewed(direct, view.Attempts[second], directReviewBinding)
+	closes := map[string]dispatch.CloseRecord{}
+	senderReads, publicReads := map[string]map[string][]byte{}, map[string]map[string][]byte{}
+	for _, arm := range []suppliedPlanWitness{sealed, directWitness} {
+		sender := r.captureSuppliedPlan("the authenticated reader", reader, arm)
+		seen := r.captureSuppliedPlan("the public reader", public, arm)
+		if seen.through < sender.through || seen.lastSeq < sender.lastSeq {
+			t.Fatalf("the public reader's reads of %s end at event %d and issue sequence %d, before the authenticated reader's event %d and issue sequence %d",
+				arm.issue, seen.through, seen.lastSeq, sender.through, sender.lastSeq)
+		}
+		if bytes.Contains(seen.files["events-log.json"], []byte(hiddenIssue)) {
+			t.Fatalf("the public reader's event log names %s of the second private project", hiddenIssue)
+		}
+		senderReads[arm.issue], publicReads[arm.issue] = sender.files, seen.files
+	}
+	if status := readSuppliedPlanProof(t, public, r.url+"/api/v2/issues/"+hiddenIssue, nil); status != http.StatusNotFound {
+		t.Fatalf("the public reader could read %s of the second private project: status %d", hiddenIssue, status)
+	}
 	attemptProof := func(attempt dispatch.WorkflowAttempt) map[string]any {
 		return map[string]any{"id": attempt.ID, "task": attempt.Task, "task_key": attempt.TaskKey,
 			"plan_id": attempt.PlanID, "plan_version": attempt.PlanVersion, "started_at": attempt.StartedAt, "inputs": attempt.Inputs}
@@ -3342,8 +3411,10 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			"first_start": attemptProof(start), "review_start": attemptProof(review),
 			"implementation_report": map[string]any{"id": start.Report.ID, "run": start.Report.Run,
 				"status": start.Report.Status, "received_at": start.Report.ReceivedAt},
+			"review_report": reviewReceipt, "close": closes[issue],
 			"direct": map[string]any{"issue": direct, "plan_id": directPlan, "event": directEvent,
-				"document": directDocument, "first_start": attemptProof(directStart)},
+				"document": directDocument, "first_start": attemptProof(directStart),
+				"implementation_report": directReceipt, "review_report": directReviewReceipt, "close": closes[direct]},
 		}, "", "  ")
 		if err != nil {
 			t.Fatal(err)
@@ -3351,18 +3422,19 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "supplied-plan-selection.json"), evidence, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		readerDir := filepath.Join(dir, "public-reader")
-		for key, files := range publicReads {
-			if err := os.MkdirAll(filepath.Join(readerDir, key), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for name, body := range files {
-				if err := os.WriteFile(filepath.Join(readerDir, key, name), body, 0o600); err != nil {
+		for who, reads := range map[string]map[string]map[string][]byte{"public-reader": publicReads, "sender": senderReads} {
+			for key, files := range reads {
+				if err := os.MkdirAll(filepath.Join(dir, who, key), 0o755); err != nil {
 					t.Fatal(err)
+				}
+				for name, body := range files {
+					if err := os.WriteFile(filepath.Join(dir, who, key, name), body, 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}
-		if err := os.WriteFile(filepath.Join(readerDir, "me.json"), publicMe, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "public-reader", "me.json"), publicMe, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -222,6 +222,10 @@ type suppliedPlanIssueEvent struct {
 	} `json:"payload"`
 }
 
+func suppliedPlanStatusChange(event suppliedPlanIssueEvent) bool {
+	return event.Type == "issue.closed" || event.Type == "issue.reopened" || slices.Contains(event.Payload.Changed, "status")
+}
+
 type suppliedPlanWitness struct {
 	issue, artifact, planID, selector string
 	writer, project                   string
@@ -309,6 +313,35 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 }
 
 func (w suppliedPlanWitness) closeHolds(status string, events []suppliedPlanIssueEvent, logThrough int64) error {
+	var closes []suppliedPlanIssueEvent
+	for _, event := range events {
+		if event.Type == "issue.closed" {
+			closes = append(closes, event)
+		}
+	}
+	if len(closes) != 1 {
+		return fmt.Errorf("the events of %s hold %d issue.closed events, want its one verified close", w.issue, len(closes))
+	}
+	closed, disposition := closes[0], ""
+	if closed.Payload.Close != nil {
+		disposition = closed.Payload.Close.Disposition
+	}
+	if closed.ID <= 0 || closed.IssueKey != w.issue || disposition != "verified" {
+		return fmt.Errorf("the issue.closed event %d names the issue %q and the disposition %q, want %s closed verified",
+			closed.ID, closed.IssueKey, disposition, w.issue)
+	}
+	for _, event := range events {
+		if event.ID > closed.ID && suppliedPlanStatusChange(event) {
+			return fmt.Errorf("event %d of %s, %s, changes its status after its verified close %d", event.ID, w.issue, event.Type, closed.ID)
+		}
+	}
+	if status != "done" {
+		return fmt.Errorf("%s is %q in the read after its events, want done", w.issue, status)
+	}
+	if logThrough < closed.ID {
+		return fmt.Errorf("%w: the event log of %s stops at event %d, before its verified close %d",
+			errSuppliedPlanLogIncomplete, w.issue, logThrough, closed.ID)
+	}
 	return nil
 }
 
