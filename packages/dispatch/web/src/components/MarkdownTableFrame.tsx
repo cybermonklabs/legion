@@ -4,7 +4,11 @@ import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "reac
 import { createPortal } from "react-dom";
 import { registerBodyReferences } from "../features/refs/copy-references";
 import { collectPictureAnchors } from "../features/refs/DispatchPicture";
-import { citedReferences, loadedEngine, type MarkdownEngine } from "../features/refs/markdown-engine";
+import {
+  citedReferences,
+  loadedEngine,
+  type MarkdownEngine,
+} from "../features/refs/markdown-engine";
 import {
   collectReferenceAnchors,
   linkifyDispatchRefs,
@@ -68,7 +72,7 @@ function ModeledTableFrame(props: FrameProps): ReactNode {
     views.update(stateKey, (before) => ({ ...before, filters }));
   });
   useLayoutEffect(() => {
-    if (current !== view) views.update(stateKey, (before) => before === view ? current : before);
+    if (current !== view) views.update(stateKey, (before) => (before === view ? current : before));
   }, [current, stateKey, view, views]);
   return <MarkdownTableFrame {...props} columns={reading.columns} model={model} view={current} />;
 }
@@ -91,7 +95,10 @@ function MarkdownTableFrame({
   const search = useRef<HTMLInputElement>(null);
   const chipsLine = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState<string | null>(null);
-  const focusChip = useFocusPlace(() => chipsLine.current, () => search.current);
+  const focusChip = useFocusPlace(
+    () => chipsLine.current,
+    () => search.current
+  );
   const active = tableViewActive(view);
   const sourceCount = Math.max(0, node.childCount - 1);
   const ordered = model?.order;
@@ -104,17 +111,22 @@ function MarkdownTableFrame({
   const transform = active || view.page !== null;
   const projectedOrder = useMemo(() => {
     if (!transform) return null;
-    return ordered?.slice(start, stop) ?? Array.from({ length: stop - start }, (_, index) => start + index);
+    return (
+      ordered?.slice(start, stop) ??
+      Array.from({ length: stop - start }, (_, index) => start + index)
+    );
   }, [ordered, start, stop, transform]);
   const projection = useMemo(() => {
     if (projectedOrder === null) return null;
     const rows = tableProjection(frame, projectedOrder, engine);
     const body = frame.table.ownerDocument.createElement("tbody");
     body.append(rows);
-    const words = projectedOrder.map((index) => {
-      const row = node.maybeChild(index + 1);
-      return row?.textBetween(0, row.content.size, "\n", " ") ?? "";
-    }).join("\n");
+    const words = projectedOrder
+      .map((index) => {
+        const row = node.maybeChild(index + 1);
+        return row?.textBetween(0, row.content.size, "\n", " ") ?? "";
+      })
+      .join("\n");
     linkifyDispatchRefs(body, { cited: citedReferences(words, undefined), facts: {} });
     return {
       pictures: collectPictureAnchors(body),
@@ -143,114 +155,158 @@ function MarkdownTableFrame({
       } else cell.removeAttribute("aria-sort");
     });
   });
-  useLayoutEffect(() => () => {
-    frame.resting.hidden = false;
-    for (const { cell } of frame.headers) cell.removeAttribute("aria-sort");
-  }, [frame]);
+  useLayoutEffect(
+    () => () => {
+      frame.resting.hidden = false;
+      for (const { cell } of frame.headers) cell.removeAttribute("aria-sort");
+    },
+    [frame]
+  );
   useLayoutEffect(() => {
     if (view.page !== null && pageIndex !== view.page.index) {
-      views.update(stateKey, (before) => before !== view || before.page === null
-        ? before
-        : { ...before, page: { ...before.page, index: pageIndex } });
+      views.update(stateKey, (before) =>
+        before !== view || before.page === null
+          ? before
+          : { ...before, page: { ...before.page, index: pageIndex } }
+      );
     }
     if (filter !== null && !columns.some(({ key }) => filter === key)) setFilter(null);
   }, [columns, filter, pageIndex, stateKey, view, views]);
 
-  const change = (update: (before: MarkdownTableView) => MarkdownTableView) => views.update(stateKey, update);
+  const change = (update: (before: MarkdownTableView) => MarkdownTableView) =>
+    views.update(stateKey, update);
   const setPage = (next: TablePage | null) => change((before) => ({ ...before, page: next }));
   const sortIndex = columns.findIndex(({ key }) => key === view.sort?.column);
   const sorted = columns[sortIndex];
-  const sortChip = sorted === undefined || view.sort === null ? null : (
-    <Chip
-      data-control={CONTROL.chip}
-      label={`Sorted by ${sorted.label}, ${view.sort.descending ? "Z to A" : "A to Z"}`}
-      onClick={() => {
-        (view.open ? search.current : frame.headers[sortIndex]?.sort)?.focus({ preventScroll: true });
-        change((before) => ({ ...before, sort: null }));
-      }}
-      removable
-      selected
-      size="compact"
-    />
-  );
+  const sortChip =
+    sorted === undefined || view.sort === null ? null : (
+      <Chip
+        data-control={CONTROL.chip}
+        label={`Sorted by ${sorted.label}, ${view.sort.descending ? "Z to A" : "A to Z"}`}
+        onClick={() => {
+          (view.open ? search.current : frame.headers[sortIndex]?.sort)?.focus({
+            preventScroll: true,
+          });
+          change((before) => ({ ...before, sort: null }));
+        }}
+        removable
+        selected
+        size="compact"
+      />
+    );
   const count = `${matchingCount} of ${sourceCount} ${sourceCount === 1 ? "row" : "rows"}`;
   const large = sourceCount > frame.pageSize;
   const paged = view.page !== null || (large && (active || !frame.editable));
   return (
     <>
-      {view.open && model !== undefined ? createPortal(
-        <div className="flex min-w-0 flex-col gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <ControlRow
-              className="grow basis-40"
-              search={{
-                label: "Search this table",
-                onChange: (value) => change((before) => ({ ...before, search: value })),
-                ref: search,
-                value: view.search,
-              }}
-              size="compact"
-            />
-            <Button onClick={() => {
-              setFilter(null);
-              change(() => ({ ...EMPTY_VIEW, open: true }));
-            }} size="compact">Clear</Button>
-            <span aria-live="polite" data-markdown-table-count="">{count}</span>
-            <Button onClick={() => {
-              frame.resting.hidden = false;
-              frame.search.focus({ preventScroll: true });
-              change(() => EMPTY_VIEW);
-            }} size="compact">Close</Button>
-          </div>
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: focus is observed to hand it back when a chip leaves. */}
-          <div className="flex min-w-0 flex-wrap items-center gap-2" {...ARM_ON_PRESS} onFocus={focusChip} ref={chipsLine}>
-            {sortChip}
-            {filterChips(columnFilterChips(model.table.getAllLeafColumns()), "compact")}
-          </div>
-        </div>, frame.bar, "search"
-      ) : createPortal(sortChip, frame.resting, "sort-state")}
-      {view.open && model !== undefined ? frame.headers.map(({ filters }, index) => {
-        const column = model.table.getAllLeafColumns()[index];
-        const key = columns[index]?.key;
-        return column === undefined || key === undefined ? null : createPortal(
-          <ColumnFilter
-            column={column}
-            counts={model.counts[index]}
-            noun={NOUN}
-            onOpenChange={(next) => setFilter((before) => next ? key : before === key ? null : before)}
-            open={filter === key}
-            size="compact"
-            unloaded={NO_UNLOADED}
-          />, filters, key
-        );
-      }) : null}
-      {paged || large ? createPortal(
-        <div className="flex flex-wrap items-center gap-2">
-          {frame.editable && !active ? (
-            <Button
-              onClick={() => setPage(paged ? null : { index: 0, size: frame.pageSize })}
-              size="compact"
-            >{paged ? "Edit table cells" : "Read by page"}</Button>
-          ) : null}
-          {paged ? (
-            <PageControls
-              canNext={pageIndex + 1 < pageCount}
-              canPrevious={pageIndex > 0}
-              line={ROWS}
-              next={() => setPage({ ...page, index: pageIndex + 1 })}
-              pageCount={pageCount}
-              pageIndex={pageIndex}
-              pageSize={page.size}
-              pageSizes={PAGE_SIZES}
-              previous={() => setPage({ ...page, index: pageIndex - 1 })}
-              rowsOnPages={matchingCount}
-              setPageSize={(size) => setPage({ index: 0, size })}
-              testId="markdown-table-pager"
-              total={view.open ? false : undefined}
-            />
-          ) : null}
-        </div>, frame.pager, "pager"
-      ) : null}
+      {view.open && model !== undefined
+        ? createPortal(
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <ControlRow
+                  className="grow basis-40"
+                  search={{
+                    label: "Search this table",
+                    onChange: (value) => change((before) => ({ ...before, search: value })),
+                    ref: search,
+                    value: view.search,
+                  }}
+                  size="compact"
+                />
+                <Button
+                  onClick={() => {
+                    setFilter(null);
+                    change(() => ({ ...EMPTY_VIEW, open: true }));
+                  }}
+                  size="compact"
+                >
+                  Clear
+                </Button>
+                <span aria-live="polite" data-markdown-table-count="">
+                  {count}
+                </span>
+                <Button
+                  onClick={() => {
+                    frame.resting.hidden = false;
+                    frame.search.focus({ preventScroll: true });
+                    change(() => EMPTY_VIEW);
+                  }}
+                  size="compact"
+                >
+                  Close
+                </Button>
+              </div>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: focus is observed to hand it back when a chip leaves. */}
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-2"
+                {...ARM_ON_PRESS}
+                onFocus={focusChip}
+                ref={chipsLine}
+              >
+                {sortChip}
+                {filterChips(columnFilterChips(model.table.getAllLeafColumns()), "compact")}
+              </div>
+            </div>,
+            frame.bar,
+            "search"
+          )
+        : createPortal(sortChip, frame.resting, "sort-state")}
+      {view.open && model !== undefined
+        ? frame.headers.map(({ filters }, index) => {
+            const column = model.table.getAllLeafColumns()[index];
+            const key = columns[index]?.key;
+            return column === undefined || key === undefined
+              ? null
+              : createPortal(
+                  <ColumnFilter
+                    column={column}
+                    counts={model.counts[index]}
+                    noun={NOUN}
+                    onOpenChange={(next) =>
+                      setFilter((before) => (next ? key : before === key ? null : before))
+                    }
+                    open={filter === key}
+                    size="compact"
+                    unloaded={NO_UNLOADED}
+                  />,
+                  filters,
+                  key
+                );
+          })
+        : null}
+      {paged || large
+        ? createPortal(
+            <div className="flex flex-wrap items-center gap-2">
+              {frame.editable && !active ? (
+                <Button
+                  onClick={() => setPage(paged ? null : { index: 0, size: frame.pageSize })}
+                  size="compact"
+                >
+                  {paged ? "Edit table cells" : "Read by page"}
+                </Button>
+              ) : null}
+              {paged ? (
+                <PageControls
+                  canNext={pageIndex + 1 < pageCount}
+                  canPrevious={pageIndex > 0}
+                  line={ROWS}
+                  next={() => setPage({ ...page, index: pageIndex + 1 })}
+                  pageCount={pageCount}
+                  pageIndex={pageIndex}
+                  pageSize={page.size}
+                  pageSizes={PAGE_SIZES}
+                  previous={() => setPage({ ...page, index: pageIndex - 1 })}
+                  rowsOnPages={matchingCount}
+                  setPageSize={(size) => setPage({ index: 0, size })}
+                  testId="markdown-table-pager"
+                  total={view.open ? false : undefined}
+                />
+              ) : null}
+            </div>,
+            frame.pager,
+            "pager"
+          )
+        : null}
       {projection === null ? null : (
         <WordedLinksMarked.Provider value={false}>
           <MarkdownPortals
@@ -268,7 +324,12 @@ function MarkdownTableFrame({
   );
 }
 
-export function MarkdownTableFrames({ frames, stable, takeSearchFocus, views }: {
+export function MarkdownTableFrames({
+  frames,
+  stable,
+  takeSearchFocus,
+  views,
+}: {
   readonly frames: readonly FrameEntry[];
   readonly stable: boolean;
   readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
@@ -276,14 +337,23 @@ export function MarkdownTableFrames({ frames, stable, takeSearchFocus, views }: 
 }): ReactNode {
   const engine = loadedEngine();
   const copyOrders = useMemo(() => new WeakMap<EditorTableFrame, readonly number[]>(), []);
-  const recordCopyOrder = useMemo<RecordCopyOrder>(() => (frame, order) => {
-    if (order === undefined) copyOrders.delete(frame);
-    else copyOrders.set(frame, order);
-  }, [copyOrders]);
+  const recordCopyOrder = useMemo<RecordCopyOrder>(
+    () => (frame, order) => {
+      if (order === undefined) copyOrders.delete(frame);
+      else copyOrders.set(frame, order);
+    },
+    [copyOrders]
+  );
   useLayoutEffect(() => {
     const document = frames[0]?.frame.frame.ownerDocument;
     if (document === undefined || engine === undefined) return;
-    const copy = (event: ClipboardEvent) => copyVisibleTables(event, frames.map(({ frame }) => frame), engine, copyOrders);
+    const copy = (event: ClipboardEvent) =>
+      copyVisibleTables(
+        event,
+        frames.map(({ frame }) => frame),
+        engine,
+        copyOrders
+      );
     document.addEventListener("copy", copy, true);
     document.addEventListener("cut", copy, true);
     return () => {
@@ -297,6 +367,18 @@ export function MarkdownTableFrames({ frames, stable, takeSearchFocus, views }: 
     const modeled = view.open || tableViewActive(view);
     if (!modeled && view.page === null && frame.node.childCount <= frame.pageSize + 1) return null;
     const Frame = modeled ? ModeledTableFrame : MarkdownTableFrame;
-    return <Frame engine={engine} frame={frame} key={frame.key} recordCopyOrder={recordCopyOrder} stable={stable} stateKey={stateKey} takeSearchFocus={takeSearchFocus} view={view} views={views} />;
+    return (
+      <Frame
+        engine={engine}
+        frame={frame}
+        key={frame.key}
+        recordCopyOrder={recordCopyOrder}
+        stable={stable}
+        stateKey={stateKey}
+        takeSearchFocus={takeSearchFocus}
+        view={view}
+        views={views}
+      />
+    );
   });
 }

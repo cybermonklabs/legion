@@ -58,7 +58,10 @@ test("a document table sorts both ways and returns to document order @phone @web
     const header = table.getByRole("columnheader", { name: /Item/ });
     const sort = header.getByRole("button", { name: /Sort/ });
     const next = [
-      { direction: "ascending", values: ["9", "10", "apple", "Banana", "item-998", "item-1075", ""] },
+      {
+        direction: "ascending",
+        values: ["9", "10", "apple", "Banana", "item-998", "item-1075", ""],
+      },
       {
         direction: "descending",
         values: ["item-1075", "item-998", "Banana", "apple", "10", "9", ""],
@@ -181,7 +184,9 @@ test("a read-only document supports search and filter at the 20-value boundary @
     await expect(rows).toHaveCount(10);
     await table.getByRole("button", { exact: true, name: "Filter Reference" }).click();
     for (const { key } of [first, second, third]) {
-      await expect(page.getByRole("option", { name: new RegExp(`^${key}.*10 rows$`) })).toBeVisible();
+      await expect(
+        page.getByRole("option", { name: new RegExp(`^${key}.*10 rows$`) })
+      ).toBeVisible();
     }
     await page.keyboard.press("Escape");
     await clear.click();
@@ -190,9 +195,8 @@ test("a read-only document supports search and filter at the 20-value boundary @
     const order = [first, second, third].flatMap(({ key }) =>
       Array.from({ length: 10 }, () => `dispatch://${key}`)
     );
-    const addresses = () => links.evaluateAll((found) =>
-      found.map((link) => link.getAttribute("data-dispatch-href"))
-    );
+    const addresses = () =>
+      links.evaluateAll((found) => found.map((link) => link.getAttribute("data-dispatch-href")));
     await expect.poll(addresses).toEqual(order);
     await expect(links.first()).toContainText("Zulu shipment");
     await expect(links.last()).toContainText("Alpha shipment");
@@ -238,8 +242,12 @@ test("a sorted document takes no edits and shows peer changes", async ({
     const original = table.getByText("nine", { exact: true });
     await placeCaret(page, "after", "nine", original);
     await page.keyboard.type(" done");
-    await expect.poll(async () => (await getArtifactText(artifactId)).markdown).toContain("nine done");
-    await expect.poll(async () => (await getArtifact(artifactId)).versions?.length).toBeGreaterThan(1);
+    await expect
+      .poll(async () => (await getArtifactText(artifactId)).markdown)
+      .toContain("nine done");
+    await expect
+      .poll(async () => (await getArtifact(artifactId)).versions?.length)
+      .toBeGreaterThan(1);
 
     const before = (await editorDocument(editor)).markdown;
     const stored = (await getArtifactText(artifactId)).markdown;
@@ -293,7 +301,15 @@ test("a sorted document takes no edits and shows peer changes", async ({
     await peer.keyboard.type(" together");
     await expect(visible).toHaveText(["nine done together"], { timeout: 5_000 });
     await frame.getByRole("button", { name: "Clear", exact: true }).click();
-    await expect(visible).toHaveText(["ten", "late", "empty", "fruit", "nine done together", "early", "fruit"]);
+    await expect(visible).toHaveText([
+      "ten",
+      "late",
+      "empty",
+      "fruit",
+      "nine done together",
+      "early",
+      "fruit",
+    ]);
     await placeCaret(page, "after", "nine done together", visible.nth(4));
     await page.keyboard.type(" today");
     await expect
@@ -385,7 +401,13 @@ function milestoneTables(): string {
         const day = String((checkpoint % 28) + 1).padStart(2, "0");
         return `| Project ${table + 1} | 2030-01-${day} | Checkpoint ${checkpoint} | ${status} | Reader ${index % 4} |`;
       });
-      return [`## Release group ${table + 1}`, "", "| Project | Due | Milestone | Status | Agent |", "| --- | --- | --- | --- | --- |", ...rows].join("\n");
+      return [
+        `## Release group ${table + 1}`,
+        "",
+        "| Project | Due | Milestone | Status | Agent |",
+        "| --- | --- | --- | --- | --- |",
+        ...rows,
+      ].join("\n");
     })
     .join("\n\n");
 }
@@ -411,7 +433,10 @@ test("a reader can sort, search and filter four milestone tables in both documen
     await peer.goto(url);
     const peerTables = documentEditor(peer).locator("table");
     await expect(peerTables).toHaveCount(4);
-    const views = [[url, "true"], [`/issues/${issue.key}/artifacts/spec?v=1`, "false"]] as const;
+    const views = [
+      [url, "true"],
+      [`/issues/${issue.key}/artifacts/spec?v=1`, "false"],
+    ] as const;
     for (const [path, editable] of views) {
       await page.goto(path);
       const editor = documentEditor(page);
@@ -437,8 +462,12 @@ test("a reader can sort, search and filter four milestone tables in both documen
       await expect(cells).toHaveCount(12);
       await expect(cells.first()).toHaveText("Checkpoint 12");
       await expect(cells.last()).toHaveText("Checkpoint 144");
-      await expect(frames.nth(0).locator("tr:visible > td:nth-child(3)").first()).toHaveText("Checkpoint 55");
-      await expect(peerTables.nth(3).locator("tr:visible > td:nth-child(3)").first()).toHaveText("Checkpoint 144");
+      await expect(frames.nth(0).locator("tr:visible > td:nth-child(3)").first()).toHaveText(
+        "Checkpoint 55"
+      );
+      await expect(peerTables.nth(3).locator("tr:visible > td:nth-child(3)").first()).toHaveText(
+        "Checkpoint 144"
+      );
       const viewport = await page.evaluate(() => ({
         displayed: window.innerWidth,
         scroll: document.documentElement.scrollWidth,
@@ -450,7 +479,10 @@ test("a reader can sort, search and filter four milestone tables in both documen
 });
 
 // SLOW(>=2s): sorts, filters, pages through and copies a stored document with 144 rows.
-test("a long Markdown table sorts and filters all rows before paging", async ({ context, page }) => {
+test("a long Markdown table sorts and filters all rows before paging", async ({
+  context,
+  page,
+}) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await createProject({ key: "CORE", name: "Core" });
   const checkpoints = Array.from({ length: 144 }, (_, index) => 144 - index);
@@ -462,11 +494,15 @@ test("a long Markdown table sorts and filters all rows before paging", async ({ 
   const markdown = [
     "| Checkpoint | Priority | Due |",
     "| --- | --- | --- |",
-    ...checkpoints.map((number) =>
-      `| Checkpoint ${number} | ${number % 2 === 0 ? "P0" : "P1"} | ${due(number)} |`
+    ...checkpoints.map(
+      (number) => `| Checkpoint ${number} | ${number % 2 === 0 ? "P0" : "P1"} | ${due(number)} |`
     ),
   ].join("\n");
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Checkpoint review queue" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: markdown,
+    title: "Checkpoint review queue",
+  });
   const artifactId = issue.primary_artifact_id;
   const saved = (await getArtifactText(artifactId)).markdown;
   expect(engineTables(saved)[0]?.length).toBe(145);
@@ -526,15 +562,22 @@ test("a long Markdown table sorts and filters all rows before paging", async ({ 
     await page.keyboard.press("ControlOrMeta+c");
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     expect(engineTables(copied)[0]?.map((row) => row[0])).toEqual([
-      "Checkpoint", ...p0.toReversed().map((number) => `Checkpoint ${number}`),
+      "Checkpoint",
+      ...p0.toReversed().map((number) => `Checkpoint ${number}`),
     ]);
   });
   await clear.click();
   await expect(pager.getByText("Page 1 of 3", { exact: true })).toBeVisible();
-  await expect(checkpointCells).toHaveText(checkpoints.slice(0, pageSize).map((number) => `Checkpoint ${number}`));
+  await expect(checkpointCells).toHaveText(
+    checkpoints.slice(0, pageSize).map((number) => `Checkpoint ${number}`)
+  );
   expect((await getArtifactText(artifactId)).markdown).toBe(saved);
   await test.step("paging a writable table protects the original Markdown", async () => {
-    const editable = await createIssue({ project: "CORE", spec: markdown, title: "Edit the checkpoints" });
+    const editable = await createIssue({
+      project: "CORE",
+      spec: markdown,
+      title: "Edit the checkpoints",
+    });
     const before = (await getArtifactText(editable.primary_artifact_id)).markdown;
     await installEditorHandles(page);
     await page.goto(`/issues/${editable.key}/spec`);
@@ -546,7 +589,9 @@ test("a long Markdown table sorts and filters all rows before paging", async ({ 
     await expect(checkpointCells).toHaveCount(50);
     await pager.getByRole("button", { name: /Next/ }).click();
     await expect(checkpointCells.first()).toHaveText("Checkpoint 94");
-    const source = table.locator("tr:hidden > td:first-child").getByText("Checkpoint 144", { exact: true });
+    const source = table
+      .locator("tr:hidden > td:first-child")
+      .getByText("Checkpoint 144", { exact: true });
     await expect(source).toHaveCount(1);
     await placeCaret(page, "after", "Checkpoint 144", source);
     const original = (await editorDocument(editor)).markdown;
@@ -605,7 +650,9 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
   const firstSort = frame.getByRole("button", { exact: true, name: "Sort by Check 1" });
   await expect(firstSort).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(frame.getByRole("columnheader", { name: /Check 1 Sort by Check 1/ })).toHaveAttribute("aria-sort", "ascending");
+  await expect(
+    frame.getByRole("columnheader", { name: /Check 1 Sort by Check 1/ })
+  ).toHaveAttribute("aria-sort", "ascending");
 });
 
 // SLOW(>=2s): navigates to the Inbox and back, then reloads the live document.
@@ -684,7 +731,9 @@ test("an inactive document table does today what it did before @phone", async ({
   await expect
     .poll(async () => {
       const saved = (await getArtifactText(artifactId)).markdown;
-      return engineTables(saved)[0]?.slice(0, 2).map((row) => row[0]);
+      return engineTables(saved)[0]
+        ?.slice(0, 2)
+        .map((row) => row[0]);
     })
     .toEqual(["Stage now", "Ready kept"]);
 
@@ -710,7 +759,10 @@ test("an inactive document table does today what it did before @phone", async ({
       await expect(connectedDot(page)).toHaveText("connected");
       if (view === "sorted") {
         await table.getByRole("button", { exact: true, name: "Sort by Priority" }).click();
-        await expect(table.locator("tr:visible > td:first-child")).toHaveText(["Hold", "Ready kept"]);
+        await expect(table.locator("tr:visible > td:first-child")).toHaveText([
+          "Hold",
+          "Ready kept",
+        ]);
       }
       if (view === "filtered") {
         await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();

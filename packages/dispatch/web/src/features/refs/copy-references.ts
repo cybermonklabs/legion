@@ -123,10 +123,7 @@ export function writeSelectedReferences(event: ClipboardEvent, range: Range): vo
   if (copy.count === 0) {
     return;
   }
-  data.setData(
-    "text/plain",
-    renderedText(withoutAvatars(cloneSelected(copy.range, copy.swap)))
-  );
+  data.setData("text/plain", renderedText(withoutAvatars(cloneSelected(copy.range, copy.swap))));
   const markup = document.createElement("div");
   markup.append(withoutAvatars(copy.range.cloneContents()));
   for (const time of markup.querySelectorAll(TIMESTAMP_SELECTOR)) {

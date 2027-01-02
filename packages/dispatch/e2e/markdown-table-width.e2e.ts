@@ -361,7 +361,10 @@ async function readDocumentTableLayout(table: Locator) {
     return {
       columns,
       frame: scroller.clientWidth,
-      page: { client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth },
+      page: {
+        client: document.documentElement.clientWidth,
+        scroll: document.documentElement.scrollWidth,
+      },
       scroll: scroller.scrollWidth,
       width: element.getBoundingClientRect().width,
     };
@@ -399,7 +402,9 @@ test("a document table keeps the four pane-filling layouts with header controls 
     for (const { contributions, width } of reading.columns) {
       expect(contributions.length, where).toBeGreaterThan(1);
       const minimum = Math.max(
-        ...contributions.map(({ limit, text, controls, space }) => Math.min(limit, text) + controls + space)
+        ...contributions.map(
+          ({ limit, text, controls, space }) => Math.min(limit, text) + controls + space
+        )
       );
       expect(width, where).toBeGreaterThanOrEqual(minimum - 2);
     }
@@ -409,7 +414,9 @@ test("a document table keeps the four pane-filling layouts with header controls 
         ...names.contributions.map(({ text, controls, space }) => text + controls + space)
       );
       expect(Math.abs(names.width - natural), where).toBeLessThanOrEqual(2);
-      expect(words.width, where).toBeGreaterThan(words.contributions[1].limit + words.contributions[1].space);
+      expect(words.width, where).toBeGreaterThan(
+        words.contributions[1].limit + words.contributions[1].space
+      );
     }
   }
 });

@@ -26,7 +26,8 @@ function tableCopyContent(node: ProseMirrorNode): ProseMirrorNode {
 
 export function removeTableBlockIds(element: Element): void {
   element.removeAttribute("data-block-id");
-  for (const child of element.querySelectorAll("[data-block-id]")) child.removeAttribute("data-block-id");
+  for (const child of element.querySelectorAll("[data-block-id]"))
+    child.removeAttribute("data-block-id");
 }
 
 export function tableProjection(
@@ -76,9 +77,10 @@ function clipboardTable(
   bounds.selectNodeContents(frame.table);
   let selected: ProseMirrorNode[];
   if (containsRange(range, bounds)) {
-    selected = order === undefined
-      ? node.children.slice(1)
-      : order.flatMap((index) => node.maybeChild(index + 1) ?? []);
+    selected =
+      order === undefined
+        ? node.children.slice(1)
+        : order.flatMap((index) => node.maybeChild(index + 1) ?? []);
   } else {
     const rows = projected.hidden
       ? Array.from(contentDOM.rows).slice(1, isFirstPage(frame) ? frame.pageSize + 1 : undefined)
@@ -112,7 +114,13 @@ export function copyVisibleTables(
   if (target instanceof Element && target.closest("input, textarea") !== null) return;
   const document = frames[0]?.frame.ownerDocument;
   const selection = document?.getSelection();
-  if (document === undefined || selection == null || selection.rangeCount !== 1 || selection.isCollapsed) return;
+  if (
+    document === undefined ||
+    selection == null ||
+    selection.rangeCount !== 1 ||
+    selection.isCollapsed
+  )
+    return;
   const range = selection.getRangeAt(0);
   const start = range.startContainer;
   const from = (start instanceof Element ? start : start.parentElement)?.closest("th, td");
@@ -124,10 +132,9 @@ export function copyVisibleTables(
   }
   const covered = frames.filter(({ table }) => range.intersectsNode(table));
   if (!covered.some((frame) => !frame.projected.hidden || isFirstPage(frame))) return;
-  const copies = new Map(covered.map((frame) => [
-    frame.frame,
-    clipboardTable(frame, range, engine, orders.get(frame)),
-  ]));
+  const copies = new Map(
+    covered.map((frame) => [frame.frame, clipboardTable(frame, range, engine, orders.get(frame))])
+  );
   const only = covered[0];
   const one = copies.get(only.frame);
   if (one !== undefined && copies.size === 1) {
@@ -143,9 +150,12 @@ export function copyVisibleTables(
 
   const copy = selectedReferenceCopy(range);
   const html = document.createElement("div");
-  html.append(cloneSelected(copy.range, (element) =>
-    copies.get(element as HTMLElement)?.html.firstElementChild ?? undefined
-  ));
+  html.append(
+    cloneSelected(
+      copy.range,
+      (element) => copies.get(element as HTMLElement)?.html.firstElementChild ?? undefined
+    )
+  );
   removeTableBlockIds(html);
   const text = cloneSelected(copy.range, (element) => {
     const table = copies.get(element as HTMLElement);

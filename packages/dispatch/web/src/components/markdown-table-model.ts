@@ -1,6 +1,11 @@
 import type { ColumnDef, ColumnFiltersState, FilterFn, Table } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
-import { getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable } from "./DataTable";
+import {
+  getCoreRowModel,
+  getFilteredRowModel,
+  getSortedRowModel,
+  useReactTable,
+} from "./DataTable";
 import type { MarkdownTableReading, MarkdownTableRow } from "./markdown-table-cells";
 import type { MarkdownTableView } from "./markdown-table-state";
 
@@ -9,7 +14,8 @@ const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" 
 
 const searchRows: FilterFn<MarkdownTableRow> = (row, _id, words: readonly string[]) =>
   words.every((word) => row.original.lower.some((cell) => cell.includes(word)));
-searchRows.resolveFilterValue = (search: string) => search.toLowerCase().split(/\s+/).filter(Boolean);
+searchRows.resolveFilterValue = (search: string) =>
+  search.toLowerCase().split(/\s+/).filter(Boolean);
 
 function countsFor(reading: MarkdownTableReading): ReadonlyMap<string, number>[] {
   return reading.columns.map((_, index) => {
@@ -48,37 +54,51 @@ export function useMarkdownTableModel(
     };
   });
   const counts = useMemo(() => countsFor(reading), [reading]);
-  const filterKinds = reading.columns.map(({ key }, index) => {
-    const filter = view.filters.get(key);
-    if (filter !== undefined) return typeof filter === "string" ? "t" : "l";
-    return counts[index].size > LIST_LIMIT ? "t" : "l";
-  }).join("");
-  const columns = useMemo<ColumnDef<MarkdownTableRow, string | undefined>[]>(() =>
-    reading.columns.map(({ label }, index) => {
-      const text = filterKinds[index] === "t";
-      const filterFn: FilterFn<MarkdownTableRow> = text
-        ? (row, _id, search: string) => row.original.lower[index].includes(search.toLowerCase())
-        : (row, _id, choices: readonly string[]) => choices.includes(row.original.cells[index]);
-      return {
-        accessorFn: (row) => row.cells[index] || undefined,
-        enableGlobalFilter: index === 0,
-        filterFn,
-        header: label,
-        id: String(index),
-        meta: text ? { text: true } : undefined,
-        sortingFn: (a, b, id) => order.compare(a.getValue<string>(id), b.getValue<string>(id)),
-        sortUndefined: "last",
-      };
-    }), [filterKinds, reading]);
-  const columnFilters: ColumnFiltersState = useMemo(() => reading.columns.flatMap(({ key }, index) => {
-    const value = view.filters.get(key);
-    return value === undefined ? [] : [{ id: String(index), value }];
-  }), [reading, view.filters]);
+  const filterKinds = reading.columns
+    .map(({ key }, index) => {
+      const filter = view.filters.get(key);
+      if (filter !== undefined) return typeof filter === "string" ? "t" : "l";
+      return counts[index].size > LIST_LIMIT ? "t" : "l";
+    })
+    .join("");
+  const columns = useMemo<ColumnDef<MarkdownTableRow, string | undefined>[]>(
+    () =>
+      reading.columns.map(({ label }, index) => {
+        const text = filterKinds[index] === "t";
+        const filterFn: FilterFn<MarkdownTableRow> = text
+          ? (row, _id, search: string) => row.original.lower[index].includes(search.toLowerCase())
+          : (row, _id, choices: readonly string[]) => choices.includes(row.original.cells[index]);
+        return {
+          accessorFn: (row) => row.cells[index] || undefined,
+          enableGlobalFilter: index === 0,
+          filterFn,
+          header: label,
+          id: String(index),
+          meta: text ? { text: true } : undefined,
+          sortingFn: (a, b, id) => order.compare(a.getValue<string>(id), b.getValue<string>(id)),
+          sortUndefined: "last",
+        };
+      }),
+    [filterKinds, reading]
+  );
+  const columnFilters: ColumnFiltersState = useMemo(
+    () =>
+      reading.columns.flatMap(({ key }, index) => {
+        const value = view.filters.get(key);
+        return value === undefined ? [] : [{ id: String(index), value }];
+      }),
+    [reading, view.filters]
+  );
   const sort = view.sort;
-  const sortedIndex = sort === null ? -1 : reading.columns.findIndex(({ key }) => key === sort.column);
-  const sorting = useMemo(() => sortedIndex === -1 || sort === null
-    ? []
-    : [{ desc: sort.descending, id: String(sortedIndex) }], [sort, sortedIndex]);
+  const sortedIndex =
+    sort === null ? -1 : reading.columns.findIndex(({ key }) => key === sort.column);
+  const sorting = useMemo(
+    () =>
+      sortedIndex === -1 || sort === null
+        ? []
+        : [{ desc: sort.descending, id: String(sortedIndex) }],
+    [sort, sortedIndex]
+  );
   const table = useReactTable({
     ...rowModels,
     columns,
@@ -90,7 +110,11 @@ export function useMarkdownTableModel(
       const next = new Map<string, string | readonly string[]>();
       for (const { id, value } of filters) {
         const column = reading.columns[Number(id)];
-        if (column !== undefined && (typeof value === "string" || Array.isArray(value)) && value.length > 0) {
+        if (
+          column !== undefined &&
+          (typeof value === "string" || Array.isArray(value)) &&
+          value.length > 0
+        ) {
           next.set(column.key, value);
         }
       }

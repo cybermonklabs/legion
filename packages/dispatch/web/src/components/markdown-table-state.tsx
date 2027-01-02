@@ -52,7 +52,9 @@ function createTableViews(): MarkdownTableViews {
       if (
         next.page !== null &&
         next.page === previous.page &&
-        (next.sort !== previous.sort || next.search !== previous.search || next.filters !== previous.filters)
+        (next.sort !== previous.sort ||
+          next.search !== previous.search ||
+          next.filters !== previous.filters)
       ) {
         next = { ...next, page: { ...next.page, index: 0 } };
       }

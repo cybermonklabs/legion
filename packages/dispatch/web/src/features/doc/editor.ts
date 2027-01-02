@@ -70,27 +70,29 @@ export const createEditor: CreateEditor = async (root, options) => {
   const anchor = options.anchoredBlock;
   let tableAnchor: AnchoredBlockHost | undefined;
   let blockAnchor: AnchoredBlockHost | undefined;
-  const tableFrames = options.tableFrames === undefined || anchor === undefined
-    ? options.tableFrames
-    : {
-        ...options.tableFrames,
-        anchor: {
+  const tableFrames =
+    options.tableFrames === undefined || anchor === undefined
+      ? options.tableFrames
+      : {
+          ...options.tableFrames,
+          anchor: {
+            blockId: anchor.blockId,
+            onHostChange(host: AnchoredBlockHost | undefined) {
+              tableAnchor = host;
+              anchor.onHostChange(tableAnchor ?? blockAnchor);
+            },
+          },
+        };
+  const anchoredBlock =
+    anchor === undefined || tableFrames === undefined
+      ? anchor
+      : {
           blockId: anchor.blockId,
           onHostChange(host: AnchoredBlockHost | undefined) {
-            tableAnchor = host;
+            blockAnchor = host;
             anchor.onHostChange(tableAnchor ?? blockAnchor);
           },
-        },
-      };
-  const anchoredBlock = anchor === undefined || tableFrames === undefined
-    ? anchor
-    : {
-        blockId: anchor.blockId,
-        onHostChange(host: AnchoredBlockHost | undefined) {
-          blockAnchor = host;
-          anchor.onHostChange(tableAnchor ?? blockAnchor);
-        },
-      };
+        };
   const construction = await constructProofEditor(root, {
     scrollerLabels: SCROLLER_LABELS,
     nativeLinkPath: (address) => {

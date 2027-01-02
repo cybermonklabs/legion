@@ -92,8 +92,13 @@ class TableMenu {
         },
         pick: () => {
           const caret = caretTable(view);
-          if (caret === undefined || frozenTable(caret.table) || !this.opened ||
-            !stillAtTable(this.opened, caret)) return;
+          if (
+            caret === undefined ||
+            frozenTable(caret.table) ||
+            !this.opened ||
+            !stillAtTable(this.opened, caret)
+          )
+            return;
           runTableAction(view, ctx, item);
           view.focus();
         },
@@ -128,7 +133,8 @@ class TableMenu {
     const frozen = frozenTable(caret.table);
     const row = frozen ? caret.table.rows[0] : caret.row;
     if (row === undefined) return;
-    const scrollBox = caret.table.closest<HTMLElement>("[data-markdown-table-scroll]") ?? caret.table;
+    const scrollBox =
+      caret.table.closest<HTMLElement>("[data-markdown-table-scroll]") ?? caret.table;
     const { left } = scrollBox.getBoundingClientRect();
     const { top, bottom } = row.getBoundingClientRect();
     positionMenuControl(this.button, this.box, left, (top + bottom) / 2, (width) => {
@@ -138,7 +144,9 @@ class TableMenu {
       const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
       const cellLeft = firstCell.getBoundingClientRect().left + scrollBox.scrollLeft;
       const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
-      const caretLeft = frozen ? textLeft : this.view.coordsAtPos(this.view.state.selection.head).left;
+      const caretLeft = frozen
+        ? textLeft
+        : this.view.coordsAtPos(this.view.state.selection.head).left;
       return Math.max(left, Math.min(textLeft, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;

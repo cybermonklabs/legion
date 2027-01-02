@@ -43,7 +43,11 @@ export function editorCellLineBox(document: Document): HTMLElement {
 }
 
 function cellContent(cell: HTMLTableCellElement): Element {
-  return cell.querySelector(":scope > [data-markdown-table-header] > [data-markdown-table-header-text]") ?? cell;
+  return (
+    cell.querySelector(
+      ":scope > [data-markdown-table-header] > [data-markdown-table-header-text]"
+    ) ?? cell
+  );
 }
 
 function editorBox(content: Element): HTMLElement | undefined {
@@ -52,9 +56,11 @@ function editorBox(content: Element): HTMLElement | undefined {
 }
 
 function reads(lines: CellLines, cell: HTMLTableCellElement): boolean {
-  return lines.host === "body" ||
+  return (
+    lines.host === "body" ||
     cell.parentElement?.parentElement?.hasAttribute("data-markdown-table-projected") === true ||
-    editorBox(cellContent(cell)) !== undefined;
+    editorBox(cellContent(cell)) !== undefined
+  );
 }
 
 function fontOf(table: HTMLTableElement): string {

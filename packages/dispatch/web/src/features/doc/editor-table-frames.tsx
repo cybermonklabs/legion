@@ -1,7 +1,7 @@
 import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
 import { lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
-import { tableColumnKey } from "../../components/markdown-table-cells";
 import type { MarkdownTableFrames } from "../../components/MarkdownTableFrame";
+import { tableColumnKey } from "../../components/markdown-table-cells";
 import {
   type MarkdownTableViews,
   tableViewActive,
@@ -57,7 +57,8 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
           if (build !== current) return;
           reports = frames.map((frame, index) => {
             const id: unknown = frame.node.attrs.blockId;
-            const table = stable && typeof id === "string" && id !== "" ? `id:${id}` : `table:${index}`;
+            const table =
+              stable && typeof id === "string" && id !== "" ? `id:${id}` : `table:${index}`;
             return { frame, stateKey: `${scope}:${table}` };
           });
           for (const listener of listeners) listener();
@@ -76,9 +77,12 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
           const column = tableColumnKey(cell, press.column, stable);
           views.update(report.stateKey, (view) => {
             const before = view.sort;
-            const sort = before?.column !== column
-              ? { column, descending: false }
-              : before.descending ? null : { column, descending: true };
+            const sort =
+              before?.column !== column
+                ? { column, descending: false }
+                : before.descending
+                  ? null
+                  : { column, descending: true };
             return { ...view, sort };
           });
         },
@@ -88,7 +92,11 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
   };
 }
 
-function DrawTableFrames({ reports, stable, views }: {
+function DrawTableFrames({
+  reports,
+  stable,
+  views,
+}: {
   readonly reports: FrameReports;
   readonly stable: boolean;
   readonly views: MarkdownTableViews;
@@ -106,12 +114,21 @@ function DrawTableFrames({ reports, stable, views }: {
   });
   return !interactive ? null : (
     <Suspense fallback={null}>
-      <Frames frames={frames} stable={stable} takeSearchFocus={reports.takeSearchFocus} views={views} />
+      <Frames
+        frames={frames}
+        stable={stable}
+        takeSearchFocus={reports.takeSearchFocus}
+        views={views}
+      />
     </Suspense>
   );
 }
 
-export function useEditorTableFrames(artifact: string, version?: number, stable = true): {
+export function useEditorTableFrames(
+  artifact: string,
+  version?: number,
+  stable = true
+): {
   readonly openTableFrames: () => TableFrameOptions;
   readonly tableControls: ReactNode;
 } {

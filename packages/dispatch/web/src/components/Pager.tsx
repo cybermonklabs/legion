@@ -118,10 +118,7 @@ export function PageControls({
             ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
             : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)}${totals === false ? "" : ` of ${rowsOnPages}`}`}
       </span>
-      <StepButton
-        onClick={previous}
-        refused={canPrevious ? undefined : "This is the first page."}
-      >
+      <StepButton onClick={previous} refused={canPrevious ? undefined : "This is the first page."}>
         ‹ Previous
       </StepButton>
       <span>

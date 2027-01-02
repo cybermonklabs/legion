@@ -84,7 +84,10 @@ export interface MarkdownTableReading {
 export function readMarkdownTable(table: ProseMirrorNode, stable: boolean): MarkdownTableReading {
   const columns: MarkdownTableColumn[] = [];
   table.firstChild?.forEach((cell, _offset, index) => {
-    columns.push({ key: tableColumnKey(cell, index, stable), label: cellText(cell) || `Column ${index + 1}` });
+    columns.push({
+      key: tableColumnKey(cell, index, stable),
+      label: cellText(cell) || `Column ${index + 1}`,
+    });
   });
   const rows: MarkdownTableRow[] = [];
   for (let at = 1; at < table.childCount; at += 1) {

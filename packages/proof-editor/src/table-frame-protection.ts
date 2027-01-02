@@ -12,13 +12,13 @@ interface ProtectedTable {
   getPos(): number | undefined;
 }
 
-interface Through {
+export interface TableProtectionState {
   readonly base: ProseMirrorNode;
   readonly mapping: Mapping;
   readonly peer: boolean;
 }
 
-export const protectionKey = new PluginKey<Through | null>("table-frame-protection");
+export const protectionKey = new PluginKey<TableProtectionState | null>("table-frame-protection");
 
 const protections = new WeakMap<EditorView, TableProtection>();
 const normalization = new WeakSet<Transaction>();
@@ -65,7 +65,11 @@ export class TableProtection {
     protections.set(view, this);
   }
 
-  through(tr: Transaction, prior: Through | null, state: EditorState): Through | null {
+  through(
+    tr: Transaction,
+    prior: TableProtectionState | null,
+    state: EditorState
+  ): TableProtectionState | null {
     const base = this.view?.state.doc;
     if (base === undefined || this.frozen.size === 0) return null;
     if (state.doc === base) return { base, mapping: tr.mapping, peer: fromPeer(tr) };
@@ -116,7 +120,9 @@ export class TableProtection {
     const selection = this.view?.dom.ownerDocument.getSelection();
     if (selection == null) return false;
     for (const table of this.frozen) {
-      if ([selection.anchorNode, selection.focusNode].some((end) => table.projected.contains(end))) {
+      if (
+        [selection.anchorNode, selection.focusNode].some((end) => table.projected.contains(end))
+      ) {
         return true;
       }
     }

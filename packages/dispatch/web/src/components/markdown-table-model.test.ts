@@ -55,7 +55,9 @@ async function mountTables(markdown: string) {
 
 test("twenty document tables build a model only for the table the reader uses", async () => {
   const before = markdownTableModelsBuilt();
-  const { cleanUp, frames } = await mountTables(Array.from({ length: 20 }, () => TABLE).join("\n\n"));
+  const { cleanUp, frames } = await mountTables(
+    Array.from({ length: 20 }, () => TABLE).join("\n\n")
+  );
   const reader = userEvent.setup();
   try {
     expect(frames).toHaveLength(20);
@@ -79,7 +81,7 @@ test("a frozen document table's controls and refused transactions send no shared
   const { cleanUp, documentModel, editor, frames } = await mountTables(TABLE);
   const doc = editor.view.state.doc;
   let updates = 0;
-  documentModel.on("update", () => updates += 1);
+  documentModel.on("update", () => (updates += 1));
   const reader = userEvent.setup();
   try {
     expect(frames).toHaveLength(1);
@@ -96,8 +98,8 @@ test("a frozen document table's controls and refused transactions send no shared
     if (table === null) throw new Error("Expected the original document table");
     act(() => view.dispatch(view.state.tr.delete(0, table.nodeSize)));
     expect(view.state.doc.eq(doc)).toBe(true);
-    await reader.click(controls.getByRole("button", { name: "Clear", exact: true }));
-    await reader.click(controls.getByRole("button", { name: "Close", exact: true }));
+    await reader.click(controls.getByRole("button", { name: /^Clear$/ }));
+    await reader.click(controls.getByRole("button", { name: /^Close$/ }));
     expect(view.state.doc.eq(doc)).toBe(true);
     expect(updates).toBe(0);
     act(() => view.dispatch(view.state.tr.delete(0, table.nodeSize)));

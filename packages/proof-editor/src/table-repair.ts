@@ -187,7 +187,9 @@ export const tableRepairPlugin = $prose(() => {
         repair ??= state.tr;
         repair.setMeta(repairKey, true);
       }
-      return repair === undefined ? undefined : normalizeTableIn(repair.setMeta("addToHistory", false));
+      return repair === undefined
+        ? undefined
+        : normalizeTableIn(repair.setMeta("addToHistory", false));
     },
   });
 });

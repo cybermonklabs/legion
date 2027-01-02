@@ -7,7 +7,12 @@ import { blockIdOf } from "./editor/schema/block-ids";
 import { insertMenusOf } from "./file-insertion";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
-import { keepPageSelection, protectionKey, TableProtection } from "./table-frame-protection";
+import {
+  keepPageSelection,
+  protectionKey,
+  TableProtection,
+  type TableProtectionState,
+} from "./table-frame-protection";
 import { type AnchoredBlock, portalSlot } from "./typed-block-views";
 
 export interface TableFrameHeader {
@@ -34,7 +39,9 @@ export interface EditorTableFrame {
   showRows(rows: DocumentFragment | null): void;
 }
 
-export type TableFramePress = { readonly kind: "search" } | { readonly kind: "sort"; readonly column: number };
+export type TableFramePress =
+  | { readonly kind: "search" }
+  | { readonly kind: "sort"; readonly column: number };
 
 export interface TableFrameOptions {
   readonly onChange: (frames: readonly EditorTableFrame[]) => void;
@@ -97,12 +104,17 @@ function drawn(node: ProseMirrorNode, doc: Document): HTMLElement {
   return DOMSerializer.renderSpec(doc, output).dom as HTMLElement;
 }
 
-function updateAttributes(target: HTMLElement, before: ProseMirrorNode, after: ProseMirrorNode): void {
+function updateAttributes(
+  target: HTMLElement,
+  before: ProseMirrorNode,
+  after: ProseMirrorNode
+): void {
   if (before.sameMarkup(after)) return;
   const { ownerDocument } = target;
   const old = drawn(before, ownerDocument);
   const next = drawn(after, ownerDocument);
-  for (const name of old.getAttributeNames()) if (!next.hasAttribute(name)) target.removeAttribute(name);
+  for (const name of old.getAttributeNames())
+    if (!next.hasAttribute(name)) target.removeAttribute(name);
   for (const { name, value } of next.attributes) target.setAttribute(name, value);
 }
 
@@ -115,7 +127,10 @@ class TableHeaderView implements NodeView {
   readonly contentDOM: HTMLElement;
   private readonly button: HTMLButtonElement;
 
-  constructor(private node: ProseMirrorNode, document: Document) {
+  constructor(
+    private node: ProseMirrorNode,
+    document: Document
+  ) {
     this.dom = drawn(node, document) as HTMLTableCellElement;
     this.dom.scope = "col";
     const line = appendSlot(this.dom, "div", "data-markdown-table-header");
@@ -173,7 +188,10 @@ class TableFrames {
   private announcedAnchor: HTMLElement | undefined;
   private drag: "none" | "pressed" | "selecting" = "none";
 
-  constructor(readonly options: TableFrameOptions, private readonly label: string | undefined) {}
+  constructor(
+    readonly options: TableFrameOptions,
+    private readonly label: string | undefined
+  ) {}
 
   watch(frame: TableFrameView): void {
     this.mounted.add(frame);
@@ -242,7 +260,8 @@ class TableFrames {
       const doc = table.projected.ownerDocument;
       const point = caretAt(doc, event);
       const selection = doc.getSelection();
-      if (point === null || selection?.anchorNode == null || !table.projected.contains(point.node)) return;
+      if (point === null || selection?.anchorNode == null || !table.projected.contains(point.node))
+        return;
       event.preventDefault();
       selection.extend(point.node, point.offset);
       if (release) keepPageSelection(view);
@@ -252,14 +271,17 @@ class TableFrames {
 
   observe(view: EditorView): () => void {
     const Observer = resizeObserverOf(view);
-    this.sizes = Observer === undefined ? undefined : new Observer((entries) => {
-      const changed = new Set<TableFrameView>();
-      for (const { target } of entries) {
-        const frame = this.measured.get(target);
-        if (frame !== undefined) changed.add(frame);
-      }
-      for (const frame of changed) this.measure(frame);
-    });
+    this.sizes =
+      Observer === undefined
+        ? undefined
+        : new Observer((entries) => {
+            const changed = new Set<TableFrameView>();
+            for (const { target } of entries) {
+              const frame = this.measured.get(target);
+              if (frame !== undefined) changed.add(frame);
+            }
+            for (const frame of changed) this.measure(frame);
+          });
     for (const frame of this.mounted) {
       this.sizes?.observe(frame.scrollBox);
       this.sizes?.observe(frame.table);
@@ -322,12 +344,16 @@ class TableFrameView implements NodeView, EditorTableFrame {
     this.pager.className = "not-prose";
     this.pager.contentEditable = "false";
     this.dom.addEventListener("click", this.pressed);
-    this.dom.addEventListener("mousedown", (event) => {
-      if (event.button !== 0 || event.shiftKey || this.projected.hidden) return;
-      if (!inside(this.projected, event.target) && !inside(this.bar, event.target)) return;
-      const selection = doc.getSelection();
-      if (selection !== null && !selection.isCollapsed) selection.collapse(this.projected, 0);
-    }, true);
+    this.dom.addEventListener(
+      "mousedown",
+      (event) => {
+        if (event.button !== 0 || event.shiftKey || this.projected.hidden) return;
+        if (!inside(this.projected, event.target) && !inside(this.bar, event.target)) return;
+        const selection = doc.getSelection();
+        if (selection !== null && !selection.isCollapsed) selection.collapse(this.projected, 0);
+      },
+      true
+    );
     this.countRows();
     this.updateInitialPage();
     this.syncAnchor();
@@ -350,7 +376,9 @@ class TableFrameView implements NodeView, EditorTableFrame {
   }
 
   get headers(): readonly TableFrameHeader[] {
-    return Array.from(this.contentDOM.rows[0]?.cells ?? []).flatMap((cell) => headers.get(cell) ?? []);
+    return Array.from(this.contentDOM.rows[0]?.cells ?? []).flatMap(
+      (cell) => headers.get(cell) ?? []
+    );
   }
 
   private countRows(): void {
@@ -362,10 +390,11 @@ class TableFrameView implements NodeView, EditorTableFrame {
     const id = this.frames.options.anchor?.blockId;
     if (id === undefined) return;
     let found = id === blockIdOf(this.node);
-    if (!found) this.node.descendants((child) => {
-      found ||= id === blockIdOf(child);
-      return !found && !child.isTextblock;
-    });
+    if (!found)
+      this.node.descendants((child) => {
+        found ||= id === blockIdOf(child);
+        return !found && !child.isTextblock;
+      });
     if (found && this.anchor === undefined) {
       const anchor = portalSlot(this.doc, "dispatchThreadSlot", id);
       anchor.dataset.quoteSkip = "";
@@ -458,9 +487,12 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
   return $prose(() => {
     const frames = new TableFrames(options, label);
     const { protection } = frames;
-    return new Plugin({
+    return new Plugin<TableProtectionState | null>({
       key: protectionKey,
-      state: { init: () => null, apply: (tr, prior, state) => protection.through(tr, prior, state) },
+      state: {
+        init: () => null,
+        apply: (tr, prior, state) => protection.through(tr, prior, state),
+      },
       filterTransaction: (tr, state) => isADocumentLoad(tr) || protection.accepts(tr, state),
       props: {
         nodeViews: {
@@ -481,9 +513,11 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
           copy: () => protection.selectionInProjection(),
           cut: (_view, event) => protection.selectionTouchesTable() && prevent(event),
           dragstart: (_view, event) => protection.selectionTouchesTable() && prevent(event),
-          drop: (view, event) => view.dragging !== null && protection.selectionTouchesTable() && prevent(event),
+          drop: (view, event) =>
+            view.dragging !== null && protection.selectionTouchesTable() && prevent(event),
           paste: (_view, event) => protection.selectionTouchesTable() && prevent(event),
-          keydown: (_view, event) => protection.selectionInProjection() && !(event.metaKey || event.ctrlKey),
+          keydown: (_view, event) =>
+            protection.selectionInProjection() && !(event.metaKey || event.ctrlKey),
         },
       },
       view(view) {
