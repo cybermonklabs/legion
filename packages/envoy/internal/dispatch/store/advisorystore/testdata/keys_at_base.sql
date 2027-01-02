@@ -927,6 +927,17 @@ select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
 select 'github-send-allowances', 'exclusive', 'transaction', 'share=' || :'share', * from fixture_advisory_locks;
 rollback;
 
+-- 977b19ca4d5, the lock of one document's rows in document_words, which that commit's code does not take
+begin;
+select pg_advisory_xact_lock(1464816196, hashtext(:'artifact')) \g /dev/null
+\echo '# captured at 977b19ca4d5 (standalone SQL capture on an isolated database)'
+select 'document-words', 'exclusive', 'transaction', 'document=' || :'artifact', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(1464816196, hashtext(:'artifact')) \g /dev/null
+select 'document-words', 'tried', 'transaction', 'document=' || :'artifact', * from fixture_advisory_locks;
+rollback;
+
 -- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes
 -- (internal/dispatch/store/migrations/20261231213000_person_nodes.up.sql), which that commit's code
 -- does not take
