@@ -193,6 +193,31 @@ class EvidenceTest(unittest.TestCase):
                 self.write("results.json", results)
                 self.assert_comparison(errors=[kind], args=("--require-proved", "v-second"))
 
+    def test_a_nonstanding_result_of_an_earlier_check_version_is_a_warning(self):
+        results = self.read("results.json")
+        earlier = json.loads(json.dumps(results["checks"][1]["results"][0]))
+        earlier.update(id="earlier-version-result", check_sha256="c" * 64)
+        results["checks"][1]["results"].append(earlier)
+        self.write("results.json", results)
+        rows = self.findings(self.compare(), 0)
+        self.assertTrue(any(row.get("kind") == "older_version_result" and row.get("severity") == "warn"
+                            for row in rows))
+        self.assertFalse(any(row.get("kind") == "result_check_mismatch" for row in rows))
+
+    def test_a_build_service_citation_names_exactly_one_run(self):
+        run_id = "20270102T074120Z-be74f1e40c79-245f"
+        leg = self.read("legs/second.json")
+        leg["run"] = {"service": "build", "id": run_id}
+        self.write("legs/second.json", leg)
+        for citation, backed in ((f"build service run {run_id}", True),
+                                 (f"{run_id} and control 20270102T073346Z-be74f1e40c79-896d", False)):
+            with self.subTest(citation=citation):
+                results = self.read("results.json")
+                results["checks"][1]["results"][0]["run"] = citation
+                self.write("results.json", results)
+                rows = self.findings(self.compare(), 0 if backed else 1)
+                self.assertEqual(not backed, any(row.get("kind") == "pass_without_green_leg" for row in rows))
+
     def test_conflicting_results_for_one_attempt_cannot_back_a_pass(self):
         leg = self.read("legs/second.json")
         leg["outcome"] = "failed"
