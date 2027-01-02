@@ -668,7 +668,6 @@ for (const first of ["Send", "card"] as const) {
     const firstWriteId = first === "Send" ? turnName(optionsOn, FIRST_SEND, firstEvent) : firstEvent
     const messageIds = first === "Send" ? [FIRST_SEND, SECOND_SEND] : [SECOND_SEND]
     const bothWrites = [firstWriteId, turnName(optionsOn, SECOND_SEND, "evt-second")]
-    const isAdmittedAtOnce = first === "Send" && optionsOn === optionsWithRecords
     try {
       const firstStoredAt = relayed(
         nats,
@@ -701,12 +700,7 @@ for (const first of ["Send", "card"] as const) {
           handled: messageIds.slice(0, i + 1).map((id) => handledAttemptKey(id, 1)),
         })),
       )
-      if (isAdmittedAtOnce) {
-        await waitFor(async () => writes.length === 2, "the second write behind the first")
-      }
-      expect(writes.map(({ eventId }) => eventId)).toEqual(
-        isAdmittedAtOnce ? bothWrites : [firstWriteId],
-      )
+      expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId])
       expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
       expect(await shown()).toEqual([])
