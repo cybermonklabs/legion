@@ -427,6 +427,8 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 			value = d.sessionChunk(r)
 		case drawItems:
 			value = s.itemQuery(r, e)
+		case drawReference:
+			value = s.referenceQuery(r)
 		default:
 			drawn, ok := correlated[string(draw)]
 			if !ok {

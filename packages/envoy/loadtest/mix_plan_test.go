@@ -94,7 +94,7 @@ func TestAReadWhoseSubjectIsInItsQuerySendsIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", req.path, err)
 		}
-		if query.Get(subjects[mount]) == "" {
+		if query.Get(subjects[mount]) == "" && (mount != "GET /api/v2/references" || query.Get("from") == "") {
 			t.Errorf("%s went out with no %s: %s", mount, subjects[mount], req.path)
 		}
 		sent[mount]++

@@ -41,14 +41,18 @@ func (r *mixItemsRoute) itemDraw(kind string, d *mixItemDraw, why string) routeI
 	return row
 }
 
-func (s *mixSetup) queryItemDraw(e *mixEntry) routeItemDraw {
-	row := routeItemDraw{Method: e.Method, Route: e.Route, ItemsOf: mixIssueItems.method + " " + mixIssueItems.route}
+func (s *mixSetup) itemDrawRow(e *mixEntry) routeItemDraw {
 	for _, key := range []mixKey{{e.source.Method, e.source.Route}, {e.Method, e.Route}} {
 		if r := s.opt.items.routes[key]; r != nil {
-			row.Method, row.Route, row.Requests = r.Method, r.Route, r.Requests
-			break
+			return routeItemDraw{Method: r.Method, Route: r.Route, Requests: r.Requests}
 		}
 	}
+	return routeItemDraw{Method: e.Method, Route: e.Route}
+}
+
+func (s *mixSetup) queryItemDraw(e *mixEntry) routeItemDraw {
+	row := s.itemDrawRow(e)
+	row.ItemsOf = mixIssueItems.method + " " + mixIssueItems.route
 	switch issues := s.opt.items.routes[mixIssueItems]; {
 	case s.issueItems != nil:
 		standIns, requests := s.issueItems.standIns()

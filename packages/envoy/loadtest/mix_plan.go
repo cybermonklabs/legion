@@ -268,7 +268,8 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 		return func(e *mixEntry) bool { return slices.ContainsFunc(draws, mixReadQueries[e.Method+" "+e.Route].uses) }
 	}
 	listed := func(e *mixEntry) bool {
-		return e.items != nil || len(e.poolItems) > 0 || s.issueItems != nil && namesIssueInQuery(e)
+		return e.items != nil || len(e.poolItems) > 0 || s.issueItems != nil && namesIssueInQuery(e) ||
+			s.opt.items != nil && len(s.referenced) > 0 && mixReadQueries[e.Method+" "+e.Route].uses(drawReference)
 	}
 	rested := func(e *mixEntry) bool {
 		return e.items == nil && slices.ContainsFunc(s.holes[e.Name], func(h *mixHoleDraw) bool {
@@ -303,6 +304,7 @@ func (s *mixSetup) madeUp() []mixPlanMadeUp {
 			return e.correlation == correlateRepo || queried(drawRepo)(e)
 		}},
 		{"the item the question is about", "the copy's documents, asks, comments and messages", queried(drawQuestion)},
+		{"the comment, ask or issue whose references are read", "the copy's comments, asks and issues, by the requests that show each kind", queried(drawReference)},
 		{"the words searched for", "the titles of the copy's issues", queried(drawSearch, drawWords)},
 		{"the person that calls", "the copy's logins with an inbox", func(e *mixEntry) bool { return slices.Contains(e.kinds, mixPersonKind) }},
 	} {
