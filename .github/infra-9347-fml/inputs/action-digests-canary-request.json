@@ -1,0 +1,34 @@
+{
+  "external": [
+    "biome_scope"
+  ],
+  "labels": [
+    "//:check_ci_workflow_steps",
+    "//:check_release_credentials"
+  ],
+  "pins": {
+    "base": "675c7b75e01d05903536ece0a3b0ff1798a47974",
+    "changed": [
+      "M\t.github/scripts/ci-required.py",
+      "M\t.github/scripts/ci_selector_guards_test.py",
+      "M\t.github/scripts/ci_selector_names_test.py",
+      "M\tbazel/bazel_patterns.py",
+      "M\tbazel/casecap/graph.py",
+      "M\tbazel/casecap/graph_test.py",
+      "M\tbazel/size_ratchet.py",
+      "M\tbazel/slow_tests.py",
+      "M\tbazel/slow_tests_test.py"
+    ],
+    "changed_sha256": "89bab9f7cda238ba26a5b14421521fdd3da515694d96976a0b023155ffebe7c8",
+    "head": "8e1d0bf49b102772cf1d831ccbc1d79bb8985f07",
+    "merge": "59f4cf0c5b834e5c4f810133293517e7b1bdb623",
+    "tree": "c866c8842cf0ceee2f58089f24be60a3fbacadc7"
+  },
+  "plant": {
+    "labels": [
+      "//scripts:check_biome_tree_envoy"
+    ],
+    "path": "mode",
+    "repository": "biome_scope"
+  }
+}

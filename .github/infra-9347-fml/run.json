@@ -1,61 +1,28 @@
 {
-  "label": "realhub-1481-warm",
+  "label": "action-digests-canary",
   "brief": {
-    "artifact": "twobuild-realhub-1481-remote-pack-brief@1",
-    "sha256": "f8e37122010fe0db41c928ede585784ef2f9d106721b617dbae5b2b058d54507"
+    "artifact": "shardlabel-20470-hosted-canary-request-json@1",
+    "sha256": "4920a975fb0b19768d274c8d0c399fd38c945464e81088b5f656819fa5103a1c"
   },
-  "record": [
-    "Fifth run for row 1481: the brief's command in one invocation, once cold and once warm, with each test attempt's worker.",
-    "Three cold runs of that command gave one overlap in three. Run 53257189635's a-single-three put testnats_test_shard_1 inside realhub_test's window for 3.706 s; runs 53249660064 and 53260622213 put the three tests one after the other. Bazel's console in run 53260622213 says why: GoCompilePkg and GoLink of listener_serverchange_test were still running while realhub_test ran (Critical Path: 285.84s), so listener's test could not start earlier. The cause is the build order of a cold build under --remote_accept_cached=false, not a scheduler that holds realhub alone.",
-    "CI does not build cold: it accepts cached results, so its test actions are ready together. Arm d-warm-three copies that. A warm-up invocation accepts cached results in one output base; then the brief's command, unchanged, runs in that output base, so its three tests run again, uncached and remote, and only Bazel's scheduler decides their placement. a-single-three runs first as the fourth cold sample.",
-    "Run 53260622213 read the workers from the gRPC log, but only as a count over all build actions. Version 3 of the driver tried to join each ActionResult.execution_metadata to the BEP attempt with the same start and duration. CORRECTION after run 53265037758: that join cannot identify a worker. Bazel 8.4.0 StandaloneTestStrategy takes the BEP attempt start from the client clock before the spawn is sent (line 325) and only the duration from the worker's result (line 736); the earlier claim here that the start came from execution_start_timestamp was wrong. No attempt matched, so each test's worker is UNKNOWN. This was deliberately not pursued: arm d-warm-three's gRPC log held exactly 3 executions on 3 different workers on 3 different nodes, so realhub_test shared no worker and no node with the tests it overlapped.",
-    "FINDING, what serialized the brief's command: build order, not a scheduler rule. Only 1 of 4 cold runs overlapped (53249660064, 53257189635 arm a, 53260622213, 53265037758 arm a). --remote_accept_cached=false forces a from-scratch build, and run 53260622213's console shows listener_serverchange_test still compiling and linking while realhub_test was testing. CI accepts cached builds, so warm arm d-warm-three is what CI sees: in run 53265037758 it placed testnats at 07:31:01.847Z +6.716 s, realhub at 07:31:01.849Z +29.103 s and listener at 07:31:02.029Z +44.907 s, all remote, uncached and PASSED.",
-    "This repository is public, so worker names leave the run only as hashes with a salt the run keeps in memory, as the brief's measure.py does: equal hashes mean the same worker, or the same node, within this run. The raw names of run 53260622213 are in its archive on INFRA-9347 only; its GitHub artifacts were deleted.",
-    "Chosen by BUILDS (INFRA-9385 owner). Nothing here changes the brief's command, its tags or its target settings."
-  ],
-  "head": "f0fcc5a2beacc5a31b8445ca5b21e54ffb00e016",
-  "second_ref": "0abe9deb01e1f82d73beea3edaf17ac0d1b21833",
-  "client": {
-    "cpus": 4,
-    "memory_gib": 16,
-    "shm": "1G",
-    "note": "GitHub's standard 4-vCPU, 16 GiB runner with /dev/shm at 1 GiB, the brief's --cpus 4 --mem 16Gi --shm 1Gi on the rocq/legion-ci route."
-  },
+  "head": "59f4cf0c5b834e5c4f810133293517e7b1bdb623",
+  "second_ref": "675c7b75e01d05903536ece0a3b0ff1798a47974",
+  "client": {"cpus": 4, "memory_gib": 16, "shm": "1G"},
   "inputs": [
-    {
-      "artifact": "realhub-1481-overlap-py@4",
-      "file": "realhub-1481-overlap-py",
-      "as": "measure.py",
-      "sha256": "e6a4ef6c98ca6f1e68afb3243396a46f5f60c4182ff602af24d21f28a7bb34ec",
-      "derived_from": "realhub-1481-overlap-py@3 sha256 a67bd685e6fe3409bddab363b9661905914bf11ac56789001c62f32a3fad3e2b, which run 53265037758 ran; v4 has the same code (its syntax tree without docstrings equals v3's) and corrects only the docstrings that said the BEP start came from the worker's clock"
-    },
-    {
-      "artifact": "realhub-1481-packed-driver-compression-py@1",
-      "file": "realhub-1481-packed-driver-compression-py",
-      "as": "packed-reader.py",
-      "sha256": "29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4",
-      "derived_from": "full-margin-15272-packed-driver@1 sha256 70f3e0c0a21c5d81210e3dfd197b299c1d7f583d94b9a2c11a778f821e0f7871; only remote_config's allowed set adds --remote_cache_compression"
-    },
-    {
-      "artifact": "full-margin-packed-helpers-py@1",
-      "file": "full-margin-packed-helpers-py",
-      "as": "packed-helpers.py",
-      "sha256": "76df4950b524fc0901570436cc9b6c27ca88977480c82f9b9ec9f3c07ef54d90"
-    }
+    {"artifact": "canary-measure.py", "file": "action-digests-measure.py", "as": "measure.py", "sha256": "2ca5e26ca5de9362f374ffae1b8afacf2e55aa6b5c49c6bf63cd9f590c5d3056"},
+    {"artifact": "shardlabel-action-digests-hosted-pyz@1", "file": "action-digests.pyz", "as": "action-digests.pyz", "sha256": "ffb29c8d83ade7386046ba2fc9fe2da758d99f1f8afb53b866236f73a674b895"},
+    {"artifact": "shardlabel-20470-hosted-canary-request-json@1", "file": "action-digests-canary-request.json", "as": "request.json", "sha256": "4920a975fb0b19768d274c8d0c399fd38c945464e81088b5f656819fa5103a1c"},
+    {"artifact": "realhub-1481-packed-driver-compression-py@1", "file": "realhub-1481-packed-driver-compression-py", "as": "packed-reader.py", "sha256": "29fcd126d177884cbf2dc4ae0eedb10ddac684c4d320de69512463d2cafedce4"}
   ],
   "argv": [
     "/work/in/measure.py",
-    "--inputs",
-    "/work/in",
-    "--out",
-    "/work/tmp/art/realhub-1481-warm",
-    "--only",
-    "a-single-three,warm-three,d-warm-three"
+    "--signed-cache-flags",
+    "LEGION_CI_REMOTE_FLAGS_FILE",
+    "--request-sha256",
+    "4920a975fb0b19768d274c8d0c399fd38c945464e81088b5f656819fa5103a1c",
+    "/work/in/request.json",
+    "/work/tmp/art/action-digests-canary"
   ],
-  "out": "/work/tmp/art/realhub-1481-warm",
-  "arms": [
-    "a-single-three",
-    "d-warm-three"
-  ],
+  "out": "/work/tmp/art/action-digests-canary",
+  "arms": ["base", "same", "plant", "head", "head_plant"],
   "deadline_seconds": 7200
 }
