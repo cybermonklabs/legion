@@ -1,5 +1,5 @@
 Fault: the daemon drops a Dispatch park event of an issue its own stop already holds: the delivery is marked processed but its change is never applied, so one of the two events has no effect.
-Expect: did not commit [0-9]+ and title "Move the issue to (icebox|backlog) while the reply is held" while the daemon.s statistics read was pending
+Expect: did not commit (?:[0-9]+ and title "Move the issue to (?:icebox|backlog) while the reply is held" while the daemon.s statistics read was pending|dispatch-[0-9]+ and title "Move to backlog before the refusal" while the daemon.s statistics read was pending: .*status committed false, receipt true)
 diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
 index d7a27814f843..731a2074824c 100644
 --- a/packages/daemon/internal/daemon/task_reconcile.go

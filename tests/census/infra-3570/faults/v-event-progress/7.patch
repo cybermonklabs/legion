@@ -1,5 +1,5 @@
 Fault: the daemon cancels its own model totals read as soon as the request frame is written to the worker, so the read ends as cancelled while the worker still holds the reply and before the event's effect commits.
-Expect: : before committing .*: the daemon.s model totals request ended: context canceled
+Expect: before committing "(?:First edit during the original request|Title that requests the first model count|Stop recorded while the daemon was down)" .*: the daemon.s model totals request ended: context canceled
 diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
 index 01566ab5bbd2..f816fa32db88 100644
 --- a/packages/daemon/internal/daemon/workflow_agent_reads.go

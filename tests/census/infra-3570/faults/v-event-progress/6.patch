@@ -1,11 +1,22 @@
-Fault: the daemon's deadline on the model totals read ends the read as a plain cancellation, so a read the deadline ended before an effect does not end as the daemon's deadline.
-Expect: the daemon.s deadline while the worker still holds the reply: held-read observation returned .*, want the read of an agent.s calls ran out its bound
+Fault: the daemon fires the statistics deadline as soon as it writes the request, before its worker sends an answer.
+Expect: before committing "(?:First edit during the original request|Title that requests the first model count|Stop recorded while the daemon was down)" .*: the daemon.s model totals request ended: the read of an agent.s calls ran out its bound
 diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
-index 01566ab5bbd2..016e2dc905a3 100644
 --- a/packages/daemon/internal/daemon/workflow_agent_reads.go
 +++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
-@@ -380,3 +380,3 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+@@ -379,4 +379,6 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 		bounded, cancel := context.WithCancelCause(ctx)
  		defer cancel(nil)
 -		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
-+		bound := clock.AfterFunc(streamDrainBound, func() { cancel(nil) })
++		expire := func() { cancel(errTotalsBound) }
++		bound := clock.AfterFunc(streamDrainBound, expire)
++		bounded = context.WithValue(bounded, shimwire.ModelTotals{}, expire)
  		defer bound.Stop()
+diff --git a/packages/daemon/internal/stream/conn.go b/packages/daemon/internal/stream/conn.go
+--- a/packages/daemon/internal/stream/conn.go
++++ b/packages/daemon/internal/stream/conn.go
+@@ -538,2 +538,5 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
+ 	}
++	if expire, ok := ctx.Value(shimwire.ModelTotals{}).(func()); ok {
++		expire()
++	}
+ 	select {
