@@ -298,31 +298,45 @@ func TestTheModelRoutesOfAStartCarryItsOwnHeaders(t *testing.T) {
 }
 
 // TestAnActorsOhMyPiStartSendsTheTagsOfItsSpecsIssue builds the Oh My Pi start of issue A and of
-// issue B in an actor, with the operator's model routes: the models.yml of each start carries
-// x-litellm-tags with legion-project and legion-issue of its own LEGION_ISSUE, on each provider and
-// on each model that names headers of its own, in place of the operator's header of that name in any
-// case. So a start that sends no header, or one fixed issue, fails.
+// issue B, of another Dispatch project, in an actor, with the operator's model routes: the
+// models.yml of each start carries x-litellm-tags with legion-project and legion-issue of its own
+// LEGION_ISSUE, on each provider, on each model that names headers of its own and on each model
+// override that names some, in place of the operator's header of that name in any case. So a start
+// that sends no header, one fixed issue or one fixed project fails.
 func TestAnActorsOhMyPiStartSendsTheTagsOfItsSpecsIssue(t *testing.T) {
 	t.Parallel()
-	for _, issue := range []string{testIssue, "LEGION-31"} {
-		t.Run(issue, func(t *testing.T) {
+	routes := strings.Replace(testModels, "gpt-6.1-sol: {contextWindow: 922000}", "gpt-6.1-sol: {contextWindow: 922000, headers: {X-LiteLLM-Tags: old}}", 1)
+	for _, tc := range []struct{ issue, tags string }{
+		{testIssue, "legion-project:LEGION,legion-issue:" + testIssue},
+		{"INFRA-12", "legion-project:INFRA,legion-issue:INFRA-12"},
+	} {
+		t.Run(tc.issue, func(t *testing.T) {
 			t.Parallel()
 			spec := issueSpec(t, claim.RoleTester, runtime.BackendOmp)
-			token, err := claim.NewToken(testProject, issue, claim.RoleTester)
+			token, err := claim.NewToken(testProject, tc.issue, claim.RoleTester)
 			if err != nil {
 				t.Fatal(err)
 			}
-			spec.Claim, spec.Tree, spec.Issue = token, issue, issue
-			frame := frameOf(t, input(t, spec))
-			if got := shimwire.EnvValue(frame.Env, "LEGION_ISSUE"); got != issue {
-				t.Fatalf("the start's LEGION_ISSUE is %q, want the spec's %q", got, issue)
+			spec.Claim, spec.Tree, spec.Issue = token, tc.issue, tc.issue
+			in := input(t, spec)
+			if in.OMPModels, err = actorstart.ParseOMPModels([]byte(routes), testGateway); err != nil {
+				t.Fatal(err)
+			}
+			frame := frameOf(t, in)
+			if got := shimwire.EnvValue(frame.Env, "LEGION_ISSUE"); got != tc.issue {
+				t.Fatalf("the start's LEGION_ISSUE is %q, want the spec's %q", got, tc.issue)
 			}
 			written := readWritten(t, frame.Files["omp-models.yml"])
 			anthropic, openai := written.Providers["anthropic"], written.Providers["openai"]
-			tags := "legion-project:LEGION,legion-issue:" + issue
+			override := map[string]string{}
+			if headers, ok := openai.ModelOverrides["gpt-6.1-sol"]["headers"].(map[string]any); ok {
+				for name, value := range headers {
+					override[name], _ = value.(string)
+				}
+			}
 			for name, headers := range map[string]map[string]string{
 				"the anthropic provider": anthropic.Headers, "the openai provider": openai.Headers,
-				"the openai model": openai.Models[0].Headers,
+				"the openai model": openai.Models[0].Headers, "the openai model override": override,
 			} {
 				var tagHeaders []string
 				for header := range headers {
@@ -330,8 +344,8 @@ func TestAnActorsOhMyPiStartSendsTheTagsOfItsSpecsIssue(t *testing.T) {
 						tagHeaders = append(tagHeaders, header)
 					}
 				}
-				if len(tagHeaders) != 1 || headers[runtime.SpendTagsHeader] != tags {
-					t.Errorf("%s of the start of %s has the headers %v, want one %s, %q", name, issue, headers, runtime.SpendTagsHeader, tags)
+				if len(tagHeaders) != 1 || headers[runtime.SpendTagsHeader] != tc.tags {
+					t.Errorf("%s of the start of %s has the headers %v, want one %s, %q", name, tc.issue, headers, runtime.SpendTagsHeader, tc.tags)
 				}
 			}
 			if anthropic.Models[0].Headers != nil {
