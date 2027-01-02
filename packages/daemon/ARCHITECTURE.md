@@ -678,6 +678,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed and no merger still at work; it reads no check or pull request for that decision, from GitHub or from the snapshot.
+  A merger whose task the plan dropped starts no more, so the daemon retires its launch in Dispatch once its process has ended and its launcher has no report left to send (`endMergersOfDroppedTasks` in `internal/daemon/task_launch_delivery.go`).
   Dispatch refuses a close it cannot verify, as with `CLOSE_CHECK_PENDING` until each required check passes; the daemon leaves the refusal standing and asks again at a later revision of the snapshot, as when a check result arrives.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
@@ -702,7 +703,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - `internal/core` holds pure decisions.
   A transition reads no clock, database, network or random source and starts no goroutine.
   The packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
-  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
+  Test files are outside that rule, and so is the test helper `core/lean/leanlink`, which imports `internal/testwait`.
+  `core/lean` holds no decisions: it holds the tools for the Lean copies of the cores, and depends on none of them.
 
 - `internal/corerun` applies each core event under its subject's lock, commits the next state with the effects in one transaction and delivers declared wait points through the `corerun.Core` interface.
   The cores define the decisions.

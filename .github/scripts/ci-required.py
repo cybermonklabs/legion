@@ -230,6 +230,9 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+TASK_GRAPH = 'packages/daemon/internal/core/taskgraph'
+TASK_GRAPH_LEAN = TASK_GRAPH + '/lean'
+LEAN_TOOLS = 'packages/daemon/internal/core/lean'
 # Any package of the daemon can take an advisory lock of a new class.
 LOCK_CLASSES = 'packages/daemon/internal/platform/pg/lockorder'
 # legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
@@ -296,7 +299,8 @@ RELATED_TESTS = {
                 'typecheck_readers_test'},
     FENCE: {'formal_model_dispatch_fence'},
     SERVED_ROUTES: {'no_database_test'},
-    AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
+    AGENT_SESSION_LEAN: {'modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
+    TASK_GRAPH_LEAN: {'modules_test', 'step_taskgraph_test'},
     LOCK_CLASSES: {'lockorder_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
@@ -800,8 +804,9 @@ def related_targets(changed, definitions, script_tests, census):
         targets[FENCE] = RELATED_TESTS[FENCE]
     if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
-    if any(within(name, AGENT_SESSION) for name in changed):
-        targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
+    for core, lean in ((AGENT_SESSION, AGENT_SESSION_LEAN), (TASK_GRAPH, TASK_GRAPH_LEAN)):
+        if any(within(name, core) or within(name, LEAN_TOOLS) for name in changed):
+            targets[lean] = RELATED_TESTS[lean]
     if 'tests/models' in changed or any(within(name, 'packages/daemon') for name in changed):
         targets[LOCK_CLASSES] = RELATED_TESTS[LOCK_CLASSES]
     if changed & {'', 'bazel/tools'}:
