@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The bundled `dispatch` has the command `goal`: a root architect that Legion started prints its goal context with it.
+time: 2027-01-02T14:41:18Z
+custom:
+  Issue: INFRA-8609

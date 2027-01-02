@@ -469,6 +469,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   },
   follow: SESSION_COMMAND,
   followers: SESSION_COMMAND,
+  goal: LEGION_AGENT_COMMAND,
   "handoff-read": SESSION_COMMAND,
   "handoff-write": SESSION_COMMAND,
   inbox: SESSION_COMMAND,
