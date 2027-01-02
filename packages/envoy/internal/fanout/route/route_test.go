@@ -614,7 +614,10 @@ func TestAWaitingListCountsWhateverTheMessageAtItsNumberIs(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
 			w.seq = 10
-			w.s.Load([]ListEntry{{Session: "ses_a", Kind: EntryList, Topics: []string{"notifications.team.alpha"}, Rights: rights("ctx-a"), Seq: 11, WriteID: "write-a"}})
+			w.s.Load([]ListEntry{
+				{Session: "ses_a", Kind: EntryList, Rights: rights("ctx-old"), Seq: 14, CountsFrom: 5, WriteID: "write-old"},
+				{Session: "ses_a", Kind: EntryList, Topics: []string{"notifications.team.alpha"}, Rights: rights("ctx-a"), Seq: 13, CountsFrom: 11, WriteID: "write-a"},
+			})
 			row.at(w)
 			if got := copied(w.send("notifications.team.alpha")); !slices.Equal(got, []string{"ses_a"}) {
 				t.Errorf("a list counts from 11, where %s stands: the message at 12 is copied for %v, want ses_a", row.name, got)
