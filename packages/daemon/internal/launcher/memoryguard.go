@@ -338,10 +338,20 @@ func protectAdapter(t *memoryguard.Table, adapter *memoryguard.Process, protecte
 func protectClaude(t *memoryguard.Table, parent *memoryguard.Process, protected map[int]bool) {
 	for _, p := range t.Children(parent.PID) {
 		protected[p.PID] = true
-		for _, server := range t.Children(p.PID) {
-			if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
-				protected[server.PID] = true
-			}
+		protectEnvoyServers(t, p.PID, protected, true)
+	}
+}
+
+func protectEnvoyServers(t *memoryguard.Table, parent int, protected map[int]bool, claude bool) {
+	for _, p := range t.Children(parent) {
+		program := filepath.Base(p.Exe)
+		switch {
+		case program == "agent-host" && argument(p, 1) == "serve":
+			protected[p.PID] = true
+		case program == "envoy" && argument(p, 1) == "mcp" && argument(p, 2) == "serve":
+			protected[p.PID] = true
+		case claude && strings.HasSuffix(argument(p, 1), claudeMCPServerSuffix):
+			protected[p.PID] = true
 		}
 	}
 }
@@ -357,10 +367,12 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 		for _, p := range t.Children(agent.PID) {
 			if filepath.IsAbs(binary) && p.Exe == binary && argument(p, 1) == "app-server" {
 				protected[p.PID] = true
+				protectEnvoyServers(t, p.PID, protected, false)
 			}
 		}
 		return
 	}
+	protectEnvoyServers(t, agent.PID, protected, false)
 	parents := []int{agent.PID}
 	for seen := map[int]bool{agent.PID: true}; len(parents) > 0; {
 		parent := parents[0]

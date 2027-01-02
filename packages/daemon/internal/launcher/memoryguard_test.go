@@ -3883,3 +3883,70 @@ func TestAMicroVMLauncherRunsNoGuardAndTellsTheKilledProcesssRoleAlone(t *testin
 		t.Fatalf("the launcher's memory guard lines are %q, want %q", got, ended)
 	}
 }
+
+func TestPodClassifierSparesEnvoyServersOfManagedHosts(t *testing.T) {
+	const (
+		initPID = 3500 + iota
+		shimPID
+		agentPID
+		hostPID
+		shellPID
+	)
+	const agentHost = "/opt/legion/bin/agent-host"
+	const envoy = "/opt/legion/bin/envoy"
+	exe := launcherExe(t)
+	for _, host := range []string{"claude", "codex", "omp"} {
+		t.Run(host, func(t *testing.T) {
+			pod := newGuardPod(t)
+			pod.addLauncher(exe, 0)
+			pod.add(
+				guardProcess{pid: initPID, ppid: guardSelf, exe: exe, args: []string{exe, "launcher", "role-init"}},
+				guardProcess{pid: shimPID, ppid: initPID, exe: exe, args: []string{exe, "worker-shim"}},
+			)
+			hostExe := "/opt/legion/bin/" + host
+			parent := hostPID
+			switch host {
+			case "claude":
+				pod.add(
+					guardProcess{pid: agentPID, ppid: shimPID, exe: exe, args: []string{exe, "claude-bridge", "--", hostExe}},
+					guardProcess{pid: hostPID, ppid: agentPID, exe: hostExe, args: []string{hostExe, "-p"}},
+				)
+			case "codex":
+				pod.add(
+					guardProcess{pid: agentPID, ppid: shimPID, exe: exe, args: []string{exe, "codex-bridge", "--", hostExe, "app-server"}},
+					guardProcess{pid: hostPID, ppid: agentPID, exe: hostExe, args: []string{hostExe, "app-server"}},
+				)
+			case "omp":
+				pod.add(guardProcess{pid: agentPID, ppid: shimPID, exe: hostExe, args: []string{hostExe, "--mode", "rpc"}})
+				parent = agentPID
+			}
+			pod.add(guardProcess{pid: shellPID, ppid: parent, exe: "/bin/sh", args: []string{"/bin/sh", "-c", "make"}})
+			cases := []struct {
+				name   string
+				parent int
+				exe    string
+				args   []string
+				spared bool
+			}{
+				{"agent-host serve", parent, agentHost, []string{agentHost, "serve", "--host", host}, true},
+				{"envoy mcp serve", parent, envoy, []string{envoy, "mcp", "serve"}, true},
+				{"agent-host version", parent, agentHost, []string{agentHost, "version"}, false},
+				{"envoy session list", parent, envoy, []string{envoy, "session", "list"}, false},
+				{"agent-host under a shell", shellPID, agentHost, []string{agentHost, "serve"}, false},
+				{"envoy under a shell", shellPID, envoy, []string{envoy, "mcp", "serve"}, false},
+				{"envoy-shaped argv", parent, "/bin/sh", []string{envoy, "mcp", "serve"}, false},
+			}
+			for i, tc := range cases {
+				pod.add(guardProcess{pid: shellPID + 1 + i, ppid: tc.parent, exe: tc.exe, args: tc.args})
+			}
+			managers := []*manager{{role: "tester", child: &child{pid: initPID}}}
+			classes := newPodClassifier(t.TempDir(), managers, &pidGuard{}, guardSelf).classify(scanTable(t, pod))
+			for i, tc := range cases {
+				want := memoryguard.Class{Role: "tester", Protected: tc.spared}
+				if got := classes[shellPID+1+i]; got != want {
+					t.Errorf("%s: class %+v, want %+v", tc.name, got, want)
+				}
+			}
+		})
+	}
+}
