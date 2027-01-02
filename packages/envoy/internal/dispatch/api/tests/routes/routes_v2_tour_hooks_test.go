@@ -38,12 +38,13 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 
 const tourWalkGroups = 2
 
-func inTourWalkGroups[S any](t *testing.T, steps []S, walk func(t *testing.T, steps []S)) {
+func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.TourStep)) {
 	t.Helper()
+	steps := testserver.TourSteps()
 	for group := range tourWalkGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
 			t.Parallel()
-			var dealt []S
+			var dealt []testserver.TourStep
 			for index := group; index < len(steps); index += tourWalkGroups {
 				dealt = append(dealt, steps[index])
 			}
@@ -92,7 +93,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		visits := apptest.VisitsOf(t, true, testserver.Toured)
-		inTourWalkGroups(t, testserver.TourSteps(), func(t *testing.T, steps []testserver.TourStep) {
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
 			contract := testserver.NewTourContract(t)
@@ -117,7 +118,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		inTourWalkGroups(t, testserver.TourSteps(), func(t *testing.T, steps []testserver.TourStep) {
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			tour := witnessedTour(t)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			contract := testserver.NewTourContract(t)
