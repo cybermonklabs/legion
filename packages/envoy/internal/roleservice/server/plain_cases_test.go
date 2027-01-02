@@ -62,6 +62,7 @@ const (
 	openWorkerAccount    = "system:serviceaccount:example-ns:example-open-worker"
 	privateWorkerAccount = "system:serviceaccount:example-ns:example-private-worker"
 	escapedWorkerAccount = "system:serviceaccount:example-ns:example-escaped-worker"
+	guestWorkerAccount   = "system:serviceaccount:example-ns:example-guest-worker"
 	roleServiceAccount   = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount      = "system:serviceaccount:example-ns:example-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
@@ -111,7 +112,7 @@ func startPrograms(t *testing.T) *programs {
 func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := startHubOn(t, roles.GroupListener, copies, hub)
-	p.startAuthService(t, testpg.URL(t))
+	p.startAuthService(t, testpg.URL(t), p.personSignIn(t, p.issuer.URL())...)
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
 	p.private = p.newSession(t, "ses_private", privateWorkerAccount, launcherAccount)
 	p.dispatch = p.newDispatch(t)
@@ -172,6 +173,19 @@ func showWhenFailed(t *testing.T, name string, process *cmdtest.Process) {
 	})
 }
 
+func (p *programs) personSignIn(t *testing.T, issuer string) []string {
+	t.Helper()
+	secret := filepath.Join(p.dir, "sign-in-secret")
+	require.NoError(t, os.WriteFile(secret, []byte("example-client-secret"), 0o600))
+	return []string{
+		"BROKER_SIGNIN=",
+		"BROKER_SIGNIN_ISSUER=" + issuer,
+		"BROKER_SIGNIN_CLIENT_ID=example-client",
+		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + secret,
+		"BROKER_SIGNIN_DOMAIN=" + signInDomain,
+	}
+}
+
 func (p *programs) startAuthService(t *testing.T, database string, settings ...string) {
 	t.Helper()
 	require.NoError(t, p.hubKeys.WriteSeeds(p.dir))
@@ -193,7 +207,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_API_ACCOUNTS=listener=" + listenerAccount,
 		"BROKER_SERVICE_LOGINS=legion-daemon=" + daemonAccount + " example-launcher=" + launcherAccount,
 		"BROKER_POD_REGISTRARS=" + strings.Join([]string{
-			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
+			daemonAccount + "=" + openWorkerAccount, daemonAccount + "=" + escapedWorkerAccount, daemonAccount + "=" + guestWorkerAccount, launcherAccount + "=" + privateWorkerAccount,
 		}, " "),
 		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
 		"BROKER_EXCHANGE_ACCOUNTS=" + strings.Join([]string{
@@ -201,6 +215,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 			openWorkerAccount + "=" + openProject + "=ada@example.com",
 			privateWorkerAccount + "=" + privateProject + "=grace@example.com",
 			escapedWorkerAccount + "=" + openProject + "=a&b<c>d@example.com",
+			guestWorkerAccount + "=" + openProject + "=guest@outside.example",
 		}, " "),
 		"BROKER_NATS_URLS=" + p.hub,
 		"BROKER_NATS_K8S_AUDIENCE=" + hubAudience,
@@ -478,7 +493,7 @@ func (p *programs) newSession(t *testing.T, sessionID, account, registrar string
 	require.NoError(t, err)
 	broker, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(p.broker), Key: key, Session: sessionID, HTTP: p.http,
-		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)),
+		Subject: cipherclient.NewProjectedToken(p.tokenFile(t, account, exchangeAudience, pod)), AsksMember: true,
 	})
 	require.NoError(t, err)
 	s, err := p.sessionOf(t, broker, sessionID)
@@ -843,6 +858,16 @@ func (p *programs) liveHolder(t *testing.T) {
 			require.Equal(t, p.receivesOnce(t, holder, item.PayloadSummary).EventID, answer.EventID)
 		})
 	}
+	t.Run("session-of-a-limited-member", func(t *testing.T) {
+		role := p.role(openProject)
+		holder, guest := p.hold(t, role), p.newSession(t, "ses_guest", guestWorkerAccount, daemonAccount)
+		item := messageOf(guest)(t, role)
+		answer := guest.send(t, item)
+		require.Equal(t, native.RoleSendAnswer{
+			PublicationID: item.DedupeKey, Outcome: native.RoleSendOutcomeDelivered, EventID: p.receivesOnce(t, holder, item.PayloadSummary).EventID,
+		}, answer)
+		require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNoLease}, guest.asks(t, role))
+	})
 }
 
 func (p *programs) noHolder(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ type roleSendRig struct {
 	broker string
 	dir    string
 	keys   map[string]string
+	words  sync.Map
 }
 
 type authorityOf func(*native.TokenAnswer) (stated bool)
@@ -87,6 +89,9 @@ func startRoleSendRig(t *testing.T, states authorityOf) *roleSendRig {
 			t.Errorf("the broker's answer: %v", err)
 		}
 		token, _ := body["access_token"].(string)
+		if request.PostForm.Get(oauthwire.FormMember) == "true" {
+			r.words.Store(token, native.TokenMemberFull)
+		}
 		introspected, err := r.introspect(request.Context(), token)
 		if err != nil {
 			t.Errorf("the introspection of the session's token: %v", err)
@@ -116,7 +121,9 @@ func (r *roleSendRig) introspect(ctx context.Context, token string) (oauthwire.I
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	answer.Authority, err = oauthwire.Authority(oauthwire.Claims{Person: answer.Person, ProjectScope: answer.ProjectScope, Projects: answer.Projects}, strings.Fields(answer.Scope))
+	word, _ := r.words.Load(token)
+	member, _ := word.(string)
+	answer.Authority, err = oauthwire.Authority(oauthwire.Claims{Person: answer.Person, ProjectScope: answer.ProjectScope, Projects: answer.Projects, Member: member}, strings.Fields(answer.Scope))
 	return answer, err
 }
 

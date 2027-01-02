@@ -1,0 +1,5 @@
+kind: Changed
+body: The description of `envoy_role_set` says which roles the agent of a person who sees only the projects that name them can hold, namely those of these projects alone. That of `envoy_role_get` says that such an agent learns of no holder but itself.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7181

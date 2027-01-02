@@ -415,6 +415,11 @@ The six share one module, which pins their dependency versions, and one image; t
   - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake.
     It gets values and the time, and it returns the next record or a refusal.
 
+    A limited member's session sees a public project only where its login names it (`Caller.Limited`): it holds roles of its own projects alone, none that belongs to no project, and gets no message that names another project.
+    A read of any other role answers `not_allowed`, and a send to one is refused with `topic_not_in_project`.
+    It learns of no holder but itself: for every other one, a read answers as for a role that nobody holds, a refused claim says only that another session holds the role, and the answer of a send names no holder.
+    Only a session that calls the service itself is judged so: a listener passes no member on, so no agent of a limited member may come through one.
+
   - `internal/rolemailbox` keeps the messages of each role, reads them in order, and ends each by a receipt, a refusal or its age.
     It asks the engine who may read and confirm, and what to say of an end, so it knows no lease and no project.
 
@@ -425,6 +430,7 @@ The six share one module, which pins their dependency versions, and one image; t
     Of the engine's packages they alone import the NATS client.
 
   - `internal/roleservice/server` is the program: the endpoints, the two connections, and what it passes on to a listener.
+    A listener is never told that a caller is a limited member's agent, so the service holds such a call to the rule itself: it passes on none for a project that the login does not name, and takes every holder but the caller out of the listener's answer.
     While `bus.HubGate` refuses the server of one of its connections, it is not ready, answers `unavailable` once it has started, and runs no pass.
 
   A caller is one that the NATS auth callout proved, and it has one address for a role, whichever side serves it: the interface `server.Sender` decides that for each send.
@@ -3521,16 +3527,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge socket ends a frame whose scope subject it cannot read, and the message is lost, so a release that writes a new kind of scope subject follows one that reads it.
   Dispatch's form preserves a direct Send's first-handling proof for its named session, with the same enrollment checks and separate authenticated origin record as the legacy subject; the other forms do not qualify as a direct Send.
   The private rule, the edge rule, the edge socket and the expiry record judge one scope of a copy that one function derives (`checkedCopyScope`, `cmd/listener/copy_scope.go`): its session from the subject it is stored and shown under, its projects and repository from that subject, the subject it was first read on and the text.
-  `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
+  An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
+
+- `internal/visible` decides what a reader may see of a copy, as one pure function that reads no store and no clock.
   The caller hands in the reader's rights, the copy with its trusted origin, what it knows of the private projects (the whole list, a part of it, that none was ever written, or nothing yet), and whether it knows the projects that neither the subjects nor the text show (`Copy.ProjectsKnown`).
   `visible.CopyOf` makes a copy only of a frame that `copyrules.ReadStoredFrame` has checked, and one that the check refused is withheld from every session (`forged_topic`).
   Where something that the caller does not know could change the answer, the answer is `NotNow`, without a text, and the caller asks again.
   A message of Slack, by its origin or its topic, waits so until the list of private projects is whole, and so does its expiry record.
   The text of every other answer is ready for the session: `visible.Judge` also takes out of it what a Dispatch event holds for the servers alone.
+  It also leaves a limited member's session nothing of a message's sender but the id, since the sender's title, folder, machine and roles can name a project that the member does not see.
   The listener and its expiry record keep no private-project rule of their own: both read a copy's projects and judge them through `internal/visible`.
   A copy whose subject or origin is a private name goes only to a session whose rights name the project of that name, whatever the list of private projects says, and one whose text is not the event of its name goes to nobody.
   A listener without a list judges such a copy too.
-  An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 
 - A copy that fan-out stores is judged two times by `internal/visible`: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
   The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.

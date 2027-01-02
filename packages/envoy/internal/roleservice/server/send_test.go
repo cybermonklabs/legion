@@ -39,7 +39,7 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 	newRig(t, url)
 	var next atomic.Pointer[native.RolePassAnswer]
 	listener := newStandIn(t, url, func(native.RolePassRequest) *native.RolePassAnswer { return next.Load() })
-	session, daemon := newSession(t, url, sender, named("INFRA")), newCaller(t, url, native.RoleCallerDaemon, "infra", "")
+	session, daemon := newSession(t, url, sender, full(named("INFRA"))), newCaller(t, url, native.RoleCallerDaemon, "infra", "")
 	refused := func(reason string) answered {
 		return answered{RoleSendAnswer: native.RoleSendAnswer{Outcome: native.RoleSendOutcomeRefused, Reason: reason}}
 	}
@@ -126,9 +126,9 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 			listenerAnswers := answersWith(row.status, row.body)(native.RolePassRequest{})
 			listenerAnswers.RetryAfterMS = row.retryAfterMS
 			next.Store(listenerAnswers)
-			from, scope := session, named("INFRA")
+			from, scope := session, full(named("INFRA"))
 			if row.fromDaemon {
-				from, scope = daemon, behind("daemon:infra", scope)
+				from, scope = daemon, behind("daemon:infra", named("INFRA"))
 			}
 			request := sendOf(t, fmt.Sprintf("publish.answer-%d", i), scope, row.fields)
 			if row.connectedOnly {
@@ -142,6 +142,94 @@ func TestEachAnswerOfTheListenerBecomesOneOutcome(t *testing.T) {
 			require.Equal(t, before+1, listener.count.Load(), "the hand-overs of one send")
 		})
 	}
+}
+
+func TestALimitedMembersAgentIsHeldToItsLoginWhereAListenerServesTheRole(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	conn := testnats.Connect(t, url)
+	pass := NewPass(conn, slog.New(slog.DiscardHandler), NewSends(metrics.New()))
+	var sent atomic.Pointer[native.RolePassAnswer]
+	listener := newStandIn(t, url, func(native.RolePassRequest) *native.RolePassAnswer { return sent.Load() })
+	var read atomic.Pointer[native.RoleLeaseRead]
+	var questions atomic.Int64
+	_, err := conn.Subscribe(native.RolePassReadSubject, func(message *nats.Msg) {
+		questions.Add(1)
+		body, err := native.EncodeRoleLeaseRead(*read.Load())
+		if err != nil || message.Respond(body) != nil {
+			t.Errorf("the stand-in could not answer: %v", err)
+		}
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+	limitedTo := func(projects ...string) native.CanonicalScope {
+		scope := named(projects...)
+		scope.Member = native.TokenMemberLimited
+		return scope
+	}
+	by := func(scope native.CanonicalScope) Caller {
+		return Caller{
+			Subject:  native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: sender, ContextID: sessionContext(t, sender, scope)},
+			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: sender, Session: sender, Scope: scope},
+		}
+	}
+	send := func(id string, scope native.CanonicalScope) (native.RoleSendAnswer, error) {
+		answer, err := pass.Send(t.Context(), by(scope), sendOf(t, id, scope, nil))
+		if err == nil {
+			_, unfit := native.EncodeRoleSendAnswer(answer)
+			require.NoError(t, unfit, "%+v", answer)
+		}
+		return answer, err
+	}
+	ask := func(scope native.CanonicalScope) native.RoleLeaseRead {
+		return pass.Read(t.Context(), by(scope), native.RoleLeaseReadRequest{Role: "reviewer", Project: "INFRA"})
+	}
+
+	for i, holder := range []string{"ses_holder", sender} {
+		kept := holder == sender
+		sent.Store(answersWith(http.StatusOK, listenerwire.PublishResponse{Envelope: storedMessage(), Holder: holder, HolderState: "live"})(native.RolePassRequest{}))
+		whole, err := send(fmt.Sprintf("publish.full-%d", i), full(named("INFRA")))
+		require.NoError(t, err)
+		require.Equal(t, holder, whole.Holder.Session)
+		cut, err := send(fmt.Sprintf("publish.limited-%d", i), limitedTo("INFRA"))
+		require.NoError(t, err)
+		require.Equal(t, native.RoleSendOutcomeDelivered, cut.Outcome)
+		require.Equal(t, kept, cut.Holder != nil, "a send hears of the holder %s", holder)
+
+		sent.Store(answersWith(http.StatusNotFound, listenerwire.RoleRefusal{Error: "lapsed", Reason: "holder_lapsed", Holder: holder, HolderEpoch: 7, HolderState: "gone"})(native.RolePassRequest{}))
+		whole, err = send(fmt.Sprintf("publish.lapsed-full-%d", i), full(named("INFRA")))
+		require.NoError(t, err)
+		require.Equal(t, native.RoleSendRefusalHolderLapsed, whole.Reason)
+		cut, err = send(fmt.Sprintf("publish.lapsed-%d", i), limitedTo("INFRA"))
+		require.NoError(t, err)
+
+		held := native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: holder, HolderState: native.HolderLive, LastSeen: new(int64(1))}}
+		read.Store(&held)
+		require.Equal(t, held, ask(full(named("INFRA"))))
+		wantRefused := native.RoleSendAnswer{PublicationID: cut.PublicationID, Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalUnclaimed}
+		wantRead := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
+		if kept {
+			wantRefused.Reason, wantRefused.Holder, wantRead = native.RoleSendRefusalHolderLapsed, whole.Holder, held
+		}
+		require.Equal(t, wantRefused, cut, "a refused send hears of the holder %s", holder)
+		require.Equal(t, wantRead, ask(limitedTo("INFRA")), "a read of the role that %s holds", holder)
+	}
+
+	sent.Store(answersWith(http.StatusConflict, listenerwire.APIError{Error: "the copy for ses_holder is not its own"})(native.RolePassRequest{}))
+	_, err = send("publish.text-full", full(named("INFRA")))
+	require.ErrorContains(t, err, "ses_holder")
+	_, err = send("publish.text-limited", limitedTo("INFRA"))
+	require.Equal(t, &RequestError{Status: http.StatusConflict, Message: "Conflict"}, err)
+
+	sends, reads := listener.count.Load(), questions.Load()
+	outside, err := send("publish.outside", limitedTo("CORE"))
+	require.NoError(t, err)
+	require.Equal(t, native.RoleSendAnswer{PublicationID: "publish.outside", Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalTopicNotInProject}, outside)
+	require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, ask(limitedTo("CORE")))
+	require.Equal(t, []int64{sends, reads}, []int64{listener.count.Load(), questions.Load()}, "no listener is asked about a project that the login does not name")
+	_, err = send("publish.outside-full", full(named("CORE")))
+	require.Error(t, err)
+	require.Equal(t, sends+1, listener.count.Load(), "a full member's send goes to the listener")
 }
 
 func TestTheHandOverCarriesTheSendAndItsVerifiedCaller(t *testing.T) {

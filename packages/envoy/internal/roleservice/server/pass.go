@@ -14,12 +14,16 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const listenerRefusedMode = "capability"
 
 // Pass has one listener serve what the role service does not, each over one NATS request. It is the Sender
 // that hands a send over and answers what the listener answered, and it asks who holds a role.
+//
+// No listener is told that a caller is Limited. So the Pass itself holds such a caller to the projects of its login,
+// and tells it of no holder but itself.
 type Pass struct {
 	conn   *nats.Conn
 	logger *slog.Logger
@@ -58,8 +62,11 @@ func (e ended) handover() string {
 
 // Send hands the send over, and counts and logs it.
 func (p *Pass) Send(ctx context.Context, caller Caller, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
-	begun := time.Now()
-	end := p.handOver(ctx, caller, request)
+	begun, by := time.Now(), callerOf(caller)
+	end := refused(request, native.RoleSendRefusalTopicNotInProject)
+	if mayPass(by, request.Project) {
+		end = p.handOver(ctx, caller, request)
+	}
 	p.sends.count(caller.kind(), end.outcome(), end.reason)
 	level := slog.LevelInfo
 	attrs := append(callerAttrs(caller),
@@ -76,7 +83,27 @@ func (p *Pass) Send(ctx context.Context, caller Caller, request native.RoleSendR
 		level = slog.LevelWarn
 	}
 	p.logger.LogAttrs(ctx, level, "role send", attrs...)
+	if by.Limited {
+		end = end.toldTo(by.Session)
+	}
 	return end.answer, end.err
+}
+
+func mayPass(by rolelease.Caller, project string) bool {
+	return !by.Limited || by.Sees(project, nil) == rolelease.Yes
+}
+
+func (e ended) toldTo(session string) ended {
+	if h := e.answer.Holder; h != nil && h.Session != session {
+		e.answer.Holder = nil
+		if e.answer.Reason == native.RoleSendRefusalHolderLapsed {
+			e.answer.Reason = native.RoleSendRefusalUnclaimed
+		}
+	}
+	if e.reason == listenerRefused {
+		e.err = &RequestError{Status: e.listenerStatus, Message: http.StatusText(e.listenerStatus)}
+	}
+	return e
 }
 
 func callerAttrs(caller Caller) []slog.Attr {
@@ -140,8 +167,15 @@ func (p *Pass) request(ctx context.Context, subject string, body []byte) (reply 
 // Read asks one listener who holds a role that a listener serves, and answers what it says. It is unavailable
 // without an answer that can be read, since then nobody knows whether the role has a holder.
 func (p *Pass) Read(ctx context.Context, caller Caller, ask native.RoleLeaseReadRequest) native.RoleLeaseRead {
+	by := callerOf(caller)
+	if !mayPass(by, ask.Project) {
+		return native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
+	}
 	answer, fault, err := p.holder(ctx, native.RolePassRead{Role: ask.Role, Project: ask.Project, Caller: caller.Verified})
 	if fault == "" {
+		if h := answer.Holder; by.Limited && h != nil && h.Session != by.Session {
+			return native.RoleLeaseRead{Result: native.LeaseResultNoLease}
+		}
 		return answer
 	}
 	attrs := append(callerAttrs(caller), slog.String("role", ask.Role), slog.String("project", ask.Project), slog.String("reason", fault))

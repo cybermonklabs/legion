@@ -56,7 +56,7 @@ const (
 // none: two such sessions are not known to belong to one person.
 //
 // Limited is a session of a person who sees no public project beside those that its token names, or of whom
-// nobody says that they see more.
+// nobody says that they see more. It hears of no holder but itself.
 //
 // Ceiling is what the listener that passed the call on serves. It limits nothing where it is not known: for a
 // listener of every project, and for a caller that calls the service itself.
@@ -106,9 +106,9 @@ func (c Caller) seesSession(h Holder, public Public) Answer {
 	switch {
 	case c.SeesAll, c.Kind != CallerSession && c.Kind != CallerUnnamed, h.Session == c.Session && c.Session != "":
 		return Yes
-	case !h.Sees.Known:
+	case c.Limited, !h.Sees.Known:
 		return No
-	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known && !c.Limited:
+	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known:
 		return Yes
 	}
 	seen := No

@@ -556,7 +556,9 @@ What a session sees goes by the person behind it, whom its scope tells by the wo
 - `full`: the projects that its token names, and each public one.
 
 - `limited`, or no word: the projects that its token names, and no other.
-  Such a session gets no role of another project, hears of no holder that has none of its projects, and reads a message as if each other project were private.
+  Such a session gets no role of another project, hears of no holder but itself, and reads a message as if each other project were private.
+  For a role that a listener serves, the service asks no listener about another project, and takes any other holder out of the listener's answer.
+  There `holder_lapsed`, which always names a holder, becomes `unclaimed`, and a refusal with a text of the listener's own gets the standard text of its status.
 
 Where a listener calls for a session, the scope never holds the word, and the session sees what a `full` one sees within the projects that the listener serves.
 

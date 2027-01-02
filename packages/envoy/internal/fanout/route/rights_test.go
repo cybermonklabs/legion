@@ -146,6 +146,25 @@ func TestMailUnderANameOfTheOldDelivery(t *testing.T) {
 	}
 }
 
+func TestALimitedMembersCopyNamesItsSenderByTheIDAlone(t *testing.T) {
+	t.Parallel()
+	sender := map[string]any{"session_id": "ses_x", "title": "a title", "directory": "/work/priv", "machine": "host-7", "roles": []string{"legion-priv-priv-7-implementer"}}
+	for context, shown := range map[string]map[string]any{"full": sender, limitedTo: {"session_id": "ses_x"}} {
+		t.Run(context, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withList(privates))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: context, Projects: []string{"ACME"}})
+			v := w.apply(w.message(agentA, envelope(agentA, "sender", sender)))
+			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) {
+				t.Fatalf("copies for %v, want ses_a", got)
+			}
+			if got, want := bodyOf(t, v.Copies[0]).Body, string(envelope(agentA, "sender", shown)); got != want {
+				t.Errorf("the copy holds %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestAMessageOfNoKnownProjectArrivesOnlyForWhoSeesEveryProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -217,6 +236,30 @@ func TestSlackAndProjectMailWaitForTheListOfPrivateProjects(t *testing.T) {
 			v := w.apply(w.message(row.subject, envelope(row.subject, "source", row.source)))
 			if len(v.Copies) != row.copied || len(v.Behind) != row.behind {
 				t.Errorf("%s: %d copies and %d behind, want %d and %d (%+v)", row.name, len(v.Copies), len(v.Behind), row.copied, row.behind, v)
+			}
+		})
+	}
+}
+
+func TestALimitedMemberGetsOnlyTheRoleMessagesOfItsOwnProjects(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project, context string
+		copied                 int
+	}{
+		{"a public project that the rights do not name", "ACME", "full", 1},
+		{"the same for a limited member", "ACME", limitedTo, 0},
+		{"a limited member's own project", "BETA", limitedTo, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t, withList(privates))
+			w.entry(entryText{Session: "ses_a", Kind: EntryList, Context: row.context, Projects: []string{"BETA"}})
+			topic := contracts.RoleSubject(row.project, "lead")
+			m := w.message(agentA, envelope(topic, "role", "lead", "source_session", "ses_x"))
+			m.First = topic
+			if v := w.apply(m); len(v.Copies) != row.copied {
+				t.Errorf("a role's message of %s: %d copies, want %d (%+v)", row.name, len(v.Copies), row.copied, v)
 			}
 		})
 	}

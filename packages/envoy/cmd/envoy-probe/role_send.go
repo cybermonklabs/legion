@@ -183,7 +183,7 @@ func signInRoleSender(lookup func(string) (string, bool)) (*roleSender, error) {
 	}
 	sender.client, err = cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(getenv(cipherclient.BrokerURLVar)), Key: key, Subject: identity, Session: sender.session,
-		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+		Projects: projects, AsksMember: true, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
 	})
 	if err != nil {
 		return nil, err

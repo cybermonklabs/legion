@@ -87,6 +87,21 @@ func TestALimitedMemberSeesTheProjectsOfItsTokenAlone(t *testing.T) {
 		t.Errorf("%d more pushes tell the holder of a message that it does not see", n)
 	}
 
+	neighbour := r.agentOfMember(native.TokenMemberLimited, lovelace, "ses_neighbour", "ACME")
+	neighbour.beat()
+	if got := neighbour.asks(); got.Result != native.LeaseResultNoLease {
+		t.Errorf("another limited session of the role's project asks who holds the role and hears %+v", got)
+	}
+	if got := neighbour.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther || got.Holder != nil {
+		t.Errorf("it claims the role and hears %+v, want that another session holds it", got)
+	}
+	if got := r.send(neighbour.by, reviewer, "of-a-neighbour", "a word"); got.Outcome != rolelease.SendDelivered || got.Holder != nil {
+		t.Errorf("it writes to the role and hears %+v, want a delivery that names no holder", got)
+	}
+	if got := a.asks(); got.Holder == nil || got.Holder.Session != "ses_a" {
+		t.Errorf("the holder asks who holds the role and hears %+v, want itself", got)
+	}
+
 	for member, want := range map[string]native.LeaseResult{native.TokenMemberLimited: native.LeaseResultNotAllowed, native.TokenMemberFull: native.LeaseResultLease} {
 		wantSent := native.RoleSendAnswer{Outcome: rolelease.SendRefused, Reason: rolelease.SendNotInProject}
 		if member == native.TokenMemberFull {

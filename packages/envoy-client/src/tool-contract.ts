@@ -326,6 +326,7 @@ export const envoyToolSpecs = [
     description:
       "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
       "A session holds one role: a new role gives the older one back, and a role that Legion gave stays. " +
+      "An agent of a person who sees only the projects that name them can hold a role of those projects alone, and none that belongs to no project. " +
       "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.setRole,
@@ -335,6 +336,7 @@ export const envoyToolSpecs = [
     description:
       "Find a role's holder. Read `holder_state` and `last_seen` when Envoy returns them. " +
       "A refusal may name a holder that is not live. Envoy can report `unclaimed` if you cannot see the holder. " +
+      "An agent of a person who sees only the projects that name them learns of no holder but itself. " +
       "A lookup never releases a claim. " +
       SESSION_STATE_GUIDE,
     arguments: (schema) => ({ role: schema.string() }),

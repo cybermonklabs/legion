@@ -97,7 +97,7 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 		{"a session of a public project, to the daemon through an edge listener that does not serve it", works, daemonThroughEdge, everyoneSees, native.LeaseResultLease},
 		{"a session of a private project, to the daemon through an edge listener that does not serve it", secret, daemonThroughEdge, private, native.LeaseResultLease},
 		{"a session that names no project, to the daemon through an edge listener", projectless, daemonThroughEdge, everyoneSees, native.LeaseResultLease},
-		{"a session of its project, to a limited one", heldBy(), limited("s2", "ACME"), everyoneSees, native.LeaseResultLease},
+		{"a session of its project, to a limited one", heldBy(), limited("s2", "ACME"), everyoneSees, native.LeaseResultNoLease},
 		{"a session of a public project, to a limited one", works, limited("s2", "ACME"), everyoneSees, native.LeaseResultNoLease},
 		{"a session that names no project, to a limited one", projectless, limited("s2", "ACME"), everyoneSees, native.LeaseResultNoLease},
 		{"a limited session, of a public role that its token does not name", heldBy(), limited("s2", "CORE"), everyoneSees, native.LeaseResultNotAllowed},

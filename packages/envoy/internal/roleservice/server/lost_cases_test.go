@@ -136,25 +136,17 @@ type signIns struct {
 
 func (s *signIns) settings(t *testing.T, dispatch *dispatchAnswers) []string {
 	t.Helper()
-	file := func(name, text string) string {
-		path := filepath.Join(s.dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
-		return path
-	}
-	return []string{
-		"BROKER_ACCESS_TOKEN_SECONDS=" + strconv.Itoa(int(tokenLife/time.Second)),
-		"BROKER_PROJECT_ACCESS_URL=" + dispatch.address,
-		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + file("dispatch-token", dispatch.Token),
-		"BROKER_SIGNIN=",
-		"BROKER_SIGNIN_ISSUER=" + s.google.URL(),
-		"BROKER_SIGNIN_CLIENT_ID=example-client",
-		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + file("sign-in-secret", "example-client-secret"),
-		"BROKER_SIGNIN_DOMAIN=" + signInDomain,
-		"BROKER_SIGNIN_DEVICE_AUDIENCE=" + signInAudience,
-		"BROKER_GOOGLE_OIDC_ISSUER=" + s.google.URL(),
-		"BROKER_GOOGLE_OIDC_AUDIENCE=" + boxAudience,
-		"BROKER_VM_SERVICES=example-fleet=" + boxAccount,
-	}
+	token := filepath.Join(s.dir, "dispatch-token")
+	require.NoError(t, os.WriteFile(token, []byte(dispatch.Token), 0o600))
+	return append(s.personSignIn(t, s.google.URL()),
+		"BROKER_ACCESS_TOKEN_SECONDS="+strconv.Itoa(int(tokenLife/time.Second)),
+		"BROKER_PROJECT_ACCESS_URL="+dispatch.address,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+token,
+		"BROKER_SIGNIN_DEVICE_AUDIENCE="+signInAudience,
+		"BROKER_GOOGLE_OIDC_ISSUER="+s.google.URL(),
+		"BROKER_GOOGLE_OIDC_AUDIENCE="+boxAudience,
+		"BROKER_VM_SERVICES=example-fleet="+boxAccount,
+	)
 }
 
 func (s *signIns) identity(t *testing.T, email, audience, kind string) proofOfIdentity {
