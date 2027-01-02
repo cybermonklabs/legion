@@ -588,6 +588,9 @@ func (f *fakeGitHub) compare(w http.ResponseWriter, req *request, fault int) {
 	if !ok {
 		f.t.Errorf("%s compares no head with a base", req)
 	}
+	if q := req.Query; len(q) != 2 || q.Get("per_page") != "1" || q.Get("page") != "2" {
+		f.t.Errorf("%s: a compare asks for page 2 of one commit", req)
+	}
 	f.mu.Lock()
 	merged := f.merged[head]
 	f.mu.Unlock()
@@ -598,9 +601,9 @@ func (f *fakeGitHub) compare(w http.ResponseWriter, req *request, fault int) {
 	shaped["base_commit"].(map[string]any)["sha"] = head
 	if merged {
 		shaped["merge_base_commit"].(map[string]any)["sha"] = head
-		maps.Copy(shaped, map[string]any{"status": "ahead", "ahead_by": 3, "behind_by": 0})
+		maps.Copy(shaped, map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0, "total_commits": 1})
 	} else {
-		maps.Copy(shaped, map[string]any{"status": "diverged", "ahead_by": 2, "behind_by": 5})
+		maps.Copy(shaped, map[string]any{"status": "diverged", "ahead_by": 1, "behind_by": 5, "total_commits": 1})
 	}
 	var signed int
 	switch fault {

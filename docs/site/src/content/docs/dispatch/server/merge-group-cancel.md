@@ -15,7 +15,9 @@ A run that was not cancelled yet goes on to its end unless another event's pass,
 
 GitHub answers a force-cancel of a run that has ended with 409, which counts as accepted.
 A page of a hundred runs passes the client's 1 MiB answer limit, so `runsPageSize` is small.
-In a pass, the worker does not ask again after an answer over that limit or a missing read grant, because each attempt would fail the same way.
+The compare of a removed head with the base takes up to 16 MiB (`githubapp.PollResponseLimit`) instead: GitHub sends the head commit in it whole, with its signed text, which holds the commit's whole message.
+That compare asks for its second page of one commit, which holds no changed file.
+In a pass, the worker does not ask again after an answer over its read's limit or a missing read grant, because each attempt would fail the same way.
 
 When the statement that records a force-cancel's attempt fails, the write may still have committed; when the one that records its answer fails, the row can stay `attempting`.
 In both cases the pass lets its claim lapse instead of releasing the event.

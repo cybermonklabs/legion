@@ -21,7 +21,11 @@ import (
 )
 
 func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
-	body, status, header, err := c.Read(ctx, token, path)
+	return c.readRepositoryJSONWithin(ctx, token, path, repoFull, responseLimit, handled...)
+}
+
+func (c *Client) readRepositoryJSONWithin(ctx context.Context, token, path, repoFull string, limit int64, handled ...int) ([]byte, int, error) {
+	body, status, header, err := c.ReadWithin(ctx, token, path, limit)
 	if err != nil {
 		return nil, status, err
 	}

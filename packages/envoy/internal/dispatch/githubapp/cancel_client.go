@@ -139,25 +139,32 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 // is recorded under the installation's scope, and a 401, or a 403 that is no rate limit, drops the
 // token (refused).
 func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) ([]byte, int, http.Header, error) {
+	return c.ReadWithin(ctx, owner, repo, path, etag, responseLimit)
+}
+
+// ReadWithin is Read with the caller's own body limit, for an answer that can pass 1 MiB, such as
+// a compare's, which holds each commit it names whole with its signed text; a body past limit is a
+// *ResponseTooLargeError.
+func (c *CancelClient) ReadWithin(ctx context.Context, owner, repo, path, etag string, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
 	if err := cancelReadPath(owner, repo, path); err != nil {
 		return nil, 0, nil, err
 	}
-	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag)
+	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag, limit)
 	return body, status, header, err
 }
 
 // read sends one GET with the scoped read token and forgets a token GitHub refused.
 // Callers validate the repository path before constructing target.
-func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag string) ([]byte, int, http.Header, *github.Response, error) {
+func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag string, limit int64) ([]byte, int, http.Header, *github.Response, error) {
 	token, err := c.token(ctx, owner, repo, cancelReads)
 	if err != nil {
 		return nil, 0, nil, nil, err
 	}
 	body, status, header, response, err := c.client.readRESTResponse(Unconditional(ctx), http.MethodGet, target, token.token,
-		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
+		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: limit, raw: true}, nil)
 	if err == nil {
 		c.refused(owner, repo, cancelReads, token, status, rateLimitAt(status, header, body, c.client.limitNow()) != nil)
 	}
@@ -181,7 +188,7 @@ func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path stri
 	return c.client.walkPages(path, pageWalk{perPage: perPage, consecutive: true}, func(target string, page int) (*github.Response, bool, error) {
 		var response *github.Response
 		ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
-			body, status, header, last, err := c.read(ctx, owner, repo, target, "")
+			body, status, header, last, err := c.read(ctx, owner, repo, target, "", responseLimit)
 			response = last
 			return body, status, header, err
 		}

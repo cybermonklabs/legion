@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Three GitHub reads now take an answer of up to 16 MiB in place of 1 MiB, because GitHub sends each commit they name whole, with its signed text, which holds the commit's whole message.
+  One long squash message put each answer that named its commit past the 1 MiB response limit.
+  The merge window's read of classic branch protection (GET /branches/{branch}) failed while such a commit was the tip of the default branch, and the readiness sweep then counted only approvals at the head.
+  The merge-group cancel's compare of a removed group's head with the base failed, so the pass ended failed and cancelled no run.
+  The task archive check's compare of a retained revision with its tag failed, so the archive was refused as one that does not reach the revision.
+  The cancel's compare also asks for its second page of one commit, which holds no changed file.
+time: 2027-01-02T09:48:32Z
+custom:
+    Issue: INFRA-7964

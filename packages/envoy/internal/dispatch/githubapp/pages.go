@@ -665,12 +665,13 @@ type BranchRuleEvidence struct {
 // protection.enabled of GET /repos/{owner}/{repo}/branches/{branch}, which contents read answers.
 // The rules of a branch (BranchRuleChecks) hold rulesets alone, and reading what a classic rule
 // requires of reviews needs administration read, so a caller that needs those settings must take
-// true as unknown.
+// true as unknown. GitHub's answer holds the branch's tip commit whole, with its signed text,
+// which holds the commit's whole message, so the read takes an answer within PollResponseLimit.
 func (c *Client) ClassicBranchProtection(ctx context.Context, token, owner, repo, branch string) (bool, error) {
 	if c == nil {
 		return false, ErrNoAppKey
 	}
-	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/branches/"+url.PathEscape(branch), owner+"/"+repo)
+	body, _, err := c.readRepositoryJSONWithin(ctx, token, RepoPath(owner, repo)+"/branches/"+url.PathEscape(branch), owner+"/"+repo, PollResponseLimit)
 	if err != nil {
 		return false, err
 	}
