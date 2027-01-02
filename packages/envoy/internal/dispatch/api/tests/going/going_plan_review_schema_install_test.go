@@ -88,7 +88,9 @@ func TestAnApprovedDocumentChangeThatTwoInstallsOvertakeIsMadeOnce(t *testing.T)
 }
 
 // The write of an approved row parses its document's text, so a document that holds a block whose
-// pointer breaks a rule by then refuses it: the row fails, and it makes nothing.
+// pointer breaks a rule refuses it: the row fails, and it makes nothing. The block is in the document
+// before the plan shows it: one put in after the approval is a change of the text, and the row waits
+// for approval again.
 func TestAnApprovedDocumentChangeOverABlockWhosePointerBreaksARuleIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range documentRows {
@@ -97,15 +99,15 @@ func TestAnApprovedDocumentChangeOverABlockWhosePointerBreaksARuleIsRefused(t *t
 			w := newHeaderCommandWitness(t)
 			issue := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Harbour access plan", gateOpensAt+"\n")
 			document := issue.PrimaryArtifactID
-			path, client := w.Propose(t, "Change the opening time of the north gate.", row.change(t, w.Alice, issue.Key, document))
-			plan := w.ReadPlan(t, path)
-			apitest.RequireTaken(t, "the approval", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 			if err := api.ServerDepsForTest(w.Server).Docs.Evict(t.Context(), document); err != nil {
 				t.Fatalf("close the room of %s: %v", document, err)
 			}
 			if err := docs.AppendTaskWithNoRoleForTest(t.Context(), w.Db, document); err != nil {
 				t.Fatal(err)
 			}
+			path, client := w.Propose(t, "Change the opening time of the north gate.", row.change(t, w.Alice, issue.Key, document))
+			plan := w.ReadPlan(t, path)
+			apitest.RequireTaken(t, "the approval", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 			run, step := apitest.ClaimCommandRows(t, client, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"), []int{0})
 			given := run.Rows[0]
 			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
