@@ -565,7 +565,7 @@ test("on a phone an issue and its question that wait on a long address keep to t
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });
 
-test("a limited member's page draws their project and their pin, reads the project's issues, and asks /api/v1 for no list", async ({
+test("a limited member's sidebar and settings draw their project, its lists of issues are read, and /api/v1 is asked for no list", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -574,6 +574,7 @@ test("a limited member's page draws their project and their pin, reads the proje
   const done = await createIssue({ project: "CORE", title: "Finished work" });
   await createIssue({ project: "OPS", title: "Other work" });
   await patchIssue(done.key, { status: "done" });
+  await putProjectDefaultRepository("CORE", "example-org/widgets");
   await putProjectAccessPerson("CORE", "bob@example.com");
   await putIssueState(open.key, { pinned: true }, { login: "bob@example.com" });
   const context = await asUser(browser, "bob@example.com");
@@ -600,6 +601,11 @@ test("a limited member's page draws their project and their pin, reads the proje
     await expect(sidebar.getByText("Operations")).toHaveCount(0);
     const finished = await keysOf("/projects/CORE/issues?view=done&sort=key", "status", "done");
     expect(finished).toEqual([done.key]);
+    await page.goto("/settings");
+    await expect(
+      page.getByRole("textbox", { exact: true, name: "Default repository of CORE" })
+    ).toHaveValue("example-org/widgets");
+    await expect(page.getByRole("textbox", { name: "Default repository of OPS" })).toHaveCount(0);
     expect(lists.filter(({ url }) => url.startsWith("/api/v1/"))).toEqual([]);
   } finally {
     await context.close();
