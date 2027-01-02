@@ -5782,7 +5782,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each stored path has a random id, its link, and a move names the link that it read at its start: a request that names another one is late and changes nothing, so the operator, who can give a path a new link, needs no record of a move to end it.
   A host behind a listener's relay never signs in at the hub, so a listener can tell the broker that it is about to serve such a session, and the broker then stores the old path for one that has none and that the hub would let in on it.
   It does so too where the hub refuses the session's token only because its entry leaves the hub out: nobody but the listener serves that session.
-  The listener in this repository does not say so yet.
+  A listener says so with each registration, each heartbeat and each relay socket that it opens, and with no other request.
+  Only an answer to a question that said so lets it serve such a request: one that it keeps from another request can say that no path is stored, and the hub can let the session in on the new path meanwhile.
+  It says so with the one question that it asks for the request in any case, and so before it has checked the request's proof and topics.
+  A registration that it then refuses can have stored the old path, which loses no mail, since the session's next token names that path.
+  A listener whose account may not say so serves by the stored path alone, which a session without one does not have.
   A session's login ends at most ten minutes after the hub's own time of its request, and the hub asks before the path is read, so a change can say from when on no login judged by the path before it is left.
   The end of every login, a service's too, is the hub's time plus the span that the auth service counts, never a time of the auth service's own clock, since the hub's clock ends the login.
 
