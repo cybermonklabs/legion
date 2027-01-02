@@ -125,6 +125,23 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTe
 					t.Fatal(err)
 				}
 			}
+			for _, statement := range []string{
+				`create table scratch_log (n bigserial, at timestamptz default clock_timestamp(), pid int default pg_backend_pid(), tx bigint default txid_current(), what text, kind text, id text, more text)`,
+				`create function scratch_note() returns trigger language plpgsql security definer as $$ begin
+				  if tg_table_name = 'search_items_queue' then
+				    if tg_op = 'DELETE' then insert into scratch_log (what, kind, id, more) values ('queue delete', old.kind, old.item_id, old.id::text); else insert into scratch_log (what, kind, id, more) values ('queue ' || lower(tg_op), new.kind, new.item_id, new.id::text); end if;
+				  elsif tg_table_name = 'search_items' then
+				    if tg_op = 'DELETE' then insert into scratch_log (what, kind, id, more) values ('item delete', old.kind, old.id, left(old.text, 80)); else insert into scratch_log (what, kind, id, more) values ('item ' || lower(tg_op), new.kind, new.id, left(new.text, 80)); end if;
+				  else insert into scratch_log (what, kind, id, more) values ('version ' || lower(tg_op), 'document', new.artifact_id::text, new.number || ' ' || new.created_at); end if;
+				  return null; end $$`,
+				`create trigger zz_scratch after insert or update or delete on search_items_queue for each row execute function scratch_note()`,
+				`create trigger zz_scratch after insert or update or delete on search_items for each row execute function scratch_note()`,
+				`create trigger zz_scratch after insert or update on artifact_versions for each row execute function scratch_note()`,
+			} {
+				if _, err := run.database.Pool.Exec(context.Background(), statement); err != nil {
+					t.Fatalf("SCRATCH %v", err)
+				}
+			}
 			began := time.Now()
 			followWritesWithinTheLatency(t, run, 250*time.Millisecond)
 			var left int
@@ -316,6 +333,7 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 					if late := read.Sub(write.sent); late > time.Duration(20*(dumped+1))*time.Second {
 						dumped++
 						t.Logf("SCRATCH the %s of %s %s is %v late; %d writes wait", stage.name, write.item.key.kind, write.item.key.id, late.Round(time.Second), len(waiting))
+						scratchItem(t, server.database, write.item.key.id)
 						scratchDump(t, server.database, dumped == 2)
 						if dumped == 5 {
 							t.Fatalf("SCRATCH stalled")
@@ -406,4 +424,32 @@ func scratchNumber(name string, otherwise int) int {
 		return n
 	}
 	return otherwise
+}
+
+func scratchItem(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	for _, q := range []string{
+		`select format('ITEM log %s %s pid=%s tx=%s %s %s | %s', n, at, pid, tx, what, kind, more) from scratch_log where id = $1 order by n`,
+		`select format('ITEM version %s %s markdown=%s', number, created_at, left(markdown, 60)) from artifact_versions where artifact_id = $1::text::uuid order by number`,
+		`select format('ITEM document_search number=%s %s search=%s', number, created_at, left(search::text, 60)) from document_search where artifact_id = $1::text::uuid`,
+		`select format('ITEM stored ctid=%s xmin=%s xmax=%s kind=%s written_at=%s text=%s', ctid, xmin, xmax, kind, written_at, left(text, 80)) from search_items where id = $1`,
+		`select format('ITEM stored by kind and id: ctid=%s text=%s', ctid, left(text, 80)) from search_items where kind = 'document' and id = $1`,
+		`select format('ITEM log near it %s %s pid=%s tx=%s %s %s %s', n, at, pid, tx, what, kind, id) from scratch_log where n between (select max(n) - 25 from scratch_log where id = $1) and (select max(n) + 25 from scratch_log where id = $1) order by n`,
+	} {
+		rows, err := database.Pool.Query(context.Background(), q, id)
+		if err != nil {
+			t.Logf("SCRATCH %v", err)
+			continue
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err == nil {
+				t.Logf("SCRATCH %s", line)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Logf("SCRATCH %v", err)
+		}
+	}
 }
