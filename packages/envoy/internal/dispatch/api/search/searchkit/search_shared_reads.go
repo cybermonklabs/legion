@@ -235,17 +235,17 @@ func (r *sharedReads) end(ctx context.Context) {
 }
 
 func searchNearestParts(kinds SearchKinds) [][]string {
-	var messages, others []string
+	var asks, others []string
 	for index, kind := range SearchIndexedKinds {
 		switch {
 		case (kinds.candidateKinds()|searchMeaningUnindexedKinds)&(1<<index) != 0:
-		case index == searchMessageKind:
-			messages = append(messages, kind)
+		case index == searchAskKind:
+			asks = append(asks, kind)
 		default:
 			others = append(others, kind)
 		}
 	}
-	return slices.DeleteFunc([][]string{messages, others}, func(part []string) bool { return len(part) == 0 })
+	return slices.DeleteFunc([][]string{asks, others}, func(part []string) bool { return len(part) == 0 })
 }
 
 func searchAsOfNearestQuery(versions store.TextVersions, scope meaningProjectScope, kinds SearchKinds, read []string) string {

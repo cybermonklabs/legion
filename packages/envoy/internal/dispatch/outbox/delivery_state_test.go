@@ -121,7 +121,7 @@ func TestDeliveryStateLostTakeKeepsSingleAcksAndRefusals(t *testing.T) {
 	result := outcome{
 		id: id, state: backedOff, attempts: 9, delay: &delay, failure: "stale",
 		reached:   []string{"notifications.agent.single", "notifications.agent.batched"},
-		batched:   []string{"notifications.agent.batched"},
+		whileHeld: []string{"notifications.agent.batched"},
 		refused:   []refusedDestination{{subject: "notifications.agent.refused", err: invalidDirectSubject}},
 		owedKnown: true, owed: []string{}, owedSeq: 9,
 	}

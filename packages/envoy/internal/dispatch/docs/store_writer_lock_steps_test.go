@@ -673,7 +673,7 @@ func newDocsWriterRig(t *testing.T) *docsWriterRig {
 	t.Helper()
 	database, service := blockIndexService(t)
 	rig := &docsWriterRig{database: database, service: service}
-	rig.versioned = writeDocumentThroughTheRequestPathAs(t, service, database, letteredDocumentID, "lock-steps-versioned", "# Versioned\n\nThe first paragraph.\n")
+	rig.versioned = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-versioned", "# Versioned\n\nThe first paragraph.\n")
 	rig.asked = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked", "# Asked\n\nThe first paragraph.\n")
 	rig.askedLive = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked-live", "# Asked live\n\nThe first paragraph.\n")
 	ctx := context.Background()

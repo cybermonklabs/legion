@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -244,15 +243,10 @@ func commentPayload(body string) model.CommentEventPayload {
 	return model.CommentEventPayload{Comment: model.Comment{Body: body}}
 }
 
-func (rig *privacyRig) storeParties(t *testing.T, agents ...string) string {
+func (rig *privacyRig) storeDirectPost(t *testing.T, author model.Actor, agent string) string {
 	t.Helper()
-	id, parties := uuid.NewString(), []string{"person:alice"}
-	for _, agent := range agents {
-		parties = append(parties, graphstore.PartySession(agent))
-	}
-	rig.write(t, "store the parties of a direct message", func(tx pgx.Tx, _ *events.Broker, by model.Actor) error {
-		return graphstore.Write(t.Context(), tx, []graphstore.Node{graphstore.MessageNode(id, "", parties, by, time.Now())}, nil)
-	})
+	id := uuid.NewString()
+	apitest.SeedExec(t, rig.Database, "store a direct post", `insert into comments (id, direct_session_id, author, body) values ($1, $2, $3, 'stored')`, id, agent, author)
 	return id
 }
 
@@ -269,6 +263,18 @@ func directDelivery(id, agent, title string) model.Event {
 	}}
 }
 
+func directComment(id, agent, body string) model.Event {
+	payload := commentPayload(body)
+	payload.ID, payload.DirectSessionID = id, &agent
+	return model.Event{Type: "comment.created", Payload: payload}
+}
+
+func directCommentDelivery(id, agent, failure string) model.Event {
+	return model.Event{Type: "comment.delivery", Payload: model.CommentDeliveryEventPayload{
+		CommentID: id, Attempt: 1, Delivery: "btw", SessionID: &agent, Target: "session:" + agent, State: "failed", Error: failure, DirectSessionID: &agent,
+	}}
+}
+
 type writtenEvent struct {
 	name          string
 	event         model.Event
@@ -282,8 +288,9 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 	mark := func(login, agent string) model.Event {
 		return model.Event{Type: "user_agent_state.updated", Payload: model.UserAgentStateEventPayload{Login: login, SessionID: agent}}
 	}
-	hiddenConversation, openConversation := rig.storeParties(t, vaultAgent), rig.storeParties(t, openAgent)
-	fromHiddenAgent := rig.storeParties(t, openAgent, vaultAgent)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	toHiddenAgent, toOpenAgent := rig.storeDirectPost(t, alice, vaultAgent), rig.storeDirectPost(t, alice, openAgent)
+	fromHiddenAgent := rig.storeDirectPost(t, model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: vaultAgent}}, openAgent)
 	return []writtenEvent{
 		{"a comment on a public issue", model.Event{IssueKey: open, Type: "comment.created", Payload: commentPayload("hello")}, true, true},
 		{"a comment on a hidden issue", model.Event{IssueKey: vault, Type: "comment.created", Payload: commentPayload(vaultWords)}, false, false},
@@ -295,11 +302,16 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
 		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, Supersedes: vaultWords}}, false, false},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
-		{"a conversation with a hidden agent", directMessage(hiddenConversation, vaultAgent, vaultWords), false, false},
-		{"a conversation with a public agent", directMessage(openConversation, openAgent, "hello"), true, false},
-		{"a delivery to a public agent", directDelivery(openConversation, openAgent, "hello"), true, false},
-		{"a hidden agent's conversation with a public agent", directMessage(fromHiddenAgent, openAgent, vaultWords), false, false},
+		{"a message to a hidden agent", directMessage(toHiddenAgent, vaultAgent, vaultWords), false, false},
+		{"a message to a public agent", directMessage(toOpenAgent, openAgent, "hello"), true, false},
+		{"a delivery of a message to a public agent", directDelivery(toOpenAgent, openAgent, "hello"), true, false},
+		{"a hidden agent's message to a public agent", directMessage(fromHiddenAgent, openAgent, vaultWords), false, false},
 		{"a delivery of a hidden agent's message to a public agent", directDelivery(fromHiddenAgent, openAgent, vaultWords), false, false},
+		{"a direct post to a hidden agent", directComment(toHiddenAgent, vaultAgent, vaultWords), false, false},
+		{"a direct post to a public agent", directComment(toOpenAgent, openAgent, "hello"), true, false},
+		{"a delivery of a direct post to a public agent", directCommentDelivery(toOpenAgent, openAgent, "hello"), true, false},
+		{"a hidden agent's direct post to a public agent", directComment(fromHiddenAgent, openAgent, vaultWords), false, false},
+		{"a delivery of a hidden agent's direct post to a public agent", directCommentDelivery(fromHiddenAgent, openAgent, vaultWords), false, false},
 		{"another person's mark on a hidden agent", mark(bob, vaultAgent), false, false},
 		{"a full member's own mark on a hidden agent", mark(carol, vaultAgent), true, false},
 		{"a limited member's own mark on a hidden agent", mark(dave, vaultAgent), false, true},
@@ -370,7 +382,8 @@ func TestAPageGetsOnlyTheEventsThatItsReaderMaySee(t *testing.T) {
 			retitled := rig.retitleVault(t)
 			names[retitled] = "the new title of a hidden child of a public issue"
 			want[bob] = append(want[bob], retitled)
-			names[rig.append(t, directMessage(uuid.NewString(), openAgent, "hello"))] = "a message whose parties are not stored"
+			names[rig.append(t, directMessage(uuid.NewString(), openAgent, "hello"))] = "a message that no row holds"
+			names[rig.append(t, directComment(uuid.NewString(), openAgent, "hello"))] = "a direct post that no row holds"
 			from := statements.Count()
 			if replayed {
 				for login, page := range pages {
@@ -521,7 +534,7 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	}
 	conversation := func(t *testing.T, rig *privacyRig) model.Event {
 		t.Helper()
-		return directMessage(rig.storeParties(t, openAgent), openAgent, vaultWords)
+		return directComment(rig.storeDirectPost(t, model.Actor{Kind: "user", ID: "alice"}, openAgent), openAgent, vaultWords)
 	}
 	for _, tc := range []struct {
 		name, login string
@@ -734,10 +747,10 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 }
 
 // TestAPageAsksOnceForAllTheAgentsThatItsEventsName writes a hundred deliveries to an agent of a hidden project, two answers in a
-// conversation with a visible agent that each cite a question on a document, two states of a check with their results and a comment that
-// the hidden agent wrote. A page that reads them all at once asks one question about agents, as many as for the comment alone, one about
-// the messages that are answered, one about the cited questions and one about the results, and shows the deliveries without the agent's
-// title. Controls: while every project is public it asks nothing, and shows the title.
+// conversation with a visible agent, one of them as an older build wrote it, that each cite a question on a document, two states of a
+// check with their results and a comment that the hidden agent wrote. A page that reads them all at once asks one question about agents,
+// as many as for the comment alone, one about the posts that are answered, one about the cited questions and one about the results, and
+// shows the deliveries without the agent's title. Controls: while every project is public it asks nothing, and shows the title.
 func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	t.Parallel()
 	const title = "quarry survey"
@@ -750,8 +763,13 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 		MessageID: "2b1f6f0e-4d0c-4b7e-9a55-0c9b7d6e5f4a", Attempt: 1, Delivery: "steer", SessionID: vaultAgent, Target: "session:" + vaultAgent, Title: title, State: "delivered",
 	}
 	cited := []model.ChangedReference{{Kind: "ask", ID: "1f7b2c90-6a3e-4d18-8c55-7e2a9d0b4c63", ArtifactID: new("6c9d0e41-3b7a-4f25-9e10-2a8c5b7d1f34")}}
-	answer := model.MessageEventPayload{ReplyBody: "The quay floods.", ThreadTarget: "session:" + openAgent, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Message: model.Message{
-		Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new("5d1c7a52-0b57-4a5e-8a43-5b8f6d1f7c20"), Deliveries: []model.MessageDelivery{},
+	const answered = "5d1c7a52-0b57-4a5e-8a43-5b8f6d1f7c20"
+	messageAnswer := model.MessageEventPayload{ReplyBody: "The quay floods.", ThreadTarget: "session:" + openAgent, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Message: model.Message{
+		Body: "Not today.", Target: new("session:" + openAgent), InReplyTo: new(answered), Deliveries: []model.MessageDelivery{},
+	}}
+	commentAnswer := model.CommentEventPayload{ReplyBlockProjects: &[]string{}, ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: cited}, Comment: model.Comment{
+		Body: "Not today.", DirectSessionID: new(openAgent), ReplyTo: new(answered), Answers: new(answered),
+		ReplyBlock: &model.ReplyBlock{Node: "comment/" + answered, BlockID: "b1", Text: "The quay floods."},
 	}}
 	for name, row := range map[string]struct {
 		open                                               func(*testing.T, pgx.QueryTracer, bool) *privacyRig
@@ -767,18 +785,21 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 			statements := &apitest.PoolStatements{}
 			rig := row.open(t, statements, false)
 			page := rig.open(t, carol)
-			answer := answer
-			answer.Message.ID = rig.storeParties(t, openAgent)
+			messageAnswer, commentAnswer := messageAnswer, commentAnswer
+			messageAnswer.ID = rig.storeDirectPost(t, model.Actor{Kind: "user", ID: "alice"}, openAgent)
+			commentAnswer.ID = messageAnswer.ID
+			answers := []model.Event{{Type: "message.answered", Payload: messageAnswer}, {Type: "comment.created", Payload: commentAnswer}}[:row.answers]
 			since := apitest.EventHead(t, rig.Database)
 			state := model.CheckStateChangedEventPayload{Issue: rig.public, PullRequests: []int{}, Checks: []string{}, Roles: []string{"tester"},
 				Results: []string{"3c7e1d64-2f0b-4d5c-8a19-6e4f0b7c9d21"}}
 			rig.write(t, "the deliveries, the answers and the states", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
 				planted := slices.Concat(
-					slices.Repeat([]model.Event{{IssueKey: &rig.public, Type: "message.delivery", Actor: by, Payload: delivery}}, row.deliveries),
-					slices.Repeat([]model.Event{{Type: "message.answered", Actor: by, Payload: answer}}, row.answers),
-					slices.Repeat([]model.Event{{IssueKey: &rig.public, Type: model.CheckStateChangedEventType, Actor: by, Payload: state}}, row.states),
+					slices.Repeat([]model.Event{{IssueKey: &rig.public, Type: "message.delivery", Payload: delivery}}, row.deliveries),
+					answers,
+					slices.Repeat([]model.Event{{IssueKey: &rig.public, Type: model.CheckStateChangedEventType, Payload: state}}, row.states),
 				)
 				for _, event := range planted {
+					event.Actor = by
 					if _, err := broker.Append(t.Context(), tx, event); err != nil {
 						return err
 					}
@@ -796,7 +817,7 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 				switch {
 				case strings.Contains(statement.Sql, "as roster(id)"):
 					aboutAgents++
-				case strings.Contains(statement.Sql, "from messages m where m.id = any"):
+				case strings.Contains(statement.Sql, "select c.id::text from comments c where c.id = any"):
 					aboutAnswer++
 				case strings.Contains(statement.Sql, "r.role from check_results r"):
 					aboutResults++
@@ -805,7 +826,7 @@ func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 				}
 			}
 			if aboutAgents != row.aboutAgents || aboutAnswer != row.aboutAnswer || aboutResults != row.aboutResults || aboutCited != row.aboutCited {
-				t.Errorf("the page asked %d questions about agents, %d about answered messages, %d about check results and %d about cited items, want %d, %d, %d and %d",
+				t.Errorf("the page asked %d questions about agents, %d about answered posts, %d about check results and %d about cited items, want %d, %d, %d and %d",
 					aboutAgents, aboutAnswer, aboutResults, aboutCited, row.aboutAgents, row.aboutAnswer, row.aboutResults, row.aboutCited)
 			}
 			if public := row.aboutAgents == 0; row.deliveries > 0 && page.names(title) != public {

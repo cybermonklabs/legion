@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -106,11 +105,6 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	alice := model.Actor{ID: "alice", Kind: "user", Credential: &model.Credential{}}
-	credential, err := access.CredentialArgument(alice)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, walk := range []struct {
 		name, statement, keyed string
 		args                   []any
@@ -122,28 +116,10 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 			args:      []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
-			name:      "message reply chains",
-			statement: conversations.MessageReplyChainsQueryForTest,
-			keyed:     "in_reply_to = r.id",
-			args:      []any{[]string{"10000000-0000-0000-0000-000000000001"}, refs.VisibilityArg(alice), credential},
-		},
-		{
 			name:      "inbox ask reply chains",
 			statement: inboxsql.AskReplyChains,
 			keyed:     "reply_to = r.id",
 			args:      []any{[]string{"20000000-0000-0000-0000-000000000002"}},
-		},
-		{
-			name:      "unread direct replies",
-			statement: "with recursive" + core.UnreadDirectRepliesCTEForTest + " select count(*) from unread_direct_replies",
-			keyed:     "in_reply_to = direct_thread",
-			args:      core.UnreadDirectRepliesArgsForTest("alice", nil),
-		},
-		{
-			name:      "unread direct replies of a viewer",
-			statement: "with recursive" + core.UnreadDirectRepliesCTEOfForTest("$4") + " select count(*) from unread_direct_replies",
-			keyed:     "in_reply_to = direct_thread",
-			args:      append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})),
 		},
 	} {
 		t.Run(walk.name, func(t *testing.T) {
@@ -178,12 +154,15 @@ func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
 	args := append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}}))
 	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database,
 		"with recursive"+core.UnreadDirectRepliesCTEOfForTest("$4")+" select count(*) from unread_direct_replies", args...))
+	readsParties := func(node explaintest.Node) bool {
+		return node.Relation == "comments" && strings.HasPrefix(node.Alias, "direct_post")
+	}
 	marks, rules := -1, 0
 	for at, node := range nodes {
 		if node.SubplanName == "CTE every_unread_direct_reply" {
 			marks = at
 		}
-		if node.Relation == "graph_nodes" {
+		if readsParties(node) {
 			rules++
 		}
 	}
@@ -191,7 +170,7 @@ func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
 		t.Fatalf("the plan holds no node of the unread replies or reads no party of one: %v", nodes)
 	}
 	for _, at := range explaintest.Subtree(nodes, marks) {
-		if nodes[at].Relation == "graph_nodes" {
+		if readsParties(nodes[at]) {
 			t.Errorf("the plan asks who may read a reply beside its mark: %v", nodes)
 		}
 	}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While no project is private, an event no longer costs Dispatch one database read for each open page. The pages of a process share one read that says whether a project is private and who is a limited member, and events that wait for a page take it once. So events reach many open pages sooner. Once a project is private, and for a limited member, each page reads what its reader sees as before. No page shows more than it did.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-7177
