@@ -1,0 +1,98 @@
+package checks
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchops/results"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+// ResultOperations binds the operations of the results to handlers that run on the server that server
+// answers.
+func ResultOperations(server func() *core.Server) []routing.Binding {
+	handle := resultHandlers{server}
+	return []routing.Binding{
+		routing.BindPlain(results.List, handle.list, routing.Hooks{}),
+		routing.BindPlain(results.Read, handle.read, routing.Hooks{}),
+	}
+}
+
+type resultHandlers struct{ server func() *core.Server }
+
+func (h resultHandlers) list(ctx context.Context, in *results.ListInput) (*results.ListOutput, error) {
+	s := &Server{Server: h.server()}
+	if err := beginResultsRead(ctx, in.Form); err != nil {
+		return nil, err
+	}
+	// Huma passes an empty value over, and the list would then hold every result.
+	sent := in.Address().Query()
+	if sent.Has("check") && in.Check == "" {
+		return nil, core.InputErrorf("check", apicode.InvalidInput, "check names one check of the issue's Verification document by its block id")
+	}
+	if sent.Has("commit") && !commitid.Valid(in.Commit) {
+		return nil, core.InputErrorf("commit", apicode.InvalidInput, "commit must be a commit of %s", commitid.Words)
+	}
+	page, err := results.Pages.Open(in.TokenPage)
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.listResults(ctx, in.Filters, page)
+	if err == nil {
+		err = s.completeResults(ctx, &in.Chain, in.Form, in.Issue, list.Items)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &results.ListOutput{Body: list}, nil
+}
+
+func (h resultHandlers) read(ctx context.Context, in *results.ReadInput) (*results.ReadOutput, error) {
+	s := &Server{Server: h.server()}
+	if err := beginResultsRead(ctx, in.Form); err != nil {
+		return nil, err
+	}
+	row, err := s.readResult(ctx, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	rows := []results.ListedResult{row}
+	if err := s.completeResults(ctx, &in.Chain, in.Form, row.CheckIssueKey, rows); err != nil {
+		return nil, err
+	}
+	return &results.ReadOutput{Body: rows[0]}, nil
+}
+
+func beginResultsRead(ctx context.Context, form results.Form) error {
+	request, _ := routing.RequestOf(ctx)
+	httpanswer.DeclareReadBound(request.Writer(), apiissues.CheckResultsReadBound)
+	return apiform.RefuseFormAtCut(ctx, form.Standing(), "include=standing", "where a result stands is a read of the present")
+}
+
+// completeResults adds to rows, which are results of the issue's checks, what the request wants beside what
+// is stored of them.
+func (s *Server) completeResults(ctx context.Context, chain *routing.Chain, form results.Form, issue string, rows []results.ListedResult) error {
+	if form.Standing() {
+		caller, _, err := chain.Callers().Admitted()
+		if err != nil {
+			return err
+		}
+		credential := caller.(model.Actor).Credential
+		if err := s.addStanding(ctx, issue, credential != nil && credential.ReadOnly, rows); err != nil {
+			return err
+		}
+	}
+	trees := s.ReadDisplayTrees(ctx, chain.Header(texttrees.Header) == "1")
+	for index := range rows {
+		trees.Text(&rows[index].ObservedTree, rows[index].Observed)
+	}
+	trees.Resolve()
+	return nil
+}
