@@ -51,6 +51,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	}
+	if err := e.answerQueuedStarts(ctx, tx, *issue, fact.Launch); err != nil {
+		return intake.Result{}, err
+	}
 	var hold func(id int64, issue string)
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
@@ -59,6 +62,34 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
+}
+
+// StartCatchUpSource is the source of the events that StartCatchUpEvent names.
+const StartCatchUpSource = "outbox"
+
+// StartCatchUpEvent names the event that is applied once the launch of the architect has a catch-up for its start row.
+func StartCatchUpEvent(architect claim.Token, row int64, launch uint64) string {
+	return fmt.Sprintf("start-running:%s:%d:%d", architect, row, launch)
+}
+
+func (e *Engine) answerQueuedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) error {
+	architect, err := record.OwnerClaim(issue)
+	if err != nil {
+		return err
+	}
+	run, err := e.store.RoleRun(ctx, tx, architect, issue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	for _, queued := range run.Queued {
+		if !queued.Request.TellsCatchUp() {
+			continue
+		}
+		if _, err := e.store.MarkProcessed(ctx, tx, StartCatchUpSource, StartCatchUpEvent(architect, queued.ID, launch)); err != nil {
+			return fmt.Errorf("mark the start of outbox row %d as answered by a catch-up of %s: %w", queued.ID, issue.Key, err)
+		}
+	}
+	return nil
 }
 
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {

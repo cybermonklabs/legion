@@ -51,6 +51,7 @@ An effect here is something the daemon did, as the receiver saw it: a process th
 Each case counts those effects; a notice row published twice, or a notice whose text matches one already published for the same issue and input, fails the case.
 `TestParentWaitsLive` and `TestParentWaitsWithoutAChildInputLive` end by comparing the stand-in's final ledger with the takes and close requests they advertise, over 2 seconds: any take beyond them, a refused or not-ready attempt included, and any close request beyond them, fails the case.
 A person's move of the child after its close is a new input: the notices the daemon writes after that move are counted apart from the ones before it.
+A start of the issue's architect is a new input for the catch-ups queued after it, and for no other notice: the daemon tells a running architect its tree at each start that no catch-up queued later has told it.
 A notice row the outbox writes but never publishes is not an effect and is listed, not counted: for example, a catch-up that a newer catch-up for the same architect replaced before it was sent.
 
 | Row | Part | Order on the task wire | Held events the row sends |

@@ -4674,12 +4674,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
 		}
-		if !payload.News && !payload.RetroWake && payload.OwnerStep == nil &&
-			supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
+		if payload.TellsCatchUp() && supervise.SaidReady(state) {
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}
-			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
+			if _, err := intake.ApplyFact(ctx, r.pool, workflow.StartCatchUpSource, workflow.StartCatchUpEvent(token, row.ID, machine.Claim().Generation),
 				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation,
 					Paced: true}, r.handlers...); err != nil {
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)

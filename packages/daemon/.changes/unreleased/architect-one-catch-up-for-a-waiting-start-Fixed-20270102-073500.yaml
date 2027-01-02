@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  An architect no longer gets the same catch-up of its tree twice when a start of it waited while
+  its process became ready, for example after a restart of the daemon. The daemon sent one catch-up
+  when the architect was ready and a second one when the waiting start reached the running
+  architect, so the architect spent a turn on a message that it had already read. A start that the
+  daemon queues after a catch-up still brings a catch-up of its own.
+time: 2027-01-02T07:35:00Z
+custom:
+    Issue: architect-one-catch-up-for-a-waiting-start

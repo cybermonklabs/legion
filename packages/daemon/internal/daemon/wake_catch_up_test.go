@@ -366,6 +366,85 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	}
 }
 
+func TestAStartQueuedBeforeACatchUpBringsItsRunningArchitectNoSecondOne(t *testing.T) {
+	t.Parallel()
+	const start, ready, readyBefore = "start", "ready", "ready of the launch before"
+	for _, tc := range []struct {
+		name  string
+		order []string
+		want  int
+	}{
+		{name: "a start queued before its architect's ready", order: []string{start, ready}, want: 1},
+		{name: "a start queued after the catch-up of its architect's ready", order: []string{ready, start}, want: 2},
+		{name: "two starts queued before the first one's catch-up", order: []string{ready, start, start}, want: 2},
+		{name: "a start queued before the ready of a launch that ended before its catch-up went", order: []string{start, readyBefore}, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architect, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
+				Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: 2, State: supervise.StateReady})
+			if err != nil {
+				t.Fatalf("create the ready architect claim: %v", err)
+			}
+			now := wakeOrigin
+			clock := func() time.Time { return now }
+			engine := wakeEngine(records, nil, clock)
+			handlers := []intake.Handler{engine, admit.New(records, engine, 2, "legion", quietLogger())}
+			runtime := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
+			publisher := &holderPublisher{}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+				trees: outboxTreeStore(t, pool), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+				handlers: handlers, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+			drain := func() {
+				t.Helper()
+				for range 2 {
+					if err := runner.RunOnce(ctx); err != nil {
+						t.Fatalf("drain the outbox: %v", err)
+					}
+				}
+			}
+
+			for i, step := range tc.order {
+				if step == start {
+					enqueueOutbox(t, pool, records, startRow(t, "LEGION-1", wakeOrigin.Add(time.Duration(i+1)*time.Minute)))
+					continue
+				}
+				held := architect.Claim()
+				if step == readyBefore {
+					held.Generation--
+				}
+				if err := runtime.applyTerminal(ctx, held, supervise.StateReady); err != nil {
+					t.Fatalf("apply the architect's ready: %v", err)
+				}
+				drain()
+			}
+			for range tc.order {
+				now = now.Add(time.Minute)
+				drain()
+			}
+
+			if rows := outboxRows(t, pool); rows != 0 {
+				t.Fatalf("%d outbox rows left, want none: each start ran and each catch-up went", rows)
+			}
+			_, delivered := publisher.snapshot()
+			var told []string
+			for _, published := range delivered {
+				if notice := published.payload.(record.Notice); notice.Kind == "catch-up" {
+					told = append(told, fmt.Sprintf("launch %d: %s", notice.CatchUp.Launch, notice.Reason))
+				}
+			}
+			if len(told) != tc.want {
+				t.Fatalf("the architect was told %d catch-ups, want %d: %q", len(told), tc.want, told)
+			}
+		})
+	}
+}
+
 func TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

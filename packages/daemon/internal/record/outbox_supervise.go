@@ -115,6 +115,11 @@ func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEn
 
 func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
 
+// TellsCatchUp reports whether an architect that already runs when the start reaches it is told its tree by a catch-up.
+func (r SuperviseRequest) TellsCatchUp() bool {
+	return r.StartsWork() && r.Role == claim.RoleArchitect && !r.RetroWake && r.OwnerStep == nil
+}
+
 // HeldAcceptanceArchitect identifies the root architect of a task held at acceptance.
 func HeldAcceptanceArchitect(issue Issue, role claim.Role) bool {
 	return claim.IsTreeArchitect(role, issue.Key, issue.Tree) &&
