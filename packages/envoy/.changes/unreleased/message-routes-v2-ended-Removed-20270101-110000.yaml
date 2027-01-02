@@ -18,6 +18,8 @@ body: |-
   | `POST /api/v2/messages/{id}/replies` | `POST /api/v2/comments/{id}/replies`, with `target` |
 
   A comment route ignores a field that it does not know, so a request that still sends `in_reply_to` there stores a post that answers nothing. On an issue, a post with one mention of a session that Dispatch does not know waits for that session where a person wrote it, and fails where an agent did; the message route kept both.
+
+  A session's post on an issue that names nobody stood under **All** in the issue's Threads when it came by the message route. By the comment route it stands under **Agents**, unless the request sets `note: true`. So a program that posts for everyone on an issue sends `note: true`. A person's post needs no `note`.
 time: 2027-01-01T11:00:00Z
 custom:
   Issue: INFRA-10495
