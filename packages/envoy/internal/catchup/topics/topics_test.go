@@ -128,7 +128,7 @@ func TestEachReasonOfATopic(t *testing.T) {
 	})
 }
 
-func TestATopicIsCoveredAsFanOutMatchesIt(t *testing.T) {
+func TestASubjectIsCoveredByARightInEitherFormOfItsTopic(t *testing.T) {
 	t.Parallel()
 	subjects := []string{
 		contracts.DispatchIssueSubject("ACME", "ACME-7", "issue.updated"), contracts.DispatchIssueSubject("ACME", "ACME-70", "issue.updated"),

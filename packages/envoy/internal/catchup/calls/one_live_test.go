@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/program"
 )
 
 const (
@@ -130,6 +131,14 @@ func TestWhoMayReadACIEventByItsNumber(t *testing.T) {
 	require.Equal(t, "github", event.Source)
 	require.Equal(t, message, s.says("message", follower, byList(asked)))
 
+	watcher, err := program.Name("https://cluster.example", "system:serviceaccount:billing:watch")
+	require.NoError(t, err)
+	s.follows(watcher, "notifications.github.acme.widgets.ci.>")
+	everyones := s.calls.settings.MayFollow
+	s.calls.settings.MayFollow = func(string) ([]string, error) { return []string{publicTopic}, nil }
+	require.Equal(t, message, s.says("message", watcher, byList(asked)), "a replica with an older file passes over a topic of the program's list")
+	s.calls.settings.MayFollow = everyones
+
 	const elsewhere = "ses_e"
 	s.follows(elsewhere, "notifications.github.acme.gadgets.ci.>")
 	s.says("not_for_you", elsewhere, byList(asked))
@@ -155,7 +164,7 @@ func TestWhoMayReadACIEventByItsNumber(t *testing.T) {
 
 	otherMailbox := asked
 	otherMailbox.Copy = &native.SessionCopyPlace{MailboxID: "mail-b." + lossValue, Session: owed, Seq: asked.Copy.Seq}
-	_, err := s.one(s.replica, owed, otherMailbox)
+	_, err = s.one(s.replica, owed, otherMailbox)
 	require.Equal(t, &Refused{Code: "other_mailbox", MailboxID: mailIdentity}, err)
 
 	const next = "ses_n"

@@ -1,6 +1,6 @@
 # nats-topics-short-form-covers-nothing: a right in the short form of an issue's topic covers none of its events, which come on the full one.
 # package: ./internal/catchup/topics/
-# must fail: TestATopicIsCoveredAsFanOutMatchesIt
+# must fail: TestASubjectIsCoveredByARightInEitherFormOfItsTopic
 # must fail: TestEachReasonOfATopic/either_form_of_an_issues_topic
 --- a/packages/envoy/internal/catchup/topics/topics.go
 +++ b/packages/envoy/internal/catchup/topics/topics.go
