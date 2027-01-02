@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	apicontext "context"
+
+	"github.com/sjawhar/envoy/dispatchops/issuemap"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -38,31 +40,31 @@ const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueGatedStepsStatementForTest = issueGatedStepsStatement
 
-type IssueMapArrowForTest = issueMapArrow
+type IssueMapArrowForTest = issuemap.IssueMapArrow
 
 type IssueMapCardFieldsForTest struct {
-	IssueMapHead issueMapHead
+	IssueMapHead issuemap.IssueMapHead
 }
 
-type IssueMapCardForTest = issueMapCard
+type IssueMapCardForTest = issuemap.IssueMapCard
 
-type IssueMapHeadForTest = issueMapHead
+type IssueMapHeadForTest = issuemap.IssueMapHead
 
-type IssueMapLaneForTest = issueMapLane
+type IssueMapLaneForTest = issuemap.IssueMapLane
 
 type IssueMapLinkForTest = issueMapLink
 
 type IssueMapNodeForTest = issueMapNode
 
-type IssueMapOutsideForTest = issueMapOutside
+type IssueMapOutsideForTest = issuemap.IssueMapOutside
 
 type IssueMapOutsideIssueForTest = issueMapOutsideIssue
 
 var IssueMapPrioritiesStatementForTest = issueMapPrioritiesStatement
 
-type IssueMapResponseForTest = issueMapResponse
+type IssueMapResponseForTest = issuemap.IssueMapResponse
 
-type IssueMapTooLargeForTest = issueMapTooLarge
+type IssueMapTooLargeForTest = issuemap.IssueMapTooLarge
 
 const IssueMapWalkBoundForTest = IssueMapWalkBound
 
@@ -87,8 +89,8 @@ var LayoutIssueMapForTest = layoutIssueMap
 
 const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
 
-func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
-	return &issueMapCard{issueMapHead: f.IssueMapHead}
+func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issuemap.IssueMapCard {
+	return &issuemap.IssueMapCard{IssueMapHead: f.IssueMapHead}
 }
 
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *StatusChangeRun {
