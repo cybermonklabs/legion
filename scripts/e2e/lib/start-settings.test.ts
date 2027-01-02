@@ -2884,7 +2884,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "there in agent-stop.sh runs one of three texts of the script itself where the agents run: the list of an issue's processes, tail and date. Its arguments are the issue key and the path of a file. None is a secret-named setting.",
+        why: "there in agent-stop.sh runs one of seven texts of the script itself where the agents run: the list of an issue's processes, the list of their launches, tail, date, the state directory of a process, the third writer of a control, and the end of that writer. Its arguments are the issue key, a process ID, the path of a file and a state directory. None is a secret-named setting.",
         refused: [67, 68].map(
           (line) =>
             "scripts/e2e/agent-stop.sh:" +

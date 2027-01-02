@@ -7,15 +7,17 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Transform } from "node:stream";
 import { parseArgs } from "node:util";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 const usage = `agent-staging.ts: faults in the network of a staging deployment of Legion, and readings of its agents
 
   agent-staging.ts serve
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
-                   [--body REGEX] [--times N] [--instead NOBODY-1]
-  agent-staging.ts off ISSUE [DOOR]
+                   [--body REGEX] [--answer REGEX] [--times N] [--instead NOBODY-1]
+  agent-staging.ts off ISSUE [DOOR|ACTION]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
@@ -40,6 +42,7 @@ const largestBody = 32 << 20;
 const longestFault = 3 * 60 * 60 * 1000;
 const mostKept = 20_000;
 const nobody = "NOBODY-1";
+const positionRead = /-probe(-leader)?$/;
 const stateDir = "/legion/scratch/state";
 const repositories = ["/legion/repos", "/legion/workspaces"];
 const configDir = "/etc/legion-config";
@@ -50,10 +53,19 @@ const savedRoute =
 const brokerKeys = "/var/run/legion/roles/.broker-keys";
 const findSaved = "find . -path '*/saved/*.json' -type f";
 
-const doors = ["dispatch", "envoy", "model", "daemon", "store"] as const;
+const doors = ["dispatch", "envoy", "model", "daemon", "store", "nats"] as const;
 type Door = (typeof doors)[number];
 const streams: Door[] = ["daemon", "store"];
-const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
+const actions = [
+  "count",
+  "delay",
+  "lose-answer",
+  "status",
+  "hold",
+  "late",
+  "lose",
+  "refuse",
+] as const;
 type Action = (typeof actions)[number];
 type Order = {
   owner: string;
@@ -64,16 +76,25 @@ type Order = {
   from?: string;
   match?: string;
   body?: string;
+  answer?: string;
   times: number;
 };
 type Fault = Order & {
   until: number;
   requests: number;
+  at: number[];
   most: number;
   keys: Map<string, number>;
   waiting: Set<() => void>;
 };
-type Seen = { door: Door; method: string; path: string; body: string; pod?: string };
+type Seen = {
+  door: Door;
+  method: string;
+  path: string;
+  body: string;
+  answer?: string;
+  pod?: string;
+};
 type Published = {
   at: number;
   to: string;
@@ -110,18 +131,25 @@ function decoded(path: string): string {
 }
 
 function meets(fault: Order, seen: Seen): boolean {
-  if (fault.door !== seen.door) return false;
+  if (fault.door !== seen.door || (fault.answer === undefined) !== (seen.answer === undefined))
+    return false;
+  const connects = seen.method === "CONNECT";
+  if (seen.door === "nats" && (seen.pod || connects !== (fault.action === "refuse"))) return false;
   const own = seen.pod === fault.issue;
-  const daemon = !own && ["dispatch", "envoy"].includes(seen.door);
-  const named = daemon && names(fault.issue, `${decoded(seen.path)}\n${seen.body}`);
+  const daemon = !own && ["dispatch", "envoy", "nats"].includes(seen.door);
+  const text = `${decoded(seen.path)}\n${seen.body}\n${seen.answer ?? ""}`;
+  const named = daemon && (connects ? fault.issue !== nobody : names(fault.issue, text));
   if (fault.from === "pod" ? !own : fault.from === "daemon" ? !named : !own && !named) return false;
+  if (fault.from === "daemon" && fault.answer !== undefined && seen.pod) return false;
   if (fault.match && !new RegExp(fault.match).test(`${seen.method} ${decoded(seen.path)}`))
     return false;
+  if (fault.answer !== undefined && !new RegExp(fault.answer).test(seen.answer ?? "")) return false;
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
 function note(fault: Fault, seen: Seen, key: string | undefined) {
   fault.requests++;
+  fault.at.push(Date.now() / 1000);
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
@@ -150,6 +178,64 @@ function runOf(proof: string): string | null {
   return key?.x?.slice(0, 12) ?? null;
 }
 
+function connecting(door: Door, pod: string | undefined): Seen {
+  return { door, method: "CONNECT", path: "", body: "", pod };
+}
+
+function unpacked(answer: Buffer, encoding: string | undefined): string {
+  return (encoding === "gzip" ? gunzipSync(answer) : answer).toString("utf8");
+}
+
+type Message = { subject: string; sid: string; reply: string; payload: string };
+type Frame = { bytes: Buffer; message?: Message };
+type Reader = { socket: net.Socket; address: string; toNats: Transform };
+
+function framesIn(data: Buffer): { frames: Frame[]; left: Buffer } {
+  const frames: Frame[] = [];
+  let start = 0;
+  for (let end = data.indexOf("\r\n"); end >= 0; end = data.indexOf("\r\n", start)) {
+    const line = data.toString("utf8", start, end);
+    const words = line.split(" ");
+    const [verb] = words;
+    let next = end + 2;
+    if (verb === "INFO") {
+      const { connect_urls: _others, ...info } = JSON.parse(line.slice(5));
+      if (info.tls_required) throw new Error("the door nats cannot read TLS");
+      frames.push({ bytes: Buffer.from(`INFO ${JSON.stringify(info)}\r\n`) });
+    } else if (/^H?(MSG|PUB)$/.test(verb)) {
+      const size = Number(words.pop());
+      const headers = verb.startsWith("H") ? Number(words.pop()) : 0;
+      if (!(headers >= 0 && size >= headers))
+        throw new Error(`a message of NATS has no size: ${line}`);
+      const payload = next + headers;
+      next += size + 2;
+      if (data.length < next) break;
+      const [, subject = "", sid = "", reply = ""] = words;
+      frames.push({
+        bytes: data.subarray(start, next),
+        message: { subject, sid, reply, payload: data.toString("utf8", payload, next - 2) },
+      });
+    } else if (["PING", "PONG", "+OK", "-ERR", "CONNECT", "SUB", "UNSUB"].includes(verb))
+      frames.push({ bytes: data.subarray(start, next) });
+    else throw new Error(`this is not NATS: ${JSON.stringify(line.slice(0, 40))}`);
+    start = next;
+  }
+  return { frames, left: data.subarray(start) };
+}
+
+function storedAs(reply: string): string {
+  if (!reply.startsWith("$JS.ACK.")) return "";
+  const words = reply.split(".");
+  const [stream, consumer, , number] = words.slice(words.length === 9 ? 2 : 4);
+  return positionRead.test(consumer) ? "" : `${stream} ${consumer} ${number}`;
+}
+
+function emptyAnswer({ subject, sid }: Message): string {
+  const status =
+    "NATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n";
+  return `HMSG ${subject} ${sid} ${status.length} ${status.length}\r\n${status}\r\n`;
+}
+
 class PassThrough {
   readonly faults: Fault[] = [];
   readonly published: Published[] = [];
@@ -159,6 +245,7 @@ class PassThrough {
   private readonly lastPods = new Map<string, Sender>();
   private reading: Promise<void> | undefined;
   private readonly open = new Map<net.Socket, { door: Door; address: string }>();
+  private readonly kept = new Map<string, { fault: Fault; socket: net.Socket }>();
 
   constructor(
     readonly entrances: Entrance[],
@@ -204,6 +291,7 @@ class PassThrough {
       ...order,
       until: Date.now() + longestFault,
       requests: 0,
+      at: [],
       most: 0,
       keys: new Map(),
       waiting: new Set(),
@@ -216,16 +304,13 @@ class PassThrough {
       throw error;
     }
     if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
-    if (!streams.includes(fault.door) || fault.action !== "refuse") return;
-    for (const [socket, { door, address }] of this.open)
-      if (
-        !(socket.destroyed || spent(fault)) &&
-        door === fault.door &&
-        this.pods.get(address)?.issue === fault.issue
-      ) {
-        fault.requests++;
-        socket.destroy();
-      }
+    if (fault.action !== "refuse") return;
+    for (const [socket, { door, address }] of this.open) {
+      const seen = connecting(door, this.pods.get(address)?.issue);
+      if (socket.destroyed || spent(fault) || !meets(fault, seen)) continue;
+      note(fault, seen, undefined);
+      socket.destroy();
+    }
   }
 
   private end(ends: (fault: Fault) => boolean) {
@@ -235,17 +320,20 @@ class PassThrough {
     }
   }
 
-  off(owner: string, door?: string) {
-    this.end((fault) => fault.owner === owner && (!door || fault.door === door));
+  off(owner: string, only?: string) {
+    this.end(
+      ({ owner: of, door, action }) => of === owner && (!only || only === door || only === action)
+    );
   }
 
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, most, keys }) => ({
+      .map(({ door, action, requests, at, most, keys }) => ({
         door,
         action,
         requests,
+        at,
         most,
         same: Math.max(0, ...keys.values()),
       }));
@@ -336,8 +424,76 @@ class PassThrough {
 
   listen() {
     return this.entrances.map((entrance) =>
-      streams.includes(entrance.door) ? this.streamDoor(entrance) : this.requestDoor(entrance)
+      streams.includes(entrance.door) || entrance.door === "nats"
+        ? this.streamDoor(entrance)
+        : this.requestDoor(entrance)
     );
+  }
+
+  private hears(door: Door): boolean {
+    return this.faults.some((fault) => fault.door === door && fault.answer !== undefined);
+  }
+
+  private frames(
+    socket: net.Socket,
+    take: (frame: Frame, onward: Transform) => Promise<void> | void
+  ): Transform {
+    let left = Buffer.alloc(0);
+    const onward: Transform = new Transform({
+      transform: async (chunk: Buffer, _encoding, done) => {
+        try {
+          const read = framesIn(Buffer.concat([left, chunk]));
+          left = Buffer.from(read.left);
+          for (const frame of read.frames) await take(frame, onward);
+          done();
+        } catch (error) {
+          done(error as Error);
+        }
+      },
+    });
+    return onward.on("error", (error) => {
+      console.error("a connection to NATS is cut, because its messages cannot be read:", error);
+      socket.destroy();
+    });
+  }
+
+  private async message(
+    { bytes, message }: Frame,
+    { socket, address, toNats }: Reader,
+    onward: Transform
+  ) {
+    const name = storedAs(message?.reply ?? "");
+    const kept = this.kept.get(name);
+    if (!message || !name || (!kept && !this.faults.some(({ door }) => door === "nats")))
+      return void onward.push(bytes);
+    const { subject: path, payload: body, reply } = message;
+    const pod = await this.podAt("nats", address);
+    const seen: Seen = { door: "nats", method: "MSG", path, body, pod };
+    const pass = () => {
+      if (socket.destroyed) return;
+      for (const fault of this.faults)
+        if (fault.action === "count" && !spent(fault) && meets(fault, seen))
+          note(fault, seen, undefined);
+      onward.push(bytes);
+    };
+    if (pod) return pass();
+    const fault =
+      kept?.fault ??
+      strongest(
+        this.faults.filter((one) => one.action !== "count" && !spent(one) && meets(one, seen))
+      );
+    if (!fault) return pass();
+    if (socket.destroyed) return;
+    onward.push(emptyAnswer(message));
+    if (fault.action === "lose") toNats.push(`PUB ${reply} 4\r\n+ACK\r\n`);
+    if (kept && !kept.socket.destroyed) return;
+    if (!kept) note(fault, seen, undefined);
+    this.kept.set(name, { fault, socket });
+    if (fault.action === "hold")
+      fault.waiting.add(() => {
+        this.kept.delete(name);
+        pass();
+      });
   }
 
   private streamDoor({ door, listen, upstream }: Entrance): net.Server {
@@ -346,11 +502,12 @@ class PassThrough {
       const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
       this.open.set(socket, { door, address });
       socket.on("close", () => this.open.delete(socket));
+      let pod: string | undefined;
       if (this.faults.some((fault) => fault.door === door)) {
         try {
-          const pod = await this.podAt(door, address);
+          pod = await this.podAt(door, address);
           if (socket.destroyed) return;
-          const fault = this.meet({ door, method: "", path: "", body: "", pod });
+          const fault = this.meet(connecting(door, pod));
           if (fault?.action === "refuse") return void socket.destroy();
         } catch (error) {
           console.error("a connection is refused, because its pod cannot be read:", error);
@@ -366,8 +523,18 @@ class PassThrough {
       onward.on("error", () => socket.destroy());
       onward.on("close", () => socket.destroy());
       socket.on("close", () => onward.destroy());
-      socket.pipe(onward);
-      onward.pipe(socket);
+      onward.once("data", (answer) => {
+        if (this.hears(door))
+          this.meet({ ...connecting(door, pod), answer: answer.toString("latin1") });
+      });
+      if (door !== "nats") {
+        socket.pipe(onward).pipe(socket);
+        return;
+      }
+      const toNats = this.frames(socket, ({ bytes }, to) => void to.push(bytes));
+      const reader = { socket, address, toNats };
+      socket.pipe(toNats).pipe(onward);
+      onward.pipe(this.frames(socket, (frame, to) => this.message(frame, reader, to))).pipe(socket);
     });
     return server.listen(listen);
   }
@@ -378,6 +545,7 @@ class PassThrough {
       const chunks: Buffer[] = [];
       let fault: Fault | undefined;
       let record: Published | Sent | undefined;
+      let seen: Seen | undefined;
       const saved =
         door === "dispatch" && request.method === "PUT" && savedRoute.test(request.url ?? "");
       if (door === "envoy" || saved || this.faults.some((one) => one.door === door)) {
@@ -391,17 +559,16 @@ class PassThrough {
           const body = Buffer.concat(chunks).toString("utf8");
           if (door === "envoy") record = this.publish(body);
           if (saved) record = this.send(request, body);
-          if (this.faults.some((one) => one.door === door))
-            fault = this.meet(
-              {
-                door,
-                method: request.method ?? "",
-                path: request.url ?? "/",
-                body,
-                pod: await this.podAt(door, request.socket.remoteAddress),
-              },
-              String(request.headers["idempotency-key"] ?? "")
-            );
+          if (this.faults.some((one) => one.door === door)) {
+            seen = {
+              door,
+              method: request.method ?? "",
+              path: request.url ?? "/",
+              body,
+              pod: await this.podAt(door, request.socket.remoteAddress),
+            };
+            fault = this.meet(seen, String(request.headers["idempotency-key"] ?? ""));
+          }
         } catch (error) {
           console.error("a request is refused, because it or its pod cannot be read:", error);
           return void request.socket.destroy();
@@ -456,6 +623,18 @@ class PassThrough {
             return void answer.on("end", () => request.socket.destroy());
           }
           response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
+          if (seen && this.hears(door)) {
+            const parts: Buffer[] = [];
+            answer.on("data", (part) => parts.push(part));
+            answer.on("end", () => {
+              try {
+                const text = unpacked(Buffer.concat(parts), answer.headers["content-encoding"]);
+                this.meet({ ...seen, answer: text });
+              } catch (error) {
+                console.error("an answer cannot be read:", error);
+              }
+            });
+          }
           answer.pipe(response);
           answer.on("error", () => request.socket.destroy());
         }
@@ -487,14 +666,14 @@ function entrancesOf(setting: string): Entrance[] {
     });
 }
 
-type Asked = { verb: string; issue: string; order?: Order; door?: string; before: string };
+type Asked = { verb: string; issue: string; order?: Order; only?: string; before: string };
 async function turn(through: PassThrough, asked: Asked): Promise<unknown> {
-  const { verb, issue, order, door, before } = asked;
+  const { verb, issue, order, only, before } = asked;
   const stands = through.entrances.find(({ door }) => door === "dispatch")?.upstream.hostname;
   if (stands !== before)
     throw new Error(`the pass-through stands before ${stands}, not before ${before}`);
   if (verb === "on" && order) await through.on(order);
-  if (verb === "off") through.off(issue, door);
+  if (verb === "off") through.off(issue, only);
   if (verb === "met") return through.met(issue);
   if (verb === "doors") return through.entrances.map(({ door, listen }) => ({ door, listen }));
   if (verb !== "published" && verb !== "sent") return null;
@@ -511,7 +690,7 @@ async function serve() {
   const through = new PassThrough(entrances, async () => {
     const found = (await podsWith("")).filter((pod) => pod.ip !== "");
     found.sort((a, b) => Number(a.live) - Number(b.live));
-    return new Map(found.map((pod) => [pod.ip, pod]));
+    return new Map(found.map((pod) => [pod.ip, senderOf(pod)]));
   });
   setInterval(() => through.tick(), 1000);
   through.listen();
@@ -601,6 +780,7 @@ type Pod = {
   starts: number;
   ip: string;
   issue: string;
+  role: string;
   live: boolean;
 };
 function podFrom(item: PodItem): Pod {
@@ -615,10 +795,14 @@ function podFrom(item: PodItem): Pod {
     starts: (item.status?.containerStatuses ?? []).reduce((sum, one) => sum + one.restartCount, 0),
     ip: item.status?.podIP ?? "",
     issue: item.metadata.labels?.["legion.dev/issue"] ?? "",
+    role: item.metadata.labels?.["legion.dev/role"] ?? "",
     live:
       item.metadata.deletionTimestamp === undefined &&
       !["Succeeded", "Failed"].includes(item.status?.phase ?? ""),
   };
+}
+function senderOf({ name, issue, role }: Pod): Sender {
+  return { name, issue: issue || role };
 }
 async function itemsWith(selector: string): Promise<PodItem[]> {
   return JSON.parse(await kubectl("get", "pods", "--selector", selector, "--output", "json")).items;
@@ -1824,12 +2008,12 @@ async function kill(issue: string, who: string, role: string): Promise<unknown> 
 function orderOf(issue: string, words: string[], options: Record<string, string>): Order {
   const [door, action = "", ...rest] = words;
   const [, name, value] =
-    /^(count|lose-answer|hold|late|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
+    /^(count|lose-answer|lose|hold|late|refuse|delay(?=:[1-9])|status(?=:[45]\d\d$))(?::(\d+))?$/.exec(
       action
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
     throw new Error(`no fault is called ${words.join(" ")}`);
-  const { from, match, body, times = "0", instead = issue } = options;
+  const { from, match, body, answer, times = "0", instead = issue } = options;
   if (from !== undefined && from !== "pod" && from !== "daemon")
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
@@ -1842,7 +2026,13 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
       `the door ${door} takes count and refuse alone, without --from, --match or --body`
     );
   if (name === "late" && door !== "envoy") throw new Error("the door envoy alone takes late");
-  for (const pattern of [match, body]) if (pattern) new RegExp(pattern);
+  if (door === "nats" ? !["count", "hold", "lose", "refuse"].includes(name) : name === "lose")
+    throw new Error("the door nats takes count, hold, lose and refuse, and it alone takes lose");
+  if (door === "nats" && (from || (name === "refuse" && (match || body))))
+    throw new Error("the door nats takes no --from, and no --match or --body with refuse");
+  if (answer !== undefined && (name !== "count" || door === "nats"))
+    throw new Error("--answer goes with count alone, and not at the door nats");
+  for (const pattern of [match, body, answer]) if (pattern) new RegExp(pattern);
   return {
     owner: issue,
     issue: instead,
@@ -1852,6 +2042,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     from,
     match,
     body,
+    answer,
     times: Number(times),
   };
 }
@@ -1875,6 +2066,7 @@ async function call(argv: string[]): Promise<unknown> {
       from: option,
       match: option,
       body: option,
+      answer: option,
       times: option,
       instead: option,
       lose: option,
@@ -1901,8 +2093,9 @@ async function call(argv: string[]): Promise<unknown> {
       await ask({ verb, issue, order: orderOf(issue, words, values as Record<string, string>) });
       return;
     case "off":
-      if (words[0] && !doors.includes(words[0] as Door)) throw new Error(usage);
-      await ask({ verb, issue, door: words[0] });
+      if (words[0] && ![...doors, ...actions].some((one) => one === words[0]))
+        throw new Error(usage);
+      await ask({ verb, issue, only: words[0] });
       return;
     case "met":
       return ask({ verb, issue });
@@ -2005,24 +2198,73 @@ async function selfTest() {
     "x refuse",
     "daemon hold",
     "dispatch late",
+    "dispatch lose",
+    "nats status:500",
+    "nats delay:1",
   ])
     try {
       order(words);
       same(`the fault ${words}`, "taken", "refused");
     } catch {}
 
+  const answered = (words: string, options: Record<string, string>) => {
+    try {
+      return order(words, options) && "taken";
+    } catch {
+      return "refused";
+    }
+  };
+  same(
+    "the options of the door nats, and --answer",
+    [
+      answered("nats hold", { match: "^MSG ", body: "b", times: "1" }),
+      answered("nats count", { from: "daemon" }),
+      answered("nats refuse", { body: "b" }),
+      answered("nats count", { answer: "a" }),
+      answered("dispatch refuse", { answer: "a" }),
+      answered("daemon count", { answer: "^" }),
+    ],
+    ["taken", "refused", "refused", "refused", "refused", "taken"]
+  );
+
+  const labelled = (labels: Record<string, string>) =>
+    senderOf(podFrom({ metadata: { name: "p", uid: "u", labels } })).issue;
+  same(
+    "whose pod it is",
+    [
+      labelled({ "legion.dev/issue": "T-1" }),
+      labelled({ "legion.dev/role": "controller" }),
+      labelled({ app: "legion-daemon" }),
+    ],
+    ["T-1", "controller", ""]
+  );
+
   const upstream = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    if (request.url === "/gzip") {
+      response.setHeader("content-encoding", "gzip");
+      return void response.end(gzipSync("T-1 is in backlog"));
+    }
     response.end(`${request.method} ${request.url} ${body}`);
   });
   const echo = net.createServer((socket) => socket.pipe(socket));
+  const natsSockets: net.Socket[] = [];
+  let toldNats = "";
+  const nats = net.createServer((socket) => {
+    natsSockets.push(socket);
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      toldNats += data;
+    });
+    socket.write('INFO {"server_id":"s","connect_urls":["10.0.0.9:4222"]}\r\n');
+  });
   const listening = async (server: net.Server) => {
     const { promise, resolve } = Promise.withResolvers<void>();
     server.once("listening", resolve);
     if (!server.listening) await promise;
   };
-  for (const server of [upstream, echo]) await listening(server.listen(0, "127.0.0.1"));
+  for (const server of [upstream, echo, nats]) await listening(server.listen(0, "127.0.0.1"));
   const portOf = (server: net.Server) => (server.address() as net.AddressInfo).port;
   const to = (server: net.Server) => new URL(`http://127.0.0.1:${portOf(server)}`);
   let pods = new Map([["127.0.0.1", { name: "pod-1", issue: "T-1" }]]);
@@ -2032,12 +2274,13 @@ async function selfTest() {
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
       { door: "store", listen: 0, upstream: to(echo) },
+      { door: "nats", listen: 0, upstream: to(nats) },
     ],
     async () => pods
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
-  const [dispatchPort, envoyPort, daemonPort, storePort] = servers.map((server) => portOf(server));
+  const [dispatchPort, envoyPort, daemonPort, storePort, natsPort] = servers.map(portOf);
   const send = (port: number, path: string, body = "", key = "k") =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       method: "POST",
@@ -2057,13 +2300,16 @@ async function selfTest() {
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  same("what was met", through.met("T-1"), [
+  const met = () => through.met("T-1").map(({ at: _at, ...one }) => one);
+  same("what was met", met(), [
     { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
     { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
   ]);
+  const times = through.met("T-1")[1].at;
+  same("when it was met", [times.length, Date.now() / 1000 - times[3] < 60], [4, true]);
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
-  await turn(through, { verb: "off", issue: "T-1", door: "envoy", before: "127.0.0.1" });
+  await turn(through, { verb: "off", issue: "T-1", only: "envoy", before: "127.0.0.1" });
   same("the end of the faults of another door", through.met("T-1").length, 2);
   through.off("T-1");
   same(
@@ -2071,6 +2317,41 @@ async function selfTest() {
     [await send(dispatchPort, "/no"), through.met("T-1")],
     ["200 POST /no ", []]
   );
+  await fault("dispatch count", { answer: "in backlog$" });
+  await fault("dispatch count", { answer: "nowhere" });
+  await fault("dispatch count");
+  await fault("dispatch refuse", { match: "/no$" });
+  same("a packed answer", await send(dispatchPort, "/gzip"), "200 T-1 is in backlog");
+  await send(dispatchPort, "/no");
+  await send(dispatchPort, "/yes");
+  same(
+    "what was answered",
+    met().map(({ requests }) => requests),
+    [1, 0, 3, 1]
+  );
+  through.off("T-1", "refuse");
+  same(
+    "the end of one action",
+    met().map(({ action }) => action),
+    ["count", "count", "count"]
+  );
+  through.off("T-1");
+  const podOne = pods;
+  const daemonRead = { from: "daemon", answer: "in backlog$" };
+  pods = new Map([["127.0.0.1", { name: "controller", issue: "controller" }]]);
+  await fault("dispatch count", daemonRead);
+  await send(dispatchPort, "/gzip");
+  same("an answer to the controller", met()[0].requests, 0);
+  pods = new Map();
+  await fault("dispatch count", daemonRead);
+  await send(dispatchPort, "/gzip");
+  same(
+    "an answer to the daemon",
+    met().map(({ requests }) => requests),
+    [1, 1]
+  );
+  pods = podOne;
+  through.off("T-1");
   await fault("dispatch lose-answer", { times: "1" });
   same("a lost answer", await send(dispatchPort, "/a"), "no answer");
   same("the second time", await send(dispatchPort, "/a"), "200 POST /a ");
@@ -2292,6 +2573,140 @@ async function selfTest() {
   const last = await connect();
   last.socket.destroy();
   same("a connection after the end", await last.end, "hello");
+  await fault("daemon count", { answer: "^" });
+  await fault("daemon refuse");
+  await connect();
+  same("a pod that gets no bytes", met()[0].requests, 0);
+  through.off("T-1", "refuse");
+  (await connect()).socket.destroy();
+  same("a pod that gets bytes again", met()[0].requests, 1);
+  through.off("T-1");
+
+  const reads = async (localAddress: string) => {
+    const socket = net.connect({ port: natsPort, host: "127.0.0.1", localAddress });
+    let heard = "";
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      heard += data;
+    });
+    const { promise: ended, resolve } = Promise.withResolvers<void>();
+    socket.on("close", () => resolve());
+    const has = async (text: string) => {
+      for (let n = 0; n < 200 && !heard.endsWith(text); n++) await Bun.sleep(5);
+      const said = heard;
+      heard = "";
+      return said;
+    };
+    same("the servers that NATS names", await has("\r\n"), 'INFO {"server_id":"s"}\r\n');
+    return { socket, ended, has, from: natsSockets[natsSockets.length - 1] };
+  };
+  const event = (number: number, text: string, again = 1, issue = "T-1", consumer = "daemon") => {
+    const reply = `$JS.ACK._.hash.EVENTS.${consumer}.${again}.${number}.${number}.1.0.x`;
+    return `MSG notifications.dispatch.issue.T.${issue}.changed 1${number} ${reply} ${text.length}\r\n${text}\r\n`;
+  };
+  const refused = (what: string, act: () => unknown) => {
+    let got = "taken";
+    try {
+      act();
+    } catch {
+      got = "refused";
+    }
+    same(what, got, "refused");
+  };
+  refused("a size below zero", () => framesIn(Buffer.from("HMSG T-1.x 1 -40 -40\r\n")));
+  const nothing = (number: number) =>
+    `HMSG notifications.dispatch.issue.T.T-1.changed 1${number} 81 81\r\nNATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n\r\n`;
+  const acknowledged = (number: number, again = 1) =>
+    `PUB $JS.ACK._.hash.EVENTS.daemon.${again}.${number}.${number}.1.0.x 4\r\n+ACK\r\n`;
+  const natsHeard = async () => {
+    await Bun.sleep(20);
+    const said = toldNats;
+    toldNats = "";
+    return said;
+  };
+  const daemonReads = await reads("127.0.0.2");
+  const podReads = await reads("127.0.0.1");
+  const tells = async (text: string, by = daemonReads) => {
+    by.from.write(`${text}PING\r\n`);
+    return (await by.has("PING\r\n")).replace("PING\r\n", "");
+  };
+  await fault("nats count", { body: "backlog" });
+  await fault("nats lose", { times: "1" });
+  const foreign = event(1, "backlog", 1, "T-2");
+  same("another issue's message", await tells(foreign), foreign);
+  same("the message of an issue's pod", await tells(event(2, "x"), podReads), event(2, "x"));
+  const asks = 'PUB $JS.API.CONSUMER.MSG.NEXT.EVENTS.daemon _INBOX.a 11\r\n{"batch":1}\r\n';
+  daemonReads.socket.write(asks.slice(0, 62));
+  same("half of what the daemon writes", await natsHeard(), "");
+  same("a lost message", await tells(event(2, "backlog")), nothing(2));
+  daemonReads.socket.write(asks.slice(62));
+  same("what NATS hears of it", await natsHeard(), `${acknowledged(2)}${asks}`);
+  same("the next one", await tells(event(3, "backlog")), event(3, "backlog"));
+  through.off("T-1", "lose");
+  same("the lost message comes again", await tells(event(2, "backlog", 2)), nothing(2));
+  same("and NATS hears it again", await natsHeard(), acknowledged(2, 2));
+  const repeated = event(2, "backlog");
+  same("the same message for a pod", await tells(repeated, podReads), repeated);
+  same("what the daemon heard", met(), [
+    { door: "nats", action: "count", requests: 1, most: 1, same: 0 },
+  ]);
+  await fault("nats hold", { times: "1", match: "^MSG notifications\\.dispatch\\." });
+  const headed =
+    "HMSG T-1.x 1 $JS.ACK.EVENTS.daemon.1.4.4.1.0 24 28\r\nNATS/1.0\r\nbacklog: 1\r\n\r\ntodo\r\n";
+  same("a message with headers", await tells(headed), headed);
+  const position = event(5, "backlog", 1, "T-1", "daemon-probe");
+  same("a read of the daemon's position", await tells(position), position);
+  const unasked = "MSG _INBOX.a.b 3 3\r\nT-1\r\n";
+  same("an answer of NATS", await tells(unasked), unasked);
+  same("a held message", await tells(event(5, "backlog")), nothing(5));
+  same("the held message comes again", await tells(event(5, "backlog", 2)), nothing(5));
+  const neighbours = event(5, "todo", 1, "T-1", "handoff");
+  same("the same message for another reader", await tells(neighbours), neighbours);
+  same("one after it", await tells(event(6, "todo")), event(6, "todo"));
+  same("before the end", met()[0].requests, 1);
+  through.off("T-1", "hold");
+  same("after the end", await daemonReads.has("\r\n"), event(5, "backlog"));
+  same("and counted", met()[0].requests, 2);
+  same("what NATS hears of a held message", await natsHeard(), "");
+  const halves = event(7, "backlog backlog");
+  daemonReads.from.write(halves.slice(0, 70));
+  await Bun.sleep(20);
+  same("a message in two pieces", await tells(halves.slice(70)), halves);
+  await fault("nats hold");
+  const second = await reads("127.0.0.3");
+  same("two messages held", await tells(event(9, "a") + event(10, "b")), nothing(9) + nothing(10));
+  same("on a second connection", await tells(event(9, "a", 2), second), nothing(9));
+  through.off("T-1", "hold");
+  same("their order", await daemonReads.has(event(10, "b")), event(9, "a") + event(10, "b"));
+  same("and the second connection", await tells("", second), "");
+  second.socket.destroy();
+  await fault("nats hold");
+  same("a message held again", await tells(event(8, "x")), nothing(8));
+  daemonReads.socket.destroy();
+  await daemonReads.ended;
+  const later = await reads("127.0.0.2");
+  const lostAgain = await tells(event(2, "backlog", 3), later);
+  same("the lost message on the next connection", lostAgain, nothing(2));
+  same("the same on the next connection", await tells(event(8, "x", 2), later), nothing(8));
+  through.off("T-1", "hold");
+  same("where it goes on", await later.has("\r\n"), event(8, "x", 2));
+  await fault("nats refuse", { instead: nobody });
+  same("a refusal for nobody", await tells("", later), "");
+  through.off("T-1", "refuse");
+  await fault("nats refuse");
+  await later.ended;
+  same("the pod's connection to NATS", await tells("", podReads), "");
+  const late = net.connect({ port: natsPort, host: "127.0.0.1", localAddress: "127.0.0.2" });
+  const closed = Promise.withResolvers<string>();
+  late.on("error", () => {}).on("close", () => closed.resolve("closed"));
+  same("a new connection to NATS", await closed.promise, "closed");
+  same("the cut and the refusal", met()[1].requests, 2);
+  through.off("T-1", "refuse");
+  const again = await reads("127.0.0.2");
+  again.from.write("no NATS\r\n");
+  await again.ended;
+  podReads.socket.destroy();
+  through.off("T-1");
 
   const slowly = slow.listen();
   for (const server of slowly) await listening(server);
@@ -2321,7 +2736,7 @@ async function selfTest() {
   podsRead.reject(new Error("no pods"));
   const cutConnection = await connect("127.0.0.1", slowStore);
   same("a connection that is refused, without the pods", await cutConnection.end, "");
-  for (const server of [...servers, ...slowly, upstream, echo]) server.close();
+  for (const server of [...servers, ...slowly, upstream, echo, nats]) server.close();
 
   same(
     "the doors",
@@ -2897,15 +3312,6 @@ async function selfTest() {
     [true, false, false, false]
   );
 
-  const refused = (what: string, act: () => unknown) => {
-    let got = "taken";
-    try {
-      act();
-    } catch {
-      got = "refused";
-    }
-    same(what, got, "refused");
-  };
   const shim = { word: "worker-shim" };
   const relay = { word: `/opt/x${adapter}` };
   const other = { agent: "architect", role: "architect", claude: false };
