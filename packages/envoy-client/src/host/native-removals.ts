@@ -14,14 +14,7 @@ import { savedFollows } from "./saved-follows";
 
 export type NativeRemovalHost = Pick<
   RemovalHost,
-  | "dispatch"
-  | "followed"
-  | "inTurn"
-  | "isFollowed"
-  | "isFollowedAfter"
-  | "log"
-  | "takeOut"
-  | "turns"
+  "dispatch" | "followed" | "inTurn" | "isFollowed" | "lastAskAt" | "log" | "takeOut" | "turns"
 >;
 
 export interface NativeRemovalRecords
