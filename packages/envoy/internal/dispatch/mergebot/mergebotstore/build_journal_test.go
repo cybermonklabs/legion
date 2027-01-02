@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestStagingKeepsTheTesterThatStartedIt: a staging reads back the tester that started it, and a
@@ -161,7 +163,7 @@ func TestBuildJournalTakesEveryKindTheTesterWrites(t *testing.T) {
 // run with no result whose staging is in flight or whose main build is recorded, and no others.
 func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
 	t.Parallel()
-	s, _ := openStore(t)
+	s, p := openStore(t)
 	ctx := t.Context()
 	flight := pushedBuildStaging(t, s, "acme/widgets", false)
 	landed := confirmedBuildLanding(t, s, "acme/landed")
@@ -175,11 +177,11 @@ func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
 	intent := func(g mergebot.Staging, push int, token string) mergebot.BuildEvent {
 		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: push, Kind: mergebot.BuildJobIntent, Job: token + "-plan", Token: token, Role: mergebot.BuildRolePlan}
 	}
+	appendAged(t, p, intent(flight, 1, "decided"), "1 hour")
+	appendAged(t, p, intent(landed, 2, "ended"), "1 hour")
 	for _, e := range []mergebot.BuildEvent{
-		intent(flight, 1, "decided"),
 		{Repo: flight.Repo, Staging: flight.ID, Push: 1, Kind: mergebot.BuildResult, Result: "none"},
 		intent(flight, 2, "in-flight"),
-		intent(landed, 2, "ended"),
 		intent(landed, mainRun.Push, "main"),
 	} {
 		if err := s.AppendBuildEvent(ctx, e); err != nil {
@@ -1109,5 +1111,114 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 				t.Fatalf("PendingMainFailureRecords = %+v; want one group failure batch at last-landed", batches)
 			}
 		})
+	}
+}
+
+// TestOneStoreAtATimeSendsBuildParts: a send under the claim merge-bot-build-send runs while a
+// second store's try runs nothing and answers false at once. A send that fails gives the claim
+// back, and the next try runs.
+func TestOneStoreAtATimeSendsBuildParts(t *testing.T) {
+	t.Parallel()
+	first, pool := openStore(t)
+	second := mergebotstore.New(pool)
+	ran := 0
+	failed := errors.New("the send failed")
+	took, err := first.TryBuildSend(t.Context(), func(ctx context.Context) error {
+		inner, err := second.TryBuildSend(ctx, func(context.Context) error {
+			ran++
+			return nil
+		})
+		if err != nil || inner {
+			return fmt.Errorf("a second try while the first send runs: took %t, %v; want false", inner, err)
+		}
+		return failed
+	})
+	if !took || !errors.Is(err, failed) || ran != 0 {
+		t.Fatalf("the first send: took %t, %v, %d inner sends ran; want the lease, the send's error and none", took, err, ran)
+	}
+	took, err = second.TryBuildSend(t.Context(), func(context.Context) error {
+		ran++
+		return nil
+	})
+	if !took || err != nil || ran != 1 {
+		t.Fatalf("a try after the first send failed: took %t, %v, %d sends ran; want the lease and one send", took, err, ran)
+	}
+}
+
+// TestBuildSendHoldsNoConnectionWhileItReadsAndWrites: a send reads and writes the journal through
+// the store under a context that tracks its pooled connections (poolguard.WithTransactionTracking),
+// so the claim holds no connection of the pool while the send runs, and an intent that the send
+// appends is in the journal for another store before the send ends.
+func TestBuildSendHoldsNoConnectionWhileItReadsAndWrites(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	other := mergebotstore.New(pool)
+	g := pushedBuildStaging(t, s, "acme/widgets", false)
+	intent := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildJobIntent, Job: "t1-part-0", Token: "t1", Role: mergebot.BuildRolePart}
+	took, err := s.TryBuildSend(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) error {
+		if poolguard.HoldsPooledConnection(ctx) {
+			return errors.New("the send holds a pooled connection")
+		}
+		if _, err := s.BuildEvents(ctx, g.Repo, g.ID, 2); err != nil {
+			return fmt.Errorf("read the run: %w", err)
+		}
+		if _, err := s.UnfinishedBuildIntents(ctx); err != nil {
+			return fmt.Errorf("read the unfinished intents: %w", err)
+		}
+		if err := s.AppendBuildEvent(ctx, intent); err != nil {
+			return fmt.Errorf("append the intent: %w", err)
+		}
+		events, err := other.BuildEvents(t.Context(), g.Repo, g.ID, 2)
+		if err != nil || len(events) != 1 || events[0].Kind != mergebot.BuildJobIntent {
+			return fmt.Errorf("another store read %+v, %v during the send; want the intent", events, err)
+		}
+		return nil
+	})
+	if !took || err != nil {
+		t.Fatalf("TryBuildSend = %t, %v; want the claim and no error", took, err)
+	}
+}
+
+// TestALapsedBuildSendClaimFreesTheSend: a claim whose time ran out, as the claim of a process that
+// stopped in a send does, keeps no other store from sending. The end of the lapsed claim's send
+// leaves the claim of a process that took the name after it in place.
+func TestALapsedBuildSendClaimFreesTheSend(t *testing.T) {
+	t.Parallel()
+	first, pool := openStore(t)
+	second := mergebotstore.New(pool)
+	lapse := func(ctx context.Context) error {
+		_, err := pool.Exec(ctx, `update duty_holds set expires_at = now() where name = $1`, mergebotstore.BuildSendClaim)
+		return err
+	}
+	ran := 0
+	took, err := first.TryBuildSend(t.Context(), func(ctx context.Context) error {
+		if err := lapse(ctx); err != nil {
+			return err
+		}
+		inner, err := second.TryBuildSend(ctx, func(context.Context) error {
+			ran++
+			return nil
+		})
+		if err != nil || !inner {
+			return fmt.Errorf("a try after the first claim lapsed: took %t, %v; want the claim", inner, err)
+		}
+		_, err = pool.Exec(ctx, `insert into duty_holds(name, holder, expires_at) values($1, gen_random_uuid(), now() + interval '1 hour')`, mergebotstore.BuildSendClaim)
+		return err
+	})
+	if !took || err != nil || ran != 1 {
+		t.Fatalf("the first send: took %t, %v, %d inner sends ran; want the claim, no error and one", took, err, ran)
+	}
+	send := func(context.Context) error {
+		ran++
+		return nil
+	}
+	if took, err := second.TryBuildSend(t.Context(), send); took || err != nil || ran != 1 {
+		t.Fatalf("a try while a later holder's claim holds: took %t, %v, %d sends ran; want false and one", took, err, ran)
+	}
+	if err := lapse(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if took, err := second.TryBuildSend(t.Context(), send); !took || err != nil || ran != 2 {
+		t.Fatalf("a try after the later claim lapsed: took %t, %v, %d sends ran; want the claim and two", took, err, ran)
 	}
 }

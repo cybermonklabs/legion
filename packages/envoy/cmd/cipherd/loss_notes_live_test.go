@@ -22,7 +22,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,7 +50,7 @@ func init() {
 				}
 			}
 		}
-		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false)
+		return testwait.Run(m)
 	}
 }
 
@@ -79,7 +78,7 @@ func withDispatch(t *testing.T, stand *cutStand) *lossStand {
 
 func (s *lossStand) sendNotesTo(t *testing.T, broker *brokerProcess) {
 	t.Helper()
-	s.dispatch.SendTo("http://"+broker.Addr, writeTempFile(t, "broker-token", []byte(accountToken(t, s.cluster, s.key, apiAccount)+"\n")))
+	s.dispatch.SendTo(t, "http://"+broker.Addr, writeTempFile(t, "broker-token", []byte(accountToken(t, s.cluster, s.key, apiAccount)+"\n")))
 }
 
 func (s *lossStand) nextCopy() *brokerProcess {
@@ -519,7 +518,7 @@ func TestALossTakenByACopyWithoutAHubIsCut(t *testing.T) {
 			private := s.privateProject(t, loses)
 			lost := loses.enters(t, fmt.Sprintf("ses_held_%d", tries), by, private)
 			lost.conn.Close()
-			s.dispatch.StopSending()
+			s.dispatch.StopSending(t)
 			_, earlier := s.end(t, map[string]any{"pod_uid": uuid.NewString()})
 			s.awaitRow(t, earlier, "to be found", `found_at is not null`)
 			lastLook := valueOf[time.Time](t, s.cutStand, `select found_at from nats_cuts where number = $1`, earlier)
@@ -608,7 +607,7 @@ func TestALossWaitsForWhatIsAway(t *testing.T) {
 	}
 	s.brokers = nil
 	s.dispatch.RemovePerson(t, private, loses.name)
-	s.dispatch.StopRoutes()
+	s.dispatch.StopRoutes(t)
 	s.startCutting(t, copies...)
 	back := time.Now()
 	s.sendNotesTo(t, s.brokers[0])
@@ -632,12 +631,12 @@ func TestWithoutContactASessionEndsWithItsToken(t *testing.T) {
 	s.sendNotesTo(t, s.brokers[0])
 	loses := s.member(t, "untold-loses")
 	private := s.privateProject(t, loses)
-	s.dispatch.StopSending()
+	s.dispatch.StopSending(t)
 
 	asked := time.Now()
 	lost := loses.enters(t, "ses_untold", entrance{transport: "tcp", url: s.hub}, private)
 	s.dispatch.RemovePerson(t, private, loses.name)
-	s.dispatch.StopRoutes()
+	s.dispatch.StopRoutes(t)
 	testwait.WithinPolling(t, time.Until(lost.since.Add(tokenLives+2*time.Second)), 10*time.Millisecond, "the session to end with its token", lost.conn.IsClosed)
 	if stood := time.Since(asked); stood < tokenLives-2*time.Second {
 		t.Errorf("the session ended after %s though the broker was told of no loss, want it to end with its token, after %s", stood.Round(time.Millisecond), tokenLives)

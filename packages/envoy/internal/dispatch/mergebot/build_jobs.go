@@ -54,7 +54,12 @@ type WriterPin struct {
 }
 
 // BuildSettings names everything of the build service that the tester uses. Legion names none of
-// it; the deployment gives each value (plan task t-build-deploy).
+// it; the deployment gives each value (plan task t-build-deploy). RemoteExecutor
+// (grpcs://host:port), RemoteInstanceName, RemoteAudience (of the ID token that the Job's Google
+// identity signs), RemoteCA (PEM text) and RemoteExecImage (each action's container image) run the
+// Jobs' Bazel actions on the build service by remote execution, as main's full suite does: all are
+// set or none. MaxRunningParts bounds the tester's part Jobs that run on the manager at once, of
+// every run and staging; it is set with remote execution, and 0 is no bound.
 type BuildSettings struct {
 	Namespace                  string
 	TokenLabel                 string
@@ -69,22 +74,13 @@ type BuildSettings struct {
 	NativePlatform             string
 	ArmPlatform                string
 	BazelOptions               []string
-	// RemoteExecutor, RemoteInstanceName, RemoteAudience, RemoteCA and RemoteExecImage run the
-	// Jobs' Bazel actions on the build service by remote execution, as main's full suite does: the
-	// frontend as grpcs://host:port, the instance, the audience of the ID token that the Job's
-	// Google identity signs, the frontend's certificate authority as PEM text, and the container
-	// image of each action. All are set or none. The build service refuses a client's write to its
-	// action cache, so the Jobs read that cache and upload nothing to it.
-	RemoteExecutor     string
-	RemoteInstanceName string
-	RemoteAudience     string
-	RemoteCA           string
-	RemoteExecImage    string
-	// MaxRunningParts bounds the tester's part Jobs that run on the manager at once, of every run
-	// and staging: a run sends a part only while fewer run, and sends the next when one ends. It
-	// is set with remote execution, and 0 is no bound.
-	MaxRunningParts int
-	WriterPin       map[string]WriterPin
+	RemoteExecutor             string
+	RemoteInstanceName         string
+	RemoteAudience             string
+	RemoteCA                   string
+	RemoteExecImage            string
+	MaxRunningParts            int
+	WriterPin                  map[string]WriterPin
 }
 
 // WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
@@ -186,7 +182,6 @@ func (s BuildSettings) validateRemoteExecution() error {
 	return nil
 }
 
-// pemCertificates refuses text that is not one or more PEM certificates, each of which parses.
 func pemCertificates(text string) error {
 	rest := []byte(text)
 	n := 0
@@ -219,8 +214,6 @@ func pemCertificates(text string) error {
 
 type buildRemoteVar struct{ name, setting, value string }
 
-// remoteVars is each remote execution setting as the Jobs' commands and a Kata Job's entrypoint
-// receive it, with the settings file's name for it.
 func (s BuildSettings) remoteVars() []buildRemoteVar {
 	return []buildRemoteVar{
 		{"MB_REMOTE_EXECUTOR", "remote_executor", s.RemoteExecutor},
@@ -448,8 +441,6 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		if req.Arch == BuildArchKata && name == "RT_CMD" {
 			continue
 		}
-		// A native or Arm Job's command carries the remote execution settings, so its template
-		// gives none of them.
 		if req.Arch != BuildArchKata && remote[name] {
 			continue
 		}

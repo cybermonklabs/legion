@@ -289,10 +289,19 @@ func (b *fakeBucket) Read(_ context.Context, object string, generation, limit in
 
 type memJournal struct {
 	mu           sync.Mutex
+	sendMu       sync.Mutex
 	events       []BuildEvent
 	readFail     bool
 	afterIntents func()
 	refuseAppend func(BuildEvent) error
+}
+
+func (j *memJournal) TryBuildSend(ctx context.Context, send func(context.Context) error) (bool, error) {
+	if !j.sendMu.TryLock() {
+		return false, nil
+	}
+	defer j.sendMu.Unlock()
+	return true, send(ctx)
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
@@ -1320,8 +1329,6 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 	}
 }
 
-// activeBuildParts counts the part Jobs of every run on the rig's manager that are created and
-// not ended.
 func activeBuildParts(r *buildRig) int {
 	r.t.Helper()
 	n := 0
@@ -1338,8 +1345,6 @@ func activeBuildParts(r *buildRig) int {
 	return n
 }
 
-// withBuildCap gives the rig's tester remote execution with a cap of running part Jobs, as a new
-// process's settings.
 func withBuildCap(r *buildRig, parts, running int) {
 	r.t.Helper()
 	settings := r.tester.Settings
@@ -1467,5 +1472,216 @@ func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
 	runPart(second, secondPush, 2)
 	if got := read(second, secondPush, 2); got.State != BuildPassed {
 		t.Fatalf("the second run after its parts ended: state %v (%s), want passed", got.State, got.Reason)
+	}
+}
+
+// TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads: a run that the cap holds back reads its plan
+// again when a slot frees, here end_grace and more after its plan Job ended. A refused read of the
+// plan there loses the run only end_grace after the first refused read since the last good one.
+// After one refused read the next read sends the part, and a bucket that never answers still loses
+// the run, at that limit.
+func TestBuildHeldRunIsLostOnlyAfterEndGraceOfRefusedReads(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the bucket refuses the read")
+	for _, answers := range []bool{true, false} {
+		name := map[bool]string{true: "one_refused_read", false: "the_bucket_never_answers"}[answers]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			withBuildCap(r, 2, 2)
+			first, firstPush := r.s, r.push
+			second := r.s
+			second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+			secondPush := StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}
+			on := func(s Staging, push StagingPush) { r.s, r.push = s, push }
+			r.read()
+			on(second, secondPush)
+			r.read()
+			on(first, firstPush)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			r.read()
+			on(second, secondPush)
+			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			if got := r.read(); got.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 0 {
+				t.Fatalf("setup: the second run is not held: state %v (%s), %d parts", got.State, got.Reason, len(r.jobsOf(BuildRolePart)))
+			}
+			r.now = r.now.Add(r.tester.Settings.EndGrace + 5*time.Minute)
+			on(first, firstPush)
+			r.run(r.jobsOf(BuildRolePart)[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			on(second, secondPush)
+			r.bkt.refuse(refused, "")
+			refusedAt := r.now
+			limit := refusedAt.Add(r.tester.Settings.EndGrace)
+			for _, at := range []time.Time{refusedAt, limit.Add(-time.Second)} {
+				if read, err := r.tester.Read(t.Context(), second, secondPush, at); !errors.Is(err, refused) {
+					t.Fatalf("a read of the held run's plan at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+				}
+				if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
+					t.Fatalf("a refused read at %v lost the held run: %+v", at, lost)
+				}
+				if answers {
+					break
+				}
+			}
+			if answers {
+				r.bkt.refuse(nil, "")
+				if read, err := r.tester.Read(t.Context(), second, secondPush, refusedAt.Add(time.Minute)); err != nil || read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 1 {
+					t.Fatalf("the read after one refused read: state %v (%s), err %v, %d parts; want the held part sent", read.State, read.Reason, err, len(r.jobsOf(BuildRolePart)))
+				}
+				return
+			}
+			read, err := r.tester.Read(t.Context(), second, secondPush, limit)
+			if err != nil {
+				t.Fatalf("read at the limit %v: %v", limit, err)
+			}
+			wantNoResult(t, read, refused.Error())
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
+				t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
+			}
+		})
+	}
+}
+
+func anotherBuildProcess(t *BuildTester) *BuildTester {
+	return &BuildTester{Settings: t.Settings, Manager: t.Manager, Workers: t.Workers, Bucket: t.Bucket,
+		Journal: t.Journal, Log: t.Log, Clock: t.Clock, PublishTargetReports: t.PublishTargetReports, MainRunsAt: t.MainRunsAt}
+}
+
+type meetingManager struct {
+	BuildManager
+	mu     sync.Mutex
+	counts int
+	both   chan struct{}
+}
+
+func (m *meetingManager) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
+	listed, err := m.BuildManager.ListWatch(ctx, q)
+	m.mu.Lock()
+	if m.counts++; m.counts == 2 {
+		close(m.both)
+	}
+	m.mu.Unlock()
+	select {
+	case <-m.both:
+	case <-time.After(time.Second):
+	case <-ctx.Done():
+	}
+	return listed, err
+}
+
+// TestBuildTwoProcessesKeepOneCap: two runs whose plans ended read at the same time under
+// max_running_parts 2, in one process and in two processes that share the journal and the
+// manager. Each count of the running part Jobs waits for the other count for up to a second. The
+// two runs together create at most 2 part Jobs either way.
+func TestBuildTwoProcessesKeepOneCap(t *testing.T) {
+	t.Parallel()
+	for _, processes := range []int{1, 2} {
+		t.Run(map[int]string{1: "one_process", 2: "two_processes"}[processes], func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			withBuildCap(r, 2, 2)
+			second := r.s
+			second.ID = uuid.MustParse("01940000-0000-7000-8000-000000000002")
+			runs := []struct {
+				s    Staging
+				push StagingPush
+			}{{r.s, r.push}, {second, StagingPush{N: 1, Ref: "automation/merge-bot-build/y/1"}}}
+			for _, run := range runs {
+				r.s, r.push = run.s, run.push
+				r.read()
+				r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+			}
+			testers := []*BuildTester{anotherBuildProcess(r.tester)}
+			testers[0].Manager = &meetingManager{BuildManager: r.tester.Manager, both: make(chan struct{})}
+			testers = append(testers, testers[0])
+			if processes == 2 {
+				testers[1] = anotherBuildProcess(testers[0])
+			}
+			at := r.now.Add(time.Second)
+			var wg sync.WaitGroup
+			for i, run := range runs {
+				wg.Go(func() {
+					if read, err := testers[i].Read(t.Context(), run.s, run.push, at); err != nil || read.State != BuildPending {
+						t.Errorf("run %d: state %v (%s), err %v; want pending", i+1, read.State, read.Reason, err)
+					}
+				})
+			}
+			wg.Wait()
+			total := 0
+			for _, run := range runs {
+				r.s, r.push = run.s, run.push
+				total += len(r.jobsOf(BuildRolePart))
+			}
+			if total > 2 {
+				t.Fatalf("%d part Jobs of the two runs, want at most 2 under max_running_parts 2", total)
+			}
+			if n := activeBuildParts(r); n != total {
+				t.Fatalf("%d part Jobs run on the manager, want the %d that the journal holds", n, total)
+			}
+		})
+	}
+}
+
+type slowPlanBucket struct {
+	BuildBucket
+	once   sync.Once
+	during func()
+}
+
+func (b *slowPlanBucket) Read(ctx context.Context, object string, generation, limit int64) ([]byte, bool, error) {
+	b.once.Do(b.during)
+	return b.BuildBucket.Read(ctx, object, generation, limit)
+}
+
+// TestBuildSendsNoPartForARunDecidedDuringItsPlanRead: under max_running_parts 1, one process reads
+// the plan of a run whose first part ended. While that read waits, another process loses the run
+// and records its result. The read then answers well, and the first process creates no part Job
+// for the run that has its result.
+func TestBuildSendsNoPartForARunDecidedDuringItsPlanRead(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	withBuildCap(r, 2, 1)
+	r.read()
+	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.read()
+	parts := r.jobsOf(BuildRolePart)
+	if len(parts) != 1 {
+		t.Fatalf("setup: %d parts sent under a cap of 1", len(parts))
+	}
+	r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
+	slow, other := anotherBuildProcess(r.tester), anotherBuildProcess(r.tester)
+	at := r.now.Add(time.Second)
+	var decided BuildRead
+	slow.Bucket = &slowPlanBucket{BuildBucket: r.tester.Bucket, during: func() {
+		if err := other.append(t.Context(), r.s, r.push.N, BuildEvent{Kind: BuildJobLost, Job: parts[0], Reason: "the other process saw the Job lost", At: at}); err != nil {
+			t.Error(err)
+			return
+		}
+		for range 5 {
+			read, err := other.Read(t.Context(), r.s, r.push, at.Add(StagingInterval))
+			if err != nil {
+				t.Errorf("the other process's read: %v", err)
+				return
+			}
+			if decided = read; read.State != BuildPending {
+				break
+			}
+		}
+		if err := other.recordBuildResult(t.Context(), r.s, r.push.N, decided.forDecision(), at.Add(StagingInterval), false); err != nil {
+			t.Errorf("the other process's record: %v", err)
+		}
+	}}
+	read, err := slow.Read(t.Context(), r.s, r.push, at)
+	if err != nil {
+		t.Fatalf("the slow process's read: %v", err)
+	}
+	if decided.State != BuildNoResult {
+		t.Fatalf("setup: the other process decided %v (%s), want no result", decided.State, decided.Reason)
+	}
+	if late := slices.DeleteFunc(r.jobsOf(BuildRolePart), func(n string) bool { return slices.Contains(parts, n) }); len(late) != 0 {
+		t.Fatalf("the slow process (state %v, moved %v) created part Jobs %v for a run that has its result", read.State, read.Moved, late)
+	}
+	if next, err := slow.Read(t.Context(), r.s, r.push, at.Add(StagingInterval)); err != nil || next.State != BuildNoResult || !next.Replayed {
+		t.Fatalf("the slow process's next read: state %v (%s), replayed %v, err %v; want the recorded result", next.State, next.Reason, next.Replayed, err)
 	}
 }

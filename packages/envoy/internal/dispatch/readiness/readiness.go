@@ -114,16 +114,14 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	recorded, err := recordedVersions(ctx, tx)
+	recorded, err := pgmigrate.RecordedVersions(ctx, tx, "schema_migrations")
 	if err != nil {
 		return Report{}, err
 	}
 	var report Report
-	for _, migration := range migrations {
-		if !recorded[migration.Version] {
-			// Name already includes the version, including the leading zeros of numbered files.
-			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
-		}
+	for _, migration := range pgmigrate.Unrecorded(migrations, recorded) {
+		// Name already includes the version, including the leading zeros of numbered files.
+		report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
 	for _, version := range pgmigrate.MissingCovers(migrations, recorded) {
 		report.Missing = append(report.Missing, "migration "+strconv.Itoa(version))
@@ -180,25 +178,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		report.Missing = append(report.Missing, "assets")
 	}
 	return report, nil
-}
-
-func recordedVersions(ctx context.Context, q store.Queryer) (map[int]bool, error) {
-	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
-		return nil, err
-	}
-	rows, err := q.Query(ctx, `select version from public.schema_migrations`)
-	if err != nil {
-		return nil, fmt.Errorf("read recorded migration versions: %w", err)
-	}
-	recorded := make(map[int]bool)
-	var version int
-	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
-		recorded[version] = true
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read recorded migration versions: %w", err)
-	}
-	return recorded, nil
 }
 
 func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {

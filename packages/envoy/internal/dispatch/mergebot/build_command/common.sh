@@ -42,10 +42,6 @@ mb_check_checkout() {
 # of the workspace's .bazelrc runs out of memory in the plan's cquery.
 bazel() { command bazel --host_jvm_args=-Xmx4g "$@"; }
 
-# mb_remote_execution runs Bazel's actions on the build service's instance by remote execution, as
-# main's full suite does. The credential helper gives Bazel an ID token of the Job's Google identity
-# for the build service's audience. The build service refuses a client's action-cache write, so
-# Bazel reads the action cache and uploads nothing to it (the repository's --config=remote).
 mb_remote_execution() {
 	local host dir
 	if [[ ! $MB_REMOTE_EXECUTOR =~ ^grpcs://([A-Za-z0-9.-]+):[0-9]+$ ]]; then
@@ -76,7 +72,7 @@ HELPER
 	bazel_args+=(--config=remote "--remote_executor=$MB_REMOTE_EXECUTOR" "--remote_cache=$MB_REMOTE_EXECUTOR"
 		"--remote_instance_name=$MB_REMOTE_INSTANCE_NAME" "--tls_certificate=$dir/ca.pem"
 		"--credential_helper=$host=$dir/credential-helper"
-		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE")
+		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE" --remote_cache_compression)
 }
 
 mb_check_checkout

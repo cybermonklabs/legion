@@ -318,13 +318,11 @@ type bepRead struct {
 }
 
 type bepTest struct {
-	Status string `json:"status"`
-	Ran    bool   `json:"ran"`
-	Cached bool   `json:"cached"`
-	Remote bool   `json:"remote"`
-	// RanRemotely says a result that was no cache hit ran on the remote executor, which writes the
-	// action cache of each action that it runs.
-	RanRemotely bool `json:"ran_remotely,omitempty"`
+	Status      string `json:"status"`
+	Ran         bool   `json:"ran"`
+	Cached      bool   `json:"cached"`
+	Remote      bool   `json:"remote"`
+	RanRemotely bool   `json:"ran_remotely,omitempty"`
 }
 
 type queryTarget struct {
@@ -1203,10 +1201,6 @@ func checkCachePair(out *result, pair *cachePairRead) {
 		out.unread("the planted pair ran commits %q and %q, not one planted commit twice", first.Commit, second.Commit)
 		return
 	}
-	// The first run writes the planted key to the shared cache in one of two ways: it uploads the
-	// result of a local run, or it runs the test on the executor, which writes the action cache
-	// itself. The build service's parts do the second: common.sh's mb_remote_execution names the
-	// executor as the cache, and --config=remote turns local uploads off.
 	cache, executor := first.Options["remote_cache"], first.Options["remote_executor"]
 	uploads, err := strconv.ParseBool(first.Options["remote_upload_local_results"])
 	uploads = err == nil && uploads
@@ -1222,6 +1216,8 @@ func checkCachePair(out *result, pair *cachePairRead) {
 	}
 	if second.Options["remote_cache"] != cache {
 		out.fail("the planted pair's runs name remote caches %q and %q, not one shared cache", cache, second.Options["remote_cache"])
+	} else if instance := first.Options["remote_instance_name"]; second.Options["remote_instance_name"] != instance {
+		out.fail("the planted pair's runs name remote instances %q and %q of %q, not one shared cache", instance, second.Options["remote_instance_name"], cache)
 	}
 	a, readA := first.Tests[pair.Target]
 	b, readB := second.Tests[pair.Target]
@@ -1434,7 +1430,7 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 					return err
 				}
 				bep.Options[option.Name] = endpoint
-			case "remote_upload_local_results":
+			case "remote_upload_local_results", "remote_instance_name":
 				bep.Options[option.Name] = option.Value
 			}
 		}

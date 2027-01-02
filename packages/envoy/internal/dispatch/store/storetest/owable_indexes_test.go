@@ -15,7 +15,9 @@ import (
 // other. Open's clone holds the whole set before the call: each owable index that does not stand on
 // it, as none does where store.WithoutOwableIndexesEnv dropped them from Open's template, is built first
 // by its migration's own statement. After the call the catalog lists none of them, and every other
-// index it listed before, graph_tuples' primary key among them.
+// index it listed before, graph_tuples' primary key among them. The two retired repeat keys of
+// graph_tuples, whose replacement is owable, stand again too, so that graph_tuples still refuses a
+// repeated claim, as a deployment's does.
 func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 	t.Parallel()
 	database := Open(t)
@@ -52,6 +54,11 @@ func TestDropOwableIndexesDropsEachOwableIndex(t *testing.T) {
 	for _, name := range before {
 		if !slices.Contains(names, name) && !slices.Contains(after, name) {
 			t.Errorf("the index %s, which is not owable, is gone after the call; want it standing", name)
+		}
+	}
+	for _, name := range []string{"public.graph_tuples_once", "public.graph_tuples_value_once"} {
+		if !slices.Contains(after, name) {
+			t.Errorf("the retired index %s is absent after the call, which dropped its replacement; want it standing", name)
 		}
 	}
 }

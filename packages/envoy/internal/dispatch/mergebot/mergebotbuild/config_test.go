@@ -114,8 +114,6 @@ const (
 	testImage    = "docker://registry.example.invalid/ci-images/ci-runner-tests@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-// testCA writes a self-signed certificate authority's PEM to a file in dir and returns its path
-// and text.
 func testCA(t *testing.T, dir string) (string, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -137,7 +135,6 @@ func testCA(t *testing.T, dir string) (string, string) {
 	return path, text
 }
 
-// withRemote sets every remote execution key, with the certificate authority at ca and a cap of 2.
 func withRemote(ca string) func(map[string]any) {
 	return func(c map[string]any) {
 		c["remote_executor"], c["remote_instance_name"], c["remote_audience"] = testExecutor, "rocq/legion-ci", testAudience

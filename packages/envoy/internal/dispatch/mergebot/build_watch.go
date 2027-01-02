@@ -26,9 +26,8 @@ type buildWatched struct {
 	retired     map[string]bool
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
-	// ends counts the versions of the manager's Jobs that the watch saw end: completed, failed,
-	// being deleted or deleted. Each frees a slot of MaxRunningParts.
-	ends int
+	ends        int
+	refused     map[string]time.Time
 }
 
 type buildSeen struct {
@@ -40,11 +39,8 @@ type buildSeen struct {
 type buildReadMark struct {
 	listed int
 	again  time.Time
-	// ends is the watch's count of Job ends at the read, and held says that the read held parts
-	// back because the tester's part Jobs filled MaxRunningParts: a Job end after it makes the run
-	// due again, whichever run the Job is of.
-	ends int
-	held bool
+	ends   int
+	held   bool
 }
 
 type buildObserved struct {
@@ -68,7 +64,7 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
 			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{},
-			reads: map[string]buildReadMark{}}
+			reads: map[string]buildReadMark{}, refused: map[string]time.Time{}}
 	}
 	return &t.watched
 }
@@ -235,7 +231,7 @@ func (t *BuildTester) observe(cluster, resource string, manager bool, batch Buil
 		}
 		if manager {
 			w.seeManager(o)
-			if j := o.Job; j != nil && (o.Deleted || j.Complete || j.Failed || !j.DeletionAt.IsZero()) {
+			if j := o.Job; j != nil && (o.Deleted || !j.holdsSlot()) {
 				w.ends++
 				changed = changed || w.holdsLocked()
 			}
@@ -437,6 +433,7 @@ func (w *buildWatched) forgetLocked(key string) {
 		w.retired[key] = true
 	}
 	delete(w.reads, key)
+	delete(w.refused, key)
 	for token := range w.runs[key] {
 		w.dropLocked(token)
 	}
@@ -448,6 +445,18 @@ func (w *buildWatched) dropLocked(token string) {
 	delete(w.changed, token)
 	delete(w.worker, token)
 	delete(w.manager, token)
+}
+
+func (t *BuildTester) forgetEarlierPushes(s Staging) {
+	if len(s.Pushes) < 2 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	for _, push := range s.Pushes[:len(s.Pushes)-1] {
+		w.forgetLocked(buildRunKey(s.Repo, s.ID, push.N))
+	}
 }
 
 // forgetStaging drops the watch state of the ended staging's runs. It reads nothing.
@@ -518,8 +527,6 @@ func (t *BuildTester) readAgain(key string) {
 	delete(t.watchedLocked().reads, key)
 }
 
-// hold marks the run's read as one that held parts back for MaxRunningParts, so the next end of
-// any of the manager's Jobs makes the run due.
 func (t *BuildTester) hold(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -528,6 +535,24 @@ func (t *BuildTester) hold(key string) {
 		mark.held = true
 		w.reads[key] = mark
 	}
+}
+
+func (t *BuildTester) planReadRefused(key string, now time.Time) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	w := t.watchedLocked()
+	first, ok := w.refused[key]
+	if !ok {
+		w.refused[key] = now
+		first = now
+	}
+	return first
+}
+
+func (t *BuildTester) planReadAnswered(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.watchedLocked().refused, key)
 }
 
 func (w *buildWatched) holdsLocked() bool {
