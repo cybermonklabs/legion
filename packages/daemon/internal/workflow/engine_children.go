@@ -58,6 +58,12 @@ func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intak
 	if resolution.Refusal != "" {
 		return false, e.refuseChild(ctx, tx, *root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
 	}
+	if err := store.LockNativeTaskIssue(ctx, tx, fact.Key); err != nil {
+		return false, err
+	}
+	if current, err := e.store.Issue(ctx, tx, fact.Key); err != nil || current != nil {
+		return current != nil, err
+	}
 	if err := e.enterChild(ctx, tx, *root, fact, nil, root.TreeRun(), false, resolution); err != nil {
 		return false, err
 	}
@@ -245,7 +251,7 @@ func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.I
 		fact.Status != "todo" && !fact.HasAncestorReopen() {
 		return nil, nil
 	}
-	if child == nil && (!fact.HandedOver || !fact.HasAncestorReopen()) {
+	if child == nil && fact.Status != "todo" && !fact.HandedOver {
 		return nil, nil
 	}
 	if child != nil && (!child.Behind(fact.Seq) ||
@@ -253,17 +259,21 @@ func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.I
 		(!claim.IsTreeRoot(child.Key, child.Tree) && child.Phase != phase.Done)) {
 		return nil, nil
 	}
+	reopening := fact.HasAncestorReopen() || len(fact.ReopenedAncestors) != 0
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil {
 		return nil, err
 	}
 	if parent == nil {
+		if !reopening {
+			return nil, nil
+		}
 		return &BoundReopen{Waiting: "the bound parent has no admission record"}, nil
 	}
 	if child != nil && parent.Tree == child.Tree {
 		return nil, nil
 	}
-	if !fact.HasAncestorReopen() {
+	if child != nil && !fact.HasAncestorReopen() {
 		if _, proven := fact.ReadmissionSeq(); !proven {
 			return &BoundReopen{Waiting: "the child's move to todo needs proof"}, nil
 		}
@@ -273,6 +283,9 @@ func (e *Engine) PlanBoundReopen(ctx context.Context, tx pgx.Tx, child *record.I
 		return nil, err
 	}
 	if root == nil || parent.StoppedBy != "" || record.OutOfWorkflow(parent.Status) {
+		if !reopening {
+			return nil, nil
+		}
 		return &BoundReopen{Waiting: "the bound parent is outside its live tree"}, nil
 	}
 	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
@@ -398,7 +411,7 @@ func (e *Engine) EnterBoundReopen(ctx context.Context, tx pgx.Tx, join BoundReop
 			return err
 		}
 	}
-	entered := childRecord(join.root, fact, current, generation, true, resolution)
+	entered := childRecord(join.root, fact, current, generation, current != nil || fact.HasAncestorReopen(), resolution)
 	entered.TreeGeneration = join.root.TreeRun()
 	if fact.HasAncestorReopen() {
 		entered.ReadmittedSeq = fact.AncestorReopenSeq

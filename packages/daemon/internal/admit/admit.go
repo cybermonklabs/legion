@@ -1161,9 +1161,10 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		return summaryAwaitingReopen, nil
 	}
 	if decision.Join != nil {
-		return outcome, a.engine.EnterBoundReopen(ctx, tx, *decision.Join, summary)
-	}
-	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
+		if err := a.engine.EnterBoundReopen(ctx, tx, *decision.Join, summary); err != nil {
+			return summaryApplied, err
+		}
+	} else if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
 		return summaryApplied, err
 	}
 	if summary.LinksKnown {
@@ -1193,7 +1194,8 @@ const reopenedMemberWaitLine = "admission: a member Dispatch's parent-status rul
 
 func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bool {
 	if stored == nil {
-		return len(summary.ReopenedAncestors) != 0 || boundAncestorReopen(nil, summary)
+		return len(summary.ReopenedAncestors) != 0 || boundAncestorReopen(nil, summary) ||
+			summary.TaskBoundKnown && summary.TaskBound && summary.Status == "todo"
 	}
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return false
@@ -1308,6 +1310,9 @@ func (a *Admission) planReopenedIssue(ctx context.Context, tx pgx.Tx, stored *re
 	clearsStop func(record.Issue) bool,
 ) (ReopenDecision, error) {
 	decision := ReopenDecision{Issue: fact.Key}
+	if stored != nil && stored.Outdates(record.ReadSeq, fact.Seq) {
+		return decision, nil
+	}
 	waiting, err := a.applyReopenedAncestors(ctx, tx, stored, fact)
 	if err != nil {
 		return decision, err
@@ -1317,13 +1322,20 @@ func (a *Admission) planReopenedIssue(ctx context.Context, tx pgx.Tx, stored *re
 		a.waitForBoundReopen(ctx, fact.Key, "an ancestor still needs admission", time.Time{}, true)
 		return decision, nil
 	}
+	if len(fact.ReopenedAncestors) != 0 {
+		stored, err = a.store.Issue(ctx, tx, fact.Key)
+		if err != nil {
+			return decision, err
+		}
+	}
 	join, err := a.engine.PlanBoundReopen(ctx, tx, stored, fact)
 	if err != nil || join == nil {
 		return decision, err
 	}
 	if stored != nil && stored.StoppedBy != "" && (clearsStop == nil || !clearsStop(*stored)) {
 		decision.Deferred = true
-		a.waitForBoundReopen(ctx, fact.Key, "this fact does not clear its stop", time.Time{}, clearsStop == nil)
+		retry := clearsStop == nil && (stored.StopSeq == 0 || stored.TodoClearsHold(fact.TodoMove()))
+		a.waitForBoundReopen(ctx, fact.Key, "this fact does not clear its stop", time.Time{}, retry)
 		return decision, nil
 	}
 	if join.Waiting != "" {
@@ -1358,7 +1370,6 @@ func (a *Admission) applyReopenedAncestors(ctx context.Context, tx pgx.Tx, store
 	if !NeedsReopenedAncestors(child, stored) {
 		return false, nil
 	}
-	var waiting bool
 	for _, fact := range child.ReopenedAncestors {
 		ancestor, err := a.store.Issue(ctx, tx, fact.Key)
 		if err != nil {
@@ -1373,9 +1384,11 @@ func (a *Admission) applyReopenedAncestors(ctx context.Context, tx pgx.Tx, store
 		if err != nil {
 			return false, err
 		}
-		waiting = waiting || bound && outcome == summaryAwaitingReopen
+		if bound && outcome == summaryAwaitingReopen {
+			return true, nil
+		}
 	}
-	return waiting, nil
+	return false, nil
 }
 
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {

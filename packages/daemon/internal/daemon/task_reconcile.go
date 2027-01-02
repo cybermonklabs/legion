@@ -1624,14 +1624,21 @@ func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot
 	if withReceipts {
 		fold, err = intake.ReadTaskChildSnapshotFold(ctx, q.work.dispatch.IssueEvent, snapshot, local)
 	}
-	if !withReceipts || errors.Is(err, intake.ErrTaskChildSnapshotNeedsHistory) {
+	fromHistory := !withReceipts || errors.Is(err, intake.ErrTaskChildSnapshotNeedsHistory)
+	if fromHistory {
 		fold, err = intake.ReadTaskChildFold(ctx, q.work.dispatch.EventsPage, snapshot, local)
-		if listing {
-			defer func() { matched = resumed }()
-		}
 	}
 	if err != nil || fold == nil {
 		return false, false, err
+	}
+	if !fold.Terminal && workflow.ClosedHere(local) {
+		if notice := labelStopAfterTodo(fold.Stops); notice != nil {
+			err := q.applyTodoBeforeLabelStop(ctx, fold.Reopen.Hint.Event, fold.Reopen.Issue, *notice)
+			return err == nil, false, err
+		}
+	}
+	if listing && fromHistory {
+		defer func() { matched = resumed }()
 	}
 	if foldedChildTodoSuperseded(fold) {
 		return true, false, nil
@@ -1849,6 +1856,39 @@ func (q *taskIssueQueue) applyTaskChildFold(ctx context.Context, snapshot dispat
 		}
 	}
 	return taken, nil
+}
+
+func labelStopAfterTodo(later []intake.TaskMissedEvent) *intake.TaskStopNotice {
+	for _, event := range later {
+		if event.Notice != nil && event.Notice.Fact.Cause == record.StopLabelRemoved {
+			return event.Notice
+		}
+	}
+	return nil
+}
+
+// A descendant's committed label stop makes its earlier todo ineligible for admission.
+// Mirror the todo so the notice can see the child as open, without starting another run.
+func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int64, todo intake.DispatchIssue, notice intake.TaskStopNotice) error {
+	err := store.TransactScoped(ctx, q.work.pool, "settle a todo overtaken by its label stop", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.LockAdmission(ctx, tx); err != nil {
+				return err
+			}
+			mirror := blockers.NewMirror(q.work.records, q.work.dispatchProject)
+			if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(event), todo, mirror); err != nil {
+				return err
+			}
+			result, err := q.applyStopNoticeFact(ctx, notice.Event, notice.Fact)
+			if err == nil && result.Unspent {
+				return errStopNoticeWaits
+			}
+			return err
+		})
+	if err != nil {
+		return err
+	}
+	return q.wakeUnheldBeneath(ctx, notice.Fact.Issue, notice.Fact.By)
 }
 
 func (q *taskIssueQueue) childTodoSuperseded(ctx context.Context, snapshot dispatch.WorkflowSnapshot, todo intake.DispatchIssue,
@@ -2116,7 +2156,8 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, snapshot
 	if !admit.NeedsReopenedAncestors(*fact, records[fact.Key]) {
 		return nil
 	}
-	if needsReopenTaskBinding(*fact, records[fact.Key], records[fact.Parent]) {
+	if needsReopenTaskBinding(*fact, records[fact.Key], records[fact.Parent]) ||
+		records[fact.Key] == nil && snapshot.Parent != nil {
 		if err := reopenTaskBinding(fact, snapshot, w.dispatchProject); err != nil {
 			return err
 		}
@@ -2145,6 +2186,11 @@ func (q *taskIssueQueue) applyLifecycleEvent(ctx context.Context, snapshot dispa
 }
 
 func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot, shown dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
+	if fact.Status == "todo" && fact.UnderParentOfItsProject() && shown.Revision > fact.Seq &&
+		shown.Parent != nil && shown.Parent.Issue != fact.Parent {
+		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
+		return false, err
+	}
 	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
 		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, shown, hint.Revision)
 		if err != nil {
@@ -2298,6 +2344,11 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision, intake.IssueHint{})
 		if err != nil {
 			return false, err
+		}
+		if change.Reopened && fact.UnderParentOfItsProject() {
+			if notice := labelStopAfterTodo(later); notice != nil {
+				return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice)
+			}
 		}
 		if todoSuperseded, err = q.childTodoSuperseded(ctx, snapshot, fact, later); err != nil {
 			return false, err
@@ -2571,6 +2622,16 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			return nil
 		}
 	}
+	if after != nil {
+		settle := after
+		after = func(ctx context.Context, tx pgx.Tx) error {
+			// A folded Todo checks the child's new generation only when this transaction entered it.
+			if reopen.Deferred {
+				return nil
+			}
+			return settle(ctx, tx)
+		}
+	}
 	_, err = intake.ApplyFactThen(applyCtx, q.work.pool, source, event, fact, after, handlers...)
 	if err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
@@ -2579,6 +2640,9 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			return false, nil
 		}
 		return false, err
+	}
+	if reopen.Deferred {
+		return false, nil
 	}
 	finish := func(ctx context.Context) error {
 		if len(stoppedBeforeBind) != 0 {

@@ -153,6 +153,22 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			continue
 		}
 		recorded := records[fact.Key]
+		var chain []string
+		if w.taskIssues != nil && admit.NeedsReopenedAncestors(fact, recorded) {
+			chain, err = dispatchChain(ctx, ancestry, fact.Key, fact.Parent, readAncestorRow)
+			held := false
+			if err == nil {
+				held, err = w.takeListedTodoBeforeLabelStop(ctx, fact, recorded, chain, records, readAncestorRow)
+			}
+			if err != nil {
+				w.log.Warn("could not read a listed todo and its ancestors before admission", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
+			if held {
+				continue
+			}
+		}
 		if w.taskIssues != nil && recorded != nil && stoppedRootListedBehind(recorded, fact, w.dispatchProject) {
 			// A stopped root's own todo waits for its own event, as a stopped child's does: a listing that
 			// took its revision while the stop holds would leave that event outdated, so the root would stay
@@ -288,11 +304,9 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 				continue
 			}
 		}
-		if w.taskIssues != nil && admit.NeedsReopenedAncestors(fact, records[fact.Key]) {
-			chain, readErr := dispatchChain(ctx, ancestry, fact.Key, fact.Parent, readAncestorRow)
-			if readErr == nil {
-				fact.ReopenedAncestors, readErr = w.readReopenedAncestors(ctx, chain, records, readAncestorReopen)
-			}
+		if len(chain) != 0 {
+			var readErr error
+			fact.ReopenedAncestors, readErr = w.readReopenedAncestors(ctx, chain, records, readAncestorReopen)
 			if readErr != nil {
 				w.log.Warn("could not read the ancestors of the listed todo; the issue reconcile reads it again", "issue", fact.Key, "error", readErr)
 				w.taskIssues.deferAdmissionRead(fact.Key)
@@ -405,6 +419,50 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	})
 }
 
+func (w *workflowRuntime) takeListedTodoBeforeLabelStop(ctx context.Context, todo intake.DispatchIssue, stored *record.Issue,
+	chain []string, records map[string]*record.Issue, readRow func(context.Context, string) (dispatch.Issue, error),
+) (bool, error) {
+	stopping := make(map[string]bool)
+	for _, key := range chain {
+		row := records[key]
+		if row == nil || row.Project != w.dispatchProject || !row.Readmittable() || !row.HandedOver && row.StoppedBy != key {
+			continue
+		}
+		shown, err := readRow(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if !shown.HandedOver && dispatch.ActiveStatus(shown.Status) {
+			stopping[key] = true
+		}
+	}
+	if len(stopping) == 0 {
+		return false, nil
+	}
+	var after int64
+	if stored != nil {
+		after = stored.LastDispatchSeq
+	}
+	history, _, err := intake.ReadTaskMissedStops(ctx, w.dispatch.EventsPage, todo.Key, after, todo.Seq, intake.IssueHint{})
+	if err != nil {
+		return false, err
+	}
+	var move *intake.TaskStopEvent
+	var notice *intake.TaskStopNotice
+	for _, event := range history {
+		if life := event.Lifecycle; life != nil && life.Issue.Status == "todo" {
+			move, notice = life, nil
+		}
+		if stop := event.Notice; stop != nil && stop.Fact.Cause == record.StopLabelRemoved && stopping[stop.Fact.By] {
+			notice = stop
+		}
+	}
+	if move == nil || notice == nil {
+		return false, nil
+	}
+	return true, w.taskIssues.applyTodoBeforeLabelStop(ctx, move.Hint.Event, move.Issue, *notice)
+}
+
 func takesAncestorReopen(recorded *record.Issue, fact intake.DispatchIssue, project string) bool {
 	if recorded == nil {
 		return fact.HandedOver && fact.UnderParentOfItsProject() && dispatch.ActiveStatus(fact.Status) && fact.Seq > 0
@@ -435,8 +493,11 @@ func setReopenTaskBinding(fact *intake.DispatchIssue, parent string) error {
 }
 
 func needsReopenTaskBinding(fact intake.DispatchIssue, stored, parent *record.Issue) bool {
-	if stored == nil || !admit.NeedsReopenedAncestors(fact, stored) {
+	if !admit.NeedsReopenedAncestors(fact, stored) {
 		return false
+	}
+	if stored == nil {
+		return parent != nil || len(fact.ReopenedAncestors) != 0
 	}
 	if claim.IsTreeRoot(stored.Key, stored.Tree) {
 		return fact.HandedOver && stored.Readmittable()
