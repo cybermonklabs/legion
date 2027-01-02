@@ -599,6 +599,10 @@ export function keptText(lines: readonly Line[]): string {
   return JSON.stringify(lines.map(withTypedAt));
 }
 
+export function keptTextOfEarlierBuild(lines: readonly Line[]): string {
+  return JSON.stringify(lines.map((line) => ({ ...withTypedAt(line), typed: undefined })));
+}
+
 export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {

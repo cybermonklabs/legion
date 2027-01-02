@@ -44,6 +44,7 @@ import {
   isAtRest,
   isLineKey,
   keptText,
+  keptTextOfEarlierBuild,
   type Line,
   type LineKind,
   type LineWords,
@@ -481,8 +482,8 @@ function createStore(login: string, issueKey: string): HeldStore {
       dropRowRecords(login);
       return raw;
     };
-    const withoutMark = () => (raw === null ? null : JSON.stringify(kept));
-    for (const textToKeep of [() => raw, withRoomMade, withoutMark]) {
+    const asEarlierBuild = () => (raw === null ? null : keptTextOfEarlierBuild(kept));
+    for (const textToKeep of [() => raw, withRoomMade, asEarlierBuild]) {
       try {
         const text = textToKeep();
         if (text === null) window.localStorage.removeItem(entry);

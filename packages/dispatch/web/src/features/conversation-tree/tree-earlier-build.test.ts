@@ -97,16 +97,24 @@ for (const kind of KINDS) {
       }, kind));
   }
 
-  test(`the words typed in a saved ${kind} stay in a storage with room for them alone, without the mark for the earlier build`, () =>
+  test(`the words typed in a saved ${kind} stay in a storage with room for little more, and neither a tab of the earlier build nor another tab sends them while they are typed`, () =>
     withFullStorage((fill) =>
       onIssue(async (server, tab) => {
         const own = tab();
+        const other = tab();
         const key = openSaved(own);
-        server.state.network = "cut";
         own.type(key, "Half.");
         fill(5);
         own.type(key, "Half a thought.");
         expect(keptNow().map(({ text }) => text)).toEqual(["Half a thought."]);
+        other.hear();
+        other.read();
+        const row = server.rows.get(SAVED);
+        if (row !== undefined) Object.assign(row, { revision: row.revision + 1, text: "Theirs." });
+        earlierTabOpens(server);
+        await tick(5_000);
+        expect(server.rows.get(SAVED)?.text).toBe("Theirs.");
+        expect(server.sent).toEqual([]);
       }, kind)
     ));
 }
