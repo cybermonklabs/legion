@@ -710,6 +710,57 @@ describe("a report that Dispatch refuses because it holds another report of the 
     expect(last.said).not.toContain("No further report is needed");
   });
 
+  test.each([
+    { name: "names the returned report", after: { after_receipt: "receipt-1" } },
+    { name: "names no report", after: {} },
+  ])("after a correction that counts, a third report that $name is held against the correction", async ({
+    after,
+  }) => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const pass = { summary: "The checks pass.", verdict: "pass" };
+    expect((await report(socketPath, pass, accepted(pass))).code).toBe(0);
+    const fail = { summary: "The checks fail.", verdict: "fail" };
+    const correction = await report(
+      socketPath,
+      { ...fail, after_receipt: "receipt-1" },
+      accepted({ ...fail, id: "receipt-2" })
+    );
+    expect(correction.code).toBe(0);
+
+    const third = await report(
+      socketPath,
+      { summary: "All checks pass.", verdict: "pass", ...after },
+      refused
+    );
+
+    expect(third.code).not.toBe(0);
+    expect(third.said).toContain(
+      `${HELD_ELSEWHERE}, with the verdict fail, and that report counts; it is in the file \`${join(dir, `${correction.printed["key"]}.json`)}\`.`
+    );
+    expect(third.said).toContain("Tell your architect now which verdict is right");
+    expect(third.said).not.toContain("No further report is needed");
+  });
+
+  test("a report of the same verdict after a returned one hears how to correct the returned one", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const pass = { summary: "The checks pass.", verdict: "pass" };
+    expect((await report(socketPath, pass, accepted(pass))).code).toBe(0);
+
+    const again = await report(
+      socketPath,
+      { summary: "The checks pass at the second commit.", verdict: "pass" },
+      refused
+    );
+
+    expect(again.said).toContain(
+      'No further report is needed. If Dispatch returned that report to you, report again with "after_receipt": "receipt-1" in the body.'
+    );
+  });
+
   test("a report with no verdict names the file of the report that counts", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
