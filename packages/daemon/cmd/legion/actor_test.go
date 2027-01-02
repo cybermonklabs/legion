@@ -53,8 +53,30 @@ func (d *operatorDaemon) actorDelete(args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
+// TestActorDeleteCommand checks `legion actor delete`. Its help subtest names what a second call does
+// ("sends the recorded actor's delete again", and 404 NO_ACTOR once the actor is recorded deleted),
+// and its no-actor subtest names the route's "holds no live actor record". The control is the old
+// text: help that says "A second call finishes a delete that stopped with the actor gone and its
+// volume left", and a route that says "runs no actor of KEY and holds no volume of one"; each fails here.
 func TestActorDeleteCommand(t *testing.T) {
 	t.Parallel()
+	t.Run("its help says a second call sends the recorded actor's delete again", func(t *testing.T) {
+		t.Parallel()
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "actor", "delete", "--help"}, &out, &errb)
+		if code != 0 {
+			t.Fatalf("legion actor delete --help = %d, stderr %q; want 0", code, errb.String())
+		}
+		for _, want := range []string{
+			"A second call finishes a delete that stopped halfway: the daemon sends the recorded actor's delete again",
+			"Agent Substrate removes the actor's volume within that delete",
+			"Once the daemon has recorded the actor deleted, a call answers 404 NO_ACTOR",
+		} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("legion actor delete --help does not say %q:\n%s", want, out.String())
+			}
+		}
+	})
 	t.Run("without --rescued it refuses and reaches no daemon", func(t *testing.T) {
 		t.Parallel()
 		d, deleter := actorDeleteDaemon(t, nil)
@@ -124,7 +146,7 @@ func TestActorDeleteCommand(t *testing.T) {
 		if code != 1 || out != "" {
 			t.Fatalf("legion actor delete of an issue with no actor = %d, stdout %q; want 1 and no stdout", code, out)
 		}
-		for _, want := range []string{"404", api.ActorDeleteNone, "LEGION-21"} {
+		for _, want := range []string{"404", api.ActorDeleteNone, "LEGION-21", "holds no live actor record of LEGION-21"} {
 			if !strings.Contains(errb, want) {
 				t.Fatalf("stderr %q does not name %q", errb, want)
 			}
