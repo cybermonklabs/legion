@@ -283,6 +283,47 @@ test("a milestone heads its tasks: a band whose day lines and edge stay seen, th
 
 test("a milestone's opened details name the milestones and issues it waits for, and its issues with their state", async () => {
   const user = userEvent.setup();
+  const openWait = {
+    done_at: null,
+    due_date: null,
+    expected_at: null,
+    id: "review",
+    issue_closed_at: null,
+    issue_key: "OTHER-4",
+    issue_status: "in_progress",
+    issue_title: "External review",
+    missing: false,
+    name: "Approve the image",
+    ref: "OTHER-4/review",
+    status: "under_way",
+  } satisfies MilestoneRead["waits_for"]["milestone_details"][number];
+  const milestoneWaits = [
+    openWait,
+    {
+      ...openWait,
+      done_at: iso(-24),
+      issue_key: "OTHER-5",
+      name: "Finished review",
+      ref: "OTHER-5/review",
+    },
+    {
+      ...openWait,
+      issue_closed_at: iso(-24),
+      issue_key: "OTHER-6",
+      issue_status: "done" as const,
+      name: "Review from a closed issue",
+      ref: "OTHER-6/review",
+    },
+    {
+      ...openWait,
+      issue_key: "OTHER-7",
+      missing: true,
+      name: null,
+      ref: "OTHER-7/review",
+      status: null,
+    },
+    { ...openWait, issue_key: TIMELINE_KEY, ref: "m1", id: "m1", name: "First part" },
+  ];
   const tasks = [
     timelineTask("a", { estimate_minutes: 60 }),
     timelineTask("b", { estimate_minutes: 60, needs: ["a"] }),
@@ -317,25 +358,10 @@ test("a milestone's opened details name the milestones and issues it waits for, 
       waits_for: {
         asks: [],
         issues: ["OTHER-9"],
-        milestone_details: [
-          {
-            done_at: null,
-            due_date: null,
-            expected_at: null,
-            id: "review",
-            issue_closed_at: null,
-            issue_key: "OTHER-4",
-            issue_status: "in_progress",
-            issue_title: "External review",
-            missing: false,
-            name: "Approve the image",
-            ref: "OTHER-4/review",
-            status: "under_way",
-          },
-        ],
-        milestones: ["OTHER-4/review", "m1"],
+        milestone_details: milestoneWaits,
+        milestones: milestoneWaits.map((wait) => wait.ref),
         omitted_asks: 0,
-        omitted_milestones: 0,
+        omitted_milestones: 1,
         omitted_issues: 2,
       },
     }),
@@ -351,6 +377,15 @@ test("a milestone's opened details name the milestones and issues it waits for, 
       )
     );
     expect(row?.textContent).not.toContain("OTHER-4/review");
+    const link = view.getByRole("link", { name: "OTHER-4" });
+    expect(link.getAttribute("href")).toBe("/issues/OTHER-4");
+    expect(link.parentElement?.textContent).toBe("Needs OTHER-4: Approve the image");
+    expect(link.parentElement?.parentElement?.textContent).toBe(
+      "Needs OTHER-4: Approve the imageand 1 more"
+    );
+    for (const excluded of ["OTHER-5", "OTHER-6", "OTHER-7", `Needs ${TIMELINE_KEY}`]) {
+      expect(row?.textContent).not.toContain(excluded);
+    }
     const members = [...(row?.querySelectorAll("[data-timeline-milestone-member]") ?? [])];
     expect(members.map((member) => member.textContent)).toEqual([
       `OTHER-2 Sign the build · ${statusText("in_progress")}`,
@@ -992,7 +1027,7 @@ test("an opened milestone counts the issues and questions it waits for and its m
         milestones: [],
         omitted_asks: 2,
         omitted_issues: 2,
-        omitted_milestones: 0,
+        omitted_milestones: 2,
       },
     } as Partial<MilestoneRead>),
   ]);
@@ -1000,6 +1035,7 @@ test("an opened milestone counts the issues and questions it waits for and its m
     await openMilestone(view, user);
     const details = view.container.querySelector("[data-timeline-milestone-details]");
     expect(details?.textContent).toContain("Waits for 2 issues not shown.");
+    expect(view.getByText("and 2 more", { exact: true }).textContent).toBe("and 2 more");
     expect(details?.querySelector("[data-timeline-milestone-asks]")?.textContent).toBe(
       "Questions:2 questions not shown"
     );
