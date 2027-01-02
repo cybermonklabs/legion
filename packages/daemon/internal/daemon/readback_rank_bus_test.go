@@ -66,7 +66,9 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		r.board.storeNext(event)
 		r.handled(r.publishProjectUpdate(id, r.projectUpdate(id, 50)))
 		requireRankCueAbsent(t, r, id, read)
-		r.assertOneNotStoredWarning(projectCueSubject(r), id)
+		if line := r.assertOneNotStoredWarning(projectCueSubject(r), id); line["project"] != r.cfg.Project {
+			t.Fatalf("the gap warning says project %v, want %s: %v", line["project"], r.cfg.Project, line)
+		}
 		pages := r.board.logReadsAfter(id - 1)
 		if len(pages) == 0 {
 			t.Fatal("the gap was acknowledged without a global-log lookup")
@@ -79,6 +81,26 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		line := r.notStoredLines(projectCueSubject(r), id)[0]
 		if fmt.Sprint(line["seq"]) != "50" || !strings.Contains(fmt.Sprint(line["dispatch_answer"]), fmt.Sprintf("higher than %d", id)) {
 			t.Fatalf("gap warning = %v, want claimed sequence 50 and the higher-id answer", line)
+		}
+	})
+
+	t.Run("an event id that names no Dispatch event", func(t *testing.T) {
+		r, read, _ := newRankCueBus(t)
+		id := r.freshID()
+		subject := projectCueSubject(r)
+		envelope := dispatchEnvelope(subject, id, r.projectUpdate(id, 50))
+		eventID := fmt.Sprintf("dispatch-0%d", id)
+		envelope["event_id"], envelope["dedupe_key"], envelope["trace_id"] = eventID, eventID, eventID
+		r.handled(r.publishEnvelope(subject, envelope))
+		requireRankCueAbsent(t, r, id, read)
+		lines := r.lines(intake.DispatchEventNotStoredLine, map[string]any{"subject": subject, "event_id": eventID})
+		if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["project"] != r.cfg.Project ||
+			fmt.Sprint(lines[0]["seq"]) != "50" || lines[0]["dispatch_answer"] != "not read" {
+			t.Fatalf("lines %q naming %s = %v, want one WARN with project %s, sequence 50 and the read result \"not read\"",
+				intake.DispatchEventNotStoredLine, eventID, lines, r.cfg.Project)
+		}
+		if pages := r.board.logReadsAfter(id - 1); len(pages) != 0 {
+			t.Fatalf("Dispatch's log was read for %s as %v, want no read: the id names no Dispatch event", eventID, pages)
 		}
 	})
 

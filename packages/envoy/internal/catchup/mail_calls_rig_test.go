@@ -171,28 +171,46 @@ func envelopeOf(subject, source, payload string) string {
 
 func (h *mailHub) stores(session string, p posted) native.SessionPlace {
 	h.t.Helper()
-	subject := cmp.Or(p.subject, contracts.LegacyAgentSubject(session))
-	envelope := cmp.Or(p.envelope, envelopeOf(subject, cmp.Or(p.source, "agent"), cmp.Or(p.payload, "text "+newRequestID())))
-	ack, err := h.log.stored.Publish(subject, []byte(envelope))
+	p.subject = cmp.Or(p.subject, contracts.LegacyAgentSubject(session))
+	entry, text := h.copyFrom(p)
+	if list := h.rows[session].List; list != nil {
+		entry.Header.ListSeq = list.LogSeq
+	}
+	return native.SessionPlace{Seq: h.appends(session, entry, text, p.edit), LogID: h.logName(), LogSeq: entry.Header.LogSeq}
+}
+
+func (h *mailHub) copyFrom(p posted) (entry copies.Entry, text []byte) {
+	h.t.Helper()
+	envelope := cmp.Or(p.envelope, envelopeOf(p.subject, cmp.Or(p.source, "agent"), cmp.Or(p.payload, "text "+newRequestID())))
+	ack, err := h.log.stored.Publish(p.subject, []byte(envelope))
 	require.NoError(h.t, err)
 	if p.logAt.IsZero() {
 		p.logAt = time.Now()
 	}
 	body := native.CopyBody{
 		FirstAt: uint64(p.logAt.UnixMilli()), PublicationDigest: strings.Repeat("b", 64), Publisher: cmp.Or(p.publisher, native.CopyPublisherAgent),
-		MentionDedupeKeys: map[string]string{}, OriginSubject: subject, OriginProject: p.project, Body: envelope,
+		MentionDedupeKeys: map[string]string{}, OriginSubject: p.subject, OriginProject: p.project, Body: envelope,
 	}
-	text, err := body.Encode(native.SessionMailCopyKindMessage)
+	text, err = body.Encode(native.SessionMailCopyKindMessage)
 	require.NoError(h.t, err)
 	header := native.CopyHeader{LogSeq: ack.Sequence, ListSeq: 1, Kind: native.SessionMailCopyKindMessage, LogTime: p.logAt.UnixNano(), Change: p.change}
-	if list := h.rows[session].List; list != nil {
-		header.ListSeq = list.LogSeq
-	}
-	seq := h.appends(session, copies.Entry{Header: header, Body: &body}, text, p.edit)
-	return native.SessionPlace{Seq: seq, LogID: h.logName(), LogSeq: ack.Sequence}
+	return copies.Entry{Header: header, Body: &body}, text
 }
 
 func (h *mailHub) appends(session string, entry copies.Entry, text []byte, edit func(*natsgo.Msg)) uint64 {
+	h.t.Helper()
+	message := h.addresses(session, &entry, text)
+	if edit != nil {
+		edit(message)
+	}
+	ack, err := h.stored.PublishMsg(message)
+	require.NoError(h.t, err)
+	require.Equal(h.t, native.MailboxStream, ack.Stream)
+	h.box.adds(entry, ack.Sequence)
+	return ack.Sequence
+}
+
+func (h *mailHub) addresses(session string, entry *copies.Entry, text []byte) *natsgo.Msg {
 	h.t.Helper()
 	entry.Header.MailboxID, entry.Header.LogID, entry.Header.MessageID = h.mailName(), h.logName(), strings.Repeat("a", 64)
 	if numbers := h.box.numbers(session); len(numbers) != 0 {
@@ -205,18 +223,14 @@ func (h *mailHub) appends(session string, entry copies.Entry, text []byte, edit 
 	entry.Session = session
 	entry.Subject, err = native.SessionMailboxSubject(session, context)
 	require.NoError(h.t, err)
-	message := &natsgo.Msg{Subject: entry.Subject, Header: lines, Data: text}
-	if edit != nil {
-		edit(message)
-	}
-	ack, err := h.stored.PublishMsg(message)
-	require.NoError(h.t, err)
-	require.Equal(h.t, native.MailboxStream, ack.Stream)
-	entry.Seq, entry.StoredAt = ack.Sequence, time.Now().UnixMilli()
-	h.box.mu.Lock()
-	defer h.box.mu.Unlock()
-	h.box.kept[session] = append(h.box.kept[session], boxed{Entry: entry})
-	return ack.Sequence
+	return &natsgo.Msg{Subject: entry.Subject, Header: lines, Data: text}
+}
+
+func (b *mailboxes) adds(entry copies.Entry, seq uint64) {
+	entry.Seq, entry.StoredAt = seq, time.Now().UnixMilli()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.kept[entry.Session] = append(b.kept[entry.Session], boxed{Entry: entry})
 }
 
 func (h *mailHub) keeps(session string, p posted) native.SessionPlace {

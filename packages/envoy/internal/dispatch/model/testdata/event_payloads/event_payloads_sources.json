@@ -2468,6 +2468,14 @@
       "source_commit": "72341dac3f62"
     },
     {
+      "file": "comment.written-writer.json",
+      "event_type": "comment.written",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/write_receipts.go",
+      "source_symbol": "Server.appendWriteReceipt",
+      "notes": "The writer is added by the change that adds this fixture (INFRA-10057), so the source path and symbol refer to that change, not to base_commit. This is a session's written receipt; Dispatch's unconfirmed and the session's not_written store the same members."
+    },
+    {
       "file": "controller.feed-writer-closed.json",
       "event_type": "controller.feed",
       "construction": "manually_constructed_from_struct",
@@ -4966,6 +4974,19 @@
         "session_id",
         "target",
         "turn_id"
+      ]
+    },
+    {
+      "event_type": "comment.written",
+      "files": ["comment.written-writer.json"],
+      "payload_members": [
+        "attempt",
+        "comment_id",
+        "direct_session_id",
+        "session_id",
+        "target",
+        "write_receipt",
+        "write_receipt_at"
       ]
     },
     {

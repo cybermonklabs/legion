@@ -74,7 +74,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		requireScope("native update")
 		markdown := testserver.DocumentMarkdown(t, handler, id)
 		broken.FailNextLoad(id)
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 			map[string]any{"markdown": markdown + "\nRebuilt.\n"}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("rebuild scoped document: %d %s", response.Code, response.Body.String())
 		}
