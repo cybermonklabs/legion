@@ -24,10 +24,11 @@
 --
 -- Each arm reads by an index, whatever the table's size. The plan arm finds the issues whose plans
 -- name p_issue by containment on the plan nodes' attributes (workflow_nodes_plan_dependencies), then
--- reads each one's newest plan alone by its part_of tuples (limit 1). The merge arm starts from
--- p_issue's pull requests (pull_request_heads_issue_head) and steps back to the ones that merged
--- into them by pull_request_heads_merged_into, in a lateral read that stays a read of its own
--- (offset 0), so each step probes the index with its repository and commit.
+-- reads each one's newest plan alone: its part_of tuples, and each tuple's plan node by its key. The
+-- merge arm starts from p_issue's pull requests (pull_request_heads_issue_head) and steps back to
+-- the ones that merged into them by pull_request_heads_merged_into. The node read and the merge
+-- step are lateral reads that stay reads of their own (offset 0), so each probes its index with the
+-- row before it, and no plan joins them to a read of every plan node or head row.
 --
 -- It casts no value that could fail, since a failure would refuse the input write that marks: a
 -- plan generation that is not a number, which the store never writes, sorts as 0.
@@ -47,9 +48,14 @@ create function verification_issue_dependents(p_issue text) returns setof text l
              'qualified_needs', jsonb_build_array(jsonb_build_object('issue', p_issue))))))
   ) candidate
   cross join lateral (
-    select n.attributes
+    select n.attributes, n.made_at, n.id
     from workflow_tuples t
-    join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+    cross join lateral (
+      select n.attributes, n.made_at, n.id
+      from workflow_nodes n
+      where n.kind = t.from_kind and n.id = t.from_id
+      offset 0
+    ) n
     where t.to_kind = 'issue' and t.to_id = candidate.issue and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
     order by coalesce(case when jsonb_typeof(n.attributes -> 'generation') = 'number' then (n.attributes -> 'generation')::numeric end, 0) desc,
       n.made_at desc, n.id collate "C" desc
