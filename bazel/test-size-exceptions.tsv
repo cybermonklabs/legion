@@ -690,12 +690,15 @@
 //packages/envoy/internal/dispatch/api/tests/issuelists:issuelists_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_4
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_19
+//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_55
 //packages/envoy/internal/dispatch/api/tests/issuestate:dispatch_cli_test	small	moderate	60	//packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_6
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	medium	moderate	150	//packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_54
+//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_53
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5
@@ -795,9 +798,6 @@
 //packages/envoy/internal/dispatch/docs:docs_test_shard_50	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_51	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_52	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_53	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_54	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_55	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_6	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_7	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_8	medium	moderate	300
