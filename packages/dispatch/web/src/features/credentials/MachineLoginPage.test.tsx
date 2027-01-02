@@ -317,7 +317,7 @@ test.each(["Approve", "Deny"])("%s hands the focus on once its decision lands", 
   }
 });
 
-test("code -> lookup -> Approve posts the looked-up code", async () => {
+test("code -> lookup -> Approve posts the looked-up code and shows the credential it made", async () => {
   const user = userEvent.setup();
   const record = machineRecord();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
@@ -346,6 +346,7 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
       { code: "ABCD-1234" },
       keyedAttempt
     );
+    expect(await screen.findByText("Credential cred-9")).toBeDefined();
   } finally {
     cleanup();
     lookupMachineCredential.mockRestore();
