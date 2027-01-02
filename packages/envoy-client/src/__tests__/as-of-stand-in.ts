@@ -46,7 +46,6 @@ export type RouteKind = "answers" | "no history" | "caller now";
 
 const ANSWERS_ROUTES = [
   "/api/v2/issues/{key}",
-  "/api/v1/issues",
   "/api/v2/issues",
   "/api/v1/issues/{key}/events",
   "/api/v1/artifacts/{id}/events",
@@ -83,7 +82,7 @@ const ANSWERS_ROUTES = [
 const NO_HISTORY_ROUTES = [
   "/api/v2/references",
   "/api/v2/issues/{key}/reference-summary",
-  "/api/v1/issues/{key}/coverage",
+  "/api/v2/issues/{key}/coverage",
   "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
@@ -318,17 +317,17 @@ function issueListing(when: When): Answered {
   };
   return {
     body: {
-      issues: [presentOnly(row, when, ["route_status", "route_holder", "route_status_reason"])],
+      items: [presentOnly(row, when, ["route_status", "route_holder", "route_status_reason"])],
       total: 1,
       limit: 50,
       offset: 0,
     },
     absent: [
-      "/issues/*/route_status",
-      "/issues/*/route_holder",
-      "/issues/*/route_status_reason",
-      "/issues/*/components/ids",
-      "/issues/*/components/unknown",
+      "/items/*/route_status",
+      "/items/*/route_holder",
+      "/items/*/route_status_reason",
+      "/items/*/components/ids",
+      "/items/*/components/unknown",
     ],
   };
 }
@@ -639,7 +638,7 @@ function answerFor(
   when: When
 ): Answered | undefined {
   switch (route) {
-    case "GET /api/v1/issues":
+    case "GET /api/v2/issues":
       return issueListing(when);
     case "GET /api/v2/issues/{key}":
       return params["key"] === ISSUE ? issueRead(when, partsAskedIn(query)) : undefined;
@@ -678,7 +677,7 @@ function answerFor(
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
       return { body: { links: none, linked_from: none } };
     }
-    case "GET /api/v1/issues/{key}/coverage":
+    case "GET /api/v2/issues/{key}/coverage":
       return { body: coverageBody() };
     case "GET /api/v2/agents/states":
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
