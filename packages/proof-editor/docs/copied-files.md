@@ -248,6 +248,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     Whether they would depends on what the block above leaves open at its end (`leftOpen`): words, a table, or HTML such as `<div>` that only a blank line ends.
     HTML takes in every block below it; words and a table take in a block that opens with words, which are a paragraph, a table and a heading over two lines; and two quotes read as one.
     What stands last in a quote, a list or a footnote definition counts too: there, words take in the same blocks, and a table takes in a table.
+    In a typed block or a footnote definition a blank line also stays below a table, or a block that ends in one, where the next line opens with words or with a list that cannot interrupt a paragraph: the editor reads that line right without it, but the Go reader takes it for a row of the table and refuses the text.
     Below a list it keeps the blank line that remark writes wherever the reader gives that line to an item or a list that is spread already, or to nothing (`keepsBlankLineBelow`).
     The reader looks at the last innermost item of that list, and gives the line:
     in a footnote definition, to that item where a quote, a footnote definition or a list comes next, and to nothing where another block comes next inside a quote;
@@ -256,7 +257,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     everywhere else, to the item around the footnote definition or the typed block, so there it writes none.
     HTML that ends by a mark of its own, such as a comment, leaves nothing open, so it needs no blank line below it in an item that is not spread, and HTML that can interrupt a paragraph needs none above it; behind a task's box HTML is part of the words.
     The editor's own HTML reader (`strictHtmlFlowSyntax`) answers both questions, so the writer holds no list of tags.
+    Only a comment that ends on its first line gets its answer from the writer itself (`commentOnOneLine`), because one reading for each comment would make a long list slow to save.
     In a spread item whose only block is a typed block, or a footnote definition that holds only one, it ends that typed block with an empty `html` node where nothing in it writes a blank line, and the `join` rule `blankBeforeClosingFenceJoin` turns that node into one blank line before the closing fence, as the Go renderer writes it: without it the item holds no blank line and reads back as not spread.
+    Where the typed block ends in an empty list item it writes no such line, because the Go reader refuses an empty item of another item with a blank line below it.
     Where the reader gives that item the blank line below its list, as said above, the `list` handler takes the `html` node out again.
     Both files also give their markdown writer that module's `listHandlers` beside their other `handlers`.
     Its `list` handler takes the place of remark's and chooses the same bullets, but for two cases that remark does not see: bullets on one line that would read as a rule, such as `- - -` where a list before gave all three the sign `-`, and a list that would take the sign of the list right before it and read as more of that list.

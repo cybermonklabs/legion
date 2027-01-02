@@ -27,7 +27,6 @@ var sublistBlocks = []struct {
 type sublistLayout struct {
 	ordered           bool
 	bullet, subBullet string
-	onMarker          bool
 	spread            bool
 }
 
@@ -40,13 +39,8 @@ func (layout sublistLayout) write(lines []string, next string) string {
 	deeper := indent + strings.Repeat(" ", len(sub))
 	var out strings.Builder
 	out.WriteString(parent + "P\n")
-	if layout.onMarker {
-		out.WriteString(indent + sub + lines[0] + "\n")
-		lines = lines[1:]
-	} else {
-		out.WriteString("\n" + indent + strings.TrimSpace(sub) + "\n")
-	}
-	for _, line := range lines {
+	out.WriteString(indent + sub + lines[0] + "\n")
+	for _, line := range lines[1:] {
 		out.WriteString(deeper + line + "\n")
 	}
 	if layout.spread {
@@ -120,10 +114,9 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 				if next == "" {
 					next = "Q"
 				}
-				written := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", onMarker: true, spread: spread}
-				onMarker := spread || block.node == "heading"
-				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", onMarker: onMarker, spread: spread}
-				if spread && block.proofBullet != "" {
+				written := sublistLayout{ordered: ordered, bullet: "-", subBullet: "-", spread: spread}
+				proof := sublistLayout{ordered: ordered, bullet: "*", subBullet: "*", spread: spread}
+				if block.proofBullet != "" {
 					proof.subBullet = block.proofBullet
 				}
 				rows = append(rows, row{

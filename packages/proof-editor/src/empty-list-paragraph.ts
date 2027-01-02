@@ -61,8 +61,28 @@ interface HtmlReading {
 
 const htmlReadings = new WeakMap<MarkdownNode, HtmlReading>();
 
+const commentOnOneLine = /^<!--.*-->.*$/;
+const endedComment: HtmlReading = {
+  interruptsWords: true,
+  endsTable: true,
+  leavesOpen: "nothing",
+};
+
 function readBlocks(markdown: string) {
   return fromMarkdown(markdown, { extensions: [strictHtmlFlowSyntax] }).children;
+}
+
+function askReader(html: string): HtmlReading {
+  const belowWords = readBlocks(`w\n${html}\n***`);
+  const second = belowWords.at(1);
+  const interruptsWords = second?.type === "html" && second.position?.start.line === 2;
+  const blocks = interruptsWords ? belowWords : readBlocks(`${html}\n***`);
+  const ended = blocks.at(-2)?.type === "html" ? "nothing" : "words";
+  return {
+    interruptsWords,
+    endsTable: interruptsWords || blocks.at(0)?.type === "html",
+    leavesOpen: blocks.at(-1)?.type === "html" ? "html" : ended,
+  };
 }
 
 function readHtml(block: MarkdownNode): HtmlReading | undefined {
@@ -73,16 +93,7 @@ function readHtml(block: MarkdownNode): HtmlReading | undefined {
   const html = inlines
     .map(({ type, value }) => (type === "break" ? "\\\n" : String(value ?? "w")))
     .join("");
-  const belowWords = readBlocks(`w\n${html}\n***`);
-  const second = belowWords.at(1);
-  const interruptsWords = second?.type === "html" && second.position?.start.line === 2;
-  const blocks = interruptsWords ? belowWords : readBlocks(`${html}\n***`);
-  const ended = blocks.at(-2)?.type === "html" ? "nothing" : "words";
-  const reading: HtmlReading = {
-    interruptsWords,
-    endsTable: interruptsWords || blocks.at(0)?.type === "html",
-    leavesOpen: blocks.at(-1)?.type === "html" ? "html" : ended,
-  };
+  const reading = commentOnOneLine.test(html) ? endedComment : askReader(html);
   htmlReadings.set(block, reading);
   return reading;
 }
@@ -140,6 +151,17 @@ function openingTypedBlock(item: MarkdownNode | undefined): MarkdownNode | undef
   return block?.type === "containerDirective" ? block : undefined;
 }
 
+function lastInnermostList(list: MarkdownNode): MarkdownNode {
+  const last = list.children?.at(-1)?.children?.at(-1);
+  return last?.type === "list" ? lastInnermostList(last) : list;
+}
+
+function endsInEmptyItem(block: MarkdownNode | undefined): boolean {
+  const last = block?.children?.at(-1);
+  if (last?.type !== "list") return false;
+  return isEmptyParagraph(lastInnermostList(last).children?.at(-1)?.children?.at(-1));
+}
+
 const blankLine: MarkdownNode = { type: "html", value: "" };
 
 function isBlankLine(block: MarkdownNode | undefined): boolean {
@@ -154,7 +176,8 @@ function writeItem(item: MarkdownNode): void {
   if (isEmptyParagraph(opening) && (opensSublist || opensHeading)) item.checked = null;
   if (item.spread) {
     if (second?.type !== "paragraph") openOnMarkerLine(item);
-    if (!writesBlankLine(item)) openingTypedBlock(item)?.children?.push({ ...blankLine });
+    const block = openingTypedBlock(item);
+    if (!writesBlankLine(item) && !endsInEmptyItem(block)) block?.children?.push({ ...blankLine });
     return;
   }
   if (isTask(item) && isEmptyParagraph(opening)) return;
@@ -180,11 +203,6 @@ export function writtenListItem(base: NodeSchema): NodeSchema {
       },
     },
   };
-}
-
-function lastInnermostList(list: MarkdownNode): MarkdownNode {
-  const last = list.children?.at(-1)?.children?.at(-1);
-  return last?.type === "list" ? lastInnermostList(last) : list;
 }
 
 function blankLineBelowSpacesItem(below: MarkdownNode, written: readonly string[]): boolean {
@@ -238,19 +256,21 @@ const nonInterruptingBlockJoin: Join = (left, right, parent) => {
 
 function runsOnFrom(above: MarkdownNode, below: MarkdownNode, container: MarkdownNode): boolean {
   if (above.type === "blockquote" && below.type === "blockquote") return true;
-  const open = leftOpen(above, container);
-  if (open === "html") return true;
-  if (open === "table") return opensWithWords(below, open);
-  if (open === "words") return false;
   let last: MarkdownNode | undefined = above;
   let around = container;
   while (last && ["blockquote", "list", "listItem", "footnoteDefinition"].includes(last.type)) {
     around = last;
     last = last.children?.at(-1);
   }
-  const inside = leftOpen(last, around);
-  if (inside === "table") return below.type === "table";
-  return inside === "words" && opensWithWords(below, inside);
+  const inside = last !== above;
+  const open = leftOpen(last, around);
+  if (open === "html") return !inside;
+  if (open === "words") return inside && opensWithWords(below, open);
+  if (open === "nothing") return false;
+  if (!isTypedBlockOrFootnote(container)) {
+    return inside ? below.type === "table" : opensWithWords(below, open);
+  }
+  return opensWithWords(below, open) || (below.type === "list" && !interruptsParagraph(below));
 }
 
 function keepsBlankLineBelow(

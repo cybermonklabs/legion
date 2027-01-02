@@ -135,6 +135,9 @@ staysApartOnceItsItemIsTight(
     ["> a", "b\\\n  c\n  ="],
     ["* a", "b\\\n  c\n  ="],
     ["| a |\n  | - |", "<br> b"],
+    ["| a |\n  | - |", "*"],
+    ["| a |\n  | - |", "2. b"],
+    ["> | a |\n  > | - |", "b"],
     ["<div>\n  </div>", "# b"],
     ["<br>", "> b"],
   ].map(([first, second]): Row => {
@@ -142,6 +145,14 @@ staysApartOnceItsItemIsTight(
     return [`- a\n${block}`, `* a\n${block}\n`];
   })
 );
+
+staysApartOnceItsItemIsTight("blocks of an item that would run together stay apart", [
+  ["- a\n\n  | b |\n  | - |\n\n  c", "* a\n  | b |\n  | - |\n\n  c\n"],
+  [
+    "- a\n\n  > | b |\n  > | - |\n\n  | c |\n  | - |",
+    "* a\n  > | b |\n  > | - |\n\n  | c |\n  | - |\n",
+  ],
+]);
 
 staysApartOnceItsItemIsTight("a comment behind a checkbox is words", [
   ["- [x] <!-- a -->\n\n  b", "* [x] <!-- a -->\n\n  b\n"],
@@ -186,6 +197,12 @@ readsBackAsWritten("an item without blank lines writes none between the blocks i
     `* a\n  :::callout${note}\n  > b\n  <!-- c -->\n  d\n  :::\n`,
   ],
   ["- a\n  | b |\n  | - |\n  <br>", "* a\n  | b |\n  | - |\n  <br>\n"],
+  ["- a\n  | b |\n  | - |\n  *", "* a\n  | b |\n  | - |\n  *\n"],
+  ["- a\n  > | b |\n  > | - |\n  c", "* a\n  > | b |\n  > | - |\n  c\n"],
+  [
+    "- a\n  [^n]: | b |\n      | - |\n      - c\n\nd[^n]",
+    "* a\n  [^n]: | b |\n      | - |\n      * c\n\nd[^n]\n",
+  ],
   [
     `- a\n  :::callout${note}\n  | b |\n  | - |\n  <br>\n  :::`,
     `* a\n  :::callout${note}\n  | b |\n  | - |\n  <br>\n  :::\n`,
@@ -265,7 +282,7 @@ readsBackAsWritten("an item whose only block is a typed block stays spaced", [
   ],
 ]);
 
-readsBackAsWritten("the blank line below its list spaces an item whose only block is a typed block", [
+readsBackAsWritten("the blank line below its list spaces an item that holds only a typed block", [
   [
     `[^n]: - :::callout${note}\n      b\n      :::\n\n    > c\n\na[^n]`,
     `[^n]: * :::callout${note}\n      b\n      :::\n\n    > c\n\na[^n]\n`,
@@ -287,6 +304,16 @@ readsBackAsWritten("the blank line below its list spaces an item whose only bloc
     `[^n]: * a\n      * :::callout${note}\n        b\n\n        :::\n      > c\n\na[^n]\n`,
   ],
 ]);
+
+test("an empty item that ends a typed block gets no blank line below it", async () => {
+  const spaced = engine.parseMarkdown(`- :::callout${note}\n  -\n\n  :::`);
+  const written = `* :::callout${note}\n  *\n  :::\n`;
+  await expectBothWrite(spaced, written);
+  const json = structuredClone(spaced.toJSON());
+  json.content[0].content[0].attrs.spread = false;
+  const close = engine.schema.nodeFromJSON(json);
+  expect(withoutBlockIds(engine.parseMarkdown(written))).toEqual(withoutBlockIds(close));
+});
 
 readsBackAsWritten("a typed block that holds a blank line gets no second one", [
   [
