@@ -1226,6 +1226,7 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 		clientID     = "DISPATCH_APP_CLIENT_ID"
 		key          = "DISPATCH_APP_PEM_B64"
 		server       = "DISPATCH_SERVER_URL"
+		document     = "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"
 	)
 	ca := filepath.Join(t.TempDir(), "ca.crt")
 	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
@@ -1297,10 +1298,14 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			together(accessTokens, map[string]string{"XDG_CONFIG_HOME": userEnvoyJSON(t, `{"dispatch":{"serverUrl":"https://dispatch.example/path"}}`)}),
 			[]string{server + ": invalid"}},
 		{"a broker of access tokens with a server URL", together(accessTokens, map[string]string{server: "https://dispatch.example"}), nil},
+		{"a merge bot in land mode with no main failure document", stagingWith(app, broker, map[string]string{modes: repo + "=" + mergebot.ModeLand}), []string{document + ": required"}},
 	}
 	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand, mergebot.ModeDrain + ":rollback-1"} {
 		for _, roles := range []string{"", "api"} {
 			writing := map[string]string{modes: repo + "=" + mode, processRoles: roles}
+			if mode == mergebot.ModeLand {
+				writing[document] = "f77818d5-a754-4034-bdcb-3fb928cf572a"
+			}
 			name := fmt.Sprintf("a merge bot in %s mode in the roles %q, ", mode, roles)
 			rows = append(rows,
 				row{name + "with the App key, the broker and its service account", stagingWith(writing, app, broker, account), nil},

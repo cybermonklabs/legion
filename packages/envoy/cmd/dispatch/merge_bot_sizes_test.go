@@ -62,10 +62,11 @@ func TestMergeBotStagingSizeWorkerBoundAtBoot(t *testing.T) {
 			t.Run(mode+"/"+size, func(t *testing.T) {
 				raw := "acme/widgets=" + size
 				boot, err := resolveBootConfig(bootEnvironment(map[string]string{
-					"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
-					"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
-					"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=" + mode,
-					"DISPATCH_MERGE_BOT_GROUP_SIZES":   raw,
+					"DISPATCH_MERGE_WINDOW_REPOS":              "acme/widgets",
+					"DISPATCH_MERGE_WINDOW_WORKER_URL":         "http://merge-window.example:8780",
+					"DISPATCH_MERGE_BOT_MODES":                 "acme/widgets=" + mode,
+					"DISPATCH_MERGE_BOT_GROUP_SIZES":           raw,
+					"DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT": "f77818d5-a754-4034-bdcb-3fb928cf572a",
 				}))
 				active := mode == "stage" || mode == "land"
 				if active && size != "43" {
