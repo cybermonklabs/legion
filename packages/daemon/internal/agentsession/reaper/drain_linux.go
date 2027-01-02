@@ -119,6 +119,12 @@ func (s *Supervisor) callsEnded() (bool, error) {
 		s.mu.Unlock()
 		return false, ErrNotSealed
 	}
+	if s.journalLost != nil {
+		// The attempts this reaper holds are not every call its generation cloned, so no
+		// reading of them covers the generation.
+		s.mu.Unlock()
+		return false, fmt.Errorf("%w: %w", errCallUnobservable, s.journalLost)
+	}
 	var children []Child
 	var leaves []*Instance
 	var unobservable []error

@@ -74,7 +74,7 @@ func (s *Supervisor) forkWithRights(req request, stdio [stdioRights]*os.File) (C
 // Identity is the reaper's own consume-time tuple: the process that takes every fork right of
 // this generation. An inside right is granted only to this tuple, so a caller that forked the
 // tool itself cannot consume one.
-func (s *Supervisor) Identity() Child { return consumeIdentity(os.Getpid()) }
+func (s *Supervisor) Identity() Child { return consumeIdentity(os.Getpid(), false) }
 
 // Identity asks the reaper for its own tuple, so the executor consumes an inside right with the
 // identity of the process that will actually fork rather than with its own.
