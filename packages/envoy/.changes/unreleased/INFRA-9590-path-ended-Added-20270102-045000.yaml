@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The listener refuses the registration of a session whose old mail path has ended and that gets no other one: 409 `path_ended`, with the line that says to start a new session in its place. It does so also where the record of the session's moves says that the session came back to the old path. `envoy-agent` tells its agent once that no message comes any more.
+time: 2027-01-02T04:50:00Z
+custom:
+  Issue: INFRA-9590

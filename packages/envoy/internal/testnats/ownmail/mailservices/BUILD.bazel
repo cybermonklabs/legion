@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "mailservices",
+    srcs = ["mailservices.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/ownmail/mailservices",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/ownmail",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

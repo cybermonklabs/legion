@@ -231,7 +231,8 @@ func (l *link) cutOff(why error) bool {
 	if !errors.As(why, &refused) || json.Unmarshal([]byte(refused.body), &said) != nil {
 		return false
 	}
-	final := said.Reason == causes.PathTooOld.String()
+	ended := said.Reason == causes.PathEnded.String()
+	final := ended || said.Reason == causes.PathTooOld.String()
 	if !final && said.Reason != causes.PathElsewhere.String() {
 		return false
 	}
@@ -249,6 +250,10 @@ func (l *link) cutOff(why error) bool {
 			}
 		}
 		return true
+	}
+	if ended {
+		l.Log.Warn("the agent gets no messages: the path of its mail has ended", "error", why)
+		return l.tellPath("No message from Envoy comes into this conversation any more, also none for this session's role. Envoy says: \""+said.Error+"\".", true)
 	}
 	l.Log.Warn("the agent gets no messages: its mail is on a path that this program does not read", "error", why)
 	return l.tellPath("No message from Envoy comes into this conversation now, also none for this session's role. "+
