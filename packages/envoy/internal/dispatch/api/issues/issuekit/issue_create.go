@@ -393,11 +393,8 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 			PendingParent: parentKey,
 			Project:       input.Project,
 		})
-		// The spec is written as every whole-text write of a document is (docs.WritePreparedText): its
-		// seed, its version, its task count off the tree the seed stored,
-		// and its references. documentReadBack is the rendering the seed stored, read back by its own
-		// parse, which the advice's blocks read in place of parsing the same markdown again
-		// (DocumentBlocksFor).
+		// documentReadBack is the rendering the seed stored, read back by its own parse, which the
+		// advice's blocks read in place of parsing the same markdown again (DocumentBlocksFor).
 		specWrite, err = docs.WritePreparedText(documentCtx, s.Deps.Docs, artifactID, seed, actor)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()

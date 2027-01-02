@@ -16,8 +16,8 @@ import (
 
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
 
-// Ranks gives out the places of the priority list. LockRanks alone makes one, so a write takes no
-// place without the list's rank lock, which it holds until its transaction ends.
+// Ranks gives out the places of the priority list under the list's rank lock, which LockRanks takes and
+// the transaction holds until it ends. A zero Ranks holds no lock and gives out no place.
 type Ranks struct{ tx pgx.Tx }
 
 // LockRanks takes the rank lock of the priority list. A write takes it before it reads for a write, or

@@ -23,6 +23,7 @@ type PreparedSeed struct {
 	read          pmdoc.WrittenReadBack
 	update        []byte
 	askBlocks     map[string]struct{}
+	ciChecks      []introducedCICheck
 	schemaVersion int
 }
 
@@ -32,12 +33,10 @@ func (p PreparedSeed) Schema() pmdoc.Schema { return p.schema }
 // PrepareSeed does the part of a seed that needs neither the document's address nor the store: it
 // parses and renders markdown, holds it to every rule that the text alone decides, and encodes it.
 // A write that creates a document calls it before the transaction that locks the document's owner,
-// so a long text is worked on while no other write waits. A call on a joined context keeps that
-// write's session from ending as idle.
+// so a long text is worked on while no other write waits.
 func (s *Service) PrepareSeed(ctx context.Context, markdown string) (PreparedSeed, error) {
-	working := s.stillWorkingIn(ctx)
 	prepared, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (PreparedSeed, error) {
-		return prepareSeedUnder(schema, markdown, working)
+		return prepareSeedUnder(schema, markdown, notInTransaction)
 	})
 	return prepared, err
 }
@@ -54,7 +53,8 @@ func prepareSeedUnder(schema pmdoc.Schema, markdown string, working stillWorking
 	}
 	return PreparedSeed{
 		schema: schema, rendered: seeded, read: read, update: update,
-		askBlocks: askBlockIDs(seeded.tree), schemaVersion: pmdoc.DocumentSince(seeded.tree),
+		askBlocks: askBlockIDs(seeded.tree), ciChecks: introducedCIChecks(checkBlockNodes(seeded.tree), nil),
+		schemaVersion: pmdoc.DocumentSince(seeded.tree),
 	}, nil
 }
 
@@ -96,7 +96,7 @@ func (s *Service) writeSeed(ctx context.Context, artifactID string, actor model.
 			return PreparedSeed{}, err
 		}
 		seeded := prepared.rendered
-		return prepared, refuseBlocksOfStore(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets, introducedCIChecks(checkBlockNodes(seeded.tree), nil))
+		return prepared, refuseBlocksOfStore(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets, prepared.ciChecks)
 	})
 	if err != nil {
 		return Stored{}, err

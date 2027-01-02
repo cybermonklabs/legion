@@ -34,7 +34,7 @@ func rankMove(list, moved, after, before string) rankWrite {
 	return rankWrite{"move " + moved + " after " + after + " before " + before, http.MethodPatch, list + "/" + moved, apitest.CrossRankPlace(after, before), http.StatusOK}
 }
 
-func requireStrictRanks(t *testing.T, r *apitest.CrossRankRig, want int, query string) map[string]string {
+func requireNoRankTwice(t *testing.T, r *apitest.CrossRankRig, want int, query string) map[string]string {
 	t.Helper()
 	rows, err := r.Db.Pool.Query(t.Context(), query)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestRanksTakenAtOnceAreAllDifferent(t *testing.T) {
 					t.Errorf("%s answered %d %s, want %d", write.name, answer.Code, answer.Body, write.status)
 				}
 			}
-			ranks := requireStrictRanks(t, r, len(ids)+2, list.ranks)
+			ranks := requireNoRankTwice(t, r, len(ids)+2, list.ranks)
 			for _, id := range []string{one, two, three} {
 				if ranks[id] <= ranks[last] || ranks[id] >= ranks[behind] {
 					t.Errorf("%s has the rank %q, want it between %s's %q and %s's %q", id, ranks[id], last, ranks[last], behind, ranks[behind])
@@ -173,7 +173,7 @@ func TestAPriorityMoveTakesTheRankLockBeforeItsRow(t *testing.T) {
 	if got := apitest.AwaitResponse(t, answer); got.Code != http.StatusOK {
 		t.Fatalf("the edit answered %d %s, want %d", got.Code, got.Body, http.StatusOK)
 	}
-	ranks := requireStrictRanks(t, r, 3, priorityRanks)
+	ranks := requireNoRankTwice(t, r, 3, priorityRanks)
 	if ranks["first"] >= ranks["moved"] || ranks["moved"] >= ranks["second"] {
 		t.Errorf("the moved priority's rank does not stand between its neighbours': %v", ranks)
 	}
@@ -214,7 +214,7 @@ func TestAnEditAndAMoveOfOnePriorityBothCommit(t *testing.T) {
 					t.Errorf("%s answered %d %s, want %d", name, got.Code, got.Body, http.StatusOK)
 				}
 			}
-			ranks := requireStrictRanks(t, r, 3, priorityRanks)
+			ranks := requireNoRankTwice(t, r, 3, priorityRanks)
 			if other == move && ranks["moved"] <= ranks["right"] || other == edit && ranks["moved"] >= ranks["left"] {
 				t.Errorf("the ranks are %v, want the priority where %s, the later write, put it", ranks, other)
 			}
@@ -262,5 +262,5 @@ func TestACreateAMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
 		}
 	}
 	r.Between(moved, first, second, true)
-	requireStrictRanks(t, r, 4, `select key, rank from issues where project_key = 'TEST'`)
+	requireNoRankTwice(t, r, 4, `select key, rank from issues where project_key = 'TEST'`)
 }

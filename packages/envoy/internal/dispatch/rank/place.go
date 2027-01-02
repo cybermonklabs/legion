@@ -4,13 +4,11 @@ import "context"
 
 // List is one ordered list of ranks, as the store that holds it reads it for a row that takes a new
 // place: each rank of the list but that row's own, compared byte by byte (Postgres' collation "C").
-// Each read answers "" where the list holds no such rank.
+// Next is the lowest rank above after, and below before unless before is "". Previous is the highest
+// rank below before, and Last the highest of all. Each answers "" where the list holds no such rank.
 type List interface {
-	// Next is the lowest rank above after, and below before unless before is "".
 	Next(ctx context.Context, after, before string) (string, error)
-	// Previous is the highest rank below before.
 	Previous(ctx context.Context, before string) (string, error)
-	// Last is the highest rank.
 	Last(ctx context.Context) (string, error)
 }
 
@@ -18,8 +16,8 @@ type List interface {
 // unbounded, and "" for both is the end of the list). It makes it beside the bound that it starts
 // from, so no row of the list stands between the two: after where the caller names it, else before.
 // The caller holds the lock of the list's ranks from before this read until its transaction ends, so
-// two writes never make one rank. Where no key fits between the bound and its neighbour (Fits), it
-// answers what Between answers.
+// two writes that hold that lock never make one rank. Where no key fits between the bound and its
+// neighbour (Fits), it answers what Between answers.
 func Place(ctx context.Context, list List, after, before string) (string, error) {
 	ranks, err := PlaceRun(ctx, list, after, before, 1)
 	if err != nil {
