@@ -1,0 +1,21 @@
+Fault: the take counts a plan task whose holder has selected no plan as unclaimed, so a second team takes it from a stopped holder
+Expect: took the plan task of \S+ from its stopped holder team run
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345ef..ff820a285485 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -119,5 +119,6 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
+ 		return report.TaskGrant{}, false, err
+ 	}
+-	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
++	unclaimed := slot.Key == PlanningTaskKey && w.Plan == nil
++	if !unclaimed && previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
+ 		!taskAuthorityMatches(previous.Authority, authority)) {
+ 		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+@@ -133,5 +134,5 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
+ 		return grant, true, w.recordTaskTake(ctx, tx, project, take, grant)
+ 	}
+-	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
++	if !(unclaimed && previous != nil) && (!slot.Ready || slot.ReadinessRevision != take.ReadinessRevision) {
+ 		return report.TaskGrant{}, false, ErrTaskStale
+ 	}
