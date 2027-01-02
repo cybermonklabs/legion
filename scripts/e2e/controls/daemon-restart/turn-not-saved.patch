@@ -21,8 +21,8 @@
  func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
  
  func (c Claim) cutTurn() bool {
--	return c.EndedWork.Turn && c.EndedWork.AgentRun && !c.LastTurnStart.After(c.EndedWork.At)
-+	return c.EndedWork.Turn && c.EndedWork.AgentRun && c.LastTurnStart.IsZero()
+-	return c.EndedWork.owesTurn() && c.EndedWork.AgentRun && !c.LastTurnStart.After(c.EndedWork.At)
++	return c.EndedWork.owesTurn() && c.EndedWork.AgentRun && c.LastTurnStart.IsZero()
  }
  
- func (e EndedWork) joined(newer EndedWork) EndedWork {
+ func (e EndedWork) owesTurn() bool { return e.Turn && !e.NotOwed }
