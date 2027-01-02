@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -131,6 +133,52 @@ func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	}
 }
 
+// TestAnOperationOfAModuleCanEndAtOneVersion ends a made-up operation under /api/v1, where a program gets
+// the 410 and no list names the operation. Its address under /api/v2 stays as it is.
+func TestAnOperationOfAModuleCanEndAtOneVersion(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	paints := routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+		operation.Policy.Ended = routing.EndedV1
+	}), testserver.Paints, routing.Hooks{})
+	composition := app.Build(append(app.Modules(), apptest.Serving("scratch", paints)), rig.Deps())
+	mux := http.NewServeMux()
+	testcleanup.Add(t, composition.Mount(mux, t.Context()).Wait)
+	serve := func(request *http.Request) *httptest.ResponseRecorder {
+		answer := httptest.NewRecorder()
+		mux.ServeHTTP(answer, request)
+		return answer
+	}
+	for version, want := range map[int]int{1: http.StatusGone, 2: http.StatusOK} {
+		root := fmt.Sprintf("/api/v%d", version)
+		address, name := root+"/projects/"+apitest.BrokerTestProject+"/paints", "POST "+root+"/projects/{key}/paints"
+		if answer := serve(rig.Request(t, http.MethodPost, address, testserver.Paint{})); answer.Code != http.StatusOK {
+			t.Errorf("%s answered a test %d %s, want the handler's 200", address, answer.Code, answer.Body)
+		}
+		request := rig.Request(t, http.MethodPost, address, testserver.Paint{})
+		if answer := serve(request.WithContext(context.WithValue(request.Context(), http.ServerContextKey, &http.Server{}))); answer.Code != want {
+			t.Errorf("%s answered a program %d %s, want %d", address, answer.Code, answer.Body, want)
+		}
+		if listed := slices.Contains(indexedRoutes(t, serve(rig.Request(t, http.MethodGet, root, nil)).Body.Bytes()), name); listed != (want == http.StatusOK) {
+			t.Errorf("GET %s names %s: %t", root, name, listed)
+		}
+		stated := slices.ContainsFunc(api.StampedOperations(version, routesOf(composition)), func(operation humaserve.StampedOperation) bool {
+			return "POST "+operation.Route().Pattern == name
+		})
+		if stated != (want == http.StatusOK) {
+			t.Errorf("the document of %s states %s: %t", root, name, stated)
+		}
+	}
+}
+
+func routesOf(composition app.Composition) []core.Route {
+	routes := make([]core.Route, len(composition.Routes))
+	for index, route := range composition.Routes {
+		routes[index] = route.Route
+	}
+	return routes
+}
+
 func ending(names ...string) core.RouteRegistriesForTest {
 	ends := func(name string) bool { return len(names) == 0 || slices.Contains(names, name) }
 	var rows []func(*core.Server) core.RouteRow
@@ -207,11 +255,7 @@ var namedRoute = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) (/api/v[12]/[
 func routesNamed(t *testing.T, registries core.RouteRegistriesForTest) map[string][]string {
 	t.Helper()
 	lists := map[string][]string{}
-	composed := app.Build(app.ModulesForTest(registries), core.Deps{}).Routes
-	routes := make([]core.Route, len(composed))
-	for index, route := range composed {
-		routes[index] = route.Route
-	}
+	routes := routesOf(app.Build(app.ModulesForTest(registries), core.Deps{}))
 	for _, version := range []int{1, 2} {
 		var printed bytes.Buffer
 		if err := api.WriteRouteIndexOf(&printed, version, routes); err != nil {
