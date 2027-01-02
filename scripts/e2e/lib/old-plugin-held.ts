@@ -96,8 +96,18 @@ async function tap() {
     await new Promise<void>((resolve) => filter.listen(path, resolve));
     filter.unref();
     env.LEGION_CLAUDE_INBOX = path;
+    if (process.env.LEGION_CLAUDE_INBOX_STOP === inbox) env.LEGION_CLAUDE_INBOX_STOP = path;
   }
-  traceRecord(trace, "tap", JSON.stringify({ turnsFilter: env.LEGION_CLAUDE_INBOX !== inbox ? env.LEGION_CLAUDE_INBOX : null, turnsEnv: process.env.OLD73_TURNS ?? null }));
+  traceRecord(
+    trace,
+    "tap",
+    JSON.stringify({
+      turnsFilter: env.LEGION_CLAUDE_INBOX !== inbox ? env.LEGION_CLAUDE_INBOX : null,
+      stopSocket: process.env.LEGION_CLAUDE_INBOX_STOP ?? null,
+      stopSocketGiven: env.LEGION_CLAUDE_INBOX_STOP ?? null,
+      turnsEnv: process.env.OLD73_TURNS ?? null,
+    })
+  );
   const child = spawn(native, args, { env, stdio: ["pipe", "pipe", "pipe"] });
   traceRecord(trace, "tap", JSON.stringify({ nativePid: child.pid }));
   readLines(child.stdout, (line, newline) => {
@@ -138,7 +148,10 @@ function inboxFilter(real: string, path: string, trace: string) {
     readLines(client, (line, newline) => {
       try {
         const value = JSON.parse(line);
-        if (value?.kind === "turns" && typeof value.id === "string") watches.add(value.id);
+        if (value?.kind === "turns" && typeof value.id === "string") {
+          watches.add(value.id);
+          traceRecord(trace, "inbox-watch", JSON.stringify({ watch: value.id }));
+        }
       } catch {}
       bridge.write(line + newline);
     });
@@ -1645,10 +1658,12 @@ async function controlPass(stack: Stack, v: string): Promise<Json> {
   if (ok && typeof out.start.registeredAt === "number") {
     await step(out, "warm", async () => warmSend(stack, pane, `warm-${label}`));
     await step(out, "waitA", async () => waitA(stack, pane, label));
+    await step(out, "waitB", async () => waitQueue(stack, pane, label, { tag: "b", n: 16, limit: 16 }));
     await step(out, "records", async () => recordsCase(stack, pane, label, "rec", 3, false));
   }
   out.filter = {
     tap: traceRows(pane.trace).filter((row) => row.channel === "tap").map((row) => row.line),
+    watches: traceRows(pane.trace).filter((row) => row.channel === "inbox-watch").length,
     rewrites: traceRows(pane.trace).filter((row) => row.channel === "inbox-filter").length,
     firstRewrites: traceRows(pane.trace)
       .filter((row) => row.channel === "inbox-filter")
