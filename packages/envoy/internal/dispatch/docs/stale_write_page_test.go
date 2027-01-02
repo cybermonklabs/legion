@@ -19,13 +19,13 @@ import (
 var pageActor = model.Actor{Kind: "user", ID: "alice"}
 
 func earlierPageContext(ctx context.Context) context.Context {
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/document/edits", nil)
 	request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-earlier.js")
 	return webcaps.WithRequest(ctx, request)
 }
 
 func capabilityPageContext(ctx context.Context) context.Context {
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/v2/artifacts/document/edits", nil)
 	request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-current.js")
 	request.Header.Set(contracts.DispatchWebCapabilitiesHeader, contracts.WebCapabilityDocumentDelete)
 	return webcaps.WithRequest(ctx, request)
