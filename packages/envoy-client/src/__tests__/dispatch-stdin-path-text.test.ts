@@ -6,7 +6,12 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { runDispatchCli } from "../dispatch-cli";
-import { commandFlags, commandName, type ParsedCommand, parseCommand } from "../dispatch-command";
+import {
+  commandFlags,
+  legacyCommandName,
+  type ParsedCommand,
+  parseCommand,
+} from "../dispatch-command";
 import { realZodSchemaApi } from "../zod-schema-api";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -52,7 +57,7 @@ function declaredTextFlags(spec: DispatchToolSpec): Set<string> {
 }
 
 function commandWords(spec: DispatchToolSpec): string[] {
-  const words = commandName(spec.name).split(" ");
+  const words = legacyCommandName(spec.name).split(" ");
   if (spec.name === "dispatch_milestone") words.push("set");
   return words;
 }
@@ -68,7 +73,7 @@ function population(): { readonly rule: Pair[]; readonly others: string[][] } {
   for (const spec of dispatchToolSpecs) {
     const flags = commandFlags(spec.name);
     const words = commandWords(spec);
-    const command = commandName(spec.name);
+    const command = legacyCommandName(spec.name);
     const texts = declaredTextFlags(spec);
     for (const flag of flags) {
       const twin = `${flag}-file`;

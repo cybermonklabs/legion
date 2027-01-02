@@ -130,7 +130,7 @@ func TestAttestingImplementerUsesTheSharedCheckerReport(t *testing.T) {
 	}
 	_, example, found := strings.Cut(brief, "\n{\n")
 	body, _, ended := strings.Cut(example, "\n}\nREPORT")
-	if !found || !ended || strings.Count(brief, "dispatch report --body") != 1 {
+	if !found || !ended || strings.Count(brief, "dispatch task report --body") != 1 {
 		t.Fatalf("the brief does not show exactly one report command with a JSON example:\n%s", brief)
 	}
 	var facts report.Facts

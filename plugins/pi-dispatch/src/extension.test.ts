@@ -1,10 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
-import piDispatchExtension, { withBinFirst } from "./extension";
+import { delimiter, join } from "node:path";
+import { loadPiDispatch, withBinFirst } from "./extension";
 
-const PLUGIN_BIN = resolve(import.meta.dir, "..", "bin");
 const scratch: string[] = [];
 const sessionPath = process.env.PATH;
 
@@ -54,10 +53,42 @@ test("an empty or unset PATH becomes bin alone", () => {
   expect(withBinFirst(undefined, bin)).toBe(bin);
 });
 
-test("the factory puts the plugin's own bin first on the process's PATH, once", () => {
+function installed(withEnvoy: boolean): { root: string; bin: string } {
+  const [plugins] = directories("plugins") as [string];
+  const root = join(plugins, "node_modules", "@sjawhar", "pi-dispatch");
+  mkdirSync(join(root, "bin"), { recursive: true });
+  if (withEnvoy) {
+    const envoy = join(plugins, "node_modules", "@sjawhar", "pi-envoy");
+    mkdirSync(envoy, { recursive: true });
+    writeFileSync(join(envoy, "package.json"), '{"name":"@sjawhar/pi-envoy"}');
+  }
+  return { root, bin: join(root, "bin") };
+}
+
+test("with pi-envoy installed beside it, the factory puts the plugin's own bin first on the process's PATH, once", () => {
   const [a] = directories("a") as [string];
-  process.env.PATH = path(a, PLUGIN_BIN);
-  piDispatchExtension();
-  piDispatchExtension();
-  expect(process.env.PATH).toBe(path(PLUGIN_BIN, a));
+  const { root, bin } = installed(true);
+  process.env.PATH = path(a, bin);
+  loadPiDispatch(root);
+  loadPiDispatch(root);
+  expect(process.env.PATH).toBe(path(bin, a));
+});
+
+test("with pi-envoy in the directory beside it, as the worker image carries both, the factory puts the plugin's own bin first", () => {
+  const [parent, a] = directories("legion", "a") as [string, string];
+  const root = join(parent, "pi-dispatch");
+  mkdirSync(join(root, "bin"), { recursive: true });
+  mkdirSync(join(parent, "pi-envoy"));
+  writeFileSync(join(parent, "pi-envoy", "package.json"), '{"name":"@sjawhar/pi-envoy"}');
+  process.env.PATH = path(a);
+  loadPiDispatch(root);
+  expect(process.env.PATH).toBe(path(join(root, "bin"), a));
+});
+
+test("without pi-envoy installed beside it, the factory refuses to load, names @sjawhar/pi-envoy, and leaves no dispatch of its own on PATH", () => {
+  const [a] = directories("a") as [string];
+  const { root, bin } = installed(false);
+  process.env.PATH = path(bin, a, `${bin}/`);
+  expect(() => loadPiDispatch(root)).toThrow("@sjawhar/pi-envoy");
+  expect(process.env.PATH).toBe(path(a));
 });

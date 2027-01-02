@@ -9,7 +9,6 @@ import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
   commandName,
-  commandNamePattern,
   commandsHelp,
   type ParsedCommand,
   parseCommand,
@@ -75,6 +74,7 @@ import { runTaskStartCommand as runNewTaskStartCommand } from "./dispatch-launch
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
+import { STATE_WRITE_FAILED } from "./dispatch-refusals";
 import {
   registeredCodexSession,
   SESSION_VARIABLES,
@@ -93,13 +93,15 @@ import {
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
 import { tokenExpiryWarningFetch } from "./dispatch-token-expiry-warning";
-import { DISPATCH_STATUS_PREFIX, DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
+import { DISPATCH_STATUS_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
 import { printable, visibleControls } from "./runner-log";
 import { sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
+
+export { type CliRefusal, cliRefusals } from "./dispatch-refusals";
 
 export interface DispatchCliIo {
   stdout(text: string): void;
@@ -146,8 +148,6 @@ export function dispatchCommandUserAgent(moduleUrl: string): string {
 
 const CLAUDE_OUTPUT_MAX = 25_000;
 
-const STATE_WRITE_FAILED = "dispatch: Dispatch took the call, but this session's state";
-
 function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
@@ -156,36 +156,6 @@ const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_config",
   "dispatch_delivery_rank",
 ]);
-
-const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
-const NOT_A_REFUSAL = [
-  DISPATCH_WARNING_PREFIX,
-  STATE_WRITE_FAILED,
-  /^dispatch: \/.+? is not read: mkdir -p .*\/\.envoy\/envoy\.json'?$/,
-  /^dispatch: \/.+? is not read, and is on another filesystem than .* on the machine that owns it$/,
-  /^dispatch: \d+ pictures? of this result (?:is|are) not written to a file: /,
-];
-
-export interface CliRefusal {
-  readonly line: string;
-  readonly command: string | null;
-}
-
-export function cliRefusals(text: string): CliRefusal[] {
-  const found: CliRefusal[] = [];
-  for (const line of text.split("\n")) {
-    const command = NOT_CALLED.exec(line)?.[1];
-    if (command !== undefined) {
-      found.push({ line, command });
-      continue;
-    }
-    if (!line.startsWith("dispatch: ")) continue;
-    if (NOT_A_REFUSAL.some((ok) => (typeof ok === "string" ? line.startsWith(ok) : ok.test(line))))
-      continue;
-    found.push({ line, command: null });
-  }
-  return found;
-}
 
 const SUBSCRIPTIONS_TIMEOUT_MS = 1_500;
 

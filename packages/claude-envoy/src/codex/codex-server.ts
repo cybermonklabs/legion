@@ -11,13 +11,7 @@ import {
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
-import {
-  commandAt,
-  commandLine,
-  MULTI_WORD_COMMANDS,
-  retiredCommand,
-  retiredCommandRefusal,
-} from "@legion/envoy-client/dispatch-command"
+import { catalogueMigration, commandPaths, pathAt } from "@legion/envoy-client/dispatch-catalogue"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -426,11 +420,9 @@ const API_WRITE_REASON =
 const JOB_RESULT_REASON =
   "it records a CI job result outside the calling session; omit --project to record an issue check result as this session"
 
-export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
-  "accept-suggestion": SESSION_COMMAND,
-  agent: SESSION_COMMAND,
-  answer: SESSION_COMMAND,
-  answers: SESSION_COMMAND,
+const TODAYS_FORM_COMMANDS = ["message", "edit-message", "delete-message", "send-to-agent"] as const
+
+const RESTRICTED_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
   api: {
     ...SESSION_COMMAND,
     refusedOptions: {
@@ -438,48 +430,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
       "--method-file": API_WRITE_REASON,
     },
   },
-  "architecture-source": SESSION_COMMAND,
-  "architecture-sync": SESSION_COMMAND,
-  artifact: SESSION_COMMAND,
-  "artifact-delete": SESSION_COMMAND,
-  "artifact-rename": SESSION_COMMAND,
-  "artifact-restore": SESSION_COMMAND,
-  ask: SESSION_COMMAND,
-  check: SESSION_COMMAND,
-  claim: SESSION_COMMAND,
-  comment: SESSION_COMMAND,
-  config: SESSION_COMMAND,
-  "declare-wait": SESSION_COMMAND,
-  "delete-comment": SESSION_COMMAND,
-  "delete-message": SESSION_COMMAND,
-  "delivery-rank": SESSION_COMMAND,
-  deploy: SESSION_COMMAND,
-  deploys: SESSION_COMMAND,
-  "doc-edit": SESSION_COMMAND,
-  "doc-read": SESSION_COMMAND,
-  "edit-ask": SESSION_COMMAND,
-  "edit-comment": SESSION_COMMAND,
-  "edit-message": SESSION_COMMAND,
-  "envoy-credential": {
-    hostFile: null,
-    process: null,
-    secret:
-      "prints this machine's live Envoy credential, which the tool's answer would carry into the model's context",
-    signIn: null,
-  },
-  follow: SESSION_COMMAND,
-  followers: SESSION_COMMAND,
-  "handoff-read": SESSION_COMMAND,
-  "handoff-write": SESSION_COMMAND,
-  inbox: SESSION_COMMAND,
-  issue: SESSION_COMMAND,
-  "issue blocker add": SESSION_COMMAND,
-  "issue blocker remove": SESSION_COMMAND,
-  "issue close": LEGION_AGENT_COMMAND,
-  "issue-update": SESSION_COMMAND,
-  issues: SESSION_COMMAND,
-  limits: SESSION_COMMAND,
-  login: {
+  "auth login": {
     hostFile:
       "replaces the shared device-login file (AGENT_SECRETS_DEVICE_LOGIN_FILE or ~/.config/legion/device-login.json) with a new sign-in",
     process: null,
@@ -487,57 +438,42 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     signIn:
       "replaces the machine's shared device sign-in at the secrets broker for every session on this host",
   },
-  "merge-bot-shadow": SESSION_COMMAND,
-  "merge-bot-staging": SESSION_COMMAND,
-  message: SESSION_COMMAND,
-  milestone: SESSION_COMMAND,
-  "next-issue": SESSION_COMMAND,
-  "open-asks": SESSION_COMMAND,
-  "parent-approve": SESSION_COMMAND,
-  "plan-approve": SESSION_COMMAND,
+  "envoy-request sign": {
+    hostFile: null,
+    process: null,
+    secret:
+      "prints a signature made with this machine's live Envoy credential, which the tool's answer would carry into the model's context",
+    signIn: null,
+  },
+  "issue close": LEGION_AGENT_COMMAND,
   "plan register": LEGION_AGENT_COMMAND,
-  plans: SESSION_COMMAND,
-  priorities: SESSION_COMMAND,
-  project: SESSION_COMMAND,
-  projects: SESSION_COMMAND,
-  proxy: {
+  "proxy serve": {
     hostFile: "creates a unix socket on the host at the caller-named --socket path",
     process: "starts the caller-named command as a host process outside Codex's sandbox",
     secret: null,
     signIn: null,
   },
-  read: SESSION_COMMAND,
-  "reject-suggestion": SESSION_COMMAND,
-  related: SESSION_COMMAND,
-  "reopen-comment": SESSION_COMMAND,
-  report: SESSION_COMMAND,
-  "request-approval": SESSION_COMMAND,
-  requirement: SESSION_COMMAND,
-  "resolve-ask": SESSION_COMMAND,
-  "resolve-comment": SESSION_COMMAND,
-  result: {
+  "result record": {
     ...SESSION_COMMAND,
     refusedOptions: {
       "--project": JOB_RESULT_REASON,
       "--project-file": JOB_RESULT_REASON,
     },
   },
-  results: SESSION_COMMAND,
-  review: SESSION_COMMAND,
-  search: SESSION_COMMAND,
-  "send-to-agent": SESSION_COMMAND,
-  "spec-form": SESSION_COMMAND,
-  "spec-source": SESSION_COMMAND,
   "task start": {
     ...SESSION_COMMAND,
     noExtraArgs: true,
   },
   "task take": LEGION_AGENT_COMMAND,
-  steps: SESSION_COMMAND,
-  suggest: SESSION_COMMAND,
-  unfollow: SESSION_COMMAND,
-  whoami: SESSION_COMMAND,
 }
+
+export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> =
+  Object.fromEntries(
+    [...commandPaths(), ...TODAYS_FORM_COMMANDS].map((path) => [
+      path,
+      Object.hasOwn(RESTRICTED_COMMANDS, path) ? RESTRICTED_COMMANDS[path] : SESSION_COMMAND,
+    ]),
+  )
 
 export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
   return (
@@ -552,34 +488,33 @@ function toolSubcommand(args: readonly string[]): {
   readonly subcommand: string
   readonly rest: readonly string[]
 } {
-  const named = commandAt(args)
-  if (named !== undefined && named.words > 1) {
-    return { subcommand: named.command, rest: args.slice(named.words) }
+  const [first] = args
+  if (first !== undefined && (TODAYS_FORM_COMMANDS as readonly string[]).includes(first)) {
+    return { subcommand: first, rest: args.slice(1) }
   }
-  const names = Object.values(MULTI_WORD_COMMANDS).map((name) => name.split(" "))
-  const group = names.find(
-    (words) => words.length > 2 && words.slice(0, -1).every((word, index) => args[index] === word),
-  )
-  if (group !== undefined) {
-    const length = Math.min(group.length, args.length)
-    return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
-  }
-  const pair = Object.keys(DISPATCH_TOOL_COMMANDS).find((name) => {
-    const words = name.split(" ")
-    return words.length === 2 && words.every((word, index) => args[index] === word)
-  })
-  if (pair !== undefined) return { subcommand: pair, rest: args.slice(2) }
+  const path = pathAt(args)
+  if (path !== undefined) return { subcommand: path.path, rest: args.slice(path.words) }
   return { subcommand: args.slice(0, 1).join(" "), rest: args.slice(1) }
 }
 
-function retiredToolRefusal(name: string): string | undefined {
-  const command = retiredCommand(name)
-  if (command === undefined) return undefined
-  if (command.method === undefined) return retiredCommandRefusal(command, { sessionId: undefined })
-  const refusal = `dispatch ${name} was not called: this command is gone, and a Codex session cannot do its job.`
-  if (command.comment === undefined) return refusal
-  const comment = commandLine("dispatch_comment", { body: command.comment, issue: "DSP-1" })
-  return `${refusal} With your own values in it, this comment leaves the text for a reader: ${comment}`
+function oldFormMatches(old: string, args: readonly string[]): boolean {
+  const words = old.split(" ").slice(1)
+  const firstOther = words.findIndex((word) => word.startsWith("-") || /^[A-Z]/.test(word))
+  const lead = firstOther === -1 ? words : words.slice(0, firstOther)
+  if (!lead.every((word, index) => args[index] === word)) return false
+  return words
+    .filter((word) => word.startsWith("--"))
+    .every((flag) => args.some((arg) => arg === flag || arg.startsWith(`${flag}=`)))
+}
+
+function oldFormRefusal(args: readonly string[]): string | undefined {
+  const row = catalogueMigration()
+    .filter((each) => each.class !== "unchanged" && oldFormMatches(each.old, args))
+    .sort((one, other) => other.old.length - one.old.length)[0]
+  if (row === undefined) return undefined
+  const forms = row.new.map((form) => (form.startsWith("dispatch ") ? form : `dispatch ${form}`))
+  const note = row.note === undefined ? "" : ` ${row.note}`
+  return `${row.old} was not called: that form is gone. Use ${forms.join(" or ")}.${note}`
 }
 
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
@@ -588,17 +523,15 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
   if (first.includes(" ")) {
     return `dispatch: pass each word of the subcommand as a separate element instead of ${JSON.stringify(first)}`
   }
-  const retired = retiredToolRefusal(first)
-  if (retired !== undefined) return retired
   const { subcommand, rest } = toolSubcommand(args)
   const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
     ? DISPATCH_TOOL_COMMANDS[subcommand]
     : undefined
   if (entry === undefined) {
-    if (subcommand === "start-task") {
-      return "dispatch: start-task is no longer available; use dispatch task start"
-    }
-    return `dispatch: subcommand ${JSON.stringify(subcommand)} is not supported by Codex's dispatch tool. dispatch --help lists CLI commands, not this tool's allowed list; proxy and login require a terminal`
+    return (
+      oldFormRefusal(args) ??
+      `dispatch: subcommand ${JSON.stringify(subcommand)} is not supported by Codex's dispatch tool. dispatch help lists the commands of the dispatch program; proxy serve and auth login require a terminal`
+    )
   }
   const reasons = [entry.process, entry.signIn, entry.hostFile, entry.secret].filter(
     (reason): reason is string => reason !== null,
@@ -1095,7 +1028,7 @@ async function runDispatchTool(
       homedir())
     : build.directory
   const { code, output } = await runDispatchCommand(
-    join(build.directory, "dist", "dispatch.js"),
+    join(build.directory, "bin", "dispatch"),
     parsed.data.args,
     parsed.data.stdin ?? "",
     { cwd: turnCwd, env },

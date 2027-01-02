@@ -13,7 +13,7 @@ import (
 
 // ReportCommand is the command that sends the report of an agent's task. It adds the task's launch
 // and binding itself, so the agent gives neither.
-const ReportCommand = "dispatch report"
+const ReportCommand = "dispatch task report"
 
 // Task is a task of a plan, as far as its report depends on it.
 type Task struct {

@@ -9,6 +9,7 @@ load(":test-inputs.bzl", "envoy_bun_test", "envoy_bun_test_parts", "envoy_bun_te
 _TEST_SUPPORT = glob(
     [
         "src/**/*.ts",
+        "src/dispatch-catalogue.json",
         "test/**/*.ts",
         "test/native/**/*.json",
     ],
@@ -1004,6 +1005,8 @@ filegroup(
     name = "docs_reference_inputs",
     srcs = [
         "src/dispatch-architect-command-list.ts",
+        "src/dispatch-catalogue.json",
+        "src/dispatch-catalogue.ts",
         "src/dispatch-command.ts",
         "src/dispatch-command-help.ts",
         "src/dispatch-envoy-credential-command.ts",

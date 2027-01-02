@@ -101,7 +101,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
       const { code, stdout } = await run(updateArgv(labels, more));
 
       expect(code).toBe(2);
-      expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
+      expect(stdout).toStartWith(`dispatch issue update was not called: 1 problem\n- ${problem}\n`);
       expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
       forget();
     }
@@ -115,7 +115,7 @@ describe("dispatch issue-update --label with the issue's own repo: label", () =>
     const both = await twoLinked.run(updateArgv([OWN, SECOND]));
     expect(both.code).toBe(2);
     expect(both.stdout).toStartWith(
-      `dispatch issue-update was not called: 1 problem\n- --label[1] is ${SECOND.length - 40} characters over the 40-character limit (${SECOND.length}/40)\n`
+      `dispatch issue update was not called: 1 problem\n- --label[1] is ${SECOND.length - 40} characters over the 40-character limit (${SECOND.length}/40)\n`
     );
     expect(twoLinked.calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
@@ -145,7 +145,7 @@ describe("dispatch issue-update --label --dry-run", () => {
     const { code, stdout } = await run(updateArgv(labels, ["--dry-run"]));
 
     expect(code).toBe(2);
-    expect(stdout).toStartWith(`dispatch issue-update was not called: 1 problem\n- ${problem}\n`);
+    expect(stdout).toStartWith(`dispatch issue update was not called: 1 problem\n- ${problem}\n`);
     expect(calls()).toEqual(["GET /api/v2/issues/DSP-1"]);
   });
 
@@ -184,7 +184,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
       expect(code).toBe(2);
       expect(stdout).toStartWith(
-        `dispatch issue-update was not called: 2 problems\n- --label[1] is 1 characters over the 40-character limit (41/40)\n- ${COULD_NOT_READ} It checked no repo:owner/name label, since the issue's own is exempt from the limits.\n`
+        `dispatch issue update was not called: 2 problems\n- --label[1] is 1 characters over the 40-character limit (41/40)\n- ${COULD_NOT_READ} It checked no repo:owner/name label, since the issue's own is exempt from the limits.\n`
       );
       expect(stdout).not.toContain("--label[0]");
     });
@@ -198,7 +198,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
       expect(code).toBe(2);
       expect(stdout).toStartWith(
-        `dispatch issue-update was not called: 2 problems\n- --label[0] is ${label.length - 40} characters over the 40-character limit (${label.length}/40)\n- ${COULD_NOT_READ} `
+        `dispatch issue update was not called: 2 problems\n- --label[0] is ${label.length - 40} characters over the 40-character limit (${label.length}/40)\n- ${COULD_NOT_READ} `
       );
     });
 
@@ -207,7 +207,7 @@ describe("dispatch issue-update --label --dry-run", () => {
 
       expect(code).toBe(2);
       expect(stdout).toStartWith(
-        `dispatch issue-update was not called: 1 problem\n- ${COULD_NOT_READ} The call refuses these labels, since it exempts one repo: label at most.\n`
+        `dispatch issue update was not called: 1 problem\n- ${COULD_NOT_READ} The call refuses these labels, since it exempts one repo: label at most.\n`
       );
       expect(stdout).not.toMatch(/--label\[\d\]/);
     });

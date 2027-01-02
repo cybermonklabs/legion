@@ -3,6 +3,13 @@ import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { ARCHITECT_COMMANDS } from "./dispatch-architect-command-list";
 import {
+  type CatalogueArgument,
+  type CatalogueCommand,
+  commandPaths,
+  pathTool,
+  toolCommands,
+} from "./dispatch-catalogue";
+import {
   type CommandFlagRow,
   renderCommandHelp,
   renderCommandsHelp,
@@ -136,7 +143,7 @@ export const MULTI_WORD_COMMANDS: Readonly<Record<string, string>> = {
   dispatch_issue_blocker_remove: "issue blocker remove",
 };
 
-export function commandName(tool: string): string {
+export function legacyCommandName(tool: string): string {
   const name = Object.hasOwn(MULTI_WORD_COMMANDS, tool) ? MULTI_WORD_COMMANDS[tool] : undefined;
   return name ?? tool.replace(/^dispatch_/, "").replaceAll("_", "-");
 }
@@ -197,12 +204,14 @@ const USAGES: Readonly<Record<string, readonly string[]>> = {
 
 let toolsByCommand: ReadonlyMap<string, string> | undefined;
 function commandTools(): ReadonlyMap<string, string> {
-  toolsByCommand ??= new Map(dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name]));
+  toolsByCommand ??= new Map(
+    dispatchToolSpecs.map((spec) => [legacyCommandName(spec.name), spec.name])
+  );
   return toolsByCommand;
 }
 
 export function toolForCommand(command: string): string | undefined {
-  return commandTools().get(command);
+  return commandTools().get(command) ?? pathTool(command);
 }
 
 export interface CommandAt {
@@ -225,7 +234,10 @@ export function commandAt(argv: readonly (string | undefined)[]): CommandAt | un
 }
 
 export function commandNamePattern(space: string): string {
-  const names = Object.values(MULTI_WORD_COMMANDS).map(
+  const paths = commandPaths()
+    .filter((path) => path.includes(" "))
+    .sort((a, b) => b.split(" ").length - a.split(" ").length);
+  const names = [...Object.values(MULTI_WORD_COMMANDS), ...paths].map(
     (name) => `${name.split(" ").join(space)}(?![a-z-])`
   );
   return `(?:${[...names, "[a-z][a-z-]*"].join("|")})`;
@@ -257,7 +269,7 @@ function surfaceFor(tool: string): CommandSurface {
   const usage = USAGES[tool];
   const surface: CommandSurface = {
     spec,
-    command: commandName(spec.name),
+    command: legacyCommandName(spec.name),
     fields,
     flags: flagTable(spec, fields, positional),
     ...(positional === undefined ? {} : { positional }),
@@ -467,7 +479,7 @@ function flagTable(
       });
     } else {
       const none = kind.array === "number-or-null" ? " Use none or null for a null item." : "";
-      add(arrayItemFlag(commandName(spec.name), name), {
+      add(arrayItemFlag(legacyCommandName(spec.name), name), {
         field,
         action: "append",
         value: placeholder(info),
@@ -504,7 +516,7 @@ function flagTable(
   return flags;
 }
 
-const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${commandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${commandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
+const BLOCKED_BY_RETIRED = `is no flag of dispatch issue-update any more: it replaced the issue's whole list of blocked-by links, and a link left out of the list was dropped. dispatch ${legacyCommandName("dispatch_issue_blocker_add")} --issue <KEY> --blocked-by <KEY> adds a link and dispatch ${legacyCommandName("dispatch_issue_blocker_remove")} --issue <KEY> --blocked-by <KEY> removes one, and each keeps every other link`;
 
 const INCLUDE_PARENT_RETIRED =
   "is no flag of dispatch issue-update any more: Dispatch ignores include_parent in status-change requests. Reopening an issue moves its closed ancestors in listed projects to in_progress, so send the status change without it";
@@ -911,7 +923,13 @@ function scalarText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function fieldWords(command: string, field: string, info: FieldInfo, value: unknown): string[] {
+function fieldWords(
+  command: string,
+  field: string,
+  info: FieldInfo,
+  value: unknown,
+  falseFlag: (name: string) => string = (name) => `--no-${name}`
+): string[] {
   const name = flagName(field);
   const { kind } = info;
   const emptyList = Array.isArray(value) && value.length === 0;
@@ -926,7 +944,7 @@ function fieldWords(command: string, field: string, info: FieldInfo, value: unkn
     );
   }
   if (kind === "boolean" && typeof value === "boolean") {
-    return [value ? `--${name}` : `--no-${name}`];
+    return [value ? `--${name}` : falseFlag(name)];
   }
   if (Array.isArray(value) && (kind === "options" || typeof kind === "object")) {
     if (kind === "options") {
@@ -951,7 +969,7 @@ function optionText(option: unknown): string | undefined {
     : label;
 }
 
-export function commandLine(tool: string, args: Record<string, unknown>): string {
+export function legacyCommandLine(tool: string, args: Record<string, unknown>): string {
   const surface = surfaceFor(tool);
   const words = ["dispatch", surface.command];
   for (const field of surface.positional?.fields ?? []) {
@@ -968,6 +986,198 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
       words.push(...flagWithValue(`--${flagName(field)}`, scalarText(value)));
     }
   }
+  return words.join(" ");
+}
+
+const TODAYS_FORM_TOOLS: ReadonlySet<string> = new Set([
+  "dispatch_message",
+  "dispatch_edit_message",
+  "dispatch_delete_message",
+  "dispatch_send_to_agent",
+]);
+
+function catalogueCommandsOf(tool: string): readonly CatalogueCommand[] {
+  return TODAYS_FORM_TOOLS.has(tool) ? [] : toolCommands(tool);
+}
+
+export function commandName(tool: string): string {
+  const [first] = catalogueCommandsOf(tool);
+  return first === undefined ? legacyCommandName(tool) : first.path.join(" ");
+}
+
+const RENAMED_FLAGS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  dispatch_issue_blocker_add: { blocked_by: "--needs" },
+  dispatch_issue_blocker_remove: { blocked_by: "--remove-needs" },
+  dispatch_issues: { updated_since: "--updated-from" },
+  dispatch_plans: { since: "--closed-since", until: "--closed-until" },
+  dispatch_delivery_rank: { issues: "--key" },
+};
+
+const ADDED_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  dispatch_next_issue: ["--ready"],
+  dispatch_plans: ["--status", "done", "--plans"],
+  dispatch_delivery_rank: ["--sort", "delivery_rank"],
+};
+
+const DEFAULT_DOCUMENTS: Readonly<Record<string, string>> = {
+  dispatch_doc_read: "spec",
+  dispatch_plan_approve: "plan",
+  dispatch_request_approval: "spec",
+};
+
+const ARTIFACT_FLAG_TOOLS: ReadonlySet<string> = new Set([
+  "dispatch_ask",
+  "dispatch_comment",
+  "dispatch_request_approval",
+  "dispatch_suggest",
+]);
+
+const REPLY_OWNERS = ["issue", "project", "artifact", "ref"] as const;
+
+type Taken = Set<string>;
+
+function present(args: Record<string, unknown>, field: string): boolean {
+  return args[field] !== undefined && args[field] !== null;
+}
+
+function take(args: Record<string, unknown>, taken: Taken, field: string): string | undefined {
+  if (!present(args, field)) return undefined;
+  taken.add(field);
+  return scalarText(args[field]);
+}
+
+function documentRef(
+  tool: string,
+  args: Record<string, unknown>,
+  taken: Taken
+): string | undefined {
+  let ref =
+    take(args, taken, "ref") ?? take(args, taken, "comment") ?? take(args, taken, "message");
+  if (ref === undefined) {
+    const base = take(args, taken, "issue") ?? take(args, taken, "project");
+    const artifact = take(args, taken, "artifact");
+    const phase = tool === "dispatch_handoff_read" ? take(args, taken, "phase") : undefined;
+    const fallback = base === undefined ? undefined : DEFAULT_DOCUMENTS[tool];
+    if (phase !== undefined && base !== undefined) ref = `${base}/handoff/${phase}`;
+    else if (artifact === "spec" || artifact === "plan") ref = `${base ?? "KEY"}/${artifact}`;
+    else if (artifact !== undefined)
+      ref = base === undefined ? artifact : `${base}/artifact/${artifact}`;
+    else if (fallback !== undefined) ref = `${base}/${fallback}`;
+    else ref = base;
+  }
+  const version = take(args, taken, "version");
+  return ref === undefined || version === undefined ? ref : `${ref}@v${version}`;
+}
+
+function operandBound(
+  tool: string,
+  argument: CatalogueArgument,
+  args: Record<string, unknown>
+): boolean {
+  if (argument.name.endsWith("REF") && argument.binding !== "spec_version") {
+    return documentRef(tool, args, new Set()) !== undefined;
+  }
+  if (argument.binding === "spec_version" || argument.binding === "verification_version") {
+    return present(args, argument.binding) && present(args, "issue");
+  }
+  return present(args, argument.binding);
+}
+
+function operandValue(
+  tool: string,
+  argument: CatalogueArgument,
+  args: Record<string, unknown>,
+  taken: Taken
+): string | undefined {
+  if (argument.binding === "spec_version" || argument.binding === "verification_version") {
+    const version = take(args, taken, argument.binding);
+    if (version === undefined || !present(args, "issue")) return undefined;
+    taken.add("issue");
+    const document = argument.binding === "spec_version" ? "spec" : "artifact/verification-md";
+    return `${scalarText(args["issue"])}/${document}@v${version}`;
+  }
+  if (argument.name.endsWith("REF")) return documentRef(tool, args, taken);
+  return take(args, taken, argument.binding);
+}
+
+function pathField(tool: string, command: CatalogueCommand): string | undefined {
+  if (command.fixed !== undefined) return undefined;
+  const field = (command.path.at(-1) ?? "").replaceAll("-", "_");
+  return surfaceFor(tool).fields.get(field)?.kind === "boolean" ? field : undefined;
+}
+
+function chosenCommand(
+  tool: string,
+  commands: readonly CatalogueCommand[],
+  args: Record<string, unknown>
+): CatalogueCommand {
+  const fits = commands.filter(
+    (command) =>
+      Object.entries(command.fixed ?? {}).every(([field, value]) => args[field] === value) &&
+      command.arguments.every(
+        (argument) => !argument.required || operandBound(tool, argument, args)
+      ) &&
+      (pathField(tool, command) === undefined || args[pathField(tool, command) ?? ""] === true)
+  );
+  const rank = (command: CatalogueCommand) =>
+    2 * command.arguments.filter((argument) => operandBound(tool, argument, args)).length +
+    (pathField(tool, command) === undefined ? 0 : 1);
+  const [best] = [...fits].sort((a, b) => rank(b) - rank(a));
+  return best ?? commands[0] ?? { path: [], source: tool, arguments: [] };
+}
+
+function artifactFlagWords(tool: string, args: Record<string, unknown>, taken: Taken): string[] {
+  if (!ARTIFACT_FLAG_TOOLS.has(tool) || taken.has("artifact")) return [];
+  if (present(args, "artifact") || (tool === "dispatch_suggest" && present(args, "ref"))) {
+    return flagWithValue("--artifact", documentRef(tool, args, taken) ?? "");
+  }
+  if (tool === "dispatch_suggest" || tool === "dispatch_request_approval") {
+    if (present(args, "issue"))
+      return flagWithValue("--artifact", documentRef(tool, args, taken) ?? "");
+    return [];
+  }
+  const ref = take(args, taken, "ref");
+  return ref === undefined ? [] : flagWithValue("--issue", ref);
+}
+
+export function commandLine(tool: string, args: Record<string, unknown>): string {
+  const commands = catalogueCommandsOf(tool);
+  if (commands.length === 0) return legacyCommandLine(tool, args);
+  const surface = surfaceFor(tool);
+  const command = chosenCommand(tool, commands, args);
+  const taken: Taken = new Set(Object.keys(command.fixed ?? {}));
+  const field = pathField(tool, command);
+  if (field !== undefined) taken.add(field);
+  if (command.path.at(-1) === "reply") for (const owner of REPLY_OWNERS) taken.add(owner);
+  const words = ["dispatch", ...command.path];
+  for (const argument of command.arguments) {
+    const value = operandValue(tool, argument, args, taken);
+    if (value !== undefined) words.push(shellQuote(value));
+  }
+  words.push(...artifactFlagWords(tool, args, taken));
+  const renamed = RENAMED_FLAGS[tool] ?? {};
+  for (const [field, info] of surface.fields) {
+    const value = args[field];
+    if (value === undefined || taken.has(field)) continue;
+    const flag = renamed[field];
+    if (flag !== undefined && value !== null) {
+      const values: readonly unknown[] = Array.isArray(value) ? value : [value];
+      if (values.length === 0) {
+        throw new Error(
+          `No flag of dispatch ${command.path.join(" ")} sends field ${field} as [].`
+        );
+      }
+      words.push(...values.flatMap((item) => flagWithValue(flag, scalarText(item))));
+      continue;
+    }
+    words.push(...fieldWords(surface.command, field, info, value, (name) => `--${name}=false`));
+  }
+  for (const [field, value] of Object.entries(args)) {
+    if (value !== undefined && !surface.fields.has(field) && !taken.has(field)) {
+      words.push(...flagWithValue(`--${flagName(field)}`, scalarText(value)));
+    }
+  }
+  words.push(...(ADDED_FLAGS[tool] ?? []));
   return words.join(" ");
 }
 
@@ -994,7 +1204,7 @@ export function retiredCommandRefusal(
   command: RetiredCommand,
   caller: RetiredCommandCaller
 ): string {
-  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
+  const call = legacyCommandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
   const rule = command.rule === undefined ? "" : `${command.rule} `;
   return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
@@ -1009,10 +1219,10 @@ export function commandHelp(tool: string): string {
     tool,
     surface,
     placeholder,
-    commandLine(tool, surface.spec.example as Record<string, unknown>)
+    legacyCommandLine(tool, surface.spec.example as Record<string, unknown>)
   );
 }
 
 export function commandsHelp(hostless: readonly string[]): string {
-  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, commandName, hostless);
+  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, legacyCommandName, hostless);
 }

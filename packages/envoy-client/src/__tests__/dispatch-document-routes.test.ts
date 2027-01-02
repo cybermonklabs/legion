@@ -251,7 +251,7 @@ describe("a document command sends its call to /api/v2 and prints what it printe
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",
         "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "You follow this ask: its answer and replies reach you directly.",
-        "Following ask ask-1 on DSP/runbook-md: its answer and replies reach you directly (dispatch unfollow --ask ask-1 to stop following it).",
+        "Following ask ask-1 on DSP/runbook-md: its answer and replies reach you directly (dispatch ask unfollow ask-1 to stop following it).",
         "",
       ].join("\n"),
     ],

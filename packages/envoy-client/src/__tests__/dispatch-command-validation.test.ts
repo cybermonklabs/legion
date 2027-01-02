@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { dispatchToolSpecs } from "@legion/contracts";
-import { commandFlags, commandHelp, commandName, parseCommand } from "../dispatch-command";
+import { commandFlags, commandHelp, legacyCommandName, parseCommand } from "../dispatch-command";
 import { noFiles } from "./dispatch-command-test-run";
 
 describe("the dispatch command surface", () => {
@@ -25,7 +25,7 @@ describe("the dispatch command surface", () => {
     const commands = dispatchToolSpecs
       .map((spec) => spec.name)
       .filter((tool) => commandFlags(tool).includes("--issue"))
-      .map(commandName);
+      .map(legacyCommandName);
     expect(commands).toContain("comment");
     for (const command of commands) {
       const prefix = command === "milestone" ? ["milestone", "list"] : command.split(" ");

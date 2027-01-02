@@ -10,12 +10,12 @@ import {
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
-  commandName,
   commandNamePattern,
+  legacyCommandName,
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
+import { cliRefusals, isUsageRefusal } from "@legion/envoy-client/dispatch-refusals";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
@@ -804,9 +804,13 @@ function shellCall(text: string, command: string): DispatchCall {
     },
   };
 }
+function scoredName(command: string): string {
+  const tool = toolForCommand(command);
+  return tool === undefined ? command : legacyCommandName(tool);
+}
 function nativeCall(step: Step): DispatchCall {
   return {
-    command: commandName(step.tool),
+    command: legacyCommandName(step.tool),
     text: `${step.tool} ${JSON.stringify(step.args)}`,
     flag: (name: string) => {
       const value = step.args[name.replace(/-/g, "_")];
@@ -918,7 +922,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
     at: hit.index,
     end: hit.index + hit[0].length,
-    command: (hit[2] ?? "").replace(/[ \t]+/g, " "),
+    command: scoredName((hit[2] ?? "").replace(/[ \t]+/g, " ")),
     text: (hit[1] ?? "").trim(),
   }));
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
@@ -1124,7 +1128,9 @@ function refusalBlocks(
               place,
               tool: toolOf(op.call),
               refused: op.refusal !== undefined,
-              usage: cliRefusals(op.refusal ?? "")[0]?.command === null,
+              usage: cliRefusals(op.refusal ?? "").some(
+                (found, place) => place === 0 && isUsageRefusal(found)
+              ),
             },
           ]
         : []
