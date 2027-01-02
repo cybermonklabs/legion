@@ -5,6 +5,7 @@ package workflow_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
@@ -12,10 +13,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -81,6 +83,67 @@ func TestTaskCutoverImportedPlanKeepsRunningWhenAnEquivalentSelectionIsRefused(t
 	apitest.WantStatus(t, "the plan holder selects the tasks with an attestation",
 		rig.Call(t, http.MethodPut, "/plans/"+fresh, rig.Daemon,
 			apitest.WithFields(relay, map[string]any{"tasks": append(tasks, apitest.GraphTester("check", "build", "docs"))})), http.StatusOK)
+}
+
+func TestTaskCutoverCancellationRequiresAnArchiveForABoundPullBeforeTheFirstAttempt(t *testing.T) {
+	t.Parallel()
+	const repo, pull = "acme/widgets", 73
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+	pullReads := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	const work = ":::plan_task{#work role=\"implementer\"}\nImplement the original work.\n:::\n"
+	doc := testserver.CreateIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", work)
+	testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", work+"\nBind the existing pull request.\n")
+	testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", "No task remains.\n")
+	testserver.AwaitSettled(t, rig.Database, doc.ID)
+	plan, importID := uuid.NewString(), uuid.NewString()
+	task := map[string]any{"id": "work", "block_id": doc.RefKey + "#work@1", "role": "implementer", "merges": false}
+	input := func(version int, tasks []map[string]any) map[string]any {
+		return map[string]any{"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": version, "tasks": tasks}
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "plan": apitest.WithFields(input(1, []map[string]any{task}), map[string]any{"id": plan}),
+	}), importID, plan, 1)
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, body)
+	}
+	bound := apitest.WithFields(task, map[string]any{"pull_request": pull})
+	apitest.WantStatus(t, "bind the open pull to the imported task", put(input(2, []map[string]any{bound})), http.StatusOK)
+	testserver.ActivateTaskTeam(t, rig)
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
+		t.Helper()
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the imported plan and bound pull",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	before := read()
+	slot := apitest.TaskSlotIn(t, *before.TaskWorkflow, "work")
+	if before.Plan == nil || before.Plan.ID != plan || len(before.Plan.Tasks) != 1 || before.PlanCustody == nil ||
+		before.PlanCustody.Attempt == "" || slot.Attempt != "" || slot.Cancelled ||
+		slices.ContainsFunc(before.Attempts, func(a workflowstore.TaskAttempt) bool { return a.TaskKey == slot.Key }) {
+		t.Fatalf("want the imported one-task plan with custody and no task attempt: plan %+v slot %+v attempts %+v", before.Plan, slot, before.Attempts)
+	}
+	repositoryID, pullID := apitest.TestPullIDs(repo, pull)
+	var taskKey, head, state string
+	var gotRepositoryID, gotPullID int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select p.task_key, p.original_repository_id, p.original_pull_request_id, h.head_sha, h.state
+		from workflow_task_pull_requests p join pull_request_heads h using (repo, number)
+		where p.issue_key = $1 and p.repo = $2 and p.number = $3`, rig.Issue.Key, repo, pull).
+		Scan(&taskKey, &gotRepositoryID, &gotPullID, &head, &state); err != nil || pullReads.Load() == 0 ||
+		taskKey != slot.Key || gotRepositoryID != repositoryID || gotPullID != pullID || head != apitest.TaskWorkflowHead || state != "open" {
+		t.Fatalf("binding = %q, repository %d, pull %d, %s at %s (provider reads %d, error %v), want %q, %d, %d, open at %s",
+			taskKey, gotRepositoryID, gotPullID, state, head, pullReads.Load(), err, slot.Key, repositoryID, pullID, apitest.TaskWorkflowHead)
+	}
+	const reason = "Retire the task and keep the pushed revision."
+	cancel := apitest.WithFields(input(3, []map[string]any{}), map[string]any{
+		"plan_attempt": before.PlanCustody.Attempt, "architect_session": "session-architect",
+		"cancellations": []map[string]string{{"task": "work", "reason": reason}},
+	})
+	apitest.RequireRefused(t, put(cancel), http.StatusBadRequest, apicode.PlanInput.Name(), "needs its verified remote archive")
+	if after := read(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("cancellation without an archive changed the imported workflow: plan %+v attempts %+v", after.Plan, after.Attempts)
+	}
 }
 
 func TestTaskCutoverUnattestedImportsGainNoCheckerAndAnAddedReviewerHoldsDelivery(t *testing.T) {

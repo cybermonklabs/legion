@@ -54,8 +54,6 @@ issue_external_links 85 100
 document_block_versions 85 96
 doc_settlements_pending 86 95
 search_items_queue 86 89
-priority_tuples 88 100
-priority_nodes 88 100
 ask_followers 88 100
 question_document_revisions 88 99
 question_version_revisions 88 99
@@ -78,8 +76,6 @@ write_suggestions 93 95
 backlink_count_epochs 93 100
 comment_block_state 93 97
 backlink_counts 94 100
-workflow_tuples 94 100
-workflow_nodes 94 100
 doc_compaction_owed 94 95
 check_state_sets 95 100
 check_state_serials 95 100

@@ -406,7 +406,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		order by e.at desc, e.id desc
 	)`
 	columns := []string{viewer, `array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
-	var gateKeys string
+	var issueKeys string
 	if asks {
 		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, atCut)
 		if err != nil {
@@ -414,7 +414,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		}
 		ctes += askCTEs
 		columns = append(columns, askColumns...)
-		gateKeys = `
+		issueKeys = `
 			select a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = any(` + pageAsks + `) and a.issue_key is not null`
 	} else {
 		ctes += `,
@@ -425,26 +425,27 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select coalesce(array_agg(p.id order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'agent'
 	)`
 		columns = append(columns, nulls(askPartColumns)...)
-		gateKeys = `
-			select null::text as issue_key where false`
-		if !sh.unread {
-			gateKeys = `
+		issueKeys = `
 			select u.issue_key from ` + pageRowsOf(sh, login, "u") + `u.thread_id = any(` + pageThreads + `) and u.issue_key is not null`
-		}
 	}
 	ctes += `,
-	gate_keys(keys) as materialized (
-		select coalesce(array_agg(distinct k.issue_key), '{}') from (` + gateKeys + `) k
+	page_issues(keys) as materialized (
+		select coalesce(array_agg(distinct k.issue_key), '{}') from (` + issueKeys + `) k
 	)`
-	keys := `(select keys from gate_keys)`
+	keys := `(select keys from page_issues)::text[]`
+	gateKeys := keys
+	if !asks && sh.unread {
+		gateKeys = `'{}'::text[]`
+	}
 	openRequests := inboxsql.GateOpenAsks
 	if atCut {
 		openRequests = inboxsql.GateOpenAsksAtCut
 	}
 	columns = append(columns,
-		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, keys)+`) review)`,
-		`array(select row(request.*) from (`+bindFragment(openRequests, keys)+`) request)`,
-		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, keys)+`) version)`,
+		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, gateKeys)+`) review)`,
+		`array(select row(request.*) from (`+bindFragment(openRequests, gateKeys)+`) request)`,
+		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, gateKeys)+`) version)`,
+		`array(select row(i.key, i.labels) from issues i where i.key = any(`+keys+`) and cardinality(i.labels) > 0)`,
 	)
 	if asks {
 		columns = append(columns, nulls(threadPartColumns)...)

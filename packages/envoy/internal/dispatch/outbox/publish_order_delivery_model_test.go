@@ -306,8 +306,8 @@ func newDeliveryModelReplay(t *testing.T, mode string, seen map[string]int) *del
 		documents: map[string]string{}, topics: map[int]string{}, answered: map[int]time.Time{},
 	}
 	r.marks = r.database.Pool
-	if mode == "mailbox" || mode == "wake-marked" {
-		r.broker.RecordRecipients()
+	if mode != "mailbox" && mode != "wake-marked" {
+		r.broker.LeaveRecipients()
 	}
 	if err := events.RaiseIDs(t.Context(), r.database.Pool); err != nil {
 		t.Fatal(err)

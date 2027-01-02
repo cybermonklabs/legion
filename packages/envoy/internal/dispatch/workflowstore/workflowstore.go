@@ -228,10 +228,10 @@ var (
 // StartCommit and EndCommit are the commits the task's head was at when the run started and when it
 // ended, and FixCheck is the block id of the CI check a fix run fixes. PullRequest is the pull
 // request the run worked on, nil where the node holds none. MadeBy is the actor whose write made
-// the node (workflow_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
+// the node (graph_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
-// MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
+// MadeAt is the first write's time (graph_nodes.made_at); a retry does not move it.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string

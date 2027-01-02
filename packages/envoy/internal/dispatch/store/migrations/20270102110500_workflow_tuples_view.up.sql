@@ -2,8 +2,10 @@
 --
 -- The same as 20270102110300_priority_tuples_view, for the facts of the work records. Their numbers in
 -- graph_tuples are the old ones and 1.5 * 10^12. workflow_step_order holds the number of each step's link
--- to its issue, so its numbers move with them. Every writer of that table reads workflow_tuples first and
--- keeps its lock to the end, so this file waits for workflow_tuples alone and then takes the order at once.
+-- to its issue. An update of all its rows here would keep workflow_tuples locked for seconds, so this file
+-- restarts the release fill, which calls workflow_sync_step for a few steps at a time. That function drops a
+-- row whose number is no link of its step, and writes the row again with the number of the link. Until then
+-- a row keeps its old number, which nothing else reads.
 --
 -- A server of the release before that gets a signal with the number of a fact looks the fact up by it. A
 -- number from before this file finds nothing in the view, so the last statement signals each issue whose
@@ -11,7 +13,7 @@
 -- on the number: a search by kind reads much more of graph_tuples, and workflow_tuples is locked meanwhile.
 set local lock_timeout = '500ms';
 lock table public.workflow_tuples in access exclusive mode;
-lock table public.workflow_step_order in share row exclusive mode nowait;
+lock table public.workflow_step_fill in share row exclusive mode nowait;
 
 do $$ begin
   if exists (select from public.workflow_tuples) and not exists (
@@ -38,7 +40,7 @@ do $$ begin
   end if;
 end $$;
 
-update public.workflow_step_order set edge = edge + 1500000000000;
+update public.workflow_step_fill set after_id = '', done = false where singleton;
 
 CREATE OR REPLACE FUNCTION public.graph_step_link()
  RETURNS trigger

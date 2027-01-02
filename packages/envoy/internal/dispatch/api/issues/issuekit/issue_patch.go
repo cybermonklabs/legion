@@ -1180,12 +1180,12 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if read.Waits.Provided {
-		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.blockersMoved.Removed); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, read.Targets.Targets, w.decided.blockersMoved.Removed); err != nil {
 			return nil, err
 		}
 	}
 	if w.decided.needsChange != nil {
-		if err := writeNeedsChange(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, *w.decided.needsChange); err != nil {
+		if err := writeBlockedBy(ctx, tx, w.locks.trees, key, before.Project, call.Writer.CallerProject, read.Targets, w.decided.needsChange.Added, w.decided.needsChange.Removed); err != nil {
 			return nil, err
 		}
 	}
@@ -1225,8 +1225,8 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 	}
 	if call.Gates != nil {
 		publication := DesignGatePublication{By: actor}
-		if call.GatesOpen != nil && call.Writer.ProvesProjectDaemon(before.Project) {
-			publication.Daemon, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
+		if call.GatesOpen != nil {
+			publication.TellsOpen, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
 		}
 		_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
 		if err != nil {
@@ -1366,6 +1366,9 @@ func (w *issueWrite) queueChange(ctx context.Context) (*IssueWriteResult, error)
 		markParkUnchanged(&w.change.payload)
 	}
 	w.change.payload.StatusRole = w.changing.statusAuthority.parkRole
+	if w.change.payload.StatusRole == "" && w.changing.statusAuthority.managingAdmission && w.decided.statusChanged {
+		w.change.payload.StatusRole = managingArchitectStatusRole
+	}
 	if w.changing.statusAuthority.controller && w.decided.statusChanged || w.decided.labelController {
 		w.change.payload.StatusRole = controllerStatusRole
 	}

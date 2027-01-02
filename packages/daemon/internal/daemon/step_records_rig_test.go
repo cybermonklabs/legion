@@ -775,11 +775,11 @@ func (r *stepRecordsRig) deleteNode(id string) {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, "delete from workflow_tuples where from_id = $1 or to_id = $1", id)
+	tag, err := conn.Exec(ctx, "delete from graph_tuples where from_id = $1 or to_id = $1", id)
 	if err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("delete the tuples of %s: %d rows, %v", id, tag.RowsAffected(), err)
 	}
-	if tag, err = conn.Exec(ctx, "delete from workflow_nodes where id = $1", id); err != nil || tag.RowsAffected() != 1 {
+	if tag, err = conn.Exec(ctx, "delete from graph_nodes where id = $1", id); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("delete the node %s: %d rows, %v", id, tag.RowsAffected(), err)
 	}
 }

@@ -79,3 +79,7 @@ const factOfAPriority = `from_kind = 'priority' or to_kind = 'priority'`
 func graphTuplesShadow(cut string) string {
 	return "select * from public.graph_tuples where at <= " + cut + " and (" + factOfAPriority + ")"
 }
+
+func graphTuplesShadow(cut string) string {
+	return "select * from public.graph_tuples where at <= " + cut + " and (from_kind = 'priority' or to_kind = 'priority')"
+}
