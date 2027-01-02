@@ -280,6 +280,7 @@ export function readContributions(
 ): Contribution[] {
   const find = kind.find;
   if (find === undefined) return [];
+  if ("call" in find && !text.includes(find.call)) return [];
   const source = ts.createSourceFile(
     file,
     text,
@@ -336,7 +337,6 @@ export function readContributions(
     }
     return contributions;
   }
-  if (!text.includes(find.call)) return [];
   const declared = new Set<TypeScript.Node>();
   for (const declaration of exportedConsts(ts, source)) {
     const value = declaration.initializer && unwrap(ts, declaration.initializer);

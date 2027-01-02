@@ -31,10 +31,12 @@ _PREVIEW_TIMING_TEST = "e2e/preview-first-word-timing.test.ts"
 
 # The contribution index (web/scripts/contributions/render.ts): uncommitted modules, which a checkout
 # holds after `bun install`. No glob takes them; each target that reads one takes it from the
-# build's own action (:review_generated below).
+# build's own action (:review_generated and :web_generated below).
 _GENERATED = ["**/*.generated.ts"]
 
 _REVIEW_GENERATED = ":review_generated"
+
+_WEB_GENERATED = ":web_generated"
 
 _CONTRIBUTIONS_PRELOAD = "web/scripts/contributions/preload.ts"
 
@@ -52,17 +54,24 @@ _LOCAL_LANE_DATA = glob(
     ] + [_PREVIEW_TIMING] + _GENERATED,
 )
 
-_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS + [_REVIEW_GENERATED]
+_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS + [
+    _REVIEW_GENERATED,
+    _WEB_GENERATED,
+]
 
 bun_output(
     name = "contributions_generated",
     srcs = glob(
         [
             "web/scripts/contributions/**/*.ts",
-            "web/src/**/*.review.ts",
+            "web/src/**/*.ts",
+            "web/src/**/*.tsx",
         ],
-        exclude = ["**/*.test.ts"] + _GENERATED,
-    ) + ["web/src/route-data.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ] + _GENERATED,
+    ),
     command = [
         "bun",
         "packages/dispatch/web/scripts/contributions/render.ts",
@@ -74,6 +83,13 @@ genrule(
     srcs = [":contributions_generated"],
     outs = ["e2e/review.generated.ts"],
     cmd = "cp $(execpath :contributions_generated)/packages/dispatch/e2e/review.generated.ts $@",
+)
+
+genrule(
+    name = "web_generated",
+    srcs = [":contributions_generated"],
+    outs = ["web/src/writes.generated.ts"],
+    cmd = "cp $(execpath :contributions_generated)/packages/dispatch/web/src/writes.generated.ts $@",
 )
 
 _WEB_TEST_PATTERNS = [
@@ -120,6 +136,7 @@ filegroup(
         ["web/**"],
         exclude = _WEB_TEST_PATTERNS + ["web/dist/**"] + _GENERATED,
     ) + [
+        _WEB_GENERATED,
         "//packages/cipher-client:srcs",
         "//packages/claude-envoy:reads_dispatch",
         "//packages/contracts:reads_dispatch_web",
@@ -947,6 +964,7 @@ bun_script_test(
         "//packages/proof-editor:design_lint_sources",
         "@design_lint_base//:base",
         "@dispatch_modules_base//:base",
+        _WEB_GENERATED,
     ],
     directory = "",
     env = {
@@ -1236,7 +1254,7 @@ filegroup(
             "**/*.test.ts",
             "**/*.test.tsx",
         ] + _GENERATED,
-    ),
+    ) + [_WEB_GENERATED],
     visibility = ["//docs/site:__pkg__"],
 )
 
@@ -1289,7 +1307,10 @@ filegroup(
             "e2e/test-results/**",
             "web/dist/**",
         ] + _GENERATED,
-    ) + _LANE_LABELS + [_REVIEW_GENERATED],
+    ) + _LANE_LABELS + [
+        _REVIEW_GENERATED,
+        _WEB_GENERATED,
+    ],
 )
 
 filegroup(
@@ -1328,6 +1349,7 @@ filegroup(
         ] + _GENERATED,
     ) + [
         _REVIEW_GENERATED,
+        _WEB_GENERATED,
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     ],
 )
@@ -2760,6 +2782,7 @@ filegroup(
         "scripts/dispatch-log-line.ts",
         "tsconfig.json",
         _REVIEW_GENERATED,
+        _WEB_GENERATED,
         "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
@@ -2848,7 +2871,7 @@ filegroup(
             _PREVIEW_TIMING,
             _PREVIEW_TIMING_TEST,
         ] + _GENERATED,
-    ),
+    ) + [_WEB_GENERATED],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 

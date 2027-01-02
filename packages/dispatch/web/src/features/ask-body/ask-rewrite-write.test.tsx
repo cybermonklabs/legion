@@ -6,7 +6,7 @@ import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests_
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { AskRewriteAnswer } from "../../api/types";
-import "../writes/kinds";
+import "../../writes.generated";
 
 type RewriteRoute = (
   id: string,

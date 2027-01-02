@@ -144,7 +144,7 @@ import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import { isPlainClick } from "./lib/plain-click";
-import "./features/writes/kinds";
+import "./writes.generated";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { doubtedNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";

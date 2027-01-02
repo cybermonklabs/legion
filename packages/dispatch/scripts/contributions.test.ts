@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
+import { kind as writeKind } from "../web/scripts/contributions/kinds/write";
 import {
   ContributionErrors,
   cleanGenerated,
@@ -69,14 +70,6 @@ const scope: ContributionKind = {
   sets: async (contributions) =>
     contributions.map((c) => `scope ${stringField(c, "id")} ${stringField(c, "label")}`),
   unique: ["label"],
-};
-
-const write: ContributionKind = {
-  fields: { name: "required" },
-  find: { call: "defineWriteKind", roots: ["web/src/features"] },
-  idField: "name",
-  name: "write-kind",
-  sets: async (contributions) => contributions.map((c) => `write-kind ${c.exportName}`),
 };
 
 describe("a kind found by a suffix", () => {
@@ -185,22 +178,26 @@ describe("a kind found by a suffix", () => {
   });
 });
 
-describe("a kind found by a call", () => {
-  test("takes each exported top-level const and fails on a call anywhere else", async () => {
+describe("the write kind, found by its call", () => {
+  test("imports the module of each exported top-level const once, and fails on a call anywhere else", async () => {
     const found = tree({
       "web/src/features/a/kinds.ts":
         'export const sendIt = defineWriteKind({ name: "send" });\n' +
         'export const pinIt = defineWriteKind({ name: "pin" } as const);\n',
     });
-    expect(await printSets({ kinds: [write], packageDir: found })).toEqual([
-      "write-kind pinIt",
-      "write-kind sendIt",
+    expect(await printSets({ kinds: [writeKind], packageDir: found })).toEqual([
+      "write-kind pin",
+      "write-kind send",
     ]);
+    const { modules } = await renderIndex({ kinds: [writeKind], packageDir: found });
+    expect(modules.get("web/src/writes.generated.ts")).toBe(
+      `${HEADER}\nimport "./features/a/kinds";\n`
+    );
     const hidden = tree({
       "web/src/features/a/kinds.ts":
         'const sendIt = defineWriteKind({ name: "send" });\nexport function f() {\n  return defineWriteKind({ name: "f" });\n}\n',
     });
-    expect(await errorsOf(printSets({ kinds: [write], packageDir: hidden }))).toEqual([
+    expect(await errorsOf(printSets({ kinds: [writeKind], packageDir: hidden }))).toEqual([
       "web/src/features/a/kinds.ts:1: calls defineWriteKind outside an exported top-level const",
       "web/src/features/a/kinds.ts:3: calls defineWriteKind outside an exported top-level const",
     ]);
@@ -331,7 +328,7 @@ describe("writing the modules", () => {
 
   test("names what makes the dev server render again: contribution files and the files the kinds read", () => {
     const root = tree({});
-    const watch = watchTriggers([{ ...scope, reads: ["web/src/route-data.ts"] }, write], root);
+    const watch = watchTriggers([{ ...scope, reads: ["web/src/route-data.ts"] }, writeKind], root);
     expect(watch).toEqual({
       anyScript: true,
       reads: [join(root, "web/src/route-data.ts")],

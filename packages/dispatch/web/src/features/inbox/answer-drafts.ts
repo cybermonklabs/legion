@@ -1,6 +1,9 @@
 import { type Dispatch, type SetStateAction, useCallback, useMemo } from "react";
 
+import { onDiscardByReader } from "../writes/discard-write";
 import { type DraftKind, draftStore } from "../writes/draft-store";
+import { watchWriteStores } from "../writes/write-store";
+import { clarificationOf } from "./clarification-write";
 
 export interface AnswerPick {
   readonly held: boolean;
@@ -157,3 +160,18 @@ export const answerDraftsSignedOut = store.signedOut;
 export const reloadAnswerDrafts = store.reload;
 
 export const resetAnswerDrafts = store.reset;
+
+watchWriteStores((writes) => {
+  writes.onOutcome((outcome) => {
+    if (outcome.kind !== "landed") return;
+    const sent = clarificationOf(outcome.write, outcome.request?.body);
+    if (sent === undefined) return;
+    clearAnswerQuestionBack(sent.askId, sent.words, outcome.write.login);
+    clearAnswerDraft(sent.askId, sent.words, outcome.write.login);
+  });
+});
+
+onDiscardByReader((row, request) => {
+  const sent = clarificationOf(row, request?.body);
+  if (sent !== undefined) clearAnswerQuestionBack(sent.askId, sent.words, row.login);
+});

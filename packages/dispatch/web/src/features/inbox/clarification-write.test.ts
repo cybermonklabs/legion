@@ -4,7 +4,6 @@ import { renderHook } from "@testing-library/react";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { ApiError } from "../../api/client";
 import { discardWrite } from "../writes/discard-write";
-import "../writes/kinds";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";
 import type { Writes } from "../writes/write-store";
