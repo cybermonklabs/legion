@@ -799,7 +799,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/margin/ThreadCard.tsx",
       "packages/dispatch/web/src/features/ask-body/AskAnchorLink.tsx",
       "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
-      "packages/dispatch/web/src/features/conversation/MentionComposer.tsx",
+      "packages/dispatch/web/src/features/conversation/ComposerControls.tsx",
       "packages/dispatch/web/src/features/conversation/KeptDraftOffers.tsx",
       "packages/dispatch/web/src/features/margin/CommentsTab.tsx",
       "packages/dispatch/web/src/features/decision-card/DecisionCard.tsx",

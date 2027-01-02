@@ -1,16 +1,9 @@
-import {
-  type DispatchWriting,
-  type DispatchWritingBox,
-  dispatchWritingBox,
-} from "@legion/contracts/dispatch-writing-boxes";
-import { Button, PaletteScope } from "@legion/design/ui";
+import type { DispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { PaletteScope } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
-  type ComponentProps,
-  type KeyboardEvent,
   type ReactNode,
   type Ref,
-  type RefObject,
   type SubmitEvent,
   useCallback,
   useEffect,
@@ -24,12 +17,9 @@ import {
 } from "react";
 
 import type { AskUrgency } from "../../api/types";
-import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -38,7 +28,6 @@ import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
@@ -62,20 +51,20 @@ import {
 } from "../refs/draft-party-reader";
 import { mentionOptions } from "../refs/party-options";
 import { partyReferenceCandidates } from "../refs/party-references";
-import { postDeletion } from "../refs/post-marks";
-import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useInHeldFoot } from "../threads/held-foot-context";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
-import { ComposerAskSettings } from "./ComposerAskSettings";
+import {
+  ComposerAskFields,
+  ComposerFields,
+  ComposerFootRow,
+  ComposerHead,
+} from "./ComposerControls";
 import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
-import { ComposerFoot } from "./ComposerFoot";
 import { ComposerForm } from "./ComposerForm";
-import { ComposerHeader } from "./ComposerHeader";
 import { ComposerKindSwitch, type KindRefusal } from "./ComposerKindSwitch";
-import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerSendStateSection } from "./ComposerSendState";
 import {
   effectiveTargetsOf,
@@ -101,7 +90,6 @@ import {
   composerFormPresentation,
   composerNamesOf,
   composerOwnLabel,
-  composerPickerScope,
   composerReadsAgents,
   composerSendBusy,
   composerTitle,
@@ -125,13 +113,12 @@ import {
 } from "./composer-model";
 import { composeRequest, sentRequestOf } from "./composer-request";
 import { resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
-import { CONFLICT_READ_FAILED, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
+import { CONFLICT_READ_FAILED, EDIT_READ_FAILED } from "./composer-words";
 import { ComposerDiscardQuestion } from "./DiscardDraftPrompt";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { type HeldSend, heldText } from "./held-sends";
 import { KeptDraftOffers } from "./KeptDraftOffers";
-import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
-import { ReplyQuote } from "./ReplyQuote";
+import type { MentionFieldHandle } from "./MentionField";
 import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
@@ -150,7 +137,7 @@ import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMoves";
 import { type PreparedSend, useComposerSend } from "./useComposerSend";
 import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
-import { type DraftHomes, useDraftHomes } from "./useDraftHomes";
+import { useDraftHomes } from "./useDraftHomes";
 import { useEditBlocks } from "./useEditBlocks";
 import { type MountDraft, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { useReplyPrefill } from "./useReplyPrefill";
@@ -1109,286 +1096,5 @@ export function MentionComposer({
         </ComposerFootRow>
       </fieldset>
     </ComposerForm>
-  );
-}
-
-function ComposerHead({
-  agentNames,
-  anchor,
-  cancelReply,
-  closeOrAsk,
-  compact,
-  field,
-  owner,
-  palette,
-  replyParent,
-  replyTo,
-  sending,
-  standing,
-  title,
-}: {
-  readonly agentNames: AgentNames;
-  readonly anchor: ComposerAnchor | undefined;
-  readonly cancelReply: () => void;
-  readonly closeOrAsk: () => void;
-  readonly compact: boolean;
-  readonly field: RefObject<MentionFieldHandle | null>;
-  readonly owner: ComposerOwner;
-  readonly palette: keyof typeof TONES;
-  readonly replyParent: ReplyParent | undefined;
-  readonly replyTo: ReplyTarget | null;
-  readonly sending: boolean;
-  readonly standing: boolean;
-  readonly title: string;
-}): ReactNode {
-  const inHeldFoot = useInHeldFoot();
-  const quoted = compact ? undefined : anchor;
-  return (
-    <>
-      {quoted === undefined ? null : <ComposerHeader onClose={closeOrAsk} title={title} />}
-      <ComposerReplyRow
-        cancelReply={cancelReply}
-        field={field}
-        palette={palette}
-        sending={sending}
-        standing={standing}
-      >
-        {replyTo !== null && !(inHeldFoot && standing) && (
-          <ReplyQuote
-            agentNames={agentNames}
-            author={replyTo.actor}
-            className="min-w-0 flex-1"
-            deleted={postDeletion(replyParent)}
-            edited={replyParent?.edited_at}
-            excerpt={replyParent === undefined ? "" : replyTo.excerpt}
-            excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
-            palette={palette}
-            source={textSourceOf(
-              replyTo.parentKind,
-              replyTo.id,
-              composerPickerScope(owner).pickerIssue,
-              replyTo.questionDocument,
-              replyTo.actor?.kind
-            )}
-            to={replyTo.to}
-          />
-        )}
-      </ComposerReplyRow>
-      {quoted === undefined ? null : (
-        <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
-          {quoted.quote}
-        </blockquote>
-      )}
-    </>
-  );
-}
-
-function ComposerFields({
-  body,
-  bodyLabel,
-  box,
-  changed,
-  compact,
-  docked,
-  draftTargets,
-  field,
-  homes,
-  inline,
-  kind,
-  offered,
-  onBodyChange,
-  owner,
-  palette,
-  replacement,
-  replacementField,
-  sending,
-  setConfirmingDiscard,
-  setPickerOpen,
-  setReplacement,
-  standing,
-  writes,
-}: {
-  readonly body: string;
-  readonly bodyLabel: string;
-  readonly box: DispatchWritingBox;
-  readonly changed: SentDraft | undefined;
-  readonly compact: boolean;
-  readonly docked: boolean;
-  readonly draftTargets: readonly string[];
-  readonly field: RefObject<MentionFieldHandle | null>;
-  readonly homes: DraftHomes;
-  readonly inline: boolean;
-  readonly kind: ComposerKind;
-  readonly offered: OfferedDraft | undefined;
-  readonly onBodyChange: (change: MentionFieldChange) => void;
-  readonly owner: ComposerOwner;
-  readonly palette: keyof typeof TONES;
-  readonly replacement: string;
-  readonly replacementField: RefObject<MentionFieldHandle | null>;
-  readonly sending: boolean;
-  readonly setConfirmingDiscard: (value: boolean) => void;
-  readonly setPickerOpen: (open: boolean) => void;
-  readonly setReplacement: (value: string) => void;
-  readonly standing: boolean;
-  readonly writes: DispatchWriting;
-}): ReactNode {
-  const { pickerIssue, pickerProject } = composerPickerScope(owner);
-  const inHeldFoot = useInHeldFoot();
-  return (
-    <>
-      {kind === "suggestion" ? (
-        <MentionField
-          body={replacement}
-          fieldRef={replacementField}
-          held={sending}
-          issueKey={pickerIssue}
-          label="Replacement"
-          onChange={(change) => {
-            setReplacement(change.body);
-            setConfirmingDiscard(false);
-          }}
-          onKeyDown={submitOnModifiedEnter}
-          project={pickerProject}
-          readOnly={offered !== undefined}
-          writing={dispatchWritingBox("suggestion-replacement", "suggestion")}
-        />
-      ) : null}
-      <MentionField
-        body={body}
-        className={docked && !compact ? "mb-2" : undefined}
-        draftTargets={draftTargets}
-        fieldRef={field}
-        held={sending}
-        issueKey={pickerIssue}
-        label={bodyLabel}
-        labelClassName={TONES[palette].label}
-        labelHidden={compact}
-        onChange={onBodyChange}
-        onDrop={homes.drop}
-        onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
-          submitOnModifiedEnter(event, { disabled: homes.upload.pending > 0 })
-        }
-        onPaste={homes.paste}
-        onPickerOpenChange={setPickerOpen}
-        placeholder={inHeldFoot && standing ? "Reply" : undefined}
-        project={pickerProject}
-        readOnly={changed !== undefined || offered !== undefined}
-        start={inline ? "line" : "note"}
-        writing={dispatchWritingBox(box, writes)}
-      />
-    </>
-  );
-}
-
-function ComposerAskFields({
-  addAskOption,
-  askOptions,
-  kind,
-  multiple,
-  offered,
-  optionLabelFields,
-  owner,
-  sending,
-  setAskOptions,
-  setMultiple,
-  setUrgency,
-  updateAskOption,
-  urgency,
-}: {
-  readonly addAskOption: () => void;
-  readonly askOptions: readonly AskOptionDraft[];
-  readonly kind: ComposerKind;
-  readonly multiple: boolean;
-  readonly offered: OfferedDraft | undefined;
-  readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
-  readonly owner: ComposerOwner;
-  readonly sending: boolean;
-  readonly setAskOptions: (options: (current: AskOptionDraft[]) => AskOptionDraft[]) => void;
-  readonly setMultiple: (multiple: boolean) => void;
-  readonly setUrgency: (urgency: AskUrgency) => void;
-  readonly updateAskOption: (index: number, field: "description" | "label", value: string) => void;
-  readonly urgency: AskUrgency;
-}): ReactNode {
-  const { pickerIssue, pickerProject } = composerPickerScope(owner);
-  const refusal = offered === undefined ? undefined : OFFER_REFUSAL;
-  if (kind !== "ask") return null;
-  return (
-    <ComposerAskSettings
-      multiple={multiple}
-      onAddOption={addAskOption}
-      onMultipleChange={setMultiple}
-      onUrgencyChange={setUrgency}
-      refusal={refusal}
-      sending={sending}
-      urgency={urgency}
-    >
-      {askOptions.map((option, index) => (
-        <div className="flex flex-wrap items-start gap-2" key={option.id}>
-          <fieldset
-            className="min-w-0 grow basis-16 space-y-2 border-0 p-0"
-            disabled={refusal !== undefined}
-          >
-            <MentionField
-              body={option.label}
-              fieldRef={(handle) => {
-                optionLabelFields.current[index] = handle;
-              }}
-              held={sending}
-              issueKey={pickerIssue}
-              label={`Option ${index + 1} label`}
-              labelHidden
-              onChange={(change) => updateAskOption(index, "label", change.body)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !inputMethodKey(event)) {
-                  event.preventDefault();
-                  addAskOption();
-                }
-              }}
-              placeholder="Label"
-              project={pickerProject}
-              start="line"
-              writing={dispatchWritingBox("ask-option-label", "ask")}
-            />
-            <MentionField
-              body={option.description}
-              held={sending}
-              issueKey={pickerIssue}
-              label={`Option ${index + 1} description`}
-              labelHidden
-              onChange={(change) => updateAskOption(index, "description", change.body)}
-              placeholder="Description (optional)"
-              project={pickerProject}
-              start="line"
-              writing={dispatchWritingBox("ask-option-description", "ask")}
-            />
-          </fieldset>
-          <Button
-            aria-label={`Remove option ${index + 1}`}
-            onClick={() =>
-              setAskOptions((current) =>
-                current.filter((_option, currentIndex) => currentIndex !== index)
-              )
-            }
-            {...refusedFor(refusal)}
-          >
-            Remove
-          </Button>
-        </div>
-      ))}
-    </ComposerAskSettings>
-  );
-}
-
-const HELD_FOOT_SEND = `${dsControlBox} py-0! font-semibold`;
-const HELD_FOOT_ROW =
-  "flex flex-wrap items-center justify-end gap-x-2 gap-y-1 [&>[role=status]]:order-first [&>p]:order-first [&>p]:mr-auto [&>p]:min-w-0";
-
-function ComposerFootRow(props: Omit<ComponentProps<typeof ComposerFoot>, "sendClass">): ReactNode {
-  const inHeldFoot = useInHeldFoot();
-  if (!inHeldFoot) return <ComposerFoot {...props} />;
-  return (
-    <div className={HELD_FOOT_ROW} data-held-foot-send-row="">
-      <ComposerFoot {...props} sendClass={HELD_FOOT_SEND} />
-    </div>
   );
 }
