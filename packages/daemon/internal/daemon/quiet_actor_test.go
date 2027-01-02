@@ -252,15 +252,17 @@ func (q *quietActors) agent(issue, uid string) quiet.Agent {
 	return quiet.Agent{Token: token, PodUID: uid, Generation: run.Generation, Connection: run.Connection}
 }
 
-// connect connects the actor's PID 1 and the tester's launcher to the runtime, as the launchers in the actor do.
+// connect connects the actor's PID 1 and the tester's launcher to the runtime, as the launchers in the actor do: each
+// hello names the activation that Agent Substrate answered, which the owner waits for after a resume.
 func (q *quietActors) connect(actor substrate.Actor) {
 	q.mu.Lock()
 	issue := q.issues[actor.UID]
 	q.mu.Unlock()
-	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true}, "")
+	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
+		ActivationUID: actor.ActivationUID}, "")
 	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, Role: string(claim.RoleTester),
 		LauncherID: "role-tester-" + actor.UID, Orders: []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease},
-		AgentPrograms: []string{"/opt/omp/bin/omp"}}, q.tester(issue))
+		AgentPrograms: []string{"/opt/omp/bin/omp"}, ActivationUID: actor.ActivationUID}, q.tester(issue))
 }
 
 // serve connects one launcher of the hello to the runtime. A launcher of token runs the agent of generation 3 and
