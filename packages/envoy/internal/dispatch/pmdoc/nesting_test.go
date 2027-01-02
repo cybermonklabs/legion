@@ -614,6 +614,92 @@ func TestATextWithMoreMarksOpenThanTheBoundIsReadAsWrittenWhereItStands(t *testi
 	}
 }
 
+func TestATextWithMoreMarksOnItsPiecesThanTheLimitIsReadAsWritten(t *testing.T) {
+	t.Parallel()
+	const marks, spans = expectedMaxInlineNesting - 1, 256
+	for _, test := range []struct {
+		name  string
+		most  int
+		block func(units int) string
+	}{
+		{name: "marks past the fifth on each piece", most: MaxDocumentElements / crowdedUnitWeight(marks), block: func(units int) string { return crowdedPieces(marks, units) }},
+		{name: "a span's long attribute on each piece", most: spans / 2, block: func(units int) string {
+			return `a <span data-proof="comment" data-id="` + strings.Repeat("i", MaxDisplayLinkBytes/spans) + `">` + strings.Repeat("x*y*", units)
+		}},
+	} {
+		for _, reader := range append(fieldReaders(), displayReaders()...) {
+			t.Run(test.name+"/"+reader.name, func(t *testing.T) {
+				read := func(text string) *Node {
+					doc, err := reader.parse("**before**\n\n- **one**\n- " + text + "\n- **three**\n\n**after**\n")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return doc
+				}
+				for units, shown := range map[int]string{test.most: "a " + strings.Repeat("xy", test.most), test.most + 1: test.block(test.most + 1)} {
+					want := textsByPlace(read("w"), "")
+					for index, text := range want {
+						if at, ok := strings.CutSuffix(text, ": w"); ok {
+							want[index] = at + ": " + shown
+						}
+					}
+					doc := read(test.block(units))
+					if got := textsByPlace(doc, ""); !slices.Equal(got, want) {
+						t.Errorf("%d units read as %.400q, want %.400q", units, got, want)
+					}
+					Walk(doc, func(node *Node) bool {
+						if slices.Contains([]string{"before", "one", "three", "after"}, node.Text) && !HasMark(node, "strong") {
+							t.Errorf("%d units: the text %q beside them lost its formatting", units, node.Text)
+						}
+						return true
+					})
+				}
+			})
+		}
+	}
+}
+
+func TestTextsWithCrowdedPiecesShareTheLimitAndTakeNoneOfItFromTheOthers(t *testing.T) {
+	t.Parallel()
+	const marks, others = expectedMaxInlineNesting - 1, 2000
+	half := crowdedPieces(marks, MaxDocumentElements/crowdedUnitWeight(marks)/2)
+	check := func(t *testing.T, doc *Node) {
+		t.Helper()
+		for index, written := range []bool{false, false, true} {
+			if got := TextContent(doc.Children[index]) == half; got != written {
+				t.Errorf("text %d is read as it is written: %t, want %t", index, got, written)
+			}
+		}
+		for index, block := range doc.Children[3 : 3+others] {
+			if len(block.Children) != 1 || !HasMark(block.Children[0], "strong") {
+				t.Fatalf("the ordinary text %d lost its formatting", index)
+			}
+		}
+	}
+	body := strings.Repeat(half+"\n\n", 3) + strings.Repeat("**a**\n\n", others)
+	for _, reader := range append(fieldReaders(), displayReaders()...) {
+		t.Run(reader.name, func(t *testing.T) {
+			doc, err := reader.parse(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, doc)
+		})
+	}
+	for _, reader := range displayReaders() {
+		t.Run(reader.name+"/beside a table that is shown as its text", func(t *testing.T) {
+			doc, err := reader.parse(body + tablePaddingBomb(200))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := doc.Children[len(doc.Children)-1]; last.Type == "table" {
+				t.Fatal("the table is drawn, so the texts were not read one by one")
+			}
+			check(t, doc)
+		})
+	}
+}
+
 func TestATextLeftAsWrittenKeepsItsLines(t *testing.T) {
 	t.Parallel()
 	second := `*b* \* &amp; ` + openAnchors(expectedMaxInlineNesting+1) + "c"

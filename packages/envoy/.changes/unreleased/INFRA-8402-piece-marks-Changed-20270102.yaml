@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In a document upload or edit, each inline mark past the fifth on one piece of text counts as an element towards the limit of 65,536.
+  A comment, a message or a display read shows a text whose pieces hold more such marks than that as it is written and keeps every block and the formatting of the others.
+time: 2027-01-02T12:40:00Z
+custom:
+  Issue: INFRA-8402

@@ -4,6 +4,7 @@ import "github.com/yuin/goldmark/ast"
 
 // MaxDisplayLinkBytes is the most bytes of link and image addresses and titles that one display read draws, as the
 // text writes them. An address that is its own text is not counted.
+// The attributes of the annotation spans on each piece of text have a limit of the same size of their own.
 const MaxDisplayLinkBytes = 3 << 20
 
 func (b *WriteBudget) spendDisplayLinks(root ast.Node) bool {

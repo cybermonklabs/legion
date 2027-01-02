@@ -715,7 +715,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - A Markdown write permits at most 100 inline marks open at one place, counting annotation spans together with nested formatting.
   A field's text and a display read refuse none: a paragraph, a heading or a table cell above that bound is read as the text it is written with, and every other block as before.
   So a field keeps its blocks and its words, and the split into blocks, a quote and the display read the same tree.
+  In a write, each mark past the fifth on one piece of text counts as an element.
+  A field's text and a display read count such marks apart, and the bytes of the annotation spans' attributes on each piece, and read a text that passes either limit as it is written too.
   Reading stored document text for an edit or a version keeps its existing interpretation.
+  The marks that only a stored document holds, such as people's comments, count nothing, so the document can be sent back and edited.
 
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
   `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote, the block that the row names and the row's record of torn words.
