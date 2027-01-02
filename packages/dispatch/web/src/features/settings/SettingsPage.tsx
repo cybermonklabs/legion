@@ -16,7 +16,6 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
 import { GitHubAccountSection } from "./GitHubAccountSection";
-import { ProjectsSection } from "./ProjectsSection";
 
 const MembersSection = lazy(() =>
   importWhenOnline(() => import("./MembersSection")).then((module) => ({
@@ -86,11 +85,10 @@ export function SettingsPage(): ReactNode {
       <header className="mb-6">
         <PageTitle>Settings</PageTitle>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
-          Manage the projects, the agent tokens and the settings of this Dispatch.
+          Manage the agent tokens and the settings of this Dispatch.
         </p>
       </header>
       <div className={settingsSectionGap}>
-        <ProjectsSection />
         {me.data?.admin === true ? (
           <ErrorBoundary region="the Members section">
             <Suspense fallback={null}>

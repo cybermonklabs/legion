@@ -3845,7 +3845,6 @@
         "a default assignee save refused while Settings is left says so when Settings is reopened": 1.74,
         "a default assignee the page has not read yet is never shown as Unassigned": 2.18,
         "a default repository written -owner/name is refused at its box with no write sent, and acme/widgets typed next is the one write": 1.26,
-        "a human creates a project from Settings and immediately creates an issue under it": 2.55,
         "a late answer to a default repository save does not undo a default another browser set since": 2.06,
         "a person sets a project's default repository in Settings, a new issue of the project resolves to it, and Clear puts it back to None": 3.81,
         "a person sets and changes a project's default assignee, and no write clears one": 3.02,

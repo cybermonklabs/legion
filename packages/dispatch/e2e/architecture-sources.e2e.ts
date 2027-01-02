@@ -201,11 +201,17 @@ const PAGES = [
     opens: "Edit Default repository",
     path: settingsOf("CORE"),
   },
-  { boxes: ["Key", "Name"], buttons: ["New project", "New token"], path: "/settings" },
+  { boxes: [], buttons: ["New token"], path: "/settings" },
+  {
+    boxes: ["Key", "Name"],
+    buttons: ["Create project", "Cancel"],
+    opens: "New project",
+    path: "/projects",
+  },
 ] as const;
 
-// SLOW(>=2s): a default repository and two sources written, two pages opened, and 28 taps
-test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of each shared button and text box of Settings and of a project's settings reaches it", async ({
+// SLOW(>=2s): a default repository and two sources written, three pages opened, and 30 taps
+test("on a touch screen 1440 px wide, a tap 20 px above or below the middle of each shared button and text box of Settings, of New project and of a project's settings reaches it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
