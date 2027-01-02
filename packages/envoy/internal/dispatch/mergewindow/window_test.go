@@ -3245,6 +3245,13 @@ func TestTheReplayTriesThePeerFactsThatHoldTheSubjectInNoOutcome(t *testing.T) {
 		name     string
 		snapshot func() (mergewindow.Snapshot, []edge, []int)
 	}{
+		{"a draft at a tied head whose stack another layer may read into", func() (mergewindow.Snapshot, []edge, []int) {
+			three := pull(3, issueAt("ACME", 5), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} })
+			four := pull(4, issueAt("ACME", 40), atHead("h1"), draft, stateUnread, noLayerBelow(7))
+			s := window(pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 10)), three, four)
+			s.QueueCap = 2
+			return s, []edge{{"h1", "h3"}, {"h2", "h1"}}, []int{1, 2}
+		}},
 		{"a draft at the queued head, its state unread", queuedHead(draft)},
 		{"an open pull request at the queued head, its state unread", queuedHead(noLayerBelow(8))},
 		{"a draft at the queued head with no layer below it, its state unread", queuedHead(draft, noLayerBelow(8))},
