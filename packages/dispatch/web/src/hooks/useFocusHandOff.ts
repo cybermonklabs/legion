@@ -35,6 +35,16 @@ export function useFocusHandOff(
   );
 }
 
+export interface RetryHandOff {
+  readonly retried: RefObject<boolean>;
+  readonly retryRef: RefCallback<HTMLElement>;
+}
+
+export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): RetryHandOff {
+  const retried = useRef(false);
+  return { retried, retryRef: useFocusHandOff(to, retried) };
+}
+
 export function useFormFocusHandOff(
   to: (left: HTMLElement) => HTMLElement | null | undefined
 ): RefCallback<HTMLElement> {

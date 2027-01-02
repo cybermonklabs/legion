@@ -27,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
 			documentkit.VersionMissingRefusal, NoSettledVersionRefusal,
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })
