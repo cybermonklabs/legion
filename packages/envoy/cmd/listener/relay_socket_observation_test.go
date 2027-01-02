@@ -174,6 +174,16 @@ type observedSocketRig struct {
 	at      time.Time
 }
 
+func newObservationRelayClient(t *testing.T) *bus.Client {
+	t.Helper()
+	client, err := bus.Connect([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	return client
+}
+
 func newObservedSocketRig(t *testing.T) *observedSocketRig {
 	t.Helper()
 	at := selectObservationLifecycle(t)
@@ -182,7 +192,7 @@ func newObservedSocketRig(t *testing.T) *observedSocketRig {
 		options.Now = relayTokenNow()
 		options.HTTP = listenerFixtureHTTP(t)
 	})
-	sockets := newRelaySockets(nil, tokens, logging.NewWithWriter("observed-socket", io.Discard))
+	sockets := newRelaySockets(newObservationRelayClient(t), tokens, logging.NewWithWriter("observed-socket", io.Discard))
 	checkContext := testwait.Context(t)
 	sockets.relaySocketCheckEvery = time.Second
 	sockets.checkContext = func() (context.Context, context.CancelFunc) { return context.WithCancel(checkContext) }
@@ -371,12 +381,6 @@ func TestObservationSocketExpirySettlesBeforeTheParkedWatchMoves(t *testing.T) {
 
 func TestObservationSocketCompletionIncludesTheSubscriptionVerdict(t *testing.T) {
 	rig := newObservedSocketRig(t)
-	natsClient, err := bus.Connect([]string{testnats.URL(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(natsClient.Close)
-	rig.sockets.client = natsClient
 	conn, arm := rig.open(t, "ses_observed_subscription")
 	client := startRelaySocketClient(t, conn)
 	client.sub(1, bus.DeliverSubject(arm.SessionID))
@@ -396,7 +400,7 @@ func TestObservationSocketCompletionIncludesTheSubscriptionVerdict(t *testing.T)
 		valid := sub != nil && sub.IsValid()
 		return valid, valid
 	})
-	natsClient.Close()
+	rig.sockets.client.Close()
 	rig.control.AdvanceNamed(t, "token-lifecycle", time.Second)
 	rig.control.AdvanceNamed(t, "socket-check", time.Second)
 	completed := rig.control.Await(t, arm.Seq, "the invalid subscription result", socketInstanceEvent(listenertest.EventSocketCheckCompleted, arm.SocketID, 1))
@@ -489,7 +493,7 @@ func TestObservationUnselectedSocketsKeepTheRealWatchAndNoInstanceState(t *testi
 		options.HTTP = listenerFixtureHTTP(t)
 		options.Now = func() time.Time { return verifierNow }
 	})
-	sockets := newRelaySockets(nil, tokens, logging.NewWithWriter("unselected-socket", io.Discard))
+	sockets := newRelaySockets(newObservationRelayClient(t), tokens, logging.NewWithWriter("unselected-socket", io.Discard))
 	sockets.upgrader.HandshakeTimeout = untilGiveUp(t)
 	sockets.relaySocketCheckEvery = time.Hour
 	mux := http.NewServeMux()
