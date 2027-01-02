@@ -38,6 +38,10 @@ func buildGoingAPI(served []core.ApiRoute) (goingapi.Catalogue, error) {
 	if err != nil {
 		return goingapi.Catalogue{}, err
 	}
+	schemas, err := goingapi.New(nil, nil, definitions)
+	if err != nil {
+		return goingapi.Catalogue{}, err
+	}
 	var operations []goingapi.Operation
 	var left []goingapi.LeftOut
 	for _, route := range served {
@@ -50,7 +54,7 @@ func buildGoingAPI(served []core.ApiRoute) (goingapi.Catalogue, error) {
 		if !found {
 			return goingapi.Catalogue{}, fmt.Errorf("%s is served and the /api/v2 document holds no operation for it", name)
 		}
-		built, leftOut, err := goingAPIOperations(emitter, route, emitted)
+		built, leftOut, err := goingAPIOperations(emitter, schemas, route, emitted)
 		if err != nil {
 			return goingapi.Catalogue{}, fmt.Errorf("%s: %w", name, err)
 		}
@@ -147,6 +151,7 @@ func goingAPILeftOut(route core.ApiRoute) string {
 
 func goingAPIOperations(
 	emitter *openAPIEmitter,
+	schemas goingapi.Catalogue,
 	route core.ApiRoute,
 	emitted *openapi31.Operation,
 ) ([]goingapi.Operation, []goingapi.LeftOut, error) {
@@ -215,9 +220,66 @@ func goingAPIOperations(
 			return nil, nil, err
 		}
 		shared.Body = body
-		return []goingapi.Operation{shared}, nil, nil
+		parts, err := goingAPIParts(schemas, route, shared)
+		if err != nil {
+			return nil, nil, err
+		}
+		return append([]goingapi.Operation{shared}, parts...), nil, nil
+	}
+	if len(route.Going.Parts) != 0 {
+		return nil, nil, fmt.Errorf("its declaration states parts of a body that has arms")
 	}
 	return goingAPIArms(emitter, route, shared)
+}
+
+func goingAPIParts(schemas goingapi.Catalogue, route core.ApiRoute, shared goingapi.Operation) ([]goingapi.Operation, error) {
+	var operations []goingapi.Operation
+	for _, part := range route.Going.Parts {
+		operation := goingapi.Operation{
+			Name: shared.Name + " " + part.Member, Method: shared.Method, Pattern: shared.Pattern, Description: part.Says,
+			Group: shared.Group, Query: shared.Query, QueryDefaults: shared.QueryDefaults, BodyRequired: true, Keyed: shared.Keyed,
+			Own: shared.Own, Records: goingAPIRecords(part.Records), Row: part.Row, Words: part.Words, Example: part.Example,
+		}
+		if part.Null {
+			operation.Name += "=null"
+			operation.Picks = map[string]any{part.Member: nil}
+			operation.Body = json.RawMessage(`{"type":"object"}`)
+			operations = append(operations, operation)
+			continue
+		}
+		member, err := goingAPIPartSchema(schemas, shared.Body, part.Member)
+		if err != nil {
+			return nil, fmt.Errorf("its part %s: %w", part.Member, err)
+		}
+		operation.Within, operation.Body = part.Member, member
+		operations = append(operations, operation)
+	}
+	return operations, nil
+}
+
+func goingAPIPartSchema(schemas goingapi.Catalogue, body json.RawMessage, member string) (json.RawMessage, error) {
+	var schema map[string]any
+	if err := json.Unmarshal(body, &schema); err != nil {
+		return nil, fmt.Errorf("its body schema does not read: %w", err)
+	}
+	properties, _ := schemas.Schema(schema)["properties"].(map[string]any)
+	held, declared := properties[member].(map[string]any)
+	if !declared {
+		return nil, fmt.Errorf("its body declares no member %s", member)
+	}
+	for _, key := range []string{"anyOf", "oneOf"} {
+		options, _ := held[key].([]any)
+		for _, option := range options {
+			if sub, isSchema := option.(map[string]any); isSchema && sub["type"] != "null" {
+				held = sub
+				break
+			}
+		}
+	}
+	if object := schemas.Schema(held); object["type"] != "object" {
+		return nil, fmt.Errorf("its member %s holds no object", member)
+	}
+	return json.Marshal(held)
 }
 
 func goingAPIArms(

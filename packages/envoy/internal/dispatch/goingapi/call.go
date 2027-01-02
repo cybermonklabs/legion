@@ -207,10 +207,14 @@ func (c Catalogue) Resolve(call Call) (Operation, map[string]string, error) {
 		}
 	}
 	var body any = checked
-	if why := c.check(schema, body, "body", 0); why != "" {
+	at := "body"
+	if operation.Within != "" {
+		at += "." + operation.Within
+	}
+	if why := c.check(schema, body, at, 0); why != "" {
 		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
 	}
-	if why := c.undeclared([]map[string]any{schema}, body, "body", 0); why != "" {
+	if why := c.undeclared([]map[string]any{schema}, body, at, 0); why != "" {
 		return Operation{}, nil, fmt.Errorf("%s: %s", operation.Name, why)
 	}
 	for _, member := range operation.Needs {

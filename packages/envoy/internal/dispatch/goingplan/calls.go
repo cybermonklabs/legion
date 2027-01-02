@@ -366,7 +366,7 @@ func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, opera
 		if unescaped, err := url.PathUnescape(id); value.In == "path" && err == nil {
 			id = unescaped
 		}
-		bare := strings.TrimPrefix(id, operation.Prefix[value.Name])
+		bare := strings.TrimPrefix(id, operation.Prefix[operation.Member(value.Name)])
 		if called := calledMember(ctx, lookups, operation, value, path, bare); called != "" {
 			shown.Values[at].Shown, named = called, true
 		} else if bare != id && bare != "" {
@@ -382,7 +382,7 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 	if lookups.Get == nil {
 		return ""
 	}
-	named, sent := goingapi.RecordRead(operation.Records[value.Name])
+	named, sent := goingapi.RecordRead(operation.Records[operation.Member(value.Name)])
 	var lists []goingapi.Operation
 	if list, declared := lookups.Catalogue.Named(named); declared {
 		lists = []goingapi.Operation{list}
@@ -730,16 +730,22 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if !slices.Contains(row.Editable, member) {
 			return Row{}, refusal("%q cannot be changed in a review", member)
 		}
-		current, _ := json.Marshal(call.Body[member])
+		held, name := call.Body, member
+		if outer, inner, nested := strings.Cut(member, "."); nested && !queried(row, member) {
+			if object, isObject := call.Body[outer].(map[string]any); isObject {
+				held, name = object, inner
+			}
+		}
+		current, _ := json.Marshal(held[name])
 		if SameValue(current, raw) {
 			continue
 		}
 		row.CallKey = ""
-		if len(valueRefs(call.Body[member], goingapi.NeedsOf(member, row.Needs))) != 0 {
+		if len(valueRefs(held[name], goingapi.NeedsOf(name, row.Needs))) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}
 		value, err := decodeValue(raw)
-		if err != nil || len(valueRefs(value, goingapi.NeedsOf(member, row.Needs))) != 0 {
+		if err != nil || len(valueRefs(value, goingapi.NeedsOf(name, row.Needs))) != 0 {
 			return Row{}, refusal("%q takes a value of its own, not one of this plan's changes", member)
 		}
 		if queried(row, member) {
@@ -751,7 +757,10 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if call.Body == nil {
 			call.Body = map[string]any{}
 		}
-		call.Body[member] = value
+		if held == nil {
+			held = call.Body
+		}
+		held[name] = value
 	}
 	row.Arguments, err = call.Raw()
 	return row, err

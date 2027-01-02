@@ -122,7 +122,21 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
 			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
-		Going:    goingapi.Declared{Kept: goingapi.KeptFields, Auto: true, Row: "Change", Example: "make this P2 and give it to Sam"},
+		Going: goingapi.Declared{Kept: goingapi.KeptFields, Auto: true, Row: "Change", Example: "make this P2 and give it to Sam", Parts: []goingapi.Part{
+			{
+				Member: "check_in", Says: "Turn on, change, move, pause or resume the issue's agent check-in: an agent session is due a prompt every few hours in one comment thread of the issue.",
+				Row: "Set the agent check-in on", Example: "have the release session check in here every 4 hours",
+				Records: map[string]string{"session_id": "GET /agents", "thread_id": "GET /issues/{key}/comments"},
+				Words: map[string]string{
+					"interval_hours": "hours between check-ins", "prompt": "prompt", "session_id": "agent session",
+					"state": "state", "thread_id": "comment thread",
+				},
+			},
+			{
+				Member: "check_in", Null: true, Says: "Remove the issue's agent check-in.",
+				Row: "Remove the agent check-in from", Example: "turn off the agent check-in on this",
+			},
+		}},
 		Handler:  write,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},

@@ -47,13 +47,15 @@ func (o Operation) Says() string {
 // Values are the values the call gives the operation: its path parameters, which the person
 // never changes at review, then its body members by name but those the operation copies from the
 // record its path names (Copied.Members), which only the server reads, then each query key the
-// call sends, its own value or the route's default, in the order the route declares them. A body
+// call sends, its own value or the route's default, in the order the route declares them; a body
+// member the operation picks as null is none of them, as the row's head says it. A body
 // member is editable where the route's schema gives it a type a value of the row can take, a
 // string, a number, a boolean or a list of them, and it fills neither the member that picks the
 // operation nor an earlier row's result (Refers, with the rows of needs, the earlier rows the call
 // needs, that NeedsOf lets the member name); a query value where its schema gives it a type and no
 // body member has its name. A body text of the shape $N that names none of those rows is the text
-// itself, and the value shows it so.
+// itself, and the value shows it so. The body members of the write of a Part are those of its
+// object, each named after the Part's member and a dot (Member).
 func (c Catalogue) Values(operation Operation, call Call, path map[string]string, needs []int) []Value {
 	var values []Value
 	for _, name := range slices.Sorted(maps.Keys(path)) {
@@ -65,20 +67,22 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	if json.Unmarshal(operation.Body, &schema) == nil {
 		properties, _ = c.Schema(schema)["properties"].(map[string]any)
 	}
-	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
-		if _, copied := operation.Copied.Members[name]; copied {
+	members := operation.Members(call.Body)
+	for _, name := range slices.Sorted(maps.Keys(members)) {
+		picked, picks := operation.Picks[name]
+		if _, copied := operation.Copied.Members[name]; copied || picks && picked == nil {
 			continue
 		}
-		raw, _ := json.Marshal(call.Body[name])
-		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: raw, Head: operation.heads(name)}
+		raw, _ := json.Marshal(members[name])
+		value := Value{In: "body", Name: operation.shownName(name), Label: operation.Word(name), Value: raw, Head: operation.heads(name)}
 		if operation.Edits == EditOps && name == "ops" {
-			value.Shown = opsWords(call.Body[name])
+			value.Shown = opsWords(members[name])
 		}
 		if member, declared := properties[name].(map[string]any); declared {
 			value.Type, value.Allowed = c.valueType(member)
 		}
 		if choice, held := operation.Choices[name]; held {
-			chosen, _ := call.Body[name].(string)
+			chosen, _ := members[name].(string)
 			value.Shown = choice.Values[chosen]
 			if len(value.Allowed) == 0 {
 				for _, allowed := range slices.Sorted(maps.Keys(choice.Values)) {
@@ -87,11 +91,10 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 			}
 		}
 		bound := NeedsOf(name, needs)
-		if value.Shown == "" && literal(call.Body[name], bound) {
-			value.Shown = bodyWords(call.Body[name], bound)
+		if value.Shown == "" && literal(members[name], bound) {
+			value.Shown = bodyWords(members[name], bound)
 		}
-		_, picks := operation.Picks[name]
-		value.Editable = value.Type != "" && !picks && !Refers(call.Body[name], bound)
+		value.Editable = value.Type != "" && !picks && !Refers(members[name], bound)
 		values = append(values, value)
 	}
 	for _, parameter := range operation.Query {

@@ -488,6 +488,32 @@ func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 	}
 }
 
+func TestAReviewEditsAMemberInsideTheObjectThatAPartOfARecordSends(t *testing.T) {
+	t.Parallel()
+	row := Row{Tool: agentwire.ToolDispatch, Editable: []string{"check_in.prompt", "check_in.interval_hours"},
+		Arguments: json.RawMessage(`{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"check_in":{"thread_id":"T1","prompt":"Old","interval_hours":2}}}`),
+		Values: []goingapi.Value{
+			{In: "body", Name: "check_in.prompt", Type: "string", Editable: true},
+			{In: "body", Name: "check_in.interval_hours", Type: "integer", Editable: true},
+			{In: "body", Name: "check_in.thread_id", Type: "string"},
+		}}
+	edited, err := editCall(row, map[string]json.RawMessage{"check_in.prompt": json.RawMessage(`"New"`), "check_in.interval_hours": json.RawMessage(`4`)})
+	if err != nil {
+		t.Fatalf("edit the check-in: %v", err)
+	}
+	call, err := goingapi.ParseCall(edited.Arguments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, _ := call.Body["check_in"].(map[string]any)
+	if hours, _ := inner["interval_hours"].(json.Number); len(call.Body) != 1 || inner["prompt"] != "New" || hours.String() != "4" || inner["thread_id"] != "T1" {
+		t.Errorf("the edited call sends %v, want check_in alone with the new prompt and interval and its thread kept", call.Body)
+	}
+	if _, err := editCall(row, map[string]json.RawMessage{"check_in.thread_id": json.RawMessage(`"T2"`)}); err == nil {
+		t.Error("a review changed a member the row does not let it change")
+	}
+}
+
 func TestTheUndoOfARecordMadeUnderARecordOfTheSameNameTakesBackTheMadeRecord(t *testing.T) {
 	t.Parallel()
 	post := goingapi.Operation{

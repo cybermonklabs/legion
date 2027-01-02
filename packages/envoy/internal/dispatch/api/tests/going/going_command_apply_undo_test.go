@@ -947,3 +947,42 @@ func TestTheUndoOfAChangedRowNamesTheRefusalOfABusyIssueInItsDocument(t *testing
 	apitest.RequireCommandStatus(t, "the same undo once its issue is free", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Bob's tide chart")
 }
+
+// TestAPlanRowTurnsOnACheckInThroughThePatchOfItsIssue: a check-in is a part of the issue, set
+// through PATCH /api/v2/issues/{key}, so a plan row of the command bar turns one on there, and the
+// run's person owns it as they would after their own write.
+func TestAPlanRowTurnsOnACheckInThroughThePatchOfItsIssue(t *testing.T) {
+	t.Parallel()
+	const session = "ses-ferry-check-in"
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Report the ferry times here."}, "")
+	if posted.Code/100 != 2 {
+		t.Fatalf("start the thread of the check-in: %d %s", posted.Code, posted.Body)
+	}
+	thread := apitest.DecodeBody[struct {
+		ID string `json:"id"`
+	}](t, posted).ID
+	apitest.SeedExec(t, w.Db, "let the listener list the session", `insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array($2::text))), now(), now() + interval '1 hour')
+		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
+			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, session, apitest.CommandWitnessProject)
+	path, client := w.Propose(t, "Check in on the ferry work every two hours", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue,
+		map[string]any{"check_in": map[string]any{"thread_id": thread, "session_id": session}}))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the check-in", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+issue+"?include=check_in", nil, "")
+	apitest.RequireCommandStatus(t, "read the issue with its check-in", read, http.StatusOK)
+	got := apitest.DecodeBody[struct {
+		CheckIn *struct {
+			ThreadID  string `json:"thread_id"`
+			SessionID string `json:"session_id"`
+			Owner     string `json:"owner"`
+			State     string `json:"state"`
+		} `json:"check_in"`
+	}](t, read).CheckIn
+	if got == nil || got.ThreadID != thread || got.SessionID != session || got.Owner != apitest.CommandWitnessAlice || got.State != "active" {
+		t.Fatalf("after the plan row %s reads the check-in %+v, want %s's active check-in of session %s in thread %s", issue, got, apitest.CommandWitnessAlice, session, thread)
+	}
+}

@@ -835,6 +835,11 @@ func commandStart(words, plain []string, at int) int {
 
 // removes says whether the call takes a record away: a DELETE, or the state that withdraws it.
 func (f *filler) removes() bool {
+	for _, value := range f.operation.Picks {
+		if value == nil {
+			return true
+		}
+	}
 	return f.operation.Method == http.MethodDelete || f.operation.Picks["state"] == "retracted"
 }
 
@@ -1448,6 +1453,13 @@ func (f *filler) call() (goingapi.Call, error) {
 	}
 	if len(f.operation.Body) != 0 && (len(f.body) != 0 || f.operation.BodyRequired) {
 		call.Body = f.body
+	}
+	if f.operation.Within != "" {
+		members := f.body
+		if members == nil {
+			members = map[string]any{}
+		}
+		call.Body = map[string]any{f.operation.Within: members}
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
 		if f.read {

@@ -252,7 +252,7 @@ func walkRefusedCase(member string, value any) undoWalkCase {
 			parent := walkIssues(t, w, "Ferry refit")[0]
 			w.NewChild(t, "Paint the hull", parent)
 			body := map[string]any{member: value}
-			if member != "design_gates" && member != "advances_revision" && member != "check_in" {
+			if member != "design_gates" && member != "advances_revision" {
 				body["status"] = "done"
 			}
 			return undoWalkSeed{change: walkCall(t, http.MethodPatch, "/api/v2/issues/"+parent, body)}
@@ -289,7 +289,6 @@ func undoWalkCases() []undoWalkCase {
 		walkRefusedCase("folded_into", "FERRY-9"),
 		walkRefusedCase("design_gates", []map[string]any{}),
 		walkRefusedCase("advances_revision", 1),
-		walkRefusedCase("check_in", map[string]any{"thread_id": "00000000-0000-4000-8000-000000000001", "session_id": "ses-ferry-check-in"}),
 		walkFieldCase("title", func(*testing.T, testserver.CommandWitness, string) map[string]any {
 			return map[string]any{"title": "Ferry work, renamed"}
 		}),

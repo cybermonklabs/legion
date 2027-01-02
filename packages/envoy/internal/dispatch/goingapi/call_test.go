@@ -333,3 +333,78 @@ func TestAPrefixNamesARecordMemberAndAChoiceDefaultsToOneOfItsWordedValues(t *te
 		}
 	}
 }
+
+func TestAPartOfARecordIsAWriteOfItsOwnThatSendsItsMemberAlone(t *testing.T) {
+	t.Parallel()
+	const pattern = "/api/v2/issues/{key}"
+	patch := Operation{
+		Name: "PATCH " + pattern, Method: http.MethodPatch, Pattern: pattern, Group: "issues", BodyRequired: true,
+		Body: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string"},"check_in":{"anyOf":[{"$ref":"#/components/schemas/CheckIn"},{"type":"null"}]}}}`),
+	}
+	set := Operation{
+		Name: "PATCH " + pattern + " check_in", Method: http.MethodPatch, Pattern: pattern, Group: "issues", BodyRequired: true,
+		Within: "check_in", Body: json.RawMessage(`{"$ref":"#/components/schemas/CheckIn"}`),
+		Records: map[string]string{"thread_id": "GET /api/v2/issues/{key}/comments"},
+	}
+	remove := Operation{
+		Name: "PATCH " + pattern + " check_in=null", Method: http.MethodPatch, Pattern: pattern, Group: "issues", BodyRequired: true,
+		Picks: map[string]any{"check_in": nil}, Body: json.RawMessage(`{"type":"object"}`),
+	}
+	comments := Operation{Name: "GET /api/v2/issues/{key}/comments", Method: http.MethodGet, Pattern: pattern + "/comments", Group: "comments"}
+	catalogue, err := New([]Operation{patch, set, remove, comments}, nil, map[string]json.RawMessage{
+		"CheckIn": json.RawMessage(`{"type":"object","properties":{"thread_id":{"type":"string"},"prompt":{"type":"string"},"interval_hours":{"type":"integer","enum":[1,2,4]}}}`),
+	})
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	for _, tc := range []struct {
+		name, body, operation, refused string
+	}{
+		{"a check-in", `{"check_in":{"thread_id":"T1","prompt":"Report.","interval_hours":4}}`, set.Name, ""},
+		{"a check-in that changes one member", `{"check_in":{"interval_hours":2}}`, set.Name, ""},
+		{"a removal of the check-in", `{"check_in":null}`, remove.Name, ""},
+		{"a field of the issue", `{"status":"done"}`, patch.Name, ""},
+		{"a check-in beside a field", `{"check_in":{"thread_id":"T1"},"status":"done"}`, set.Name, "sends check_in alone, and the body also holds status"},
+		{"a member the check-in does not take", `{"check_in":{"owner":"x"}}`, set.Name, "body.check_in.owner is no member this route takes"},
+		{"a value outside the enum of a member of the check-in", `{"check_in":{"interval_hours":3}}`, set.Name, "body.check_in.interval_hours must be one of"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := call(t, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":`+tc.body+`}`)
+			if matched, _, held := catalogue.Match(sent.Method, sent.Path, sent.Body); !held || matched.Name != tc.operation {
+				t.Fatalf("the body matches %q (%v), want %q", matched.Name, held, tc.operation)
+			}
+			operation, _, err := catalogue.Resolve(sent)
+			switch {
+			case tc.refused == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.refused == "" && operation.Name != tc.operation:
+				t.Fatalf("resolved to %q, want %q", operation.Name, tc.operation)
+			case tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused)):
+				t.Fatalf("refused as %v, want a refusal naming %q", err, tc.refused)
+			}
+		})
+	}
+	sent := call(t, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"check_in":{"thread_id":"T1","prompt":"Report the ferry times."}}}`)
+	values := catalogue.Values(set, sent, map[string]string{"key": "DEMO-1"}, nil)
+	var names []string
+	for _, value := range values {
+		names = append(names, value.In+":"+value.Name)
+		if value.Name == "check_in.prompt" && (!value.Editable || value.Type != "string" || set.Member(value.Name) != "prompt") {
+			t.Errorf("the prompt of the check-in shows as %+v, want an editable string named prompt inside check_in", value)
+		}
+	}
+	if want := []string{"path:key", "body:check_in.prompt", "body:check_in.thread_id"}; !slices.Equal(names, want) {
+		t.Errorf("the row shows the values %v, want %v", names, want)
+	}
+	bare := catalogue.Bare(sent, "…")
+	inner, _ := bare.Body["check_in"].(map[string]any)
+	if inner["thread_id"] != "T1" || inner["prompt"] != "…" {
+		t.Errorf("the bare call holds %v, want the thread its Records name kept and the prompt hidden", bare.Body)
+	}
+	if values := catalogue.Values(remove, call(t, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"check_in":null}}`), map[string]string{"key": "DEMO-1"}, nil); len(values) != 1 {
+		t.Errorf("the removal shows the values %+v, want its path alone: its head says what it removes", values)
+	}
+	if _, err := New([]Operation{{Name: "GET " + pattern + " check_in", Method: http.MethodGet, Pattern: pattern, Within: "check_in"}}, nil, nil); err == nil {
+		t.Error("the catalogue took a read that names a part of its record")
+	}
+}

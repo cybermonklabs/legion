@@ -110,7 +110,8 @@ func (c Catalogue) BareValue(operation Operation, value Value, hidden string) Va
 		return value
 	}
 	if value.In == "body" {
-		held = c.bareBody(operation, map[string]any{value.Name: held}, hidden)[value.Name]
+		member := operation.Member(value.Name)
+		held = c.bareMembers(operation, map[string]any{member: held}, hidden)[member]
 	} else {
 		held = c.bare(nil, held, hidden, 0)
 	}
@@ -119,6 +120,13 @@ func (c Catalogue) BareValue(operation Operation, value Value, hidden string) Va
 }
 
 func (c Catalogue) bareBody(operation Operation, body map[string]any, hidden string) map[string]any {
+	if inner, object := body[operation.Within].(map[string]any); operation.Within != "" && object {
+		return map[string]any{operation.Within: c.bareMembers(operation, inner, hidden)}
+	}
+	return c.bareMembers(operation, body, hidden)
+}
+
+func (c Catalogue) bareMembers(operation Operation, body map[string]any, hidden string) map[string]any {
 	var schemas []map[string]any
 	var schema map[string]any
 	if json.Unmarshal(operation.Body, &schema) == nil && schema != nil {
