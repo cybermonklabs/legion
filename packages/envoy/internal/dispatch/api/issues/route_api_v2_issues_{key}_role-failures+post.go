@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 201 {issue, event_id, seq, created_at, failure}. One issue holds one event for a role, task, launch "+
 			"and kind, so a record of a failure that the issue already holds appends nothing and answers 200 with "+
 			"the event that holds it, as that event's payload stands, whatever cause, detail, session or time the "+
-			"repeat names. A failure outside its form is 400 INVALID_BODY, and nothing is recorded. 404 "+
+			"repeat names. A failure outside its form is 400, and nothing is recorded. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 			maxRoleHolderSessionBytes, roleFailureDetailMax),
 		Handler:  (&Server{Server: s}).recordRoleFailure,

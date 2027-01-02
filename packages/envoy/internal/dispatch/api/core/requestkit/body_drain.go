@@ -261,7 +261,7 @@ func (b fixedTextBody) Read(p []byte) (int, error) {
 }
 
 func fixedTextFor(form apirefusal.Form, body io.ReadCloser) io.ReadCloser {
-	if form != apirefusal.V2Problem {
+	if !form.Problem() {
 		return body
 	}
 	return fixedTextBody{body}

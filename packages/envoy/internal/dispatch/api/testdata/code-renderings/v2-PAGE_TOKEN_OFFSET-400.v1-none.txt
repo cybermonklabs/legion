@@ -1,2 +1,3 @@
+v2 cases v2 PAGE_TOKEN_OFFSET 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_input","title":"Bad Request","status":400,"detail":"m","code":"INVALID_INPUT","error":"m"}
 v2 problem v2 PAGE_TOKEN_OFFSET 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#page_token_offset","title":"Bad Request","status":400,"detail":"m","code":"PAGE_TOKEN_OFFSET","error":"m"}
 v2 v2 PAGE_TOKEN_OFFSET 400, v1 none	400	application/json	{}	{"code":"PAGE_TOKEN_OFFSET","error":"m"}

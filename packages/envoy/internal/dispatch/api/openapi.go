@@ -841,6 +841,7 @@ type RouteFacts struct {
 	AmbiguousID       bool
 	DeletedDocument   bool
 	Problem           bool
+	layerFacts
 }
 
 func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
@@ -921,7 +922,7 @@ func CallerCodes() []apicode.Code {
 }
 
 func RefusalCodes(p routing.Policy, facts RouteFacts) map[string]any {
-	return codeStatuses(operationCodes(p, facts))
+	return codeStatuses(codesIn(facts.Form, operationCodes(p, facts)))
 }
 
 func codeStatuses(codes []apicode.Code) map[string]any {
@@ -932,8 +933,8 @@ func codeStatuses(codes []apicode.Code) map[string]any {
 	return named
 }
 
-func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
-	codes := append([]apicode.Code{apicode.NULCharacter, apicode.InvalidUTF8}, routeOwnRefusalCodes(p, facts)...)
+func layerCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
+	codes := []apicode.Code{apicode.NULCharacter, apicode.InvalidUTF8}
 	if facts.Decoded {
 		codes = append(codes, apicode.QueryKeyUnknown, apicode.InvalidQuery)
 	} else {
@@ -1070,7 +1071,7 @@ func mountedPolicy(route core.ApiRoute) routing.Policy {
 
 func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
-		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
+		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(), layerFacts: layerFacts{route.RefusalFormForAPI(), route.NamesTheInput()},
 		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
@@ -1355,7 +1356,7 @@ func ResponseSet(set routing.AnswerSet, facts RouteFacts) []routing.ResponseEntr
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID, facts.DeletedDocument) {
+	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.NamesTheInput, facts.AmbiguousID, facts.DeletedDocument) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}

@@ -718,8 +718,8 @@ export interface Run {
   readonly calls: readonly Call[];
 }
 
-export function refusal(status: number, code: string, error: string): Response {
-  return Response.json({ code, error }, { status });
+export function refusal(status: number, code: string, error: string, input?: string): Response {
+  return Response.json({ code, error, input }, { status });
 }
 
 export function brokerCut(ms: number): string {

@@ -174,7 +174,7 @@ func TestARefusalOfTheHandlerKeepsItsKey(t *testing.T) {
 		{"answered", http.StatusConflict, apicode.AskAnswered},
 		{"answered, as a problem", http.StatusConflict, apicode.AskAnswered},
 		{"gone", http.StatusNotFound, apicode.NotFound},
-		{"unfit", http.StatusBadRequest, apicode.InvalidBody},
+		{"unfit", http.StatusBadRequest, apicode.InvalidInput},
 	} {
 		key := "a-refusal-of-" + strings.ReplaceAll(strings.ReplaceAll(refusal.text, ",", ""), " ", "-")
 		code := codeOf(refusal.code.Name())

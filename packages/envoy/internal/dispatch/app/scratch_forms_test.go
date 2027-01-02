@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -129,8 +130,8 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				forms.answers(t, path+listed.query, scratchRead(path+listed.query, "alice"), http.StatusOK, `{"items":[`+listed.first)
 			}
 			forms.answers(t, path+", no matching paint", scratchRead(path+"?name=zinc", "alice"), http.StatusOK, `{"items":[],"total":0,"limit":2,"offset":0}`)
-			forms.answers(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), http.StatusBadRequest, `{"code":"INVALID_LIMIT",`)
-			forms.answers(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), http.StatusBadRequest, `{"code":"INVALID_QUERY",`)
+			forms.answers(t, path+", a limit past its bound", scratchRead(path+"?limit=11", "alice"), http.StatusBadRequest, unfit(path, apicode.InvalidLimit))
+			forms.answers(t, path+", an issue given twice", scratchRead(path+"?issue=A&issue=B", "alice"), http.StatusBadRequest, unfit(path, apicode.InvalidQuery))
 		}
 		const path = "/api/v2/projects/ACME/scratch-paints"
 		tag := forms.same(t, "a tagged list", scratchRead(path, "alice")).Header().Get("ETag")
@@ -176,7 +177,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			}
 			forms.answers(t, prefix+", as JSON", upload(`{"name":"dusk","content":"red"}`), http.StatusCreated,
 				`{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","write_recipients":{`)
-			forms.answers(t, prefix+", with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, `{"code":"INVALID_BODY",`)
+			forms.answers(t, prefix+", with no content", upload(`{"name":"dusk"}`), http.StatusBadRequest, unfit(prefix, apicode.InvalidBody))
 			keyed := []string{"Content-Type", parts.FormDataContentType(), "Idempotency-Key", "a-swatch" + strings.ReplaceAll(prefix, "/", "-")}
 			first := forms.answers(t, prefix+", as a file", upload(form.String(), keyed...), http.StatusCreated,
 				`{"name":"dusk","file_name":"dusk.png","content_type":"image/png",`+stored)

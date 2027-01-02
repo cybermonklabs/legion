@@ -133,6 +133,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/InputRefusedBodyProblemWithInvocationSteps"
                 }
               ]
             }
@@ -169,9 +172,7 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
-      "INVALID_JSON": 400,
-      "INVALID_QUERY": 400,
-      "INVALID_UTF8": 400,
+      "INVALID_INPUT": 400,
       "ISSUE_CLOSED": 409,
       "ISSUE_NOT_FOUND": 404,
       "JSON_CONTENT_TYPE": 415,
@@ -181,7 +182,6 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
-      "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PROJECT_SCOPE": 403,

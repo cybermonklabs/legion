@@ -188,7 +188,7 @@ func TestALookUpOfTheCaseTellsNoCallerWhatTheAddressOfTheCaseHid(t *testing.T) {
 		}
 	}
 	requireRefused(t, "a token for results at a note with a member of a vote",
-		narrow(address, map[string]any{"id": openNote, "weight": 2}), http.StatusBadRequest, "INVALID_BODY", "weight")
+		narrow(address, map[string]any{"id": openNote, "weight": 2}), http.StatusBadRequest, "INVALID_INPUT", "weight")
 }
 
 // The look-up of a case sees what its caller sees, and for a write by a token for results or a

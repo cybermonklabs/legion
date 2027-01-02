@@ -200,7 +200,7 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	decoded := &core.V2Request{Values: map[string][]string{}}
 	if sessions := given["session"]; len(sessions) > 0 {
 		if len(sessions) > 1 {
-			return r, core.Errorf(apicode.InvalidQuery, "session is given %d times; it names one session", len(sessions))
+			return r, core.InputErrorf("session", apicode.InvalidQuery, "session is given %d times; it names one session", len(sessions))
 		}
 		decoded.Values["session"] = sessions
 	}
@@ -210,14 +210,14 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 			values, present := given[field.Key]
 			accepted, refusal := field.Decode(values, present, value.FieldByIndex(field.Index), d.List)
 			if refusal != nil {
-				return r, core.Errorf(refusal.Code, "%s", refusal.Message)
+				return r, core.InputErrorf(field.Key, refusal.Code, "%s", refusal.Message)
 			}
 			if present {
 				decoded.Values[field.Key] = accepted
 			}
 		}
 		if refusal := d.query.HoldIncludedPage(value, decoded.Values, d.List); refusal != nil {
-			return r, core.Errorf(refusal.Code, "%s", refusal.Message)
+			return r, core.InputErrorf("limit", refusal.Code, "%s", refusal.Message)
 		}
 		decoded.Query = value.Interface()
 	}
@@ -391,7 +391,7 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 			State *string `json:"state"`
 		}
 		if json.Unmarshal(data, &head) != nil || head.State == nil || d.arms[*head.State] == nil {
-			return nil, &requestkit.BodyInputRefusal{Input: "state", Refusal: core.Errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
+			return nil, &requestkit.BodyInputRefusal{Input: "state", Refusal: core.InputErrorf("state", apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
 		}
 		return d.arms[*head.State], nil
 	}
@@ -405,7 +405,7 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 		}
 	}
 	if d.arms[kind] == nil {
-		return nil, &requestkit.BodyInputRefusal{Input: "kind", Refusal: core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
+		return nil, &requestkit.BodyInputRefusal{Input: "kind", Refusal: core.InputErrorf("kind", apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
 	}
 	return d.arms[kind], nil
 }
@@ -413,11 +413,12 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 const malformedUpload = "invalid multipart body: the Content-Type names a boundary, each part starts with it and has its own headers, and the body ends with it"
 
 // formFault is the refusal of a form for its shape, in the code that the address has for a fault of its input.
-func (d *V2Decoder) formFault(format string, args ...any) error {
+// input is the part that it refuses, and empty where it is the whole form.
+func (d *V2Decoder) formFault(input, format string, args ...any) error {
 	if d.HumaReads {
-		return core.Errorf(apicode.InvalidInput, format, args...)
+		return core.InputErrorf(input, apicode.InvalidInput, format, args...)
 	}
-	return core.Errorf(apicode.InvalidBody, format, args...)
+	return core.InputErrorf(input, apicode.InvalidBody, format, args...)
 }
 
 type uploadBody struct {
@@ -477,7 +478,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	r.Body = upload
 	reader, err := r.MultipartReader()
 	if err != nil {
-		return d.formFault(malformedUpload)
+		return d.formFault("", malformedUpload)
 	}
 	form, err := reader.ReadForm(1 << 20)
 	if err == nil {
@@ -503,7 +504,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		case errors.As(err, &unread):
 			return core.UnreadableBody(r, err)
 		}
-		return d.formFault(malformedUpload)
+		return d.formFault("", malformedUpload)
 	}
 	if err := d.readFields(form.Value, decoded); err != nil {
 		return err
@@ -533,7 +534,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		return nil
 	case 1:
 	default:
-		return d.formFault("an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
+		return d.formFault(requestkit.UploadFilePart, "an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
 	}
 	file, err := files[0].Open()
 	if err != nil {

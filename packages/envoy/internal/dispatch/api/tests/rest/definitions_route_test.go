@@ -67,8 +67,8 @@ func TestTheListOfDefinitionsRefusesALimitOutsideItsBounds(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, nil)
 	for _, row := range []struct{ query, code, text string }{
-		{"limit=-1", "INVALID_LIMIT", "from 0 to 200"},
-		{"limit=201", "INVALID_LIMIT", "from 0 to 200"},
+		{"limit=-1", "INVALID_INPUT", "from 0 to 200"},
+		{"limit=201", "INVALID_INPUT", "from 0 to 200"},
 		{"offset=1", "QUERY_KEY_UNKNOWN", "offset"},
 	} {
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions?"+row.query, nil, "alice")

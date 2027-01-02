@@ -66,7 +66,7 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 		status          int
 		holds           string
 	}{
-		{"a write into another session", "notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
+		{"a write into another session", "notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"ACTOR_SESSION_MISMATCH"`},
 		{"a write into the caller's own session", "notes", `{"session":"` + MadeUpWritesSession + `"}`, http.StatusOK, ""},
 		{"a body that its own check refuses", "colours", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
 		{"a body that its own check admits", "colours", `{"colour":"red"}`, http.StatusOK, ""},

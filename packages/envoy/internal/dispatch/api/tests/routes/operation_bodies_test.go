@@ -89,11 +89,11 @@ func TestTheServerAsksAModulesBodyForItsChecks(t *testing.T) {
 		status          int
 		holds           string
 	}{
-		{"a write into another session", "notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
+		{"a write into another session", "notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"ACTOR_SESSION_MISMATCH"`},
 		{"a write into the caller's own session", "notes", `{"session":"` + apitest.BrokerTestSession + `"}`, http.StatusOK, ""},
 		{"a body that its own check refuses", "named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
 		{"a body that its own check admits", "named", `{"colour":"red"}`, http.StatusOK, ""},
-		{"a write into another session that Huma reads", "new-notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"SESSION_SCOPE"`},
+		{"a write into another session that Huma reads", "new-notes", `{"session":"ses_of_somebody_else"}`, http.StatusForbidden, `"ACTOR_SESSION_MISMATCH"`},
 		{"a body that Huma reads and its own check refuses", "new-named", `{"colour":"red","code":"F00"}`, http.StatusBadRequest, "give colour or code, not both"},
 		{"a body that Huma reads and its own check admits", "new-named", `{"colour":"red"}`, http.StatusOK, ""},
 		{"a body that names an earlier fault than its decode", "layered", `{"layers":5,"coats":"two"}`, http.StatusBadRequest, "invalid JSON body: the layers: "},

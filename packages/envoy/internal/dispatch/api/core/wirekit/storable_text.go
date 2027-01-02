@@ -12,15 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func UnstorableText(field, value string) *apicode.Refused {
+// UnstorableText refuses a value that the database stores no text of. The refusal's Input is input, the
+// name that the request gives the value, and its message calls the value by words, which can say more
+// than the name ("path parameter id").
+func UnstorableText(input, words, value string) *apicode.Refused {
 	if text.Storable(value) {
 		return nil
 	}
-	refusal, _ := UnstorableTextReader(field, strings.NewReader(value))
+	refusal, _ := UnstorableTextReader(input, words, strings.NewReader(value))
 	return refusal
 }
 
-func UnstorableTextReader(field string, value interface {
+// UnstorableTextReader is UnstorableText for a value that is read as it comes.
+func UnstorableTextReader(input, words string, value interface {
 	io.RuneScanner
 	io.ByteReader
 }) (*apicode.Refused, error) {
@@ -41,8 +45,8 @@ func UnstorableTextReader(field string, value interface {
 		}
 		switch {
 		case char == 0:
-			return Errorf(apicode.NULCharacter,
-				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, units+1), nil
+			return InputErrorf(input, apicode.NULCharacter,
+				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", words, units+1), nil
 		case char == utf8.RuneError && width == 1:
 			if err := value.UnreadRune(); err != nil {
 				return nil, err
@@ -51,8 +55,8 @@ func UnstorableTextReader(field string, value interface {
 			if err != nil {
 				return nil, err
 			}
-			return Errorf(apicode.InvalidUTF8,
-				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, invalid, units+1), nil
+			return InputErrorf(input, apicode.InvalidUTF8,
+				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", words, invalid, units+1), nil
 		}
 		units += text.RuneUnits16(char)
 	}
@@ -87,5 +91,5 @@ func UnstorableJSON(prefix string, data []byte) *apicode.Refused {
 	if !found {
 		return nil
 	}
-	return UnstorableText(place, value)
+	return UnstorableText(place, place, value)
 }

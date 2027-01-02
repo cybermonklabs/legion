@@ -1674,9 +1674,6 @@ The six share one module, which pins their dependency versions, and one image; t
   A test also refuses a route that is served and has a file in one of these two, and a new route of `/api/v1`, which is ending.
   A route that goes leaves its line in that list.
   A route that is to stay after all leaves the list with its file.
-  A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
-  `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
-  `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`.
   The answer names what took the address's place: the route that the file of the same method and path in `ended/` names, or the one in `going/` once that route is served.
   Where that file names `none` or a successor `for programs:`, the answer names the list of the routes alone.
@@ -1684,11 +1681,25 @@ The six share one module, which pins their dependency versions, and one image; t
   It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
 
+- A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
+  `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
+  A route follows the cases unless it has a file there or in `going/`, which has the routes that go, so a new route follows by itself; the server reads the two folders (package `v2routes`), because one function can serve an old route and one that follows, as the decoder of a request does.
+  That package stands below `api/core`, which asks it, and not beside `internal/dispatch/routes`, whose folder it is in: it imports the standard library and `api/apicode` alone.
+  A code that old routes keep names the code of the case as its partner, where it is declared (`apicode.Code.Partner`), and the form of the answer picks one of the two: `refusalform.V2Cases` is the form of a route that follows the cases.
+  There `apirefusal` sends the partner, and the OpenAPI document names it, so the function refuses with one code and never asks where it is served.
+  A value that does not fit is then `INVALID_INPUT`, whose member `input` is the query key, the header, the name in the route's path or the path of the body's member, as the caller sent it: a place that refuses with a code of that partner names it with `core.InputErrorf`.
+  At every other route, which is an old one, the code goes out as it is; `v2routes.SharedLayerRefusals` lists the ones of the layers before a handler.
+  A refusal that is kept for a repeat comes back with the code that it was given first, also at the other address of its route.
+  An old form at an address that stays, with no refusal of its own to list, has a file with the one line `shared layers`.
+  So the file of an old route goes once its row declares the codes of the cases, and the layers follow with it.
+  `internal/dispatch/api/testdata/v2-refusal-codes-beside/` has an empty file for each code that stands beside the cases, because a caller does something else next; the file's folder is a group, which says what.
+
 - `/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon, the plugins' `legion` tool and the web page.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
   `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
   `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
-  The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
+  The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key and the types are one.
+  The refusals are one too, but for a code that has a partner: an internal address follows the cases, so it answers the partner, also where the row's public address is an old one.
   A call that takes or refuses more than the public one is a row of its own: the read of one report also takes the receipt `latest`, and answers it with `RUN_HAS_NO_REPORT` where the run has no report.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
@@ -2011,6 +2022,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
   The boundary writes that 500 and the read deadline's 503 through `internal/dispatch/apirefusal`, in the form of the request's path, because it stands outside the routes and sees no route's form.
+  The path (`routing.FormOfPath`) tells no old route from one that follows the cases, so a code that has a partner goes out there as it is.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).

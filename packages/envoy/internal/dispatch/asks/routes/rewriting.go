@@ -227,7 +227,7 @@ func quotedNames(names []string) string {
 
 func (at rewriteAddress) instructions(method string, input AskRewriteInput, body []byte, undeclared []string) (string, error) {
 	if len(undeclared) > 0 {
-		return "", apicode.Refuse(at.unread, "%s %s takes instructions alone, and this body also holds %s",
+		return "", apicode.RefuseInput(undeclared[0], at.unread, "%s %s takes instructions alone, and this body also holds %s",
 			method, strings.TrimPrefix(at.route, "/api/v2"), quotedNames(undeclared))
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
@@ -236,7 +236,7 @@ func (at rewriteAddress) instructions(method string, input AskRewriteInput, body
 	if input.Instructions == "" {
 		var members map[string]*string
 		if json.Unmarshal(body, &members) == nil && slices.Contains(slices.Collect(maps.Values(members)), nil) {
-			return "", apicode.Refuse(at.unread,
+			return "", apicode.RefuseInput("instructions", at.unread,
 				"instructions are null: a Rewrite's instructions are a string, and a Rewrite with none sends no body or {}")
 		}
 	}
@@ -257,7 +257,7 @@ func (h *Routes) ReadRewrite(w http.ResponseWriter, r *http.Request, selector *s
 		return
 	}
 	if selector != nil && !streams {
-		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidInput,
+		h.Kit.Refuse(w, r, apicode.RefuseInput("at", apicode.InvalidInput,
 			"at selects the run whose draft is streamed, and is read only with Accept: %s", draftstream.MediaType))
 		return
 	}

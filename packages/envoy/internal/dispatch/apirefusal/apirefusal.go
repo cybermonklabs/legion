@@ -58,7 +58,7 @@ func newBody(name, message string) refusalform.ErrorBody {
 }
 
 // Write answers r with the refusal code in form, with message, as the JSON body of an ErrorBody
-// (behind a problem's members in the form V2Problem) and the status the code carries under the
+// (behind a problem's members where form is one) and the status the code carries under the
 // form's names. A code the form's version does not answer is the server's own mistake, answered
 // 500 INTERNAL with the site that wrote it logged (RenderCode); so are the zero code, a frame code
 // and a code that takes its status from the call (WriteAt). message is written as it is given: a
@@ -89,7 +89,7 @@ func WriteAt(w http.ResponseWriter, r *http.Request, form refusalform.Form, code
 // and reports a violation to the route's policy (WithRoutePolicy), so the code a client reads, the
 // code the route's declared set was checked against and the code the writer records are one
 // value. A struct field encoded as Code or CODE does not name the member, which clients read
-// exactly as "code". In the form V2Problem a body that holds a member of the problem's header
+// exactly as "code". Where form is a problem a body that holds a member of the problem's header
 // (ProblemHeaderMembers) is not sent either (ProblemOf).
 func WriteBody(w http.ResponseWriter, r *http.Request, form refusalform.Form, code apicode.Code, callStatus int, build func(name string) any) {
 	respond(w, r, form, code, callStatus, build, true)
@@ -107,7 +107,7 @@ func respond(w http.ResponseWriter, r *http.Request, form refusalform.Form, code
 		problem = codeProblem(body.Bytes(), name)
 	}
 	sent := body.Bytes()
-	if problem == "" && form == refusalform.V2Problem {
+	if problem == "" && form.Problem() {
 		var notProblem error
 		if sent, notProblem = ProblemOf(name, Title(rendered, status), status, body.Bytes()); notProblem != nil {
 			problem = notProblem.Error()
@@ -119,7 +119,7 @@ func respond(w http.ResponseWriter, r *http.Request, form refusalform.Form, code
 		body.Reset()
 		_ = json.NewEncoder(&body).Encode(newBody(name, internalMessage))
 		sent = body.Bytes()
-		if form == refusalform.V2Problem {
+		if form.Problem() {
 			sent, _ = ProblemOf(name, Title(rendered, status), status, sent)
 		}
 	}
@@ -440,8 +440,17 @@ func NoteBodyCode(w http.ResponseWriter, body []byte) {
 	}
 }
 
+// CodeIn is the code that a refusal of code goes out with in form: its partner in the form V2Cases,
+// where it has one (apicode.Code.Partner), and code itself everywhere else.
+func CodeIn(form refusalform.Form, code apicode.Code) apicode.Code {
+	if partner, paired := code.Partner(); paired && form == refusalform.V2Cases {
+		return partner
+	}
+	return code
+}
+
 // RenderCode is the name and the status code answers with in form, and the code and the call
-// status the refusal is written as, which a CodeRecorder keeps. callStatus is the status of a
+// status the refusal is written as (CodeIn), which a CodeRecorder keeps. callStatus is the status of a
 // code that takes its status from the call, and 0 for any other.
 //
 // A server code answers its own name and status in any form, and a relayed code the name and
@@ -452,6 +461,7 @@ func NoteBodyCode(w http.ResponseWriter, body []byte) {
 // the site that wrote it, the first caller outside the writers, is logged, since only the
 // server's own code can be at fault.
 func RenderCode(form refusalform.Form, code apicode.Code, callStatus int) (name string, status int, rendered apicode.Code, renderedCallStatus int) {
+	code = CodeIn(form, code)
 	name, status, answers := codePair(form, code, callStatus)
 	if answers {
 		return name, status, code, callStatus
@@ -478,12 +488,13 @@ func codePair(form refusalform.Form, code apicode.Code, callStatus int) (name st
 	return name, status, answers && code.StatusFromCall() == (callStatus != 0)
 }
 
-// VersionPair is the name and status the version whose names form answers (Names) gives code in
-// apicode's table, and whether that version answers it. A code whose status is the call's answers
+// VersionPair is the name and status the version whose names form answers (Names) gives code, or its
+// partner (CodeIn), in apicode's table, and whether that version answers it. A code whose status is the call's answers
 // with status 0; a server, relayed or frame code, which no version's table holds, and every code of
 // a form this package does not know, are answered by none (RenderCode answers a server or relayed
 // code in every form).
 func VersionPair(form refusalform.Form, code apicode.Code) (name string, status int, answers bool) {
+	code = CodeIn(form, code)
 	switch form.Names() {
 	case refusalform.V1:
 		return code.V1Name(), code.V1Status(), code.InV1()

@@ -90,6 +90,15 @@ type QueryKeyUnknownBody struct {
 	Declared []string `json:"declared"`
 }
 
+// InputRefusedBody is the refusal of a value that does not fit (apicode.InvalidInput). Input names it
+// as the request does: a query key, a header, a name in the route's path, or the path of a member of the
+// body. It is absent where the refusal is about no one value, such as a body that is no JSON.
+type InputRefusedBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Input string `json:"input,omitempty"`
+}
+
 // QueryRefusal is a query the query model refuses: the code and the message the decoder answers
 // it with (ReadQuery), the refusal errorf makes of them.
 type QueryRefusal struct {

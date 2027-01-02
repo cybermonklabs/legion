@@ -143,7 +143,7 @@ func DecodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
+		return nil, core.InputErrorf(core.MistypedMember(err), apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }
@@ -164,7 +164,7 @@ func FormAsJSON(typ reflect.Type, values map[string][]string) ([]byte, error) {
 		if len(given) != 1 {
 			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s is given %d times; it takes one value", name, len(given))
 		}
-		if refusal := core.UnstorableText(name, given[0]); refusal != nil {
+		if refusal := core.UnstorableText(name, name, given[0]); refusal != nil {
 			return nil, core.InputErrorf(name, apicode.InvalidInput, "%s", refusal.Error())
 		}
 		field, isJSON := formField(members[name], given[0])
@@ -198,11 +198,11 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 			continue
 		}
 		if len(given) != 1 {
-			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
+			return nil, core.InputErrorf(name, apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
 		}
 		field, isJSON := formField(members[name], given[0])
 		if !isJSON {
-			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s holds no JSON value", name)
+			return nil, core.InputErrorf(name, apicode.InvalidBody, "the upload's field %s holds no JSON value", name)
 		}
 		object[name] = field
 	}

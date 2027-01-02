@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -149,6 +150,15 @@ func (forms scratchForms) same(t *testing.T, why string, sent scratchRequest) *r
 		t.Errorf("%s: the operation flushed at the bytes %v, and its row at %v", why, operation.flushes, row.flushes)
 	}
 	return row
+}
+
+// unfit is how the refusal of a value that does not fit starts at path: with v1 at /api/v1, and with the
+// one code of such a value at an address of /api/v2 that follows the cases.
+func unfit(path string, v1 apicode.Code) string {
+	if strings.HasPrefix(path, "/api/v2") {
+		v1 = apicode.InvalidInput
+	}
+	return `{"code":"` + v1.Name() + `",`
 }
 
 // startsAs says that body starts as want states it. A refusal of /api/v2 holds the members of want behind

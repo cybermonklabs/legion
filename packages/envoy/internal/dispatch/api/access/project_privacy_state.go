@@ -70,7 +70,7 @@ func (s *Server) putProjectPrivacyAck(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[projectPrivacyAckInput](r)
 	key := r.PathValue("key")
 	if input.Held != "held" && input.Held != "none" {
-		core.WriteError(w, r, apicode.InvalidBody, "held must be held or none")
+		s.WriteHandlerError(w, r, core.InputErrorf("held", apicode.InvalidBody, "held must be held or none"))
 		return
 	}
 	ctx := r.Context()

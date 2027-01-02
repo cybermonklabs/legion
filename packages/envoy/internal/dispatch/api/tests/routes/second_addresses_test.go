@@ -10,8 +10,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -145,6 +147,8 @@ func TestEachCaseOfASecondAddressIsCompared(t *testing.T) {
 // TestASecondAddressAnswersEachCallerAsThePublicOnePart1 and the other parts send the valid request of
 // each row that has both addresses to the internal one, as each kind of caller, and hold the answer to
 // the one that is recorded for the public address, and its body to the body that the public one gives.
+// A refusal is compared in the codes of the cases: where the public address answers a code that has a
+// partner (apicode.Code.Partner), the internal one has to answer the partner.
 // A results-only token and a read-only token with a cut are sent to every row, recorded there or not,
 // since what these two may call is decided by the route and not by its caller rule. A write is also
 // sent without an Idempotency-Key, as the first caller that it admits. A server of other settings
@@ -190,6 +194,11 @@ func compareSecondAddresses(t *testing.T) {
 		t.Fatalf("secondAddressParts does not list %s, so nothing says which addresses it compares", t.Name())
 	}
 	mounts, requests, want := sharedCallerParts(t)
+	wantInternal := maps.Clone(want)
+	for row, answer := range wantInternal {
+		answer.Code = inTheCodesOfTheCases(answer.Code)
+		wantInternal[row] = answer
+	}
 	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	for _, address := range secondAddressesOfPart(secondAddresses(t, apptest.ReadOnlyTable(), mounts), part) {
 		t.Run(address.Name(), func(t *testing.T) {
@@ -202,11 +211,12 @@ func compareSecondAddresses(t *testing.T) {
 			compare := func(unkeyed bool, callers ...string) map[string]callerfixture.WalkedAnswer {
 				var world *callerfixture.CallerWorld
 				runs := map[string]*callerRun{}
+				wants := map[string]map[callerRow]callerAnswer{"the public address": want, "the internal address": wantInternal}
 				for where, moved := range map[string]func(callerfixture.CallerSend) callerfixture.CallerSend{"the public address": nil, "the internal address": internal} {
 					if world == nil || address.public.Method != http.MethodGet {
 						world = newWorld(t, address.server, service, iap, callerfixture.CallerQuiet)
 					}
-					run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
+					run := &callerRun{want: wants[where], held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
 						reached: map[callerReach]bool{}, moved: moved, unkeyed: unkeyed, bodies: map[string]callerfixture.WalkedAnswer{}, beside: map[string]string{}}
 					for _, caller := range callers {
 						run.beside[caller] = ""
@@ -228,12 +238,18 @@ func compareSecondAddresses(t *testing.T) {
 					runs[where] = run
 				}
 				public, internal := runs["the public address"], runs["the internal address"]
+				for caller, answer := range public.beside {
+					public.beside[caller] = inTheCodesOfTheCases(answer)
+				}
 				if !maps.Equal(internal.beside, public.beside) {
 					t.Errorf("the callers that no row records here get %v at the internal address, want the public one's answers: %v", internal.beside, public.beside)
 				}
 				method, pattern, _ := address.public.Address()
 				for caller, want := range public.bodies {
 					got := internal.bodies[caller]
+					if want.Status >= http.StatusBadRequest {
+						want.Text = inTheCodesOfTheCases(want.Text)
+					}
 					got.Text = strings.ReplaceAll(got.Text, address.route.Method+" "+address.route.Pattern, method+" "+pattern)
 					if got.ContentType != want.ContentType || !bytes.Equal(comparedBody(got.Text), comparedBody(want.Text)) {
 						t.Errorf("%s gets %s %s at the internal address, want the public one's answer: %s %s",
@@ -265,6 +281,28 @@ var (
 	eventIDPattern        = regexp.MustCompile(`"event_id":[0-9]+`)
 	lackingSecondsPattern = regexp.MustCompile(`"oldest_lacking_seconds":[0-9]+`)
 )
+
+var refusalCode = regexp.MustCompile(`[A-Z][A-Z0-9_]+|#[a-z][a-z0-9_]+`)
+
+var partnerNames = sync.OnceValue(func() map[string]string {
+	names := map[string]string{}
+	for _, code := range apicode.All() {
+		if partner, paired := code.Partner(); paired {
+			names[code.Name()] = partner.Name()
+			names["#"+strings.ToLower(code.Name())] = "#" + strings.ToLower(partner.Name())
+		}
+	}
+	return names
+})
+
+func inTheCodesOfTheCases(refusal string) string {
+	return refusalCode.ReplaceAllStringFunc(refusal, func(word string) string {
+		if partner, paired := partnerNames()[word]; paired {
+			return partner
+		}
+		return word
+	})
+}
 
 func comparedBody(body string) []byte {
 	body = tourProjectPattern.ReplaceAllString(body, "<PROJECT>")

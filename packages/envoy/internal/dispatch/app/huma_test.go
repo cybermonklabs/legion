@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -87,9 +88,9 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 			{"a typed write with an unknown query key", http.MethodPost, paints + "?colour=red", "alice", newPaint, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a generated write with an unknown query key", http.MethodPost, varnish + "?colour=red", "alice", newPaint, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a typed write that its handler refuses", http.MethodPost, paints, "alice", `{"name":""}`, http.StatusBadRequest,
-				`{"code":"INVALID_BODY","error":"a paint has a name"}` + "\n"},
+				unfit(prefix, apicode.InvalidBody) + `"error":"a paint has a name"}` + "\n"},
 			{"a generated write that its handler refuses", http.MethodPost, varnish, "alice", `{"name":""}`, http.StatusBadRequest,
-				`{"code":"INVALID_BODY","error":"a paint has a name"}` + "\n"},
+				unfit(prefix, apicode.InvalidBody) + `"error":"a paint has a name"}` + "\n"},
 		} {
 			response, media := send(sent.method, sent.path, sent.person, sent.body), "application/json"
 			if version == 2 && sent.status >= http.StatusBadRequest {
@@ -163,7 +164,7 @@ func TestTheHumaAPIKeepsTheRules(t *testing.T) {
 			forms.answers(t, prefix+", a body of "+media, write(media, newPaint), http.StatusCreated, created)
 		}
 		forms.answers(t, prefix+", a body of no JSON type", write("text/plain", newPaint), http.StatusUnsupportedMediaType, `{"code":"JSON_CONTENT_TYPE",`)
-		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusBadRequest, `{"code":"INVALID_JSON",`)
+		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusBadRequest, unfit(prefix, apicode.InvalidJSON))
 		forms.answers(t, prefix+", a body past its bound", write("application/json", `{"name":"`+strings.Repeat("a", 32<<20)+`"}`), http.StatusRequestEntityTooLarge, `{"code":"`)
 	}
 	t.Run("the request of a new address", func(t *testing.T) { holdsTheRulesOfANewAddress(t, forms) })

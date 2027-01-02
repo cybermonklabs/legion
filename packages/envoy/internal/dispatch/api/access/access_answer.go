@@ -36,7 +36,7 @@ func (s *Server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 func (s *Server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	person := strings.TrimSpace(core.V2Query[personAccessAnswerQuery](r).Person)
 	if person == "" {
-		core.WriteError(w, r, apicode.InvalidQuery, "person is required: the email of the person whose member kind is asked")
+		s.WriteHandlerError(w, r, core.InputErrorf("person", apicode.InvalidQuery, "person is required: the email of the person whose member kind is asked"))
 		return
 	}
 	pool, err := s.ReadyPool()

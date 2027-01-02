@@ -167,7 +167,7 @@ func (s *Server) mergeBotDayViewer(w http.ResponseWriter, r *http.Request, query
 		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	repo, day, ok = parseMergeBotDayQuery(w, r, query)
+	repo, day, ok = s.parseMergeBotDayQuery(w, r, query)
 	if !ok {
 		return
 	}

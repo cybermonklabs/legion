@@ -101,7 +101,7 @@ type MarkdownRoundTripResponse struct {
 }
 
 func (s *Server) AnswerMarkdownRoundTrip(w http.ResponseWriter, r *http.Request, input MarkdownRoundTripInput) {
-	if refusal := core.UnstorableText("content", input.Markdown); refusal != nil {
+	if refusal := core.UnstorableText("markdown", "content", input.Markdown); refusal != nil {
 		s.WriteTextRefusal(w, r, refusal)
 		return
 	}
