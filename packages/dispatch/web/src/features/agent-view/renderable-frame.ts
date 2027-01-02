@@ -97,6 +97,7 @@ function isStringList(value: unknown): value is readonly string[] {
 function isSettings(frame: Record<string, unknown>): boolean {
   if (frame.reported === false) return true;
   if (frame.reported !== true) return false;
+  if (frame.settable !== undefined && frame.settable !== true) return false;
   if (frame.model !== undefined && typeof frame.model !== "string") return false;
   if (!isStringList(frame.models)) return false;
   const { thinking } = frame;
@@ -175,6 +176,8 @@ export function isRenderableFrame(
   }
   if (message.author !== undefined && !isAuthor(message.author)) return false;
   if (message.state !== undefined && !isSendState(message.state)) return false;
+  if (message.takeBackCursor !== undefined && typeof message.takeBackCursor !== "string")
+    return false;
   if (!Array.isArray(message.parts)) return false;
   return message.parts.every((part) => {
     if (typeof part !== "object" || part === null) return false;

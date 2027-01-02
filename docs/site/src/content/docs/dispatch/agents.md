@@ -518,9 +518,13 @@ If a different row holds focus, it keeps focus.
   Dispatch remembers your choice in this browser.
   With the pane hidden, or with less room, two buttons above the message box give the count of each list, and each opens its list.
   Nothing shows until the session reports a to-do or a subagent.
-- **Not run** means a stop removed a queued message before the session ran it. The message keeps
-  that mark when anyone opens the conversation again. **Send again** sends its text as a new
-  message in the current **Send as** mode.
+- **Withdrawn** means the agent does not have this message: a stop removed it before the session ran it, or a person took it back.
+  The message keeps that mark when anyone opens the conversation again.
+  **Send again** sends its text as a new message in the current **Send as** mode.
+- **Take back** at a message that a person sent removes it from the agent's conversation, with everything after it.
+  Dispatch first says how many later messages go too, and the running turn stops.
+  What the agent has changed or sent stays.
+  The button shows only for an agent that Legion's launcher runs, and only at a message that this agent can take back.
 
 - While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
   The session's plugin reports the count and the reason.
@@ -618,7 +622,7 @@ It differs in these points:
 
 - **Stop.**
   Each person who can send the agent a message can stop its turn, also a turn that another person's message started.
-  The agent's log names the person who stopped it.
+  Dispatch's log names the person who stopped it.
 
 - **A message that the agent has not read.**
   Its row says "The agent reads this at its next turn.", or that a stop came first and the message goes in again with the next turn.
@@ -626,7 +630,10 @@ It differs in these points:
   There is nothing to send again.
 
 - **Model and thinking level.**
-  The view shows both, and cannot change them.
+  Choosing one changes the agent's setting directly and puts no message into the conversation.
+  So does `/model <name>` or `/effort <level>` in the message box, with a value that the agent offers.
+  With another value nothing is sent: a line under the box names the values, and your text stays in the box.
+  If the agent refuses the change, the line under the message box gives its reason.
 
 - **After a restart of the program.**
   The page starts again with the conversation that the program loaded.
@@ -657,7 +664,7 @@ The plugin then submits your original command through Claude Code's command API,
 This notice does not confirm that the command finished.
 A command that opens a panel still waits for input at the terminal.
 
-When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Not run**.
+When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Withdrawn**.
 Select **Send again** to send its text as a new message.
 
 In tmux, an agent's message waits for your next input after a stop.

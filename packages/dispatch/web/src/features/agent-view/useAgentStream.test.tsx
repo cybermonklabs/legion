@@ -723,6 +723,69 @@ test.each([
   }
 });
 
+test("a conversation that starts anew after a taking back shows only what its replay brings", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const runs = { kind: "turn", running: true, seq: 103, stoppable: true, turnId: "t2", v: 1 };
+  const ended = { kind: "turn", running: false, seq: 104, stoppable: true, v: 1 };
+  const shown = () => result.current.conversation.messages.map(({ id }) => id);
+  replay(socket, PLANNER, {
+    conversation: chain("log:a", 100),
+    earlier: null,
+    frames: [turn("first", 1, 101)],
+  });
+  liveFrame(socket, PLANNER, turn("second", 2, 102));
+  liveFrame(socket, PLANNER, runs);
+  expect(shown()).toEqual(["first", "second"]);
+  expect(result.current.conversation.turn?.running).toBe(true);
+
+  replay(socket, PLANNER, {
+    conversation: chain("log:a~4", 104),
+    earlier: null,
+    frames: [turn("first", 1, 101), ended],
+  });
+  expect(shown()).toEqual(["first"]);
+  expect(result.current.conversation.turn?.running).toBe(false);
+  liveFrame(socket, PLANNER, turn("third", 3, 105));
+  expect(shown()).toEqual(["first", "third"]);
+});
+
+test("a subagent that runs keeps its line after a taking back, from the list with the number of the taking back", () => {
+  const { result } = renderStream(PLANNER);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  const listed = (seq: number) => ({
+    kind: "subagents",
+    seq,
+    subagents: [{ id: "Scout", state: "running", title: "Map the relay", toolCallId: "c1" }],
+    v: 1,
+  });
+  const remembered = () =>
+    result.current.conversation.rememberedSubagents?.get("c1")?.children.get("Scout")?.subagent
+      .state;
+  replay(socket, PLANNER, {
+    conversation: chain("log:a", 100),
+    earlier: null,
+    frames: [turn("first", 1, 101)],
+  });
+  liveFrame(socket, PLANNER, listed(102));
+  expect(remembered()).toBe("running");
+
+  for (const [log, takenBack] of [
+    ["log:a~4", 104],
+    ["log:a~6", 106],
+  ] as const) {
+    replay(socket, PLANNER, {
+      conversation: chain(log, takenBack),
+      earlier: null,
+      frames: [turn("first", 1, 101)],
+    });
+    liveFrame(socket, PLANNER, listed(takenBack));
+    expect(remembered()).toBe("running");
+  }
+});
+
 test("an expired history cursor falls back to the newer replay on the next press", async () => {
   const read = spyOn(api, "getAgentStreamHistory")
     .mockResolvedValueOnce({

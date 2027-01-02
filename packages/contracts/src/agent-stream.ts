@@ -216,6 +216,7 @@ export interface AgentStreamMessage {
   readonly sender?: string;
   readonly author?: AgentStreamAuthor;
   readonly state?: AgentStreamSendState;
+  readonly takeBackCursor?: string;
   readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
   readonly backgroundJobsTruncated?: true;
   readonly model?: string;
@@ -287,6 +288,7 @@ export interface AgentStreamSettingsReported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: true;
+  readonly settable?: true;
   readonly model?: string;
   readonly models: readonly string[];
   readonly modelLabels?: Readonly<Record<string, string>>;

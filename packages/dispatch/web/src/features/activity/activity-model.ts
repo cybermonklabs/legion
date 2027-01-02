@@ -380,11 +380,11 @@ function describe(
     case "message.accepted":
       return "took a message as its own turn";
     case "message.withdrawn":
-      return "withdrew a queued message";
+      return "withdrew a message";
     case "comment.accepted":
       return "took a post as its own turn";
     case "comment.withdrawn":
-      return "withdrew a queued post";
+      return "withdrew a post";
     case "comment.written":
       return (
         WRITE_RECEIPT_ACTS[event.payload.write_receipt] ??

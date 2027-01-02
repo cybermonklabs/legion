@@ -302,7 +302,17 @@ func (c *client) lines(ctx context.Context, session string, from, to int64) (int
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		return 0, nil, fmt.Errorf("the agent's earlier lines do not decode: %w", err)
 	}
-	return min(answer.From, to), answer.Updates, nil
+	return min(answer.From, to), slices.DeleteFunc(answer.Updates, c.wasTakenBack), nil
+}
+
+func (c *client) wasTakenBack(raw json.RawMessage) bool {
+	if len(c.takenBack) == 0 {
+		return false
+	}
+	l, _ := readLine(raw)
+	return slices.ContainsFunc(c.takenBack, func(back line) bool {
+		return l.session == back.session && l.number >= back.update.Meta.From && l.number < back.number
+	})
 }
 
 func goneUntil(err error) (first int64) {

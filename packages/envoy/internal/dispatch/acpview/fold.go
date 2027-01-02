@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legionacp"
 )
@@ -45,6 +47,7 @@ type fold struct {
 	whole   bool
 
 	last      int64
+	stale     bool
 	came      int64
 	at        int64
 	rows      []*row
@@ -76,9 +79,17 @@ type fold struct {
 }
 
 type logID struct {
-	name  string
-	root  string
-	start int64
+	name      string
+	root      string
+	start     int64
+	takenBack int64
+}
+
+func (l logID) nameFor(session string) string {
+	if l.takenBack == 0 || session != "" && session != l.root {
+		return l.name
+	}
+	return fmt.Sprintf("%s~%d", l.name, l.takenBack)
 }
 
 func (log logID) loaded(came int64) bool { return came < log.start }
@@ -101,6 +112,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	takeBack   string
 	jobs       []shownJob
 }
 
@@ -217,6 +229,14 @@ func (f *fold) add(l line) {
 		f.turn(l.number, u.Turn)
 	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 		f.endTurn(l, u.stops())
+	case legionacp.UpdateSessionRewound:
+		f.endTurn(l, true)
+		f.stale = f.stale || l.number > f.log.takenBack
+	case legionacp.UpdateCursor:
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && r.author != nil && r.author.Kind == "user" && u.Capabilities != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+			r.takeBack = u.Cursor
+			r.touch(l)
+		}
 	case "plan", "plan_update":
 		if entries, ok := u.plan(); ok {
 			f.planChange(l, entries)
@@ -708,14 +728,14 @@ func (f *fold) planChange(l line, entries []planEntry) {
 }
 
 func (f *fold) settings(l line) {
-	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Models: []string{}}
+	frame := settingsFrame{head: f.head("settings", l.number), Reported: true, Settable: true, Models: []string{}}
 	for _, option := range l.update.ConfigOptions {
 		current, _ := option.CurrentValue.(string)
 		switch option.Category {
-		case "model":
+		case acp.SessionConfigOptionCategoryModel:
 			frame.Model, frame.Models = current, values(option.Options)
 			f.learnModel(current)
-		case "thought_level":
+		case acp.SessionConfigOptionCategoryThoughtLevel:
 			frame.Thinking = &thinking{Level: current, Levels: values(option.Options)}
 		}
 	}
@@ -891,7 +911,7 @@ func (f *fold) subagents(number int64) {
 		return true
 	})
 	kept = kept[max(0, more):]
-	frame := subagentsFrame{head: f.head("subagents", number), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
+	frame := subagentsFrame{head: f.head("subagents", max(number, f.log.takenBack)), Subagents: []subagentRow{}, Omitted: len(f.kids) - len(kept)}
 	for _, kid := range kept {
 		shown := subagentRow{
 			ID: kid.id, Title: cmp.Or(kid.title, capText(kid.id, contracts.AgentStreamWorkTextChars)), State: kid.state,

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/legionacp"
@@ -41,6 +43,8 @@ type update struct {
 	ConfigOptions     []configOption  `json:"configOptions"`
 	AvailableCommands []command       `json:"availableCommands"`
 	SessionID         string          `json:"sessionId"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      *capabilities   `json:"capabilities"`
 	Description       string          `json:"description"`
 	State             json.RawMessage `json:"state"`
 	Prompt            []block         `json:"prompt"`
@@ -64,10 +68,12 @@ func (u update) sending() sending {
 }
 
 type updateMeta struct {
-	ActingFor  string `json:"dev.theorem.legion/actingFor"`
-	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
-	Turn       string `json:"dev.theorem.legion/turn"`
-	Model      string `json:"_claude/model"`
+	ActingFor  string   `json:"dev.theorem.legion/actingFor"`
+	DeliveryID string   `json:"dev.theorem.legion/deliveryId"`
+	Turn       string   `json:"dev.theorem.legion/turn"`
+	From       int64    `json:"dev.theorem.legion/from"`
+	Gone       []string `json:"dev.theorem.legion/deliveryIds"`
+	Model      string   `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
 	} `json:"claudeCode"`
@@ -88,6 +94,10 @@ type updateMeta struct {
 		ToolCallID string `json:"toolCallId"`
 		ToolCount  *int64 `json:"toolCount"`
 	} `json:"omp"`
+}
+
+type capabilities struct {
+	Rewind json.RawMessage `json:"rewind"`
 }
 
 type planEntry struct {
@@ -121,9 +131,10 @@ type planContent struct {
 }
 
 type configOption struct {
-	Category     string         `json:"category"`
-	CurrentValue any            `json:"currentValue"`
-	Options      []configChoice `json:"options"`
+	ID           string                          `json:"id"`
+	Category     acp.SessionConfigOptionCategory `json:"category"`
+	CurrentValue any                             `json:"currentValue"`
+	Options      []configChoice                  `json:"options"`
 }
 
 type configChoice struct {

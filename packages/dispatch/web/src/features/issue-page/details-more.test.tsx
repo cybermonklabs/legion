@@ -2263,7 +2263,7 @@ test("a withdrawn attempt reads withdrawn in the focused comment's facts", async
       expect(rows).toHaveLength(1);
       return rows;
     });
-    expect(row?.textContent).toContain("A stop withdrew this message before it ran.");
+    expect(row?.textContent).toContain("This message was withdrawn. The agent does not have it.");
     expect(row?.textContent).not.toContain(DELIVERY_STATE_WORDS.sent);
   } finally {
     facts.unmount();

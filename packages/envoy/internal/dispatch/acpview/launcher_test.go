@@ -48,6 +48,13 @@ type launcher struct {
 	clients   map[net.Conn]string
 	cancels   []string
 	gone      bool
+	sets      []string
+	refusal   string
+	rewound   string
+	rewinds   string
+	options   json.RawMessage
+	silent    bool
+	hangsUp   bool
 	dials     int
 	reads     int
 	reading   func()
@@ -115,6 +122,41 @@ func (l *launcher) serve(conn net.Conn) {
 			}
 			l.cancels = append(l.cancels, l.clients[conn]+" stops "+stop.SessionID+" "+stop.Meta["dev.theorem.legion/turn"])
 		case "$/cancel_request":
+		case "session/set_config_option":
+			var change struct{ SessionID, ConfigID, Value string }
+			if err := json.Unmarshal(asked.Params, &change); err != nil {
+				l.t.Errorf("a change of a setting that does not decode: %v", err)
+			}
+			l.sets = append(l.sets, l.clients[conn]+" sets "+change.SessionID+" "+change.ConfigID+"="+change.Value)
+			switch {
+			case l.silent:
+			case l.hangsUp:
+				_ = conn.Close()
+			case l.refusal != "":
+				l.refuse(conn, asked.ID, l.refusal)
+			default:
+				l.write(conn, asked.ID, map[string]any{"configOptions": l.options})
+			}
+		case "_session/rewind":
+			var back struct {
+				SessionID, CursorID string
+				Meta                map[string]int64 `json:"_meta"`
+			}
+			if err := json.Unmarshal(asked.Params, &back); err != nil {
+				l.t.Errorf("a request to take back that does not decode: %v", err)
+			}
+			l.sets = append(l.sets, fmt.Sprintf("%s takes back %s of %s, having line %d", l.clients[conn], back.CursorID, back.SessionID, back.Meta["dev.theorem.legion/headSeq"]))
+			switch {
+			case l.hangsUp:
+				_ = conn.Close()
+			case l.refusal != "":
+				l.refuse(conn, asked.ID, l.refusal)
+			default:
+				if l.rewinds != "" {
+					l.append(l.rewinds)
+				}
+				l.write(conn, asked.ID, json.RawMessage(l.rewound))
+			}
 		case "_session/history":
 			var params legionacp.SessionHistoryParams
 			if err := json.Unmarshal(asked.Params, &params); err != nil {
@@ -452,8 +494,9 @@ type shownFrame struct {
 			Reason string `json:"reason"`
 			At     int64  `json:"at"`
 		} `json:"state"`
-		Model  string `json:"model"`
-		Images []struct {
+		Model    string `json:"model"`
+		TakeBack string `json:"takeBackCursor"`
+		Images   []struct {
 			MimeType string `json:"mimeType"`
 			Bytes    int    `json:"bytes"`
 			Cursor   string `json:"cursor"`
@@ -533,6 +576,20 @@ func (s *screen) apply(frames []json.RawMessage) *screen {
 		}
 	}
 	return s
+}
+
+func (s *screen) startsAgain(replay replayFrame) *screen {
+	for key, seq := range s.seqs {
+		row, isRow := strings.CutPrefix(key, "m:")
+		result, isResult := strings.CutPrefix(key, "t:")
+		if (isRow || isResult) && seq <= replay.Conversation.Seq {
+			delete(s.seqs, key)
+			delete(s.rows, row)
+			delete(s.results, result)
+		}
+	}
+	delete(s.state, "subagents")
+	return s.apply(replay.Frames)
 }
 
 func (s *screen) text() string {

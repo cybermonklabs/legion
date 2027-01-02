@@ -400,7 +400,7 @@ test.each(["the attempt's stored reply", "a session reply to it"] as const)(
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(
-    "A stop withdrew this message before it ran."
+    "This message was withdrawn. The agent does not have it."
   );
   expect(screen.queryByTestId("agent-reply-accepted")).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Live view" })).toHaveAttribute(
@@ -490,7 +490,7 @@ test.each([
   {
     attempt: "was withdrawn",
     first: { withdrawn_at: "2026-10-12T01:00:02Z" },
-    words: "A stop withdrew this message before it ran.",
+    words: "This message was withdrawn. The agent does not have it.",
   },
   {
     attempt: "was accepted and answered",

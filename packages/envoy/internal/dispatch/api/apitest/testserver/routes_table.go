@@ -36,6 +36,8 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 		return `{"state":"approved"}`
 	case "POST /api/v2/issues/{key}/parent-approvals":
 		return `{"spec_version":1}`
+	case "POST /api/v2/agents/{session_id}/rewinds":
+		return `{"cursor":"probe","seq":1}`
 	case "PATCH /api/v2/agents/{session_id}":
 		return `{"actor":` + actor + `,"held_messages":{"count":0}}`
 	case "POST /api/v2/markdown-round-trips":
@@ -43,6 +45,8 @@ func RouteProbeBodyAs(route core.ApiRouteForTest, session string) string {
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply",
 		"POST /api/v1/comments/{id}/direct-replies", "POST /api/v2/comments/{id}/direct-replies":
 		return `{"actor":` + actor + `,"attempt":1,"body":"probe"}`
+	case "PATCH /api/v2/agents/{session_id}/settings":
+		return `{"model":"probe"}`
 	}
 	if probe, _, _, union := UnionProbe(route, map[string]any{"actor": map[string]any{"kind": "session", "id": session}}); union {
 		return probe
