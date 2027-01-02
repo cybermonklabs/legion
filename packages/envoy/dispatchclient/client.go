@@ -125,9 +125,6 @@ func (c *client) Send(ctx context.Context, input Request, answer any) (Answer, e
 	if err != nil {
 		return result, err
 	}
-	if failure := problemOf(result, method); failure != nil {
-		return result, failure
-	}
 	if answer != nil && result.Status != http.StatusNoContent && method != http.MethodHead {
 		if err := json.Unmarshal(result.Body, answer); err != nil {
 			return result, localError("INVALID_RESPONSE", http.StatusBadGateway, unreadOutcome(method, result.Status), true, fmt.Sprintf("decode Dispatch response: %v", err))
@@ -198,18 +195,37 @@ func (c *client) exchange(req *http.Request, doer Doer, options *retryOptions) (
 	req = req.WithContext(ctx)
 	var resp *http.Response
 	var err error
+	var priorUncertain bool
 	if options != nil {
-		resp, err = retry(ctx, doer, c.opts.Clock, req, *options)
+		resp, err, priorUncertain = retry(ctx, doer, c.opts.Clock, req, *options)
 	} else {
 		resp, err = doer.Do(req)
 	}
-	return readAnswer(resp, err, req.Method, sent.Load() || resp != nil)
+	answer, failure := readAnswer(resp, err, req.Method, sent.Load() || resp != nil)
+	if options == nil {
+		return answer, failure
+	}
+	if failure == nil {
+		if problem := problemOf(answer, req.Method); problem != nil {
+			failure = problem
+		}
+	}
+	if problem, ok := failure.(*Error); ok && priorUncertain &&
+		(problem.Airlock != nil || (isTokenCheckProblem(answer.Status, answer.Header) && tokenNotCheckedCode(answer.Status, problem.Problem.Code))) {
+		problem.Outcome = Unknown
+		problem.Sent = true
+		problem.Problem.Applied = string(Unknown)
+	}
+	return answer, failure
 }
 
 func readAnswer(resp *http.Response, err error, method string, sent bool) (Answer, error) {
 	if err != nil {
 		if resp != nil {
 			resp.Body.Close()
+		}
+		if failure := asAirlockError(err); failure != nil {
+			return Answer{}, failure
 		}
 		outcome := NotApplied
 		if sent && !isRead(method) {
@@ -224,6 +240,9 @@ func readAnswer(resp *http.Response, err error, method string, sent bool) (Answe
 	defer resp.Body.Close()
 	answer := Answer{Status: resp.StatusCode, Header: resp.Header}
 	answer.Body, err = io.ReadAll(resp.Body)
+	if refusal := proxyProblem(resp, answer.Body, method); refusal != nil {
+		return answer, refusal
+	}
 	if err != nil {
 		return answer, localError("INVALID_RESPONSE", http.StatusBadGateway, unreadOutcome(method, resp.StatusCode), sent, fmt.Sprintf("read the Dispatch response: %v", err))
 	}

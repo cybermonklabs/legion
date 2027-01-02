@@ -230,7 +230,7 @@ func TestSendAirlockRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+			transport := &http.Transport{Proxy: http.ProxyURL(proxyURL), OnProxyConnectResponse: CheckProxyConnectResponse}
 			defer transport.CloseIdleConnections()
 			target := "http://dispatch.example"
 			if tc.connect {
@@ -243,11 +243,10 @@ func TestSendAirlockRefusal(t *testing.T) {
 			req.Route.Document = tools.Unlisted
 			_, err = New(Options{BaseURL: target, Doer: withBearer(&http.Client{Transport: transport}, credential), Clock: clock}).Send(ctx, req, nil)
 			failure := requireClientError(t, err, "AIRLOCK_REFUSED", NotApplied, false)
-			raw := reflect.ValueOf(failure).Elem().FieldByName("Airlock")
-			if !raw.IsValid() {
+			if failure.Airlock == nil {
 				t.Fatal("proxy refusal did not expose Airlock details")
 			}
-			payload, err := json.Marshal(raw.Interface())
+			payload, err := json.Marshal(failure.Airlock)
 			if err != nil {
 				t.Fatal(err)
 			}

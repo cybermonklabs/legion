@@ -9,8 +9,10 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -21,37 +23,45 @@ import (
 // response. The caller owns the final response body. A request with a body needs GetBody to
 // be repeated, and the same Doer must use the same credential on all attempts.
 func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*http.Response, error) {
-	return retry(ctx, doer, clock, req, retryOptions{})
+	response, err, _ := retry(ctx, doer, clock, req, retryOptions{})
+	return response, err
 }
 
 type retryOptions struct {
 	tokenNotChecked bool
 }
 
-func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, options retryOptions) (*http.Response, error) {
+func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, options retryOptions) (*http.Response, error, bool) {
 	if err := contextError(ctx, clock); err != nil {
 		if req.Body != nil {
 			req.Body.Close()
 		}
-		return nil, err
+		return nil, err, false
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = clock.Now().Add(30 * time.Second)
 	}
-	canReplay := (isRead(req.Method) || req.Header.Get(contracts.IdempotencyKeyHeader) != "") &&
+	read := isRead(req.Method)
+	canReplay := (read || req.Header.Get(contracts.IdempotencyKeyHeader) != "") &&
 		(req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	request := req.Clone(ctx)
 	pauses := [...]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 	attempt := 0
+	var priorUncertain bool
 	for {
+		var sent atomic.Bool
+		if !read && canReplay {
+			request = request.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }}))
+		}
 		resp, err := doer.Do(request)
 		if !canReplay || contextError(ctx, clock) != nil {
-			return resp, err
+			return resp, err, priorUncertain
 		}
-		tokenRetry := options.tokenNotChecked && err == nil && !isRead(req.Method) && tokenNotCheckedResponse(resp)
+		tokenRefused := err == nil && !read && tokenNotCheckedResponse(resp)
+		tokenRetry := options.tokenNotChecked && tokenRefused
 		if !tokenRetry && (attempt == len(pauses) || !retryable(resp, err)) {
-			return resp, err
+			return resp, err, priorUncertain
 		}
 		now := clock.Now()
 		var asked time.Duration
@@ -69,15 +79,15 @@ func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, optio
 			attempt++
 		}
 		if !now.Add(delay).Before(deadline) {
-			return resp, err
+			return resp, err, priorUncertain
 		}
 		select {
 		case <-ctx.Done():
-			return resp, err
+			return resp, err, priorUncertain
 		case <-clock.After(delay):
 		}
 		if contextError(ctx, clock) != nil || !clock.Now().Before(deadline) {
-			return resp, err
+			return resp, err, priorUncertain
 		}
 
 		request = req.Clone(ctx)
@@ -85,12 +95,13 @@ func retry(ctx context.Context, doer Doer, clock Clock, req *http.Request, optio
 			body, replayErr := req.GetBody()
 			if replayErr != nil {
 				if resp != nil {
-					return resp, err
+					return resp, err, priorUncertain
 				}
-				return nil, errors.Join(err, replayErr)
+				return nil, errors.Join(err, replayErr), priorUncertain
 			}
 			request.Body = body
 		}
+		priorUncertain = priorUncertain || (!read && !tokenRefused && mayHaveStored(resp, err, sent.Load()))
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -113,6 +124,9 @@ func contextError(ctx context.Context, clock Clock) error {
 
 func retryable(resp *http.Response, err error) bool {
 	if resp == nil {
+		if failure := asAirlockError(err); failure != nil {
+			return serverError(failure.Problem.Status)
+		}
 		return err != nil
 	}
 	if err != nil {
@@ -124,14 +138,23 @@ func retryable(resp *http.Response, err error) bool {
 	case http.StatusConflict:
 		return responseProblemCode(resp) == contracts.IdempotencyKeyInFlight
 	default:
-		return resp.StatusCode >= 500 && resp.StatusCode < 600
+		return serverError(resp.StatusCode)
 	}
 }
 
-const (
-	proxyCodeHeader      = "Cipher-Proxy-Code"
-	proxyForwardedHeader = "Cipher-Proxy-Forwarded"
-)
+func serverError(status int) bool {
+	return status >= 500 && status < 600
+}
+
+func mayHaveStored(resp *http.Response, err error, sent bool) bool {
+	if resp == nil {
+		return sent && asAirlockError(err) == nil
+	}
+	if own, forwarded := proxyDisposition(resp.Header); own {
+		return forwarded
+	}
+	return serverError(resp.StatusCode) || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusConflict
+}
 
 func tokenNotCheckedResponse(resp *http.Response) bool {
 	return resp != nil && isTokenCheckProblem(resp.StatusCode, resp.Header) &&
@@ -142,8 +165,7 @@ func isTokenCheckProblem(status int, header http.Header) bool {
 	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
 		return false
 	}
-	forwarded := strings.ToLower(strings.TrimSpace(header.Get(proxyForwardedHeader)))
-	if forwarded == "unknown" || forwarded == "false" || (forwarded != "true" && header.Get(proxyCodeHeader) != "") {
+	if own, _ := proxyDisposition(header); own {
 		return false
 	}
 	mediaType, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
