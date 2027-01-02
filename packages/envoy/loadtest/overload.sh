@@ -322,6 +322,12 @@ prepare_bridge() {
   start_servers bridge
   wait_quiet "the first start on the copied rows of the build before the head"
   stop_servers
+  # A base that is this same build then runs on its own schema, as it did when it was main.
+  [ "$(git -C "$OVERLOAD_BASE_SRC" rev-parse HEAD)" = "$BRIDGE" ] || return 0
+  end_background sampler
+  pg dispatch -c 'vacuum analyze'
+  analyze_as_production
+  pg postgres -c 'drop database if exists dispatch_seed_base' -c 'create database dispatch_seed_base template dispatch'
 }
 
 prepare_schema() {
@@ -455,12 +461,13 @@ wait_quiet() {
 }
 
 cmd_install() {
-  local build=$1
+  local build=$1 rows=dispatch_seed
+  [ "$build" != base ] || [ "$(pg postgres -At -c "select count(*) from pg_database where datname = 'dispatch_seed_base'")" = 0 ] || rows=dispatch_seed_base
   [ -x "$OV/dispatch-$build" ] || die "no build $build; prepare makes base and head"
   stop_servers
   end_background sampler
   "$here/stack.sh" stop listener nats
-  pg postgres -c 'drop database if exists dispatch' -c 'create database dispatch template dispatch_seed'
+  pg postgres -c 'drop database if exists dispatch' -c "create database dispatch template $rows"
   "$LOADGEN" trigger-sql | pg dispatch -f - >/dev/null
   start_parts
   migrate "$build"
