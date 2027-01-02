@@ -1,0 +1,8 @@
+16c16
+< import { withoutEmptyTexts } from "./without-empty-texts.js";
+---
+> import { withoutEmptyParagraphs, withoutEmptyTexts } from "./without-empty-texts.js";
+90c90
+<     const document = withoutEmptyTexts(node);
+---
+>     const document = withoutEmptyParagraphs(withoutEmptyTexts(node));
