@@ -56,6 +56,7 @@ type roleFileGitHub struct {
 	duringHeadRead        func()
 	unserved              map[string]int
 	unservedPath          string
+	unservedAt            map[string]int
 	truncatedPath         string
 }
 
@@ -139,6 +140,12 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 		}
 		if (g.unservedPath == "" || g.unservedPath == r.URL.Path) && g.unserved[ref] > 0 {
 			g.unserved[ref]--
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"No commit found for the ref `+ref+`"}`)
+			return
+		}
+		if at := r.URL.Path + "@" + ref; g.unservedAt[at] > 0 {
+			g.unservedAt[at]--
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"No commit found for the ref `+ref+`"}`)
 			return
@@ -1130,4 +1137,112 @@ func recordingRoleFiles(github *roleFileGitHub) (files *repositoryRoles, logs *b
 		return ended
 	}
 	return files, logs, waits
+}
+
+// serveLaterAt makes GitHub answer the first read of each of paths at commit as a read of a commit that it does
+// not know yet.
+func (g *roleFileGitHub) serveLaterAt(commit string, paths ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.unservedAt == nil {
+		g.unservedAt = map[string]int{}
+	}
+	for _, path := range paths {
+		g.unservedAt[path+"@"+commit] = 1
+	}
+}
+
+// The read of one role's definition that a task's GitHub role makes where no read of the pass gave the role's
+// type (the last row of the request table, where main makes no request) makes, in an hour of passes of one held
+// start over one repository, branch and role, the requests that each case counts. A head read is kept 30
+// minutes, or until a push notice; the listing and the file are kept for each head commit; a commit that GitHub
+// does not know yet costs one more read of each; a failed head read is kept only through a rate limit's hold.
+// Each part costs at most one read per pass, and one more of the listing and the file, so the passes bound the
+// hour: push notices beyond one for each pass add nothing.
+func TestTheOneRoleReadOfAnHourOfPassesMakesTheseRequests(t *testing.T) {
+	t.Parallel()
+	const roles = "/repos/acme/widgets/contents/.legion/roles"
+	const file = roles + "/fuzzer.md"
+	files := map[string]string{
+		roles: `[{"name":"fuzzer.md","type":"file","size":40}]`,
+		file:  "---\ntype: testing\n---\n# Fuzzer\n\nFuzz it.\n",
+	}
+	widgets := ghrepo.MustParse("acme/widgets")
+	var everyHalfMinute, retrySpacing []time.Duration
+	for at := time.Duration(0); at < time.Hour; at += 30 * time.Second {
+		everyHalfMinute = append(everyHalfMinute, at)
+	}
+	// The issue reconcile retries a task issue 30 s after a failed pass, and doubles the wait up to 10 minutes
+	// (productionRepositoryReads).
+	retry := productionRepositoryReads().retry
+	for at, wait := time.Duration(0), retry.Initial; at < time.Hour; at, wait = at+wait, min(2*wait, retry.Max) {
+		retrySpacing = append(retrySpacing, at)
+	}
+	type counts struct{ heads, listings, files, readsAgain, total int }
+	for _, tc := range []struct {
+		name   string
+		passes []time.Duration
+		push   bool
+		status int
+		body   string
+		want   counts
+	}{
+		{name: "a pass every 30 s with no push", passes: everyHalfMinute, want: counts{2, 1, 1, 0, 4}},
+		{name: "a pass every 30 s, each after a push to a commit that GitHub does not know yet", passes: everyHalfMinute, push: true,
+			want: counts{120, 120, 120, 238, 598}},
+		{name: "a pass at each retry of the issue reconcile, each after such a push", passes: retrySpacing, push: true,
+			want: counts{10, 10, 10, 18, 48}},
+		{name: "a pass every 30 s while GitHub answers each head read 502", passes: everyHalfMinute, status: http.StatusBadGateway,
+			want: counts{120, 0, 0, 0, 120}},
+		{name: "a pass every 30 s while GitHub answers each head read with a secondary limit that names no time", passes: everyHalfMinute,
+			status: http.StatusTooManyRequests, body: secondaryLimitBody, want: counts{60, 0, 0, 0, 60}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newRoleFileGitHub(t, files)
+			roleFiles := newTestRoleFiles(github, nil, &bytes.Buffer{})
+			start := time.Now()
+			now := start
+			roleFiles.now = func() time.Time { return now }
+			roleFiles.wait = func(time.Duration) <-chan time.Time {
+				ended := make(chan time.Time, 1)
+				ended <- now
+				return ended
+			}
+			if tc.status != 0 {
+				github.refuseHeads(tc.status, nil, tc.body)
+			}
+			for i, at := range tc.passes {
+				now = start.Add(at)
+				if tc.push && i > 0 {
+					commit := fmt.Sprintf("%040x", i)
+					github.moveBranch("main", commit)
+					github.serveLaterAt(commit, roles, file)
+					roleFiles.invalidateHead(widgets, "main")
+				}
+				_, _, _ = roleFiles.definitions(t.Context(), widgets, "main", []string{"fuzzer"})
+			}
+			got := counts{heads: len(github.branchReads())}
+			seen := map[string]bool{}
+			for _, read := range github.contentsReads() {
+				switch at := read.path + "@" + read.ref; {
+				case seen[at]:
+					got.readsAgain++
+				case read.path == roles:
+					seen[at] = true
+					got.listings++
+				case read.path == file:
+					seen[at] = true
+					got.files++
+				}
+			}
+			charged, total := github.requests()
+			got.total = total
+			t.Logf("HOUR %s: %d passes: %d head reads, %d listing reads, %d file reads, %d reads again of a commit that GitHub did not know yet; %d requests, %d charged",
+				tc.name, len(tc.passes), got.heads, got.listings, got.files, got.readsAgain, total, charged)
+			if got != tc.want || got.total != got.heads+got.listings+got.files+got.readsAgain {
+				t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+			}
+		})
+	}
 }
