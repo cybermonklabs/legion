@@ -1448,7 +1448,7 @@ func (b *specBuilds) answer(s mergebot.Staging, push int, named []string, failed
 	if err := publisher.PublishBuildTargetReports(ctx, s.Repo, batch.Run, s.SHA, body); err != nil {
 		t.Fatalf("publish build target reports for %s: %v", batch.Run, err)
 	}
-	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: result, Bound: true,
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: result,
 		TargetReportsDigest: fmt.Sprintf("%x", sha256.Sum256(body)), At: time.Now().UTC()}
 	if failed {
 		event.FailedParts = []mergebot.BuildFailedPart{{Job: "part-1", File: &mergebot.FailedTargetsFile{
