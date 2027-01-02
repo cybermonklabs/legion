@@ -69,14 +69,18 @@ func TestARetroAfterCloseEndsOnItsWorkersPermanentInfrastructureFailure(t *testi
 	mark := lastOutboxID(t, r.pool)
 
 	r.apply("implementer-stop-refused", permanentKubernetesClaimFailure(t, c, fault.StopWorker))
-	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || !row.open() {
+	row, found := runRetroOf(t, r.pool, "LEGION-209", 3)
+	if !found || !row.open() || row.openedAt == nil {
 		t.Fatalf("retro after the refused stop = %+v (found %t), want it open until the process end is proved", row, found)
 	}
 	if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
 		t.Fatalf("issue_suspend rows after the refused stop = %d, want none", len(got))
 	}
 
-	r.apply("implementer-infrastructure-failure", permanentKubernetesClaimFailure(t, c, fault.LaunchWorker))
+	failed := permanentKubernetesClaimFailure(t, c, fault.LaunchWorker)
+	failed.FailedAt = row.openedAt.Add(time.Second)
+	failed.Infrastructure.At = failed.FailedAt
+	r.apply("implementer-infrastructure-failure", failed)
 	if row, found := runRetroOf(t, r.pool, "LEGION-209", 3); !found || row.ended == nil ||
 		row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndAgentGone {
 		t.Fatalf("retro after the worker's infrastructure failure = %+v (found %t), want it stopped because its agent is gone", row, found)

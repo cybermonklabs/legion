@@ -187,7 +187,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		return nil
 	}
 	if open != "" && roundReasons(group, open) == startupPodUpdateReasons {
-		s.endPodUpdates(issue, group, open)
+		s.endPodUpdates(issue, open)
 		return nil
 	}
 	drift := s.groupDrift(ctx, issue, group, pod, waiting)
