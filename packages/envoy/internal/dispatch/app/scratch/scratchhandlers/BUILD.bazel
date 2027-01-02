@@ -4,6 +4,7 @@ go_library(
     name = "scratchhandlers",
     srcs = [
         "answers.go",
+        "lists_testhooks.go",
         "past.go",
         "requests.go",
         "scratchhandlers.go",
@@ -18,6 +19,7 @@ go_library(
         "//packages/envoy/internal/dispatch/app/scratch/scratchops",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
