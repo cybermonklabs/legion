@@ -372,8 +372,8 @@ type twoDocuments struct {
 
 func newTwoDocuments(t *testing.T, w testserver.CommandWitness) twoDocuments {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": apitest.CommandWitnessProject, "title": "Ferry rules", "spec": "# Spec\n\nThe ferry leaves at nine.\n", "force": true}, "")
+	created := apitest.CreateIssueRequest(t, w.Alice, map[string]any{
+		"project": apitest.CommandWitnessProject, "title": "Ferry rules", "spec": "# Spec\n\nThe ferry leaves at nine.\n"})
 	apitest.RequireCommandStatus(t, "create the issue of the spec", created, http.StatusCreated)
 	issue := apitest.DecodeBody[struct {
 		Key               string `json:"key"`
