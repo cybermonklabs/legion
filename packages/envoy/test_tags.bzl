@@ -18,4 +18,5 @@ def envoy_test_tags(package):
     whose tests test the production build."""
     infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")
     module = package in ["dispatch", "packages/envoy"] or package.startswith("dispatch/") or package.startswith("packages/envoy/")
-    return ["testhooks"] if module and not infra else []
+    production = package in ["packages/envoy/internal/dispatch/mergewindow", "packages/envoy/internal/dispatch/mergebot"]
+    return ["testhooks"] if module and not infra and not production else []
