@@ -517,10 +517,10 @@ test("VersionView shows the state a version's question records, and the server's
     };
     await within(unrecorded).findByText("Decision");
     recorded();
-    for (const unread of [unrecorded, wordless]) {
-      expect(shown(unread)).toEqual({ answer: null, label: null, stamp: null });
-      expect(unread).not.toHaveTextContent("Answered by");
-    }
+    expect(shown(unrecorded)).toEqual({ answer: null, label: null, stamp: null });
+    expect(unrecorded).not.toHaveTextContent("Answered by");
+    expect(shown(wordless)).toEqual({ answer: null, label: "Answered", stamp: "answered" });
+    expect(wordless).toHaveTextContent("Answered by bob");
 
     serve(() => ({
       rendered: {

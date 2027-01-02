@@ -242,13 +242,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	clients, refused, waiting := len(rebuilt.clients), rebuilt.refused, rebuilt.waiting
 	ledger.AfterPublish(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
-	held := markdown == nil
-	if !held {
-		if held, err = latest.holds(ctx, tx, artifactID, canonical); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-	}
-	if held {
+	if markdown == nil || latest.holds(canonical) {
 		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, nil); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}

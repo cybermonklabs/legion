@@ -592,19 +592,12 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		return err
 	case !hasState:
 		pass.text = textUnreadable
+	case stored.holdsText(rendered.markdown, stored.sameUnder(schema)):
+		pass.text = textSame
+	case olderRendering(stored, pass.cursor, rendered.loaded):
+		pass.text = textOlder
 	default:
-		saved := savedText{versionRendering: stored, at: pass.versionAt}
-		held, err := saved.holdsText(ctx, q, pass.artifactID, rendered.markdown, stored.sameUnder(schema))
-		switch {
-		case err != nil:
-			return err
-		case held:
-			pass.text = textSame
-		case olderRendering(stored, pass.cursor, rendered.loaded):
-			pass.text = textOlder
-		default:
-			pass.text = textAhead
-		}
+		pass.text = textAhead
 	}
 	pass.markdown, pass.blocks = rendered.markdown, rendered.offsets
 	if pass.text == textUnreadable {

@@ -1,4 +1,4 @@
-//go:build twobuild
+//go:build twobuild && testhooks
 
 package main
 
@@ -65,8 +65,9 @@ func readOneStateOfEachQuestion(t *testing.T, build previousBuild) {
 	project := uniqueProjectKey(t, "QS")
 	previous.createProject(t, project, "One state of each question")
 	for _, approver := range []string{"a person", "the parent's architect"} {
-		s.documents = append(s.documents, s.askedOn(t, previous, project, approver))
+		s.documents = append(s.documents, askedOn(t, previous, project, approver))
 	}
+	s.awaitSettled(t)
 	s.answer(t, previous, "region", "East")
 	s.approve(t, previous, 2)
 	s.requireHeld(t, "after the answer", 2, previous)
@@ -85,29 +86,53 @@ func readOneStateOfEachQuestion(t *testing.T, build previousBuild) {
 	s.saveTheSameWords(t, previous)
 	s.requireHeld(t, "after an answer on this build and a save of the "+s.previousName(), 3, both...)
 
-	retired, _ := uploadText(t, current, "/api/v1/issues/"+s.documents[0].issue+"/artifacts", "notes.md", "# Notes\n", nil)
-	apitest.RetireTestDocument(t, s.database, retired)
-	var listed []struct {
-		ID string `json:"id"`
-	}
-	getJSON(t, previous, "/api/v1/issues/"+s.documents[0].issue+"/artifacts", &listed)
-	for _, artifact := range listed {
-		if artifact.ID == retired {
-			t.Errorf("the %s lists a document that this build retired", s.previousName())
-		}
-	}
+	s.retireTheDecisions(t, current, previous)
 
 	document, version := s.documents[0], 3
 	for _, side := range s.documentSides(t) {
 		version = s.edit(t, side, document, version)
 	}
 	s.requireAnswered(t, "after an edit by each build", document, version, both...)
-	stop(t, current)
-	s.requireAnswered(t, "once this build has stopped", document, version, previous)
-	s.requireApproved(t, "once this build has stopped", s.documents[1], 3, previous)
+	stop(t, current, previous)
+	previous = s.startPrevious(t, env)
+	s.requireAnswered(t, "once the "+s.previousName()+" runs alone", document, version, previous)
+	s.requireApproved(t, "once the "+s.previousName()+" runs alone", s.documents[1], 3, previous)
 }
 
-func (s *questionsScene) askedOn(t *testing.T, p *dispatchProcess, project, approver string) *questionsDocument {
+func (s *questionsScene) retireTheDecisions(t *testing.T, current, previous *dispatchProcess) {
+	t.Helper()
+	issue := s.documents[0].issue
+	decisions, _ := uploadText(t, current, "/api/v1/issues/"+issue+"/artifacts", "choices.md", "# Decisions\n", nil)
+	if _, err := s.database.Pool.Exec(testwait.Context(t), `update artifacts set slug = 'decisions-md', name = 'decisions.md' where id = $1`, decisions); err != nil {
+		t.Fatalf("name the document as the decisions of %s: %v", issue, err)
+	}
+	named := func() *string {
+		var read struct {
+			Decisions *string `json:"decisions_artifact_id"`
+		}
+		getJSON(t, previous, "/api/v1/issues/"+issue, &read)
+		return read.Decisions
+	}
+	before := named()
+	if before != nil && *before != decisions {
+		t.Fatalf("the %s names %q as the decisions of %s, want %s", s.previousName(), *before, issue, decisions)
+	}
+	apitest.RetireTestDocument(t, s.database, decisions)
+	if after := named(); before != nil && *after != "" {
+		t.Errorf("the %s names %q as the decisions of %s, want none: this build retired the document", s.previousName(), *after, issue)
+	}
+	var listed []struct {
+		ID string `json:"id"`
+	}
+	getJSON(t, previous, "/api/v1/issues/"+issue+"/artifacts", &listed)
+	for _, artifact := range listed {
+		if artifact.ID == decisions {
+			t.Errorf("the %s lists a document that this build retired", s.previousName())
+		}
+	}
+}
+
+func askedOn(t *testing.T, p *dispatchProcess, project, approver string) *questionsDocument {
 	t.Helper()
 	document := &questionsDocument{approver: approver, asks: map[string]string{}, states: map[string]string{}}
 	document.issue, document.artifact = createDocument(t, p, project, "Approved by "+approver, twoQuestionsText)
@@ -115,22 +140,31 @@ func (s *questionsScene) askedOn(t *testing.T, p *dispatchProcess, project, appr
 		document.asks[block] = blockAskOf(t, p, document.issue, block)
 		document.states[block] = asks.StateOpen
 	}
-	waitForSettlementOwed(t, s.database, document.artifact, false)
 	return document
+}
+
+func (s *questionsScene) awaitSettled(t *testing.T) {
+	t.Helper()
+	for _, document := range s.documents {
+		waitForSettlementOwed(t, s.database, document.artifact, false)
+	}
 }
 
 func (s *questionsScene) answer(t *testing.T, p *dispatchProcess, block, option string) {
 	t.Helper()
+	before := map[string]int{}
 	for _, document := range s.documents {
-		before, _ := latestVersionOf(t, p, document.artifact)
+		before[document.artifact], _ = latestVersionOf(t, p, document.artifact)
 		answerThrough(t, p, document.asks[block], option, option+" it is.")
 		document.states[block] = asks.StateAnswered
+	}
+	for _, document := range s.documents {
 		testwait.Until(t, fmt.Sprintf("the answer to %s on the %s to be in a version of %s", block, s.buildName(p), document.issue), func() (int, bool) {
 			version, _ := latestVersionOf(t, p, document.artifact)
-			return version, version > before
+			return version, version > before[document.artifact]
 		})
-		waitForSettlementOwed(t, s.database, document.artifact, false)
 	}
+	s.awaitSettled(t)
 }
 
 func (s *questionsScene) approve(t *testing.T, p *dispatchProcess, version int) {
@@ -154,8 +188,8 @@ func (s *questionsScene) saveTheSameWords(t *testing.T, p *dispatchProcess) {
 		if after := s.updates(t, document); after == stored {
 			t.Fatalf("the comment on the %s wrote nothing to the document %s, want its mark to save", s.buildName(p), document.issue)
 		}
-		waitForSettlementOwed(t, s.database, document.artifact, false)
 	}
+	s.awaitSettled(t)
 }
 
 func (s *questionsScene) updates(t *testing.T, document *questionsDocument) (last int64) {

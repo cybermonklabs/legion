@@ -408,7 +408,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(row.chosen) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(linesSaid()).toEqual(row.said);
+      await waitFor(() => expect(linesSaid()).toEqual(row.said));
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [KEY, { body: NAMES_WORKER, delivery: row.sent, mentions: [{ target: row.chosen }] }],

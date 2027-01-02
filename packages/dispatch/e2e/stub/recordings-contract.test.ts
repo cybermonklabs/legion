@@ -69,7 +69,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "ConstraintRead.standard",
   "ConstraintRead.taken_where",
   "ConstraintRead.value",
-  "Decision.text",
   "DecisionEntry.answer",
   "DecisionEntry.selected",
   "DecisionEntry.text",
@@ -163,6 +162,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CommentWriteResponseWithWriteAdvice.body",
   "CreatedAskV2.question",
   "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "Decision.text",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
@@ -610,7 +610,7 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
       continue;
     }
     const where = `${entry.request.method} ${path} in ${file}`;
-    const answered: unknown = JSON.parse(body);
+    const answered = recordedBody(body);
     if (!asksForTrees(entry) && mayAskForNoTrees(entry)) {
       expect(
         treeFields(answered),
@@ -712,6 +712,11 @@ function secretWrites(): { readonly method: string; readonly path: string }[] {
   });
 }
 
+const MEMBERS_ONLY_RECORDED: readonly string[] = ["decisions_artifact_id"];
+
+const recordedBody = (text: string): unknown =>
+  JSON.parse(text, (name, value) => (MEMBERS_ONLY_RECORDED.includes(name) ? undefined : value));
+
 function checkContract(har: Har, file: string): void {
   for (const entry of har.log.entries) {
     const url = new URL(entry.request.url);
@@ -765,7 +770,7 @@ function checkContract(har: Har, file: string): void {
     expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
     if (validate === undefined) continue;
     expect(
-      validate(JSON.parse(body)),
+      validate(recordedBody(body)),
       `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
     ).toBe(true);
   }
@@ -855,6 +860,16 @@ async function capturing(limits?: Limits, captured: CapturedReads = capturedRead
 describe("every committed recording answers what the generated contract declares", () => {
   test("there is at least one recording to check", () => {
     expect(files.length).toBeGreaterThan(0);
+  });
+
+  test("each member that only recordings still hold is in one", () => {
+    const texts = files.map((file) => readFileSync(join(recordings, file), "utf8"));
+    for (const member of MEMBERS_ONLY_RECORDED) {
+      expect(
+        texts.some((text) => text.includes(member)),
+        `no recording holds ${member}: take it out of MEMBERS_ONLY_RECORDED`
+      ).toBe(true);
+    }
   });
 
   test("the GitHub proxy rule takes what the proxy forwards and refuses the rest", () => {

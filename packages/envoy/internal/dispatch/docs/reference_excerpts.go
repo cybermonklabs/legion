@@ -822,7 +822,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if same := stored.sameUnder(schema); !read || cut != nil && !same(stored.markdown, *cut) && !sameBesideAskState(stored.markdown, *cut, same) {
+	if !read || cut != nil && !stored.holdsText(*cut, stored.sameUnder(schema)) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

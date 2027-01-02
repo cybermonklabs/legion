@@ -15,6 +15,7 @@ export interface BlockReading<F extends TypedOpenerFrame> {
 }
 
 export interface AskBlockLines<F extends TypedOpenerFrame> {
+  readonly line: number;
   readonly opener: string;
   readonly frame: F;
   readonly body: readonly string[];
@@ -28,6 +29,7 @@ export function readAskBlocks<F extends TypedOpenerFrame>(
   const frontMatter = reading.frontMatter ? frontMatterEnd(text) : { end: 0, unclosed: false };
   const scan: BlockScan<F> = {
     lines: text.slice(frontMatter.end),
+    first: frontMatter.end,
     index: 0,
     opened: [],
     typedOpener: reading.typedOpener,
@@ -66,6 +68,7 @@ function frontMatterEnd(lines: readonly string[]): { end: number; unclosed: bool
 
 interface BlockScan<F extends TypedOpenerFrame = TypedOpenerFrame> {
   readonly lines: readonly string[];
+  readonly first: number;
   index: number;
   readonly opened: ScanBlock[];
   readonly typedOpener: (text: string) => F | undefined;
@@ -391,7 +394,7 @@ const SCAN_PARSERS: readonly ScanParser[] = [
       let body: string[] | undefined;
       if (frame.name === "ask") {
         body = scan.bodies ? [] : undefined;
-        scan.asks.push({ opener: text, frame, body: body ?? [] });
+        scan.asks.push({ line: scan.first + scan.index, opener: text, frame, body: body ?? [] });
       }
       line.takeAll();
       const block: ScanBlock = {

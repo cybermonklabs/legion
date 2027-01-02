@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -81,15 +82,19 @@ func TestAVersionWithTheStateOfAQuestionHoldsTheTextWithoutIt(t *testing.T) {
 	requireSavedAt(t, service, artifactID, version)
 }
 
-func TestAVersionWithoutTheStateOfAQuestionHoldsTheTextThatKeptIt(t *testing.T) {
+func TestAVersionWithoutTheStateOfAQuestionIsFollowedByOneThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID, version := answeredInItsVersion(t)
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update artifact_versions set markdown = $2, created_at = now() + 2 * $4::interval where artifact_id = $1 and number = $3`,
-		artifactID, askStateSpec, version, answerCommitSlack); err != nil {
-		t.Fatalf("store the version without the state: %v", err)
+		update artifact_versions set markdown = $2, doc_update_version = doc_update_version - 1 where artifact_id = $1 and number = $3`,
+		artifactID, askStateSpec, version); err != nil {
+		t.Fatalf("store the version without the state, from before the last update: %v", err)
 	}
-	requireSavedAt(t, service, artifactID, version)
+	settleCurrentGeneration(t, service, artifactID)
+	if latest := latestVersionMarkdown(t, service, artifactID); !strings.Contains(latest, ` state="answered" answered_by="alice"`) {
+		t.Fatalf("version %d, the newest, reads\n%s\nwant the state of the answer", latestVersionNumber(t, service, artifactID), latest)
+	}
+	requireSavedAt(t, service, artifactID, version+1)
 }
 
 func TestAReopeningAfterAnAnswerSavesAVersionOfItsOwn(t *testing.T) {
@@ -248,5 +253,98 @@ func TestTheNoticeOfAnEditNamesNoStateOfAQuestion(t *testing.T) {
 	const want = "--- previous\n+++ current\n@@ -1,4 +1,4 @@\n-Context.\n+Context, edited.\n"
 	if !strings.HasPrefix(notice.payload.Diff, want) || strings.Contains(notice.payload.Diff, "answered") {
 		t.Errorf("the notice shows\n%s\nwant the edit of the words alone", notice.payload.Diff)
+	}
+}
+
+func TestEachWayAQuestionReentersItsTextLeavesAVersionThatHoldsItsState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	person := model.Actor{Kind: "user", ID: "alice"}
+	again := strings.Replace(askStateSpec, "Context.", "Context, written again.", 1)
+	_, question, _ := strings.Cut(askStateSpec, "Context.\n\n")
+	save := func(ctx context.Context, service *Service, artifactID string) error {
+		_, err := service.SnapshotVersion(ctx, artifactID, person)
+		return err
+	}
+	op := func(ctx context.Context, service *Service, artifactID string, op model.EditOp) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{op}, person, nil); err != nil {
+			return err
+		}
+		return save(ctx, service, artifactID)
+	}
+	for _, way := range []struct {
+		name   string
+		writes []func(ctx context.Context, service *Service, artifactID string) error
+		typed  string
+		says   string
+	}{
+		{name: "an upload of the text from before the answer", says: "written again", writes: []func(context.Context, *Service, string) error{
+			func(ctx context.Context, service *Service, artifactID string) error {
+				precondition, err := replacementPrecondition(ctx, service, artifactID)
+				if err != nil {
+					return err
+				}
+				if _, err := service.ReplaceText(ctx, artifactID, again, person, precondition); err != nil {
+					return err
+				}
+				return save(ctx, service, artifactID)
+			},
+		}},
+		{name: "an edit that takes the question out and one that puts it back", says: "#region", writes: []func(context.Context, *Service, string) error{
+			func(ctx context.Context, service *Service, artifactID string) error {
+				return op(WithPersonScope(ctx), service, artifactID, model.EditOp{Op: "delete", Block: "region"})
+			},
+			func(ctx context.Context, service *Service, artifactID string) error {
+				return op(ctx, service, artifactID, model.EditOp{Op: "insert", After: "end", Markdown: question})
+			},
+		}},
+		{name: "an edit of the text around the question", says: "written again", writes: []func(context.Context, *Service, string) error{
+			func(ctx context.Context, service *Service, artifactID string) error {
+				return op(ctx, service, artifactID, model.EditOp{Op: "replace", Find: "Context.", With: "Context, written again."})
+			},
+		}},
+		{name: "a suggestion on the text around the question, accepted", says: "written again", writes: []func(context.Context, *Service, string) error{
+			func(ctx context.Context, service *Service, artifactID string) error {
+				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "s1", By: person}, "Context.", nil)
+				return err
+			},
+			func(ctx context.Context, service *Service, artifactID string) error {
+				if err := service.AcceptSuggestion(ctx, artifactID, "", "s1", "Context, written again.", person); err != nil {
+					return err
+				}
+				return save(ctx, service, artifactID)
+			},
+		}},
+		{name: "the page's undo or paste", typed: again, says: "written again"},
+		{name: "the page's undo or paste, saved by a comment before its settlement", typed: again, says: "written again", writes: []func(context.Context, *Service, string) error{save}},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = stagedAhead
+			seedServiceText(t, service, artifactID, askStateSpec)
+			settleCurrentGeneration(t, service, artifactID)
+			answeredAt := time.Now().UTC().Add(-5 * time.Minute)
+			change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"East"}, At: answeredAt})
+			change.Who, change.At = person, answeredAt
+			settleAskAs(t, service, artifactID, "region", blockAskOn(t, service, artifactID, "region").ID, person, change)
+			settleCurrentGeneration(t, service, artifactID)
+			if way.typed != "" {
+				typed, err := pmdoc.ParseRendering(way.typed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return typed })
+			}
+			for _, write := range way.writes {
+				if err := joinedWriteContext(ctx, service, func(ctx context.Context) error { return write(ctx, service, artifactID) }); err != nil {
+					t.Fatalf("write the document: %v", err)
+				}
+			}
+			settleCurrentGeneration(t, service, artifactID)
+			if latest := latestVersionMarkdown(t, service, artifactID); !strings.Contains(latest, way.says) || !strings.Contains(latest, ` state="answered" answered_by="alice"`) {
+				t.Errorf("version %d, the newest, reads\n%s\nwant it to hold %q and the state of the answer", latestVersionNumber(t, service, artifactID), latest, way.says)
+			}
+		})
 	}
 }

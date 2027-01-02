@@ -1,6 +1,7 @@
 import type { AskWithTrees, TextAsk } from "@legion/contracts";
 import { askOpenerBlockId, askOpenerLines } from "@legion/contracts";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
+import type { ResolvedArtifact } from "./context";
 import { oneLineJson } from "./one-line-json";
 
 export type LiveText = {
@@ -37,7 +38,7 @@ const recordedState = /[\s{]state="(?:open|answered|resolved)"/u;
 
 export async function versionAskLines(
   client: DispatchClient,
-  artifactId: string,
+  resolved: ResolvedArtifact,
   version: { readonly number: number; readonly markdown: string },
   cut: AsOfRead | undefined
 ): Promise<string[]> {
@@ -50,36 +51,58 @@ export async function versionAskLines(
   const when = cut?.asOf === undefined ? "now" : `at ${cut.asOf}`;
   const questions = [...unrecorded].map(oneLineJson).join(", ");
   const unnamed = `Version ${version.number} records no answer to ${questions}.`;
-  let asks: readonly TextAsk[];
+  let read: { readonly asks: readonly TextAsk[]; readonly unknown: readonly string[] };
   try {
-    asks = await asksOfBlocks(client, artifactId, unrecorded, cut);
+    read = await asksOfBlocks(client, resolved, unrecorded, cut);
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
     return [`${unnamed} The answers ${when} could not be read: ${error.message}`];
   }
-  const settled = settledAskLines(asks);
-  return settled.length === 0
-    ? [`${unnamed} Answers ${when}: none.`]
-    : [`${unnamed} Answers ${when}:`, ...settled];
+  const settled = settledAskLines(read.asks);
+  const known = settled.length === 0 && read.unknown.length === 0 ? " none." : "";
+  return [
+    `${unnamed} Answers ${when}:${known}`,
+    ...settled,
+    ...read.unknown.map(
+      (block) =>
+        `Unknown ${oneLineJson(block)}: this document does not hold the question ${when} and no ask of its own names it. A copy of a question is answered where the question was asked.`
+    ),
+  ];
+}
+
+export async function blockAsks(
+  client: DispatchClient,
+  resolved: ResolvedArtifact,
+  state?: "all" | "open" | "answered",
+  read: AsOfRead = {}
+): Promise<Array<AskWithTrees & { readonly block_id: string }>> {
+  const asks = await (resolved.issue === undefined
+    ? client.getArtifactAsks(resolved.artifact.id, state, read)
+    : client.listIssueAsks(resolved.issue.key, state, read));
+  return asks.filter(
+    (ask): ask is AskWithTrees & { readonly block_id: string } =>
+      typeof ask.block_id === "string" && ask.block_artifact?.id === resolved.artifact.id
+  );
 }
 
 async function asksOfBlocks(
   client: DispatchClient,
-  artifactId: string,
+  resolved: ResolvedArtifact,
   blocks: ReadonlySet<string>,
   cut: AsOfRead | undefined
-): Promise<readonly TextAsk[]> {
-  const live = liveTextAsks(await client.docRead(artifactId, undefined, cut)).filter((ask) =>
-    blocks.has(ask.block_id)
-  );
+): Promise<{ readonly asks: readonly TextAsk[]; readonly unknown: readonly string[] }> {
+  const text = await client.docRead(resolved.artifact.id, undefined, cut);
+  const live = liveTextAsks(text).filter((ask) => blocks.has(ask.block_id));
   const held = new Set(live.map((ask) => ask.block_id));
-  if (held.size === blocks.size) return live;
-  const removed = (await client.getArtifactAsks(artifactId, "all", cut)).flatMap((ask) =>
-    ask.block_id && blocks.has(ask.block_id) && !held.has(ask.block_id)
-      ? [textAskOf(ask.block_id, ask)]
-      : []
+  const unread = new Set([...blocks].filter((block) => !held.has(block)));
+  if (unread.size === 0) return { asks: live, unknown: [] };
+  const removed = (await blockAsks(client, resolved, "all", cut)).filter((ask) =>
+    unread.delete(ask.block_id)
   );
-  return [...live, ...removed];
+  return {
+    asks: [...live, ...removed.map((ask) => textAskOf(ask.block_id, ask))],
+    unknown: [...unread],
+  };
 }
 
 function textAskOf(blockId: string, { state, answer }: AskWithTrees): TextAsk {
