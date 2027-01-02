@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -81,6 +82,10 @@ func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
 // from the one it last read attached, at a probe or when it attached again, as long as a Reader
 // keeps the MaxAge it read (bucketMaxAge): until then a Reader can fold a head under the MaxAge
 // before the change while the version follows the new one, so no fence of that fold may stand.
+// Beside a version, watched false is about keys alone: the stream's leader lists a record of one of
+// them and did not read it (bus.ErrUnreadableSubject), so the watch cannot tell when that record can be
+// read again or is gone. The version moves with the next write of that record, and once the bucket's
+// MaxAge has passed.
 func (r *RecordRevisions) Revisions(keys []string) (version string, generation uint64, watched bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -96,6 +101,7 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 	if len(keys) == 0 {
 		return "", r.generation, true
 	}
+	watched = true
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%d\n", r.created.UnixNano())
 	for _, key := range slices.Sorted(slices.Values(keys)) {
@@ -104,10 +110,11 @@ func (r *RecordRevisions) Revisions(keys []string) (version string, generation u
 		_, _ = io.WriteString(h, key)
 		for _, spelling := range slices.Sorted(maps.Keys(held)) {
 			_, _ = fmt.Fprintf(h, " %s=%d", spelling, held[spelling].revision)
+			watched = watched && held[spelling].revision != 0
 		}
 		_, _ = io.WriteString(h, "\n")
 	}
-	return hex.EncodeToString(h.Sum(nil)), r.generation, true
+	return hex.EncodeToString(h.Sum(nil)), r.generation, watched
 }
 
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
@@ -145,7 +152,11 @@ func (r *RecordRevisions) Run(ctx context.Context) {
 	}
 }
 
-var errRevisionsNotConnected = errors.New("cistore: the NATS client is not connected")
+var (
+	errRevisionsNotConnected = errors.New("cistore: the NATS client is not connected")
+	errRevisionsSilent       = fmt.Errorf("cistore: the watch of the CI records' revisions delivered nothing for %s before it caught up: %w",
+		kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
+)
 
 func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) error {
 	conn := r.client.Connection()
@@ -229,8 +240,24 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			if len(watcher.Updates()) > 0 {
 				continue
 			}
-			return fmt.Errorf("cistore: the watch of the CI records' revisions delivered nothing for %s before it caught up: %w",
-				kvwatch.BackoffScanIdleTimeout, kvwatch.ErrScanTimedOut)
+			if _, err := kv.NextFromLeader(ctx, recordKeys, readThrough+1); !errors.Is(err, nats.ErrKeyNotFound) {
+				return errors.Join(errRevisionsSilent, err)
+			}
+			if from > 0 {
+				r.mu.Lock()
+				r.resumable = false
+				r.mu.Unlock()
+				return errRevisionsSilent
+			}
+			unread, err := r.readLeftOut(ctx, kv, read, state.LastSeq)
+			if err != nil {
+				return err
+			}
+			if unread == 0 {
+				return errRevisionsSilent
+			}
+			r.attachRead(read, state, changed, false, state.LastSeq)
+			return nil
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
@@ -257,6 +284,11 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			}
 			silent.Stop()
 			r.testHooks.beforeAttach()
+			if from == 0 {
+				if _, err := r.readLeftOut(ctx, kv, read, max(readThrough, state.LastSeq)); err != nil {
+					return err
+				}
+			}
 			current, err := sameStream(ctx, kv, state)
 			if err != nil {
 				return err
@@ -281,6 +313,37 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			read = nil
 		}
 	}
+}
+
+func (r *RecordRevisions) readLeftOut(ctx context.Context, kv bus.KeyValue, read map[string]revisionAt, through uint64) (unread int, err error) {
+	listed, err := kv.StoredKeys(ctx, recordKeys, through)
+	if err != nil {
+		return 0, fmt.Errorf("cistore: %w", err)
+	}
+	for _, key := range listed {
+		if _, came := read[key]; came {
+			continue
+		}
+		entry, err := kv.GetListedFromLeader(ctx, key)
+		switch {
+		case err == nil:
+			read[key] = revisionAt{revision: entry.Revision(), put: entry.Created()}
+			continue
+		case errors.Is(err, nats.ErrKeyNotFound):
+			continue
+		case !errors.Is(err, bus.ErrUnreadableSubject):
+			return 0, fmt.Errorf("cistore: read the CI record %s from the bucket's leader: %w", key, err)
+		}
+		unread++
+		read[key] = revisionAt{put: r.clock.Now()}
+		r.mu.Lock()
+		held, known := r.revisions[strings.ToLower(key)][key]
+		r.mu.Unlock()
+		if !known || held.revision != 0 {
+			slog.Warn("cistore: the CI record revision watch goes on without a record that the bucket's leader lists and cannot read", "bucket", kv.Bucket(), "key", key)
+		}
+	}
+	return unread, nil
 }
 
 func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) (bus.StreamState, error) {
@@ -318,13 +381,13 @@ func (r *RecordRevisions) attachRead(read map[string]revisionAt, state bus.Strea
 			held = map[string]revisionAt{}
 			r.revisions[folded] = held
 		}
-		if at.revision > held[key].revision {
+		if at.revision > held[key].revision || at.revision == 0 {
 			held[key] = at
 		}
 	}
 	for folded, held := range r.revisions {
 		for key, at := range held {
-			if at.revision < state.FirstSeq {
+			if at.revision != 0 && at.revision < state.FirstSeq {
 				delete(held, key)
 			}
 		}

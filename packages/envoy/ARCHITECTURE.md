@@ -3647,6 +3647,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A caller whose own time ends by that limit fails too: the route that lists an issue's Legion agents, which gives the whole read the two seconds that are also its scan's limit, and a request that releases a session's role claims by a scan, whose budget is shorter than the scan's ten seconds.
   Two scans fail beside an unread row (`kvwatch.ScanFailOnUnread`): the one before the purge of old interest markers, because another server can still hold the row whole and a purge deletes its copy too, and the one of `envoy-listener raise-holder-epochs`, because that command exits 0 only when every claim has a new epoch.
 
+- The merge bot's watch of the CI records' revisions (`cistore.RecordRevisions`) goes on without a record that the leader lists and cannot read.
+  At the end of each full read it asks the leader for each listed key that did not come, and names each unread one in a WARN.
+  Beside such a record a quiet bucket's watch never says that it has caught up, so the full read also ends after eight seconds without a delivery where the leader reads nothing later.
+  The bot then watches again from the end of the stream that it read, since a watch that started before such a record can stay behind it.
+  An unread key answers a version and that it is not watched, so the merge bot keeps no answer that rests on that record and reads the pull request's results again at each pass.
+  It judges every other pull request as usual.
+  That ends with the next write of the record, or once the bucket's age limit has passed since the watch found it unread.
+
 - A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
   Where the leader cannot read that record, the read waits for the key no longer, and one WARN names the bucket and the key.
   The copy then keeps a row that it already holds for the key, and else follows its bucket without one (`kvwatch.Watcher.Unread`).

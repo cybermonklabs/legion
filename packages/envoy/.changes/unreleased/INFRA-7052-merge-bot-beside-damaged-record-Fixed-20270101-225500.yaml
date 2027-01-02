@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The merge bot judges pull requests again while the CI store holds a damaged record and nothing else is written
+  there. Its watch of that store's revisions did not start beside a record which NATS lists and cannot return,
+  until the next write, and without that watch the bot gave "Not judged" to every pull request of a repository
+  whose CI evidence comes from events. The watch now goes on without that record after 8 seconds, and one warning
+  names the bucket and the key. Only the pull request of that record has its results read again at each pass.
+time: 2027-01-01T22:55:00Z
+custom:
+  Issue: INFRA-7052

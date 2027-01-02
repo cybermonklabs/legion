@@ -29,7 +29,8 @@ type View struct {
 // together. The version comes from the records alone, so every process that watches them answers
 // the same one, and it moves only with a write or an expiry of one of them: unrelated writes do not
 // invalidate a quiet kept answer. A generation change fences an in-flight read. watched is false
-// while the watch has not read every record.
+// with no version while the watch has not read every record, and false beside a version where one of
+// keys has a record that nobody can read now, so no answer that rests on keys may be kept.
 type RecordRevisions interface {
 	Revisions(keys []string) (version string, generation uint64, watched bool)
 }
@@ -222,7 +223,7 @@ func (v View) readRecordVersions(s mergewindow.Snapshot, facts *mergewindow.BotF
 	for _, pr := range s.PullRequests {
 		if records := v.Takes.readAt(takeKey{repo: s.Repo, number: pr.Number}, pr.Head); len(records) > 0 {
 			version, _, watched := v.Records.Revisions(records)
-			if !watched {
+			if !watched && version == "" {
 				return false
 			}
 			facts.Records[pr.Number] = version

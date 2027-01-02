@@ -420,6 +420,61 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 	}
 }
 
+func TestMergeBotViewJudgesTheOtherPullRequestsBesideAnUnreadRecord(t *testing.T) {
+	t.Parallel()
+	w, revisions := takesWindow(t, foldedRecord)
+	other := w.h.Commit(w.h.Origin.SHA("main"), "another pull request adds q", map[string]string{"q.txt": "other\n"})
+	w.h.Issue("ACME-3", "ACME", 3, "N")
+	w.h.OpenLinked(3, "ACME-3", other, "b3", "main")
+	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
+	w.h.Approve(3, other)
+	w.h.Settle(3, other)
+	w.h.Reconcile()
+	read := w.bot.Results
+	w.bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+		if number != 1 {
+			return mergebot.IssueResults{Read: true}, nil
+		}
+		return read(ctx, issue, head, repo, base, number)
+	}
+	verdicts := map[int]mergewindow.PullRequestVerdict{}
+	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		for _, head := range e.Heads {
+			for _, pr := range head.PullRequests {
+				verdicts[pr.Number] = pr
+			}
+		}
+		w.bot.OnEvaluation(ctx, repo, s, e)
+	}
+	release := 0
+	pass := func(reads int, when string) {
+		t.Helper()
+		release++
+		w.h.Evaluator.Build = fmt.Sprintf("release %d", release)
+		clear(verdicts)
+		w.h.Pass()
+		w.mu.Lock()
+		asked := w.asked
+		w.mu.Unlock()
+		if asked != reads {
+			t.Errorf("%s: the passes read #1's results %d times in all, want %d", when, asked, reads)
+		}
+		for _, number := range []int{1, 3} {
+			if verdict := verdicts[number]; verdict.Number != number || verdict.Kind == mergewindow.NotJudged {
+				t.Errorf("%s: #%d's verdict is %+v, want it judged", when, number, verdict)
+			}
+		}
+	}
+	pass(1, "the record whole")
+	pass(1, "the record whole, its answer kept")
+	revisions.leaveUnread(foldedRecord)
+	pass(2, "the record unread")
+	pass(3, "the record unread, no answer kept")
+	revisions.set(foldedRecord, 9)
+	pass(4, "the record written again")
+	pass(4, "the record written again, its answer kept")
+}
+
 func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 	t.Helper()
 	w := newBotWindow(t, mergebot.ModePrint)
@@ -483,6 +538,7 @@ type fakeRevisions struct {
 	revisions  map[string]uint64
 	generation uint64
 	unwatched  bool
+	unread     string
 }
 
 func (f *fakeRevisions) Revisions(keys []string) (string, uint64, bool) {
@@ -495,13 +551,23 @@ func (f *fakeRevisions) Revisions(keys []string) (string, uint64, bool) {
 	for _, key := range slices.Sorted(slices.Values(keys)) {
 		_, _ = fmt.Fprintf(&version, "%s=%d\n", key, f.revisions[key])
 	}
-	return version.String(), f.generation, true
+	return version.String(), f.generation, f.unread == "" || !slices.Contains(keys, f.unread)
+}
+
+func (f *fakeRevisions) leaveUnread(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revisions[key], f.unread = 0, key
+	f.generation++
 }
 
 func (f *fakeRevisions) set(key string, revision uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if revision > f.revisions[key] {
+		if f.unread == key {
+			f.unread = ""
+		}
 		f.revisions[key] = revision
 		f.generation++
 	}
