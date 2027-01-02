@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-func (s *Server) eventLogEnd(ctx context.Context) (int64, error) {
+// EventLogEnd is the largest id that a page of the whole log may hold, now or at the cut of ctx: an
+// event whose write is still open holds back each one after it.
+func (s *Server) EventLogEnd(ctx context.Context) (int64, error) {
 	through, _, err := s.SinceHorizon(asof.WithoutCut(ctx), core.ReferencesSinceWait)
 	if err != nil {
 		return 0, err

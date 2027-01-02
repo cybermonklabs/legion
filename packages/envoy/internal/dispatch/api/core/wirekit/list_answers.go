@@ -33,16 +33,21 @@ type ListAnswerCache struct {
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
-	if c == nil {
-		return false
-	}
-	kept, held := c.Get(key)
+	kept, held := c.Kept(key)
 	if !held {
 		return false
 	}
 	WriteListAnswerBytes(w, key.Gzip, kept)
 	c.hooks.afterKeptAnswer()
 	return true
+}
+
+// Kept is the answer kept under key, for a read that ends its snapshot before it answers.
+func (c *ListAnswerCache) Kept(key ListAnswerKey) (ListAnswerBytes, bool) {
+	if c == nil {
+		return nil, false
+	}
+	return c.Get(key)
 }
 
 func (c *ListAnswerCache) Keep(key ListAnswerKey, body ListAnswerBytes) {

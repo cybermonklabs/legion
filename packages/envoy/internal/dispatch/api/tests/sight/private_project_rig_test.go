@@ -46,6 +46,7 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 	paths := []string{
 		"/api/v1/issues/" + parent + "/events",
 		"/api/v2/issues/" + parent + "/events",
+		"/api/v2/events?issue=" + parent,
 	}
 	tags := make([]string, len(paths))
 	assertChild := func(t *testing.T, response *httptest.ResponseRecorder) {
@@ -78,7 +79,7 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 				t.Errorf("after closing the child's project, %s answered %d with ETag %q; want a fresh page",
 					path, conditional.Code, conditional.Header().Get("ETag"))
 			}
-			v2 := strings.HasPrefix(path, "/api/v2/")
+			v2, ofLog := strings.HasPrefix(path, "/api/v2/"), strings.HasPrefix(path, "/api/v2/events?")
 			assertParentOnly := func(response *httptest.ResponseRecorder, want ...string) {
 				t.Helper()
 				apitest.RequireTaken(t, "read the parent's visible activity", response, http.StatusOK)
@@ -86,7 +87,7 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 				if v2 {
 					page := apitest.DecodeBody[core.PageForTest[model.Event]](t, response)
 					items = page.Items
-					if page.Total != 4 {
+					if !ofLog && page.Total != 4 {
 						t.Errorf("parent-only activity total = %d; want 4, each event of the hidden child among them", page.Total)
 					}
 				} else {
@@ -104,7 +105,10 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), "issue.created", withheld, withheld, withheld)
 			assertParentOnly(conditional, "issue.created", withheld, withheld, withheld)
 			sort := "?order=desc"
-			if v2 {
+			switch {
+			case ofLog:
+				sort = "&sort=-id"
+			case v2:
 				sort = "?sort=-seq"
 			}
 			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path+sort+"&limit=1", nil), withheld)

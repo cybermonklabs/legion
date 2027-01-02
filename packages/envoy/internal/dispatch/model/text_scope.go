@@ -75,3 +75,10 @@ type NamedDocument struct {
 func NamedDocumentOf(scope TextScope) NamedDocument {
 	return NamedDocument{QuestionDocument: scope}
 }
+
+// ScopedEvent is an event as a list of events answers it, beside the documents that its texts are read in.
+type ScopedEvent struct {
+	Event
+	NamedDocument
+	AskQuestionDocument TextScope `json:"ask_question_document,omitzero"`
+}

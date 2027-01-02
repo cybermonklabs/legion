@@ -354,7 +354,7 @@ func TestV2RouteTour(t *testing.T) {
 					}
 					return
 				}
-				if requireConditionalReads(t, route, read) {
+				if requireConditionalReads(t, route, stepsWithTheirOwnValidator[step.NameMethod()], read) {
 					held++
 				}
 			})

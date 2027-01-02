@@ -12,8 +12,8 @@
     },
     "ask_question_document": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "created_at": {
@@ -39,8 +39,8 @@
     },
     "question_document": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "seq": {
