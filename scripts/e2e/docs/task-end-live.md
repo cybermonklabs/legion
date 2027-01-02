@@ -109,6 +109,8 @@ On the scratch target a notice that came after its window reads `LATE`.
 The root must be closed after the removal of `s`, or the line reads `OPEN`.
 The scratch target names the task and the outcome from each delivered notice.
 The deployed target counts the deliveries in the window of each end, and reads the reason from Dispatch's slot.
+A window is bounded by the worker lane's own delivery times: it holds the deliveries after the last one the lane held when the window opened, up to the last one it held when the next window opened.
+So neither clock skew between this machine and the daemon nor a delivery in the same second as the next window's opening moves a notice to another end.
 On the deployed target a second section, `GOAL CHECK`, lists each `goal-check` notice delivered to the architect during the run and the end of the architect's next turn (the worker lane's `prompt_result` of the architect).
 It is a record, not a check: the project's interval decides whether a goal check falls in the run.
 

@@ -275,9 +275,16 @@ run_deployed() {
   # never passes for the next one, and a repeated one reads REPEATED. The first window holds the
   # default tasks that the architect's first plan version cancels with a reason: those are ends
   # too, and Dispatch's final workflow says how many.
-  local -a steps=() tasks=() outcomes=() reasons=() began=()
+  # A window is bounded on the lane's own clock: it holds the deliveries after the last one the
+  # lane held when the window opened, up to the last one it held when the next window opened. A
+  # bound on this machine's clock would split a delivery from its window by clock skew, or by a
+  # delivery and the next window's opening in the same second.
+  local -a steps=() tasks=() outcomes=() reasons=() began=() marks=()
   local ends=0
-  open_window() { steps+=("$1"); tasks+=("$2"); outcomes+=("$3"); reasons+=("$4"); began+=("$(date -u '+%F %T')"); }
+  open_window() {
+    steps+=("$1"); tasks+=("$2"); outcomes+=("$3"); reasons+=("$4"); began+=("$(date -u '+%F %T')")
+    marks+=("$(delivered "$role" | awk -F'\t' 'NF {last = $1} END {print last}')")
+  }
   # shellcheck disable=SC2329 # until_within calls it
   lane_holds() { (($(delivered "$role" | awk 'NF' | wc -l) >= $1)); }
   await_notices() {
@@ -356,24 +363,26 @@ run_deployed() {
 
   local -a at=() session=()
   local a s
-  while IFS=$'\t' read -r a s; do [[ -n $a ]] && at+=("${a:0:19}") && session+=("$s"); done <<<"$deliveries"
+  while IFS=$'\t' read -r a s; do [[ -n $a ]] && at+=("$a") && session+=("$s"); done <<<"$deliveries"
   local failures=0 i j
   line ''
   line "TASK-END OBSERVATION root=$key role=$role since=$started"
   line "$(printf '%-21s %-7s %-10s %-20s %-8s %-9s %s' STEP TASK OUTCOME 'WINDOW OPENED' NOTICES VERDICT 'DISPATCH REASON')"
   for j in "${!at[@]}"; do
-    if [[ ${at[$j]} < ${began[0]} ]]; then
+    if [[ -n ${marks[0]} && ! ${at[$j]} > ${marks[0]} ]]; then
       failures=$((failures + 1))
-      line "UNEXPECTED: a task-finished notice delivered at ${at[$j]}, before the first end"
+      line "UNEXPECTED: a task-finished notice delivered at ${at[$j]:0:19}, before the first end"
     fi
   done
   local defaults
   defaults=$(default_ends <<<"$final")
   for i in "${!steps[@]}"; do
-    local count=0 want=1 v=ok why upto=${began[$((i + 1))]:-9999}
+    local count=0 want=1 v=ok why next=$((i + 1))
     [[ ${tasks[$i]} == default ]] && want=$defaults
     for j in "${!at[@]}"; do
-      [[ ! ${at[$j]} < ${began[$i]} && ${at[$j]} < $upto ]] && count=$((count + 1))
+      [[ ${at[$j]} > ${marks[$i]} ]] || continue
+      ((next < ${#steps[@]})) && [[ ${at[$j]} > ${marks[$next]} ]] && continue
+      count=$((count + 1))
     done
     why=''
     if [[ ${tasks[$i]} == default ]]; then
@@ -393,7 +402,7 @@ run_deployed() {
   [[ $closed == closed ]] || { failures=$((failures + 1)); line "OPEN: root $key is not closed after the removal of s"; }
   line "$(printf '%-21s %-7s %-10s' 'root closes' - "$closed")"
   line "delivered task-finished notices to the $role: ${#at[@]}; other notices to the $role of the root: $others"
-  for j in "${!at[@]}"; do line "  ${at[$j]} session=${session[$j]:-(kept for the role)}"; done
+  for j in "${!at[@]}"; do line "  ${at[$j]:0:19} session=${session[$j]:-(kept for the role)}"; done
   # The second section: the goal check, where the project's interval fell inside the run. It is
   # a record, not a check: the task ends above decide the verdict.
   local goal turns
