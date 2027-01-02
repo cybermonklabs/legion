@@ -1451,6 +1451,11 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 	requireHeld(selected, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, "acceptance", claim.RoleMerger, claim.RoleRetro)
 	planned.submit(t, client, report.Facts{Summary: "Planned the change.", Body: "{}"})
 	planned.worker.endTurn()
+	r.architectLeavesTheDefaultPlan(func() {
+		if waiting := taskAttempts(view(), "implementer"); len(waiting) != 0 {
+			t.Fatalf("the default implementer started before the architect decided on the plan: %+v", waiting)
+		}
+	})
 
 	work := takeAttestationTask(r, client, "implementer", claim.RoleImplementer, "", 0)
 	requireHeld(view(), claim.RoleTester, claim.RoleReviewer, "acceptance", claim.RoleMerger, claim.RoleRetro)
@@ -1518,6 +1523,27 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 			t.Fatalf("%s must start once after acceptance: attempts %+v, acceptance %+v", role, started, accepted)
 		}
 	}
+}
+
+func (r *tasksRig) architectLeavesTheDefaultPlan(before func()) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the notice that the default tasks of "+r.key+" wait for its architect", func() bool {
+		var told bool
+		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from processed_events where source = $1 and starts_with(event_id, $2))
+			and not exists (select 1 from outbox where issue = $3 and payload->>'kind' = 'plan-not-taken')`,
+			defaultPlanOfferedSource, r.key+" ", r.key).Scan(&told); err != nil {
+			r.t.Fatalf("read the notice to the architect of %s: %v", r.key, err)
+		}
+		return told
+	})
+	before()
+	for _, worker := range r.claims {
+		if worker.issue == r.key && worker.role == claim.RoleArchitect {
+			worker.ownTurn()
+			return
+		}
+	}
+	r.t.Fatalf("%s has no architect to decide on its default plan", r.key)
 }
 
 func mergeAttestationInput(r *tasksRig, target, input string) string {
