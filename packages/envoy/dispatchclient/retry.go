@@ -26,6 +26,10 @@ func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*htt
 		}
 		return nil, err
 	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = clock.Now().Add(30 * time.Second)
+	}
 	canReplay := (isRead(req.Method) || req.Header.Get(contracts.IdempotencyKeyHeader) != "") &&
 		(req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	request := req.Clone(ctx)
@@ -40,7 +44,7 @@ func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*htt
 		if resp != nil {
 			delay = max(delay, retryAfter(resp.Header.Get("Retry-After"), now))
 		}
-		if deadline, ok := ctx.Deadline(); ok && !now.Add(delay).Before(deadline) {
+		if !now.Add(delay).Before(deadline) {
 			return resp, err
 		}
 		select {
@@ -48,7 +52,7 @@ func Retry(ctx context.Context, doer Doer, clock Clock, req *http.Request) (*htt
 			return resp, err
 		case <-clock.After(delay):
 		}
-		if contextError(ctx, clock) != nil {
+		if contextError(ctx, clock) != nil || !clock.Now().Before(deadline) {
 			return resp, err
 		}
 
