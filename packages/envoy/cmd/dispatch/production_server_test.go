@@ -35,12 +35,14 @@ func TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer(t *testing
 			t.Errorf("the repeat under %s answered %s, replayed %q, want the first answer replayed: %s", key, repeat, repeat.header.Get(contracts.IdempotencyReplayedHeader), first)
 		}
 	}
-	var issues []struct {
-		Key string `json:"key"`
+	var issues struct {
+		Items []struct {
+			Key string `json:"key"`
+		} `json:"items"`
 	}
-	listed := process.send(t, http.MethodGet, "/api/v1/issues?project=KEYED", "", asUser(dispatchTestLogin))
-	if err := json.Unmarshal(listed.body, &issues); err != nil || len(issues) != 1 {
-		t.Errorf("the project holds %d issues (%v), want the one that the first write made: %s", len(issues), err, listed)
+	listed := process.send(t, http.MethodGet, "/api/v2/issues?project=KEYED", "", asUser(dispatchTestLogin))
+	if err := json.Unmarshal(listed.body, &issues); err != nil || len(issues.Items) != 1 {
+		t.Errorf("the project holds %d issues (%v), want the one that the first write made: %s", len(issues.Items), err, listed)
 	}
 }
 

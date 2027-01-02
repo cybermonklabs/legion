@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testcall"
@@ -82,13 +84,24 @@ func TestAnEndedRouteAnswersAProgramAsADeletedOne(t *testing.T) {
 			served[route.RowAddress()] = append(served[route.RowAddress()], route)
 		}
 	}
-	others := 0
+	others, inBundles := 0, 0
 	for _, route := range ended {
 		path, want := filled(route), gone[route.Version]
 		for program, from := range byPrograms {
 			for name, process := range map[string]*dispatchProcess{"production": production, "the tests' program": hooks} {
 				if answer := endedAnswerOf(t, process, route.Method, path, from); answer != want {
 					t.Errorf("%s %s answers %s %q in %s, want %q", route.Method, path, program, answer, name, want)
+				}
+			}
+		}
+		if slices.Contains(graph.ReferenceReadRoutes, route.Method+" "+route.Pattern) {
+			inBundles++
+			for version, code := range gone {
+				bundle := fmt.Sprintf("/api/v%d/reference-reads?%s", version, url.Values{"read": {path}}.Encode())
+				for name, process := range map[string]*dispatchProcess{"production": production, "the tests' program": hooks} {
+					if answer := endedAnswerOf(t, process, http.MethodGet, bundle, byPrograms["the page's fetch"]); answer != code {
+						t.Errorf("GET %s answers the page %q in %s, want %q", bundle, answer, name, code)
+					}
 				}
 			}
 		}
@@ -116,7 +129,7 @@ func TestAnEndedRouteAnswersAProgramAsADeletedOne(t *testing.T) {
 			}
 		}
 	}
-	if len(ended) == 0 || others == 0 {
-		t.Errorf("%d routes have ended, and their rows have %d other addresses, so this test shows too little", len(ended), others)
+	if len(ended) == 0 || others == 0 || inBundles == 0 {
+		t.Errorf("%d routes have ended, their rows have %d other addresses, and %d are single reads of GET /api/v2/reference-reads, so this test shows too little", len(ended), others, inBundles)
 	}
 }

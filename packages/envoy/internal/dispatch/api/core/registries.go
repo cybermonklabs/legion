@@ -84,6 +84,14 @@ func (pair RouteRegistries) declarations() []RouteDecl {
 	return slices.Concat(pair.Api.declarations(), pair.V1Legacy.declarations())
 }
 
+// HasEnded reports whether the declaration that name names, by its method and its pattern, has ended.
+// It knows the declarations alone, and no row, so a row can ask it while it is built.
+func (pair RouteRegistries) HasEnded(name string) bool {
+	return slices.ContainsFunc(pair.declarations(), func(route RouteDecl) bool {
+		return route.Ended != 0 && route.Method+" "+route.Pattern == name
+	})
+}
+
 func DeclareRoute(route RouteDecl) RouteRef {
 	return registryOf(route, v1LegacyRegistry).declare(route)
 }
