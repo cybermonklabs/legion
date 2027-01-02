@@ -710,12 +710,11 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 		var slots []string
 		for _, slot := range seen.Tasks {
 			slots = append(slots, fmt.Sprintf("%s role=%s ready=%t launch=%t attempt=%s delivery=%v state=%s", slot.ID, slot.Role,
-				slot.Ready, slot.LaunchReady, slot.Attempt, slot.DeliveryReady, slot.State))
+				slot.Ready, slot.LaunchReady, slot.Attempt, slot.DeliveryReady != nil && *slot.DeliveryReady, slot.State))
 		}
 		var attempts []string
-		for _, raw := range seen.Attempts {
-			var attempt dispatch.WorkflowAttempt
-			if err := json.Unmarshal(raw, &attempt); err != nil || !attempt.Current {
+		for _, attempt := range seen.Attempts {
+			if !attempt.Current {
 				continue
 			}
 			commit := ""
@@ -725,11 +724,16 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 			attempts = append(attempts, fmt.Sprintf("%s %s pass=%t delivered=%t commit=%s independent=%v inputs=%+v notpassed=%v",
 				attempt.TaskKey, attempt.ID, attempt.PassStands, attempt.Delivered, commit, attempt.Independent, attempt.Inputs, attempt.ChecksNotPassed))
 		}
-		var close, checks any
-		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &close)
+		var closing, checks any
+		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &closing)
 		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks?at="+joined, nil, http.StatusOK, &checks)
-		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, attempts %q, close %+v, checks at %s %+v, pulls %+v",
-			join, slots, attempts, close, joined, checks, seen.PullRequests)
+		var carried []string
+		if err := setup.provider.QueryRow(t.Context(), `select coalesce(array_agg(receipt_id::text || '@' || head_sha || '/' || base_sha), '{}')
+			from workflow_task_carried_heads where issue_key = $1`, r.key).Scan(&carried); err != nil {
+			t.Logf("read the carried heads: %v", err)
+		}
+		t.Fatalf("no merger of join %s became ready after the corrected checks passed: slots %q, attempts %q, carried %q, close %+v, checks at %s %+v, pulls %+v",
+			join, slots, attempts, carried, closing, joined, checks, seen.PullRequests)
 	}
 	merger := takeAttestationTask(r, client, merging.ID, claim.RoleMerger, joined, setup.pull)
 	merged, _ := finishFindingMerge(r, client, setup.listener, merger, branch+".join", joined, setup.pull)
