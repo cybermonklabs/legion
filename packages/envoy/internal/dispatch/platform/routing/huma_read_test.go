@@ -513,6 +513,12 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 		}]("/a")), "Notify"},
 		"a raw body":         {refusal(declares[struct{ RawBody []byte }]("/a")), "no reader fills"},
 		"a body of any type": {refusal(declares[struct{ Body any }]("/a")), "no arms"},
+		"an arm with a default": {refusal(declaresArm[struct {
+			Rows []struct {
+				Notify bool `json:"notify" default:"true"`
+			} `json:"rows"`
+		}]), "Notify"},
+		"an arm with a Resolve": {refusal(declaresArm[struct{ Filters []ExclusiveFilters }]), "ExclusiveFilters"},
 	} {
 		if !strings.Contains(test.said, test.want) || !strings.Contains(test.said, "POST /a") || !strings.Contains(test.said, "scratch") {
 			t.Errorf("%s: the declaration said %q, want a refusal that names %q, the operation and its module", name, test.said, test.want)
@@ -541,6 +547,12 @@ func declares[I any](path string) func() {
 		Declare(set, Operation[I, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: path}})
 		set.Operations()
 	}
+}
+
+func declaresArm[A any]() {
+	Declare(NewSet("scratch", Policy{}), Operation[struct{ Body any }, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/a"}, Body: BodyForm{Kind: BodyStateUnion, Arms: map[string]reflect.Type{"wet": reflect.TypeFor[A]()}},
+	})
 }
 
 func TestAnInputsChainIsNotReadBeforeItsHandler(t *testing.T) {

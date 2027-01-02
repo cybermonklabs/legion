@@ -3,6 +3,7 @@ package routing
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -38,6 +39,25 @@ func (body RequestBody) Arm(pattern string, path PathValues, data []byte) (refle
 		return nil, apicode.RefuseInput(member, apicode.InvalidInput, "%s: "+validation.MsgExpectedOneOf, place, strings.Join(slices.Sorted(maps.Keys(body.Arms)), ", "))
 	}
 	return arm, nil
+}
+
+// armsFault says what an arm states that no reader of a union does, or nil.
+func armsFault(arms map[string]reflect.Type) error {
+	for _, name := range slices.Sorted(maps.Keys(arms)) {
+		if member := defaulted(arms[name]); member != "" {
+			return fmt.Errorf("the arm %s of its body holds the member %s with a default tag, which no reader gives: the handler gives a default", name, member)
+		}
+		var resolver reflect.Type
+		within(arms[name], func(typ reflect.Type) {
+			if resolves(typ) {
+				resolver = typ
+			}
+		})
+		if resolver != nil {
+			return fmt.Errorf("the arm %s of its body has the Resolve of %s, which would never run: check the body in the arm's ValidateJSONBody", name, resolver)
+		}
+	}
+	return nil
 }
 
 // pickedBody is a union, whose arm the request picks. Huma is told of a body of any type, and read has Huma check the

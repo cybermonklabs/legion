@@ -277,8 +277,8 @@ func (shape inputShape) boundsPages(bounds ListBounds) error {
 		if !given || bounds.Whole && bound.tag != "minimum" {
 			continue
 		}
-		if _, defaults := key.field.Tag.Lookup("default"); defaults && bound.key == "offset" {
-			return errors.New("its offset has a default, and a page starts at the first row where the request names none")
+		if first := key.field.Tag.Get("default"); bound.key == "offset" && first != "" && first != "0" {
+			return fmt.Errorf("its offset has the default %q, and a page starts at the first row where the request names none", first)
 		}
 		if stated := key.field.Tag.Get(bound.tag); stated != strconv.Itoa(bound.want) {
 			return fmt.Errorf("its %s has the %s %q, and its policy's List says %d", bound.key, bound.tag, stated, bound.want)

@@ -64,8 +64,8 @@ func TestHumaReadsTheArmThatTheRequestPicks(t *testing.T) {
 			}
 			continue
 		}
-		if heard != nil || answer.Code != http.StatusBadRequest {
-			t.Errorf("%s: the handler heard %#v and the answer is %d %s, want a 400 before the handler", test.name, heard, answer.Code, answer.Body)
+		if heard != nil || answer.Code != http.StatusBadRequest || answer.Header().Get(keyFreed) == "" {
+			t.Errorf("%s: the handler heard %#v, the answer is %d %s, and its key is freed: %t, want a 400 before the handler that frees the key", test.name, heard, answer.Code, answer.Body, answer.Header().Get(keyFreed) != "")
 		}
 		for _, says := range test.refused {
 			if !strings.Contains(answer.Body.String(), says) {
