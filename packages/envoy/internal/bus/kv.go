@@ -767,7 +767,8 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 
 // RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
 // A caller holding a lock sends nothing when the connection is down. A slow read keeps
-// waiting within ctx while the connection's status record still reports it up.
+// waiting within ctx while the connection's status record still reports it up. An answer of the
+// server's that the request read before its connection was lost is the request's own, not the loss.
 func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
 	client.jetStreamWatchTakenForTest()
@@ -793,6 +794,8 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	requestCtx = context.WithValue(requestCtx, watchedRequestKey{}, true)
+	reading := &definiteInbox{began: make(chan struct{})}
+	requestCtx = context.WithValue(requestCtx, definiteInboxKey{}, reading)
 	type answer struct {
 		value T
 		err   error
@@ -803,7 +806,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		answers <- answer{value: value, err: err}
 	}()
 	answered := func(got answer) (T, error) {
-		if sentNothingWhileDown(ctx, got.err) {
+		if sentNothingWhileDown(ctx, got.err) || serverAnswered(got.err) && !noResponder(got.err) {
 			return got.value, got.err
 		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
@@ -820,10 +823,8 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		return answered(got)
 	case <-requestCtx.Done():
 	}
-	select {
-	case got := <-answers:
+	if got, ok := afterItsRead(answers, reading); ok {
 		return answered(got)
-	default:
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -1377,6 +1378,10 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // has ended without call's answer has no caller left to reach and ends the process from call's
 // goroutine. Under a ctx that can never end, call's panic is already the caller's.
 func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)) (value T, answered bool, err error) {
+	return boundedReading(ctx, conn, nil, call)
+}
+
+func boundedReading[T any](ctx context.Context, conn *nats.Conn, reading *definiteInbox, call func() (T, error)) (value T, answered bool, err error) {
 	if ctx.Done() == nil {
 		value, err = call()
 		return value, true, err
@@ -1394,7 +1399,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		got.raise(log)
 		return got.value, true, got.err
 	case <-ctx.Done():
-		if got, ok := run.ready(); ok {
+		if got, ok := run.after(reading); ok {
 			got.raise(log)
 			return got.value, true, got.err
 		}
@@ -1447,6 +1452,13 @@ func (run *boundedRun[T]) ready() (boundedAnswer[T], bool) {
 	default:
 		return boundedAnswer[T]{}, false
 	}
+}
+
+func (run *boundedRun[T]) after(reading *definiteInbox) (boundedAnswer[T], bool) {
+	if reading == nil {
+		return run.ready()
+	}
+	return afterItsRead(run.answers, reading)
 }
 
 func (run *boundedRun[T]) leave(log func() *slog.Logger, err error) error {

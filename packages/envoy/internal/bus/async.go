@@ -153,9 +153,10 @@ type RequestOptions struct {
 // before anything was sent is in the channel when PublishAsync returns: the message's own refusal
 // (ErrRefused, ErrTooLarge), ErrNotCaptured, or a refusal wrapped in ErrUnsent. Otherwise the
 // answer is the stream's acknowledgement, within publishAcknowledgementTimeout. A publish NATS does
-// not acknowledge, or answers with
-// no responders, is ErrNotAcknowledged while the window's connection stays current and
-// ErrUnavailable once it does not.
+// not acknowledge is ErrNotAcknowledged while the window's connection stays current and
+// ErrUnavailable once it does not. An answer of the server's is the publish's own even once that
+// connection has gone, as it came before the loss: no responders and a refusal of
+// Nats-Expected-Stream are ErrNotAcknowledged, and a full stream's refusal is ErrStreamFull.
 //
 // A Request is a send of the window too, pinned and refused by the same rules, and a Probe pins
 // the window when nothing has yet (window.Request, window.Probe). The window's methods are safe to
@@ -628,7 +629,9 @@ const requestReplies = 4
 //     at once where nats.go's write of the request failed (WindowUntil);
 //   - when the stream did not acknowledge the copy within opts.Timeout on a connection that
 //     stayed current, an error wrapping ErrNotAcknowledged, and ErrPublishUnconfirmed with the
-//     flush's own reason when the flush failed or could not confirm the publish.
+//     flush's own reason when the flush failed or could not confirm the publish, as when nats.go's
+//     connection lock holds the read of the connection's state after the flush past the deadline:
+//     the outcome does not wait for that read.
 //
 // Its inbox is unsubscribed once the outcome is decided, in the background: the unsubscribe needs
 // nats.go's connection lock, which another write can hold, and the outcome does not wait for it.
@@ -977,13 +980,19 @@ func (w *window) ackFailed(err error, msg *nats.Msg, sentAt time.Time, sent *ope
 	if heard := sent.uncertain(); heard != nil && w.current() && !answeredBeside(err) {
 		return w.definitelyAcked(w.definiteAck(context.Background(), msg, heard, sentAt), msg.Subject, sentAt)
 	}
-	if !w.current() || errors.Is(err, nats.ErrDisconnected) {
-		return StoredAck{}, time.Time{}, outcomeBeside(sent, fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
-	}
 	if errors.Is(err, expectedStreamMismatch) {
 		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
 	}
-	if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
+	if errors.Is(err, nats.ErrNoResponders) {
+		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+	}
+	if serverAnswered(err) {
+		return StoredAck{}, time.Time{}, streamFull(err)
+	}
+	if !w.current() || errors.Is(err, nats.ErrDisconnected) {
+		return StoredAck{}, time.Time{}, outcomeBeside(sent, fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
+	}
+	if errors.Is(err, nats.ErrAsyncPublishTimeout) {
 		return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
 	}
 	return StoredAck{}, time.Time{}, streamFull(err)

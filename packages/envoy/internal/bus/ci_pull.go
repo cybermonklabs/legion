@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -299,11 +300,13 @@ func (p *NotificationPull) request(ctx context.Context, op string, data []byte, 
 	watch := p.watch
 	bounded, stop := watch.bound(ctx)
 	defer stop()
-	reply, answered, err := Bounded(bounded, nil, func() (*nats.Msg, error) {
+	reading := &definiteInbox{began: make(chan struct{})}
+	asked := context.WithValue(bounded, definiteInboxKey{}, reading)
+	reply, answered, err := boundedReading(bounded, nil, reading, func() (*nats.Msg, error) {
 		if watch.lost() {
 			return nil, ErrRequestLostWithConnection
 		}
-		return p.requestOnConnection(bounded, op, data, heartbeat)
+		return p.requestOnConnection(asked, op, data, heartbeat)
 	})
 	if !answered {
 		return nil, context.Cause(bounded)
@@ -316,17 +319,14 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 	inbox := conn.NewInbox()
 	requestCtx, unwatch := client.watchNotificationInbox(requestCtx, conn, inbox)
 	defer unwatch()
-	replies := make(chan *nats.Msg, 1)
+	replies := &notificationReplies{added: make(chan struct{}, 1)}
 	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
 		if status, _ := pullStatus(msg); op == "MSG.NEXT" && status == "" {
 			if _, delivered := p.own.Of(msg); !delivered {
 				return
 			}
 		}
-		select {
-		case replies <- msg:
-		case <-requestCtx.Done():
-		}
+		replies.add(msg)
 	})
 	if err != nil {
 		return nil, err
@@ -341,36 +341,70 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 		if err := conn.PublishRequest(subject, inbox, data); err != nil {
 			return nil, err
 		}
+		definiteInboxBegins(sendCtx)
+		beforeNotificationReplyReadForTest(p.name, inbox, replies)
 		return nextNotificationReply(sendCtx, replies, heartbeat)
 	})
 }
 
-func nextNotificationReply(ctx context.Context, replies <-chan *nats.Msg, heartbeat time.Duration) (*nats.Msg, error) {
+type notificationReplies struct {
+	mu     sync.Mutex
+	queued []*nats.Msg
+	added  chan struct{}
+}
+
+func (r *notificationReplies) add(msg *nats.Msg) {
+	r.mu.Lock()
+	r.queued = append(r.queued, msg)
+	r.mu.Unlock()
+	select {
+	case r.added <- struct{}{}:
+	default:
+	}
+}
+
+func (r *notificationReplies) take() (*nats.Msg, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.queued) == 0 {
+		return nil, false
+	}
+	msg := r.queued[0]
+	r.queued = r.queued[1:]
+	return msg, true
+}
+
+func (r *notificationReplies) next(ctx context.Context) (*nats.Msg, bool) {
+	for {
+		if msg, ok := r.take(); ok {
+			return msg, true
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		select {
+		case <-r.added:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func nextNotificationReply(ctx context.Context, replies *notificationReplies, heartbeat time.Duration) (*nats.Msg, error) {
 	for {
 		wait, cancel := ctx, func() {}
 		if heartbeat > 0 {
 			wait, cancel = context.WithTimeout(ctx, 2*heartbeat)
 		}
-		select {
-		case msg := <-replies:
-			cancel()
-			if status, _ := pullStatus(msg); status != pullStatusHeartbeat {
-				return msg, nil
-			}
-		case <-wait.Done():
-			cancel()
-			select {
-			case msg := <-replies:
-				if status, _ := pullStatus(msg); status != pullStatusHeartbeat {
-					return msg, nil
-				}
-				continue
-			default:
-			}
+		msg, read := replies.next(wait)
+		cancel()
+		if !read {
 			if cause := context.Cause(ctx); cause != nil {
 				return nil, cause
 			}
 			return nil, jetstream.ErrNoHeartbeat
+		}
+		if status, _ := pullStatus(msg); status != pullStatusHeartbeat {
+			return msg, nil
 		}
 	}
 }

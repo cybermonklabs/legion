@@ -60,5 +60,10 @@ func (j *writeReporter) awaitFirstWrite(publisher fastPublisher, answered <-chan
 	if publisher.IsClosed() {
 		return <-answered, true
 	}
+	select {
+	case got = <-answered:
+		return got, true
+	default:
+	}
 	return firstAnswer{}, false
 }

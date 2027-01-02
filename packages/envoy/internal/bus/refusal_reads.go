@@ -61,18 +61,27 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 }
 
 func refusalCallThen[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error), definitely func(sent error) (T, bool, error)) (T, error) {
-	own := make(chan error, 1)
+	type kept struct {
+		value T
+		err   error
+	}
+	own := make(chan kept, 1)
+	reading := &definiteInbox{began: make(chan struct{})}
 	value, err := refusalCall(r, ctx, func(r refusalReads) (T, error) {
+		r.servedJetStream = requestsCarrying(ctx, r.servedJetStream, func(under context.Context) context.Context {
+			return context.WithValue(under, answerInHandKey{}, reading)
+		})
 		value, err := send(r)
-		own <- err
+		own <- kept{value: value, err: err}
 		return value, err
 	})
-	select {
-	case sent := <-own:
-		if answer, definite, verdict := definitely(sent); definite {
+	if got, ok := afterItsRead(own, reading); ok {
+		if answer, definite, verdict := definitely(got.err); definite {
 			return answer, verdict
 		}
-	default:
+		if answeredBeside(got.err) {
+			return got.value, got.err
+		}
 	}
 	return value, err
 }
@@ -96,7 +105,13 @@ func refusedThenAgain[T any](r refusalReads, ctx context.Context, subjects func(
 	var named []string
 	return refusalCallThen(r, ctx, func(r refusalReads) (T, error) {
 		named = subjects(r)
-		return refusedByMatch(r.owner, r.conn, subjectIn(named), func() (T, error) { return send(r) }, nil, named...)
+		return refusedWhenArmed(r.owner, r.conn, subjectIn(named), func(sent *openPublish) (T, error) {
+			sent.arm()
+			r.servedJetStream = requestsCarrying(ctx, r.servedJetStream, func(under context.Context) context.Context {
+				return withOpenPublish(under, sent)
+			})
+			return send(r)
+		}, nil, named...)
 	}, func(sent error) (T, bool, error) {
 		owner := definiteOwner(r.owner, r.conn)
 		if again == nil && len(named) == 1 {
@@ -107,6 +122,17 @@ func refusedThenAgain[T any](r refusalReads, ctx context.Context, subjects func(
 		}
 		return definiteRepeat(ctx, owner, sent, again)
 	})
+}
+
+func requestsCarrying(ctx context.Context, js servedJetStream, carry func(context.Context) context.Context) servedJetStream {
+	if under, ok := js.(contextRequests); ok {
+		under.ctx = carry(under.ctx)
+		return under
+	}
+	if ctx.Done() == nil {
+		return js
+	}
+	return requestsUnder(carry(ctx), js)
 }
 
 func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, error) {

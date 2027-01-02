@@ -61,6 +61,7 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 	if err := conn.PublishMsg(request); err != nil {
 		return nil, Reconnecting(err)
 	}
+	definiteInboxBegins(ctx)
 	beforeOwnReplyReadForTest(request.Subject)
 	for {
 		message, err := replies.NextMsgWithContext(ctx)

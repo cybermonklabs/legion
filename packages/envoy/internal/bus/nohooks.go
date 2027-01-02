@@ -24,6 +24,12 @@ func beforeDefiniteInboxReadForTest(string, *nats.Subscription) {}
 
 func beforeOwnReplyReadForTest(string) {}
 
+func beforeNotificationReplyReadForTest(string, string, *notificationReplies) {}
+
+func beforeNamingForTest(context.Context, error) {}
+
+func answerInHandForTest(context.Context) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }
@@ -90,6 +96,8 @@ func (*clientTestHooks) beforeSubjectsKeptForTest() {}
 
 func (*clientTestHooks) forwardWaitBoundForTest(context.Context) {}
 
+func (*clientTestHooks) beforeForwardRepeatTakenForTest(func() bool) {}
+
 func (*clientTestHooks) beforeStoredReadSelectForTest(context.Context, func() bool) {}
 
 func (*Client) afterPublishTransportForTest(string, bool) {}
@@ -99,6 +107,8 @@ func (*Client) replyWaitBeginsForTest() {}
 func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
 func (*Client) beforeArmForTest(string) {}
+
+func (*Client) afterConfirmFlushForTest(string) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 

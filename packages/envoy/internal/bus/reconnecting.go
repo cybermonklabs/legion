@@ -223,7 +223,12 @@ func requestContext[O any](opts []O) context.Context {
 }
 
 func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
-	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
+	beforeNamingForTest(ctx, err)
+	if err == nil || serverAnswered(err) && !noResponder(err) {
+		answerInHand(ctx)
+		return err
+	}
+	if errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
 	unsent := func() bool {

@@ -177,6 +177,7 @@ type openPublish struct {
 	conn    *nats.Conn
 	matches func(subject string) bool
 	heard   chan struct{}
+	reading *definiteInbox
 
 	armed     bool
 	closed    bool
@@ -478,6 +479,7 @@ func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string
 		return value, owner.afterAnswer(cleared, err, true)
 	}
 	p := openPublishOn(conn, matches)
+	p.reading = &definiteInbox{began: make(chan struct{})}
 	defer p.close()
 	type answer struct {
 		value T
@@ -492,10 +494,8 @@ func refusedWhenArmed[T any](owner *Client, conn *nats.Conn, matches func(string
 	case got := <-answered:
 		return got.value, owner.afterAnswer(cleared, outcomeBeside(p, got.err), true)
 	case <-p.heardRefusal():
-		select {
-		case got := <-answered:
+		if got, ok := afterItsRead(answered, p.reading); ok {
 			return got.value, owner.afterAnswer(cleared, outcomeBeside(p, got.err), true)
-		default:
 		}
 		if release != nil {
 			go func() {
@@ -793,6 +793,28 @@ func afterItsRead[T any](answered <-chan T, reading *definiteInbox) (T, bool) {
 		return <-answered, true
 	default:
 		return none, false
+	}
+}
+
+type answerInHandKey struct{}
+
+func answerInHand(ctx context.Context) {
+	definiteInboxBegins(ctx)
+	openPublishIn(ctx).inHand()
+	reading, _ := ctx.Value(answerInHandKey{}).(*definiteInbox)
+	reading.inHand()
+	answerInHandForTest(ctx)
+}
+
+func (p *openPublish) inHand() {
+	if p != nil {
+		p.reading.inHand()
+	}
+}
+
+func (reading *definiteInbox) inHand() {
+	if reading != nil {
+		reading.once.Do(func() { close(reading.began) })
 	}
 }
 

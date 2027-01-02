@@ -2946,7 +2946,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	pending := &PendingForward{client: c, msg: forward, sent: sent, replies: replies, watch: watch, unconfirmed: err}
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+		if queued, _, pendingErr := replies.Pending(); pendingErr == nil && queued > 0 {
 			return pending, nil
 		}
 		err = outcomeBeside(sent, err)
@@ -3003,8 +3003,14 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if definite != nil {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
+					f.client.beforeForwardRepeatTakenForTest(func() bool { return len(definite) > 0 })
 					got := <-definite
-					return got.ack, got.err
+					if response, err = readyReply(f.replies); response == nil && err == nil {
+						return got.ack, got.err
+					}
+					again := make(chan forwardAnswer, 1)
+					again <- got
+					definite = again
 				}
 			} else if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
 				if response, err = readyReply(f.replies); response == nil && err == nil {

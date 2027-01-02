@@ -95,6 +95,30 @@ func beforeOwnReplyReadForTest(subject string) {
 	}
 }
 
+var notificationReplyRead atomic.Pointer[func(consumer, inbox string, replies *notificationReplies)]
+
+func beforeNotificationReplyReadForTest(consumer, inbox string, replies *notificationReplies) {
+	if read := notificationReplyRead.Load(); read != nil {
+		(*read)(consumer, inbox, replies)
+	}
+}
+
+type namingHoldKey struct{}
+
+func beforeNamingForTest(ctx context.Context, err error) {
+	if hold, ok := ctx.Value(namingHoldKey{}).(func(error)); ok {
+		hold(err)
+	}
+}
+
+type answerInHandHoldKey struct{}
+
+func answerInHandForTest(ctx context.Context) {
+	if hold, ok := ctx.Value(answerInHandHoldKey{}).(func(context.Context)); ok {
+		hold(ctx)
+	}
+}
+
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
@@ -135,7 +159,9 @@ type clientTestHooks struct {
 	definiteRefusedSelect  atomic.Pointer[func(context.Context, func() bool)]
 	definiteRefusedWake    atomic.Pointer[func(refusedWake)]
 	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
+	forwardRepeatTake      atomic.Pointer[func(queued func() bool)]
 	storedReadSelect       atomic.Pointer[func(ctx context.Context, answered func() bool)]
+	confirmFlushAnswered   atomic.Pointer[func(subject string)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -333,6 +359,12 @@ func (h *clientTestHooks) forwardWaitBoundForTest(bounded context.Context) {
 	}
 }
 
+func (h *clientTestHooks) beforeForwardRepeatTakenForTest(queued func() bool) {
+	if hook := h.forwardRepeatTake.Load(); hook != nil {
+		(*hook)(queued)
+	}
+}
+
 func (h *clientTestHooks) beforeStoredReadSelectForTest(ctx context.Context, answered func() bool) {
 	if hook := h.storedReadSelect.Load(); hook != nil {
 		(*hook)(ctx, answered)
@@ -369,6 +401,15 @@ func (c *Client) beforeArmForTest(subject string) {
 	}
 	if before := c.beforeArm.Load(); before != nil {
 		(*before)(subject)
+	}
+}
+
+func (c *Client) afterConfirmFlushForTest(subject string) {
+	if c == nil {
+		return
+	}
+	if answered := c.confirmFlushAnswered.Load(); answered != nil {
+		(*answered)(subject)
 	}
 }
 

@@ -134,7 +134,10 @@ func (c *Client) confirmFlushed(ctx context.Context, timeouts clock.Timeouts, co
 	if err := flushWithin(ctx, timeouts, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
-	return confirmPublished(ctx, conn, subject, before)
+	c.afterConfirmFlushForTest(subject)
+	reading, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	return confirmPublished(reading, conn, subject, before)
 }
 
 type flushFailed struct {
