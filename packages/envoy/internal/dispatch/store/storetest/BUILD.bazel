@@ -23,6 +23,7 @@ go_library(
         "event_recipients.go",
         "holds.go",
         "idle.go",
+        "item_locks.go",
         "judgements.go",
         "large_arguments.go",
         "later_policies_testhooks.go",

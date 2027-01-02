@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,7 +47,7 @@ func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill
 			writable = append(writable, row)
 		}
 		if len(writable) > 0 {
-			written, err := writeBlockRefBatch(ctx, database, writable)
+			written, err := retryBlockRefBatch(ctx, database, writable)
 			if err != nil {
 				return done, err
 			}
@@ -108,6 +111,29 @@ func blockNodeStands(alias string) string {
 			and block.state <> '` + graphstore.StateGone + `' limit 1), false)`
 }
 
+const blockRefBatchTries = 5
+
+var blockRefBatchBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: time.Second}
+
+func retryBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
+	var written int64
+	for try := 1; ; try++ {
+		now, err := writeBlockRefBatch(ctx, database, batch)
+		written += now
+		if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			return written, err
+		}
+		if try == blockRefBatchTries {
+			first := batch[0]
+			return 0, fmt.Errorf("the batch from reference %q of block %s to %s %s on deadlocked %d times; every batch before it is written, and another run goes on from it: %w",
+				first.kind, first.address, first.toKind, first.toID, try, err)
+		}
+		if err := clock.Real().Sleep(ctx, blockRefBatchBackoff.Ceiling(try)); err != nil {
+			return 0, fmt.Errorf("wait before a deadlocked block reference batch is tried again: %w", err)
+		}
+	}
+}
+
 func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (written int64, err error) {
 	documents := func(batch []blockRefRow) []string {
 		documents := make([]string, len(batch))
@@ -122,6 +148,9 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 		},
 		func(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
 			if err := lockBlockIndexRows(ctx, tx, documents(batch)); err != nil {
+				return err
+			}
+			if err := lockBlockRefSources(ctx, tx, batch); err != nil {
 				return err
 			}
 			held, err := writeHeldBlockRefs(ctx, tx, batch)
@@ -171,6 +200,18 @@ func writeHeldBlockRefs(ctx context.Context, tx pgx.Tx, batch []blockRefRow) (in
 		return 0, fmt.Errorf("name the nodes of a block reference batch on their rows: %w", err)
 	}
 	return int64(len(held)), nil
+}
+
+func lockBlockRefSources(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
+	var inputs store.GraphSourceLockInputs
+	for _, row := range batch {
+		inputs.TupleFromKinds = append(inputs.TupleFromKinds, refs.BlockNodeKind)
+		inputs.TupleFromIDs = append(inputs.TupleFromIDs, row.address)
+		inputs.TupleKinds = append(inputs.TupleKinds, row.kind)
+		inputs.TupleToKinds = append(inputs.TupleToKinds, row.toKind)
+		inputs.TupleToIDs = append(inputs.TupleToIDs, row.toID)
+	}
+	return store.LockGraphSources(ctx, tx, inputs)
 }
 
 func heldBlockRefRows(ctx context.Context, tx pgx.Tx, batch []blockRefRow) ([]blockRefRow, error) {

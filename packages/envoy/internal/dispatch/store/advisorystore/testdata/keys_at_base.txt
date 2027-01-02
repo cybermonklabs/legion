@@ -217,3 +217,6 @@ person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|E
 # captured at 27891442ab42 (standalone SQL capture on an isolated database)
 source-value|exclusive|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ExclusiveLock
 source-value|shared|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ShareLock
+# captured at 49ba8b481bed (standalone SQL capture on an isolated database)
+agent-thread-root|exclusive|transaction|root=40000000-0000-4000-8000-000000000001|advisory|1146309971|997483076|2|ExclusiveLock
+agent-thread-root|shared|transaction|root=40000000-0000-4000-8000-000000000001|advisory|1146309971|997483076|2|ShareLock

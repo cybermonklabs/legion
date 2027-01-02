@@ -3,11 +3,43 @@
 package store
 
 import (
+	"flag"
 	"io/fs"
 	"os"
 	"strings"
 	"testing"
 )
+
+var updateJoinedRowSecurity = flag.Bool("update-joined-row-security", false, "Write the joined row-security migrations, and no migration below them")
+
+func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	sources, err := GraphSourceLockMigration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, err := RowSecurityJoinedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range append([]RowSecurityMigration{sources, ItemValueLockMigration()}, joined...) {
+		for direction, rendered := range map[string]string{"up": migration.Up, "down": migration.Down} {
+			path := "migrations/" + migration.Name + "." + direction + ".sql"
+			if *updateJoinedRowSecurity {
+				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			held, err := migrationFiles.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(held) != rendered {
+				t.Errorf("%s differs from its renderer; write it with -run '^%s$' -update-joined-row-security", path, t.Name())
+			}
+		}
+	}
+}
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {

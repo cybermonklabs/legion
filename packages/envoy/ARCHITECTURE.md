@@ -2261,6 +2261,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The repository lock and correction writes share that transaction's 15-second deadline.
   Only the refresh writes the later batches, each in a transaction of its own, and `repository_default_branches.corrections_after` keeps the place, so a request that changes a branch waits for one batch however many finished pull requests the repository has.
   They need no answer of GitHub and have a time of their own after the reads, so a repository that the App has lost still gets them, and reads that hang do not hold them back.
+  A plan that binds pull requests takes their repositories' shared locks in a fixed order before the pull request and issue-owner locks, since a default-branch correction takes its repository's exclusive lock before correcting the issues' events.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   The partitions of `meaning_vectors` are the exception: after the other freezes, the same pass vacuums each of them, with index cleanup, whose freeze is due or whose dead rows autovacuum leaves for too long.
@@ -2318,6 +2319,33 @@ The six share one module, which pins their dependency versions, and one image; t
   Dispatch and a listener that does not know the notes pass over them.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
+
+- The triggers that give a row its keys are made from one list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), and nothing reads those keys yet.
+  The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
+  A link that says who wrote, answered, decided, kept or removed an item, or whose agent a session is, asks for no right on that person: whoever reads the item or the agent reads this there.
+  Every other link to a person is for that person.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
+  Every other row goes the full way, which finds the locks of the short way held in the same order.
+  A write that states nodes or tuples first locks the rows that their stamps read, in one statement and in the order of that list (`store.QueueGraphSourceLocks`), so two writes that cite each other's items cannot deadlock in their stamps.
+
+- A row that finds its source by a value, such as an issue's key, a document's address or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  A row takes it in shared mode for each source that it does not find; the insert of the source takes it alone.
+  A write that stores a graph node before the node's own row, or several components at once, takes the locks of its new rows alone before the first of them (`store.QueueNewNames`), so it waits for no row while it keeps another writer waiting.
+  The lock on a pull request's number comes after the lock on its head, the owners of the issues that the write credits or notifies and its head rows, and before its item, its runs and its stored deliveries (`delivery/item_locks.go`, `store/pull_request_item_locks.go`).
+  The stamp of a stack lending takes the lock on its items too, which is late where the transaction already holds another lending, so its writer takes the items of all its pull requests before the first (`store.LockItemsOfRows`).
+
+- A stored row about a pull request belongs to no project of its own: a head (`pull_request_heads`), the item (`pull_request_items`) and a stack lending (`merge_window_stack_lending`).
+  It stores the projects whose issues claim that pull request, and two flags: whether no own word of a pull request names an issue, and whether some of those words are not read yet.
+  A null flag means that the row is not filled.
+  The server writes a head with an insert that turns into an update, and PostgreSQL stamps the proposed row first, so that stamp takes the keys of the stored row (`Upserted`).
+  The other rows about a repository, such as a run, a deploy, a commit or a record of the merge queue, store no keys.
+
+- A row that names an item which is not found takes a marker as its target, and no project's key can be one.
+  `*` stands on a link whose source is not found (`priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one: such a row can name a hidden item, so it is for a reader who sees every project.
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`): it is for nobody, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp gives it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
   The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
@@ -2908,7 +2936,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
   `pull_request_moves_owed`, the nearest table, says only that a pull request is owed, while a mark also keeps what a deleted row named.
-  A transaction that locks head rows and their item takes the heads first, in the order of their names, and a write under another spelling locks no head but its own.
+  A transaction that locks head rows and their item takes the heads first, in the order of their names, even where it holds the item's own key.
+  A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling.
   While something is hidden from somebody, a request that left a mark through the request pool settles it after its commit, for at most 2 seconds.
   No server opens that pool yet, so a `worker` settles every mark.
   The trigger names the writer in a notice to its connection, so a transaction that left no mark asks nothing more.

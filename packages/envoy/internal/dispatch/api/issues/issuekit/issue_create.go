@@ -447,21 +447,23 @@ func (s *Server) CreateIssue(ctx context.Context, writer core.IssueWriter, input
 	if err != nil {
 		return CreatedIssue{}, err
 	}
-	// The issue's node and its spec's node go in before the two rows, in one write that takes
-	// them in the store's order, each in the issue's project; what that write states waits for
-	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline
-	// writes, before the ledger's: the spec's version and block index run at Commit, and the
-	// index's projection rows name the spec's node. The node write and the issue's row go to the
-	// server as one batch (store.WriteBatch), the node write first: the node write adds no round
-	// trip while the create holds its transaction id, which the xid window tests count.
+	// The issue's node and its spec's node go in before the two rows, in one write that takes them
+	// in the store's order, each in the issue's project; what that write states waits for the
+	// issue.created event below (graphstore.QueueCaused). It is one of the create's inline writes,
+	// before the ledger's: the spec's version and block index run at Commit, and the index's
+	// projection rows name the spec's node. The node write and the issue's row go to the server as
+	// one batch (store.WriteBatch), the locks on the two names ahead and then the node write: the
+	// node write adds no round trip while the create holds its transaction id, which the xid window
+	// tests count.
 	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
 		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", store.LimitSaveLocks)
+		store.QueueNewNames(b, store.NewNames{Parent: "issues", Names: []string{key}}, store.NewNames{Parent: "artifacts", Names: []string{specRef}})
+		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)

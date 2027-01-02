@@ -306,6 +306,8 @@ func queuePullRequestRowLocks(batch *store.LockBatch, pulls ...PullRequestKey) {
 	for i, pull := range pulls {
 		repos[i], numbers[i] = pull.Repo, pull.Number
 	}
+	store.QueueLockWait(batch, "lock the heads of the deliveries", headsAheadOfDeliveries, repos, numbers)
+	batch.QueueExec("lock the numbers of the deliveries", numbersAheadOfDeliveries, repos, numbers)
 	store.QueueLockWait(batch, "lock the head, item and run rows", `
 	with moved as materialized (
 		select d.repo, d.number from unnest($1::text[], $2::int[]) given(repo, number)

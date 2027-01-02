@@ -3,6 +3,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,49 +11,48 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	passingBroadcast = "7d000000-0000-4000-8000-000000000001"
-	passingItem      = "7d000000-0000-4000-8000-000000000002"
-	passingWriter    = `'{"kind":"user","id":"carol"}'`
-)
+const passingWriter = `'{"kind":"user","id":"carol"}'`
 
-// TestAnInsertPassesKeysOnToABroadcastAlone puts a function that fails in the place of each propagation. The control
-// changes each stored row, which calls it.
-func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
+// TestAnInsertPassesKeysOnWhereAnEarlierRowCanNameIt puts a function that fails in the place of each propagation. A node of the
+// graph is written before its document, comment or message, and no row names an event before it is stored. The control changes
+// each stored row, which calls the propagation.
+func TestAnInsertPassesKeysOnWhereAnEarlierRowCanNameIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	changeRow(t, database, `insert into broadcasts (id, author, body, delivery) values ($1, `+passingWriter+`, 'to all', 'btw')`, passingBroadcast)
+	insert := func(table string, place int) string {
+		id := fmt.Sprintf("'7d000000-0000-4000-8000-%012d'", place)
+		return map[string]string{
+			"artifacts": fmt.Sprintf(`insert into artifacts (id, project_key, slug, name, kind, created_by) values (%s, 'SEEDA', 'passing-%d', 'Passing', 'doc', %s)`, id, place, passingWriter),
+			"comments":  fmt.Sprintf(`insert into comments (id, issue_key, author, body) values (%s, 'KEYCASE-1', %s, 'a word')`, id, passingWriter),
+			"events": fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+				values ('KEYCASE-1', %d, 'comment.created', %s, jsonb_build_object('id', %s), false)`, place, passingWriter, id),
+			"messages": fmt.Sprintf(`insert into messages (id, issue_key, author, body) values (%s, 'KEYCASE-1', %s, 'a word')`, id, passingWriter),
+		}[table]
+	}
+	for _, name := range insertPassTables {
+		changeRow(t, database, insert(name, 1))
+	}
 	for _, name := range insertPassTables {
 		changeRow(t, database, `create or replace function public.`+name+`_row_security_propagate() returns trigger language plpgsql as
 			$$ begin raise exception 'the propagation was called'; end $$`)
 	}
-	called := func(statement string, args ...any) bool {
+	called := func(statement string) bool {
 		t.Helper()
-		_, err := database.Pool.Exec(t.Context(), statement, args...)
+		_, err := database.Pool.Exec(t.Context(), statement)
 		if err != nil && !strings.Contains(err.Error(), "the propagation was called") {
 			t.Fatalf("%s: %v", statement, err)
 		}
 		return err != nil
 	}
-	inserts := map[string]string{
-		"artifacts": `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1, 'SEEDA', 'passing', 'Passing', 'doc', ` + passingWriter + `)`,
-		"comments":  `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', ` + passingWriter + `, 'a word')`,
-		"events": `insert into events (issue_key, seq, type, actor, payload, notify)
-			values ('KEYCASE-1', 1, 'comment.created', ` + passingWriter + `, jsonb_build_object('id', $1::text), false)`,
-		"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', ` + passingWriter + `, 'a word')`,
-	}
 	for _, name := range insertPassTables {
-		if called(inserts[name], passingItem) {
-			t.Errorf("an insert into %s calls the propagation", name)
+		if calls, want := called(insert(name, 2)), name != "events"; calls != want {
+			t.Errorf("an insert into %s calls the propagation: %t, want %t", name, calls, want)
 		}
 		key := RowSecurityClasses[name].KeyColumn()
 		if !called(`update ` + name + ` set ` + key + ` = ` + key) {
 			t.Errorf("control: an update of %s does not call the propagation", name)
 		}
-	}
-	if !called(`insert into messages (author, body, target, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'session:dave', $1, 0)`, passingBroadcast) {
-		t.Error("the insert of a broadcast's message does not call the propagation, so the broadcast takes nobody's keys")
 	}
 }
 

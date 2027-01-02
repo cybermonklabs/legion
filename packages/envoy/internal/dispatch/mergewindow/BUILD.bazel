@@ -114,6 +114,7 @@ go_test(
         "head_title_test.go",
         "information_test.go",
         "issue_key_answer_test.go",
+        "item_locks_test.go",
         "journal_prune_test.go",
         "lock_waits_test.go",
         "main_test.go",

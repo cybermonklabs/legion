@@ -40,7 +40,7 @@ func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
 
 // RowSecurityErrorAuthorMarkDownSQL renders that function as it was before.
 func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
-	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, nil), nil
+	return beforeDirectPosts(releasedRegistry).commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
 
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
@@ -113,9 +113,9 @@ func contentFinalRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentInstalledRegistry())
 }
 
-// contentNewestRegistry is what every file together installs. The joined stage has no file yet.
+// contentNewestRegistry is what the files before the joined stage install together.
 func contentNewestRegistry() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(RowSecurityClasses)))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(releasedRegistry)))
 }
 
 func activePropagationTables(classes RowSecurityList) []string {
@@ -253,7 +253,7 @@ var commentSideTables = []string{"comment_mentions", "comment_deliveries"}
 func RowSecurityErrorAuthorMarkSQL() (string, error) {
 	return `-- No comment list shows who wrote a delivery's error text. So a change of error_author alone, which the key fill makes on
 -- older rows, leaves the list's mark and its ETag as they were.
-` + beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
+` + beforeDirectPosts(releasedRegistry).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
 }
 
 func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, error) {
@@ -315,14 +315,12 @@ func sourceRuleKeyCheck(table RowSecurityTable) string {
 		" and target_owner_required is not null and target_parties is not null and source_rule_required is not null and words_unread is not null"
 }
 
-func sourceRuleFill(name string) string { return name + "_source_rule" }
-
 func (l RowSecurityList) leftToFill(name string) string {
 	if !l[name].SourceRule || !slices.ContainsFunc(l[name].edges(), func(edge RowSecurityParent) bool { return l[edge.Table].LeavesUnfilled }) {
 		return ""
 	}
 	return "tg_op = 'UPDATE' and (" + l.unfilledRow(name, "old") + ") and current_setting('" + keyFillTable + "', true) is distinct from '" + name +
-		"' and not exists (select from public.key_fills fill where fill.table_name = '" + sourceRuleFill(name) + "' and fill.done_at is not null)"
+		"' and not exists (select from public.key_fills fill where fill.table_name = '" + l.sourceRuleFill(name) + "' and fill.started_at is not null)"
 }
 
 func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) string {
@@ -330,7 +328,7 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 	for _, step := range steps {
 		if !step.above && l[parent].SourceRule && l[step.table].SourceRuleFor != "" {
 			fmt.Fprintf(&waiting, " and not (fill.table_name = '%s' and fill.done_at is not null and not exists (select from public.key_fills own where own.table_name = '%s' and own.started_at is not null))",
-				step.table, sourceRuleFill(step.table))
+				step.table, l.sourceRuleFill(step.table))
 		}
 	}
 	return waiting.String()
@@ -347,7 +345,7 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(releasedRegistry)))
 	for name, table := range droppedTables {
 		if table.Leaving == "" {
 			classes[name] = table
@@ -371,7 +369,7 @@ func withDeclaredSurfaces(classes RowSecurityList) RowSecurityList {
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := beforeRelationships(source)
 	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
 	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
 	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
@@ -431,7 +429,7 @@ const checkInTableMigration = "20270101114856_check_ins"
 
 func checkInRowSecuritySQL() (string, error) {
 	const name = "check_ins"
-	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+	classes := RowSecurityList{name: releasedRegistry[name], "issues": releasedRegistry["issues"]}
 	statements, err := rowSecuritySQL(classes, []string{name})
 	if err != nil {
 		return "", err
@@ -461,14 +459,14 @@ func RowSecurityCheckInEventsSQL() (string, error) {
 		"--\n" +
 		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
 		"-- content stages made stay as they are.\n"
-	return eventsStampSQL(head, beforeDirectPosts(RowSecurityClasses))
+	return eventsStampSQL(head, beforeDirectPosts(releasedRegistry))
 }
 
 // RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
 func RowSecurityCheckInEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
 		"-- Run it only once no process serves a build that writes check-in events.\n"
-	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(RowSecurityClasses)))
+	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(releasedRegistry)))
 }
 
 const milestoneEventsMigration = "20270102002730_events_milestone_judged"

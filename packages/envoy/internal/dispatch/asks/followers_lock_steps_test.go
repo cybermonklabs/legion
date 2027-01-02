@@ -31,7 +31,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 		node := graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent)
 		hold := &lockstep.Hold{
 			Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
-			Kind: node.Type.Kind(), ID: node.ID, Statement: "with graph_nodes_written as (",
+			Kind: node.Type.Kind(), ID: node.ID, Statement: "with graph_sources_locked as materialized (",
 		}
 		lockstep.Begin(t, database, hold)
 		if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {
@@ -47,7 +47,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 		requireFollowerNode(t, database, who.ID, followLockEvent)
 	})
 
-	t.Run("a follow of a session the store holds takes no row of it and Caused moves nothing", func(t *testing.T) {
+	t.Run("a follow of a session the store holds waits for no write of its node row and Caused moves nothing", func(t *testing.T) {
 		who := model.Actor{Kind: "session", ID: "follow-lock-known"}
 		writeFollowLockNode(t, database, graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent))
 		holder, err := database.Pool.Begin(ctx)
@@ -55,8 +55,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("begin the holder of the session's node row: %v", err)
 		}
 		defer holder.Rollback(ctx)
-		if _, err := holder.Exec(ctx, `select 1 from graph_nodes where kind = $1 and id = $2 for update`,
-			graphstore.KindSession, who.ID); err != nil {
+		if _, err := holder.Exec(ctx, graphstore.NodeRowLockSQL, graphstore.KindSession, who.ID); err != nil {
 			t.Fatalf("hold the session's node row: %v", err)
 		}
 		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {
@@ -74,7 +73,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 				t.Fatalf("read what the follow waits on: %v", err)
 			}
 			if queued {
-				t.Fatalf("the follow of a session the store holds queued behind the transaction holding its node row, at %q: the node arm upserts `do nothing`, which locks no row that is already there, and Caused moves only a node its follow made",
+				t.Fatalf("the follow of a session the store holds queued behind the transaction holding its node row, at %q: a follow locks the node for key share, which waits only for a change of who may see the session, and Caused moves only a node its follow made",
 					lockstep.WaitingStatement(t, database, pid))
 			}
 			return nil, false

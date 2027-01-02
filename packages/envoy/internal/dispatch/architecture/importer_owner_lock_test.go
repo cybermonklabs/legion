@@ -133,3 +133,51 @@ func TestAnImportWaitsForItsProjectHoldingNoTransactionID(t *testing.T) {
 		})
 	}
 }
+
+// An import that waits for the name of one component holds the lock on no other, so a write that names both can go on.
+func TestAnImportWaitsForTheNameOfAComponentHoldingNoOther(t *testing.T) {
+	t.Parallel()
+	fake := &fakeSource{t: t, commit: commitTwo, files: map[string]string{}}
+	ids := []string{"api", "client", "queue"}
+	for _, id := range ids {
+		fake.files[id+".md"] = "---\ntitle: " + id + "\n---\nA component.\n"
+	}
+	importer, database := newImporterFixture(t, fake)
+	importer.store = storetest.SingleConnection(t, database)
+	window := importWindow{importer: importer, database: database, before: projectEvents(t, database)}
+	if err := importer.store.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&window.pid); err != nil {
+		t.Fatalf("read the importer's backend: %v", err)
+	}
+	holder := beginHolder(t, database)
+	var inOrder []string
+	if err := holder.QueryRow(t.Context(), `select array_agg(id order by `+store.ValueLockKey("components", "'CORE/' || id")+`) from unnest($1::text[]) id`, ids).Scan(&inOrder); err != nil {
+		t.Fatal(err)
+	}
+	if inOrder[0] == ids[0] {
+		t.Fatalf("the locks on the names come in the order %v, so this test cannot tell it from the order of the files", inOrder)
+	}
+	take := func(id string) (taken bool) {
+		t.Helper()
+		if err := holder.QueryRow(t.Context(), `select pg_try_advisory_xact_lock_shared($1, `+store.ValueLockKey("components", "'CORE/' || $2::text")+`)`,
+			store.ValueLockNamespace, id).Scan(&taken); err != nil {
+			t.Fatal(err)
+		}
+		return taken
+	}
+	if !take(inOrder[0]) {
+		t.Fatalf("the name %s is not free", inOrder[0])
+	}
+	answered := window.start(t.Context(), window.sync)
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, window.pid, answered); early {
+		t.Fatalf("the import answered %+v while the name %s was held", answer, inOrder[0])
+	}
+	for _, id := range inOrder[1:] {
+		if !take(id) {
+			t.Errorf("the import holds the name %s while it waits for %s", id, inOrder[0])
+		}
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	window.requireImported(t, testwait.Receive(t, "the import to answer once the names were free", answered))
+}

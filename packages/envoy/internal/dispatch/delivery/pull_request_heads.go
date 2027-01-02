@@ -489,6 +489,9 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head.itemSources()); err != nil {
 		return headWritten{}, err
 	}
+	if err := lockHeadNumber(ctx, tx, head.Repo, head.Number); err != nil {
+		return headWritten{}, fmt.Errorf("lock the number of %s#%d: %w", head.Repo, head.Number, err)
+	}
 	if !stored && head.attributionCheck != nil {
 		credited, uncredited := head.attributionRules()
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,

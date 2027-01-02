@@ -21,6 +21,8 @@ var relationshipRelations = []string{
 	"pull_request_window_files", "refs", "repo_projects", "workflow_nodes", "workflow_tuples",
 }
 
+const policyLater = "their rows store whose they are, and no policy asks for it yet"
+
 func init() {
 	for _, name := range relationshipRelations {
 		if table, found := RowSecurityClasses[name]; found {

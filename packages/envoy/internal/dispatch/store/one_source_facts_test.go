@@ -372,21 +372,38 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 			name     string
 			rowFirst bool
 		}{{"the row is judged first", true}, {"the graph is judged first", false}} {
+			// A fact about a node that is not stored yet is older than the node's own facts, and the guard takes the newest.
+			if test.node == "" && !order.rowFirst {
+				continue
+			}
 			t.Run(test.name+", "+order.name, func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
 				seedCommandBar(t, database)
 				execFixture(t, t.Context(), database, "seed a node without a row", test.node)
-				first, second := openFactsWriter(t, database, test.row), openFactsWriter(t, database, test.change)
+				before, after := test.row, test.change
 				if !order.rowFirst {
-					first, second = second, first
+					before, after = after, before
 				}
 				ctx := context.WithoutCancel(t.Context())
+				first, second := openFactsWriter(t, database, before), openFactsWriter(t, database, "")
+				// A new row locks its node to give it the row's keys, so the second writer can wait before its commit.
+				stating := &factsWriter{tx: second.tx, backend: second.backend, ended: make(chan struct{})}
+				stating.untilItEndsOrWaits(t, database, func() error {
+					_, err := second.tx.Exec(ctx, after)
+					return err
+				})
 				first.untilItEndsOrWaits(t, database, func() error {
 					_, err := first.tx.Exec(ctx, `set constraints all immediate`)
 					return err
 				})
-				second.untilItEndsOrWaits(t, database, func() error { return second.tx.Commit(ctx) })
+				second.untilItEndsOrWaits(t, database, func() error {
+					<-stating.ended
+					if stating.err != nil {
+						return stating.err
+					}
+					return second.tx.Commit(ctx)
+				})
 				<-first.ended
 				if first.err == nil {
 					first.err = first.tx.Commit(ctx)
@@ -401,6 +418,8 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	}
 }
 
+// TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet: a new row gives its node its keys and a new fact takes the keys of
+// its node, so the first writer can wait for the one who replaces the node, before the guard judges it.
 func TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, seed, replace, first, last, constraint, id string }{
@@ -422,9 +441,9 @@ func TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet(t *testing.T)
 			seedCommandBar(t, database)
 			execFixture(t, t.Context(), database, "seed a node", test.seed)
 			ctx := context.WithoutCancel(t.Context())
-			replacing, first, last := openFactsWriter(t, database, test.replace), openFactsWriter(t, database, test.first), openFactsWriter(t, database, "")
+			replacing, first, last := openFactsWriter(t, database, test.replace), openFactsWriter(t, database, ""), openFactsWriter(t, database, "")
 			first.untilItEndsOrWaits(t, database, func() error {
-				_, err := first.tx.Exec(ctx, `set constraints all immediate`)
+				_, err := first.tx.Exec(ctx, test.first+`; set constraints all immediate`)
 				return err
 			})
 			replacing.untilItEndsOrWaits(t, database, func() error { return replacing.tx.Commit(ctx) })
@@ -464,10 +483,10 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 		steps      []step
 	}{
 		{"a row is added, then a fact about its node", runNodeSQL(factsNewRun, factsNewRun), []step{
-			{rowWriter, factsOlderServerWrites}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {rowWriter, commit}, {graphWriter, commit},
+			{rowWriter, factsOlderServerWrites}, {rowWriter, commit}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit},
 		}},
 		{"a fact about a node, then its row is added", runNodeSQL(factsNewRun, factsNewRun), []step{
-			{rowWriter, factsOlderServerWrites}, {graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit}, {rowWriter, commit},
+			{graphWriter, conversationFactSQL(factsNewRun, factsOther)}, {graphWriter, commit}, {rowWriter, factsOlderServerWrites}, {rowWriter, commit},
 		}},
 		{"a row moves to a conversation while the one before is stated again", "", []step{
 			{rowWriter, `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' where id = '` + factsRun + `';` + conversationFactSQL(factsRun, factsOther)},
@@ -490,6 +509,9 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 						t.Fatal(err)
 					}
 					t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
+					if _, err := tx.Exec(t.Context(), `select from projects`); err != nil {
+						t.Fatal(err)
+					}
 					writers[i] = tx
 				}
 				for _, step := range test.steps {
@@ -513,12 +535,14 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 	}
 }
 
+// TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow leaves the node of the new row alone: a row that comes after its node gives
+// the node its keys, and waits for whoever writes the node.
 func TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedCommandBar(t, database)
 	execFixture(t, t.Context(), database, "seed a node without a row", runNodeSQL(factsNewRun, factsNewRun))
-	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction'; update going_requests set words = 'x'; update going_runs set words = 'x'`)
+	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind = 'interaction' and id <> '`+factsNewRun+`'; update going_requests set words = 'x'; update going_runs set words = 'x'`)
 	for _, test := range []struct{ name, write string }{
 		{"a fact about a short answer", conversationFactSQL(factsRequest, factsRun)},
 		{"a fact about a queued run", conversationFactSQL(factsRun, factsRun)},

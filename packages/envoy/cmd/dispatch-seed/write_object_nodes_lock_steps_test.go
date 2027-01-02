@@ -41,7 +41,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		for index, planned := range f.run.plan.issues {
 			nodes[index] = graphstore.IssueNode(planned.Key, seedLockProject, seedAuthor, planned.CreatedAt)
 		}
-		first := f.run.plan.issues[0]
 		f.followObjectBatch(t, objectBatch{
 			run:       "the issue batch",
 			table:     "issues",
@@ -49,9 +48,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			upper:     nodes[0],
 			lower:     nodes[1],
 			firstRow:  `copy "issues"`,
-			rowLabel:  "the issues row of " + first.Key,
-			holdRow:   `insert into issues (key, project_key, number, title, created_by, rank) values ($1, $2, $3, 'held', $4::jsonb, 'held')`,
-			rowArgs:   []any{first.Key, seedLockProject, first.Number, seedActor},
 			write:     f.run.writeIssues,
 			keyColumn: "key",
 		})
@@ -70,7 +66,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		for index, planned := range f.run.plan.asks {
 			nodes[index] = graphstore.AskNode(planned.ID, f.run.itemProject(planned.Issue, planned.Document), nil, seedAuthor, planned.CreatedAt)
 		}
-		first := f.run.plan.asks[0]
 		f.followObjectBatch(t, objectBatch{
 			run:       "the ask batch",
 			table:     "asks",
@@ -78,9 +73,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			upper:     nodes[0],
 			lower:     nodes[1],
 			firstRow:  "insert into asks (",
-			rowLabel:  "the asks row of " + first.ID,
-			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question', null)`,
-			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeAsks,
 			keyColumn: "id",
 		})
@@ -101,7 +93,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			nodes[index], _ = graphstore.CommentFacts(nil, planned.ID, seedAuthor, planned.CreatedAt, graphstore.NoEvent,
 				"", "", f.run.itemProject(planned.Issue, -1), nil)
 		}
-		first := f.run.plan.messages[0]
 		f.followObjectBatch(t, objectBatch{
 			run:       "the thread-post batch",
 			table:     "comments",
@@ -109,9 +100,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			upper:     nodes[0],
 			lower:     nodes[1],
 			firstRow:  "insert into comments (",
-			rowLabel:  "the comments row of " + first.ID,
-			holdRow:   `insert into comments (id, issue_key, author, body, created_at, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', $4, null)`,
-			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeMessages,
 			keyColumn: "id",
 		})
@@ -131,9 +119,6 @@ type objectBatch struct {
 	owner        ownerLock
 	upper, lower graphstore.Node
 	firstRow     string
-	rowLabel     string
-	holdRow      string
-	rowArgs      []any
 	write        func(context.Context) error
 	keyColumn    string
 }
@@ -151,7 +136,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		hold := &lockstep.Hold{
 			Name: "the node row of " + held.Type.Kind() + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
 			Kind: held.Type.Kind(), ID: held.ID, Statement: seedNodeWrite,
-			Unlocked: []string{"graph_tuples", batch.table},
+			Unlocked: []string{"graph_tuples"},
 		}
 		lockstep.Begin(t, f.database, hold)
 		holdNewSeedLockNode(t, hold.Tx, held)
@@ -160,24 +145,24 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	lower, upper := node(batch.lower), node(batch.upper)
 	tuples := &lockstep.Hold{
 		Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
-		Statement: seedTupleAppend, Unlocked: []string{batch.table},
+		Statement: seedTupleAppend,
 	}
 	lockstep.Begin(t, f.database, tuples)
 	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
 		t.Fatalf("hold the writes of graph_tuples: %v", err)
 	}
-	row := &lockstep.Hold{
-		Name: batch.rowLabel, Step: lockstep.StepProjection, Taken: true, Names: upper,
+	rows := &lockstep.Hold{
+		Name: "the writes of " + batch.table, Step: lockstep.StepProjection, Taken: true, Names: upper,
 		Statement: batch.firstRow,
 	}
-	lockstep.Begin(t, f.database, row)
-	if _, err := row.Tx.Exec(ctx, batch.holdRow, batch.rowArgs...); err != nil {
-		t.Fatalf("hold %s: %v", batch.rowLabel, err)
+	lockstep.Begin(t, f.database, rows)
+	if _, err := rows.Tx.Exec(ctx, "lock table "+batch.table+" in share mode"); err != nil {
+		t.Fatalf("hold %s: %v", rows.Name, err)
 	}
-	holds := []*lockstep.Hold{owner, upper, lower, tuples, row}
+	holds := []*lockstep.Hold{owner, upper, lower, tuples, rows}
 	pid, done := f.startWrite(t, batch.write)
 	queued := lockstep.Follow(t, f.database, batch.run, pid, done, holds)
-	want := []*lockstep.Hold{lower, upper, tuples, row}
+	want := []*lockstep.Hold{lower, upper, tuples, rows}
 	if batch.owner.taken {
 		want = append([]*lockstep.Hold{owner}, want...)
 	}

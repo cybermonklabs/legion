@@ -276,6 +276,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
 		return TakeOf(&GoingPlanWrites, mode, Transaction, in["run"])
+	case &AgentThreadRoot:
+		return take(&AgentThreadRoot, mode, Transaction, in["root"], AgentThreadRootNamespace, in["root"])
 	case &ExternalLink:
 		return TakeOf(&ExternalLink, Exclusive, Transaction, in["link"])
 	case &ProvenSessions:
@@ -537,6 +539,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case function == "events_row_security_stamp":
 		statement := triggerFunctionTake(t, pool, function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
 		_, err = q.Exec(ctx, statement, want.input["session"])
+		must(t, err)
+	case function == "user_agent_comment_thread_dismissed_clear":
+		statement := triggerFunctionTake(t, pool, function, `perform (pg_advisory_xact_lock_shared\(1146309971, .*\));`, "v_root::text")
+		_, err = q.Exec(ctx, statement, want.input["root"])
 		must(t, err)
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)

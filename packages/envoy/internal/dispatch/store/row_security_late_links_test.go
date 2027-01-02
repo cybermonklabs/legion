@@ -3,6 +3,8 @@
 package store
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -124,57 +126,55 @@ func TestALinkWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 	}
 }
 
-// TestTheComparisonFindsALinkThatOverlapsTheInsertOfItsItem covers the one order that the insert cannot repair: neither
-// transaction sees the other's row.
+// TestTheComparisonFindsALinkThatOverlapsTheInsertOfItsItem stores a link from each table and the issue that it names in two
+// transactions at once, in both orders. The later one waits for the other and sees its row, so the link takes the issue's
+// project. In the control the insert of the issue takes no lock on its name: neither transaction then sees the other's row,
+// and the comparison finds each link.
 func TestTheComparisonFindsALinkThatOverlapsTheInsertOfItsItem(t *testing.T) {
 	t.Parallel()
-	for _, order := range []struct {
-		name      string
-		itemFirst bool
-	}{
-		{"the text writes first", false},
-		{"the issue writes first", true},
-	} {
-		t.Run(order.name, func(t *testing.T) {
-			t.Parallel()
-			database, classes := openLateLinkStore(t)
-			ctx := testwait.Context(t)
-			begin := func() pgx.Tx {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatal(err)
+	const insertIssue = `insert into issues (key, project_key, number, title, rank, created_by)
+		values ($1, 'HIDE', split_part($1, '-', 2)::int, 'Hidden', 'V', '{"kind":"user","id":"dave"}')`
+	for _, issueFirst := range []bool{false, true} {
+		for _, control := range []bool{false, true} {
+			t.Run(fmt.Sprintf("issue first %t, control %t", issueFirst, control), func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				database, classes := openLateLinkStore(t)
+				if control {
+					changeRow(t, database, `drop trigger issues_value_lock on issues`)
 				}
-				t.Cleanup(func() { _ = tx.Rollback(ctx) })
-				return tx
-			}
-			text, item := begin(), begin()
-			writeText := func() {
-				for _, link := range lateLinks {
-					if _, err := text.Exec(ctx, link.insert, "issue", "HIDE-1"); err != nil {
-						t.Fatalf("link from %s: %v", link.table, err)
+				for place, link := range lateLinks {
+					issue := fmt.Sprintf("HIDE-%d", place+1)
+					statements := []storedStatement{{link.insert, []any{"issue", issue}}, {insertIssue, []any{issue}}}
+					if issueFirst {
+						slices.Reverse(statements)
+					}
+					first, firstPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+					second, secondPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+					if _, err := first.Exec(ctx, statements[0].sql, statements[0].args...); err != nil {
+						t.Fatalf("%s: the first transaction: %v", link.table, err)
+					}
+					stored := startRowSecurityStatement(t, ctx, second, statements[1].sql, statements[1].args...)
+					err, early := awaitBlockedBy(t, database, firstPID, secondPID, stored)
+					if early != control || err != nil {
+						t.Fatalf("%s: the second statement answered before the first transaction ended: %t (%v), want %t", link.table, early, err, control)
+					}
+					if err := first.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if !early {
+						if err := testwait.Receive(t, "the second statement", stored); err != nil {
+							t.Fatalf("%s: the second transaction: %v", link.table, err)
+						}
+					}
+					if err := second.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if state, want := readLateLink(t, database, classes, link.table, "issue", issue), (lateLinkState{agrees: !control, outside: control, member: true}); state != want {
+						t.Errorf("%s: %+v, want %+v", link.table, state, want)
 					}
 				}
-			}
-			if !order.itemFirst {
-				writeText()
-			}
-			if _, err := item.Exec(ctx, insertHiddenIssue); err != nil {
-				t.Fatal(err)
-			}
-			if order.itemFirst {
-				writeText()
-			}
-			for _, tx := range []pgx.Tx{text, item} {
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want := lateLinkState{outside: true, member: true}
-			for _, link := range lateLinks {
-				if state := readLateLink(t, database, classes, link.table, "issue", "HIDE-1"); state != want {
-					t.Errorf("%s: %+v, want %+v", link.table, state, want)
-				}
-			}
-		})
+			})
+		}
 	}
 }

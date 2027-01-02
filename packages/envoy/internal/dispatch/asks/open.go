@@ -187,7 +187,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 	var following graphstore.Uncaused
 	if err := u.queue(ctx, func(b *store.WriteBatch) error {
 		var err error
-		following, err = followed.queue(b)
+		following, err = followed.queue(ctx, b)
 		return err
 	}); err != nil {
 		return Ask{}, nil, err

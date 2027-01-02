@@ -38,6 +38,10 @@ type BackfillReport struct {
 }
 
 func Backfill(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
+	ctx, err := store.OmitMissingGraphSourceLocks(ctx, database)
+	if err != nil {
+		return BackfillReport{}, err
+	}
 	return backfillAt(ctx, database, out, refs.BlockIndexMarkingRule)
 }
 

@@ -1784,6 +1784,9 @@ What a reader sees while two servers are serving:
   `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone`.
 - Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
   command bar recorded before this version its interaction node, and it clears each `gone` line.
+  A request that creates an item which the references of a document already name can make it start a
+  batch again. When a batch of references meets such a creation five times in a row, the command
+  stops and names the batch's first reference. Run it again; it goes on from that batch.
 - A comment that a server of the earlier version writes during the rollout, and a document block
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -361,10 +362,10 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			if err := duty.CheckFence(ctx, tx); err != nil {
 				return err
 			}
-			moved, err = r.moveParentRowInTx(ctx, tx, row)
+			moved, err = r.openParentRowMove(ctx, tx, row)
 			return err
 		},
-		Work: func(context.Context, pgx.Tx) error { return nil },
+		Work: func(ctx context.Context, tx pgx.Tx) error { return moveParentRowInTx(ctx, tx, row, moved) },
 	}); err != nil {
 		return false, fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
@@ -386,7 +387,7 @@ type parentRowMove struct {
 	events   []model.Event
 }
 
-func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
+func (r *Reconcile) openParentRowMove(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
 	if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
 		{Repository: row.repo, Number: row.number},
 		{Repository: row.urlRepo, Number: row.number},
@@ -402,41 +403,51 @@ func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parent
 	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
 		return parentRowMove{}, nil
 	}
-	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
-		return parentRowMove{}, err
-	}
 	survivor, err := storedHeadSpelling(ctx, tx, row.urlRepo, row.number)
-	if err != nil {
+	if err != nil || survivor == "" {
+		return parentRowMove{done: err == nil}, err
+	}
+	if err := lockHeadLinkReadOf(ctx, tx, survivor, row.number); err != nil {
 		return parentRowMove{}, err
 	}
-	if survivor == "" {
-		if err := lockMovedItemSources(ctx, tx, row.repo, row.urlRepo, row.number); err != nil {
-			return parentRowMove{}, err
-		}
+	moves, err := dropMoveEvents(ctx, tx, r.events, row.repo, survivor, row.number)
+	return parentRowMove{done: err == nil, survivor: survivor, events: moves}, err
+}
+
+func moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate, moved parentRowMove) error {
+	if !moved.done {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
+		return err
+	}
+	if err := lockMovedItemSources(ctx, tx, row.repo, cmp.Or(moved.survivor, row.urlRepo), row.number); err != nil {
+		return err
+	}
+	if moved.survivor == "" {
 		if _, err := tx.Exec(ctx, `
 			update pull_request_heads set repo = $3, read_via = $1, task_base_refresh_after = null
 			where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
-			return parentRowMove{}, err
+			return err
 		}
 		if _, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo); err != nil {
-			return parentRowMove{}, err
+			return err
 		}
 		_, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, row.urlRepo, row.number)
-		return parentRowMove{done: true}, err
+		return err
 	}
-	moves, err := rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number)
-	if err != nil {
-		return parentRowMove{}, err
+	if err := rekeyAndDropHead(ctx, tx, row.repo, moved.survivor, row.number); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		update pull_request_heads set read_via = $3, task_base_refresh_after = null
 		where repo = $1 and number = $2 and read_via is null
-	`, survivor, row.number, row.repo); err != nil {
-		return parentRowMove{}, err
+	`, moved.survivor, row.number, row.repo); err != nil {
+		return err
 	}
-	_, err = tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number)
-	return parentRowMove{done: true, survivor: survivor, events: moves}, err
+	_, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, moved.survivor, row.number)
+	return err
 }
 
 // moveCommitReadMark keys the mark of a row whose IDs only a result's commit read gave
@@ -456,22 +467,15 @@ func lockMovedItemSources(ctx context.Context, tx pgx.Tx, from, to string, numbe
 		from public.pull_request_item_claims(regexp_replace(lower($1::text), '\.git$', ''), $3::integer) moved`, from, to, number); err != nil {
 		return fmt.Errorf("lock the issues and links that it names: %w", err)
 	}
+	if err := lockHeadNumber(ctx, tx, to, number); err != nil {
+		return fmt.Errorf("lock its number: %w", err)
+	}
 	return nil
 }
 
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
-	if err := lockHeadLinkReadOf(ctx, tx, survivingRepo, number); err != nil {
-		return nil, err
-	}
-	moved, err := dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number)
-	if err != nil {
-		return nil, err
-	}
-	if err := lockMovedItemSources(ctx, tx, dropped, survivingRepo, number); err != nil {
-		return nil, err
-	}
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, dropped, survivingRepo string, number int) error {
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {
-		return nil, err
+		return err
 	}
 	if _, err := tx.Exec(ctx, `
 		with dropped as (
@@ -480,14 +484,12 @@ func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dro
 		update pull_request_heads kept set checked_at = null, unread_marks = dropped.unread_marks
 		from dropped where kept.repo = $2 and kept.number = $3 and dropped.unread_marks > kept.unread_marks`,
 		dropped, survivingRepo, number); err != nil {
-		return nil, err
+		return err
 	}
 	// The kept row's IDs are its own, so only its own mark says whether they came from a commit
 	// read: the dropped row's mark goes with the row.
-	if _, err := tx.Exec(ctx, endCommitReadMark, dropped, number); err != nil {
-		return nil, err
-	}
-	return moved, nil
+	_, err := tx.Exec(ctx, endCommitReadMark, dropped, number)
+	return err
 }
 
 func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {

@@ -87,6 +87,7 @@ type keyFillGuard struct {
 	fed              map[string][]string
 	judged           map[string]map[string]string
 	lock             string
+	settles          bool
 	before           map[string]countedRows
 	changed, strayed int64
 	walked           walkedBlocks
@@ -100,12 +101,30 @@ func (l RowSecurityList) guardKeyFill(table string, compares bool, writes ...str
 			guard.judged[name] = l[name].JudgedTriggers
 		}
 	}
-	names := slices.Sorted(maps.Keys(guard.fed))
+	guard.lock = lockFedTables(guard.fed)
+	return guard
+}
+
+func lockFedTables(fed map[string][]string) string {
+	names := slices.Sorted(maps.Keys(fed))
 	for index, name := range names {
 		names[index] = pgx.Identifier{"public", name}.Sanitize()
 	}
-	guard.lock = "lock table " + strings.Join(names, ", ") + " in row exclusive mode"
-	return guard
+	return "lock table " + strings.Join(names, ", ") + " in row exclusive mode"
+}
+
+var settledClaimTables = []string{"delivery_pull_requests", "pull_request_heads", "pull_request_item_claim_marks", "pull_request_item_heads", "pull_request_items"}
+
+func (guard *keyFillGuard) allowItemClaims(l RowSecurityList) {
+	guard.settles = true
+	for table, columns := range l.fedBy("pull_request_items") {
+		if _, found := guard.fed[table]; !found {
+			guard.fed[table] = columns
+		}
+	}
+	delete(guard.fed, "pull_request_items")
+	guard.judged["pull_request_heads"] = l["pull_request_heads"].JudgedTriggers
+	guard.lock = lockFedTables(guard.fed)
 }
 
 var sessionPlacesGuard = sync.OnceValue(func() keyFillGuard { return *RowSecurityClasses.guardKeyFill("agent_sessions", false) })
@@ -223,6 +242,9 @@ func (guard *keyFillGuard) end(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (guard *keyFillGuard) refuses(name string, rows countedRows) string {
+	if guard.settles && slices.Contains(settledClaimTables, name) {
+		return ""
+	}
 	_, fed := guard.fed[name]
 	written, given := rows.Updated, rows.Passed
 	for table, triggers := range serverTriggers {

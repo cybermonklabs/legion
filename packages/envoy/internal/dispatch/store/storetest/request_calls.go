@@ -382,12 +382,21 @@ const (
 	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
 		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
-	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
-	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
+	catalogueResultID        = "ca7a0000-0000-4000-8000-000000000008"
+	catalogueHandoffID       = "ca7a0000-0000-4000-8000-000000000009"
+
+	catalogueIssueNode = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`
+	catalogueExternalLink = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
+	catalogueComponents   = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
 		values ('CAT', 'cat-child', 'catalogue', 'catalogue', 'cat-parent', 1, 1) on conflict do nothing`
 	catalogueComponentDepends = `insert into public.component_depends (project_key, from_id, to_id) values ('CAT', 'cat-child', 'cat-target') on conflict do nothing`
 	catalogueComponentMembers = `insert into public.issue_component_members (issue_key, project_key, component_id) values ('CAT-1', 'CAT', 'cat-child') on conflict do nothing`
-	catalogueArtifact         = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
+	catalogueResult           = `insert into public.check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ('` + catalogueResultID + `', 'CAT-1', 'CAT-1', '` + catalogueArtifactID + `', 'b1', 1, '', '', repeat('0', 40), 'fail', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueHandoff = `insert into public.handoffs (id, issue_key, phase, version, body, author)
+		values ('` + catalogueHandoffID + `', 'CAT-1', 'plan', 1, 'catalogue', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueArtifact = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
 		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
 	catalogueDocumentSearch = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
@@ -411,7 +420,14 @@ const (
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueGoing = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
-	catalogueTree   = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
+	catalogueGoingRun = `insert into public.going_runs (id, author_login, words) values ('` + catalogueGoingRequestID + `', 'a', 'catalogue') on conflict do nothing`
+	catalogueTree     = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
+	cataloguePriority = `with node as (
+			insert into public.priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('priority', 'cat-priority', 'priority', 'project', 'live', timestamptz '2001-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing)
+		insert into public.priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select fact.from_kind, fact.from_id, fact.kind, fact.to_kind, fact.to_id, timestamptz '2001-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1
+		from (values ('priority', 'cat-priority', 'state', 'value', 'live'), ('issue', 'CAT-1', 'advances', 'priority', 'cat-priority')) fact(from_kind, from_id, kind, to_kind, to_id)`
 	catalogueEvents = `insert into public.events (issue_key, seq, type, actor, payload, notify, created_at)
 		select event.issue_key, event.seq, event.type, jsonb_build_object('kind', event.actor_kind, 'id', event.actor), event.payload::jsonb,
 			false, timestamptz '2001-01-01 00:00:00+00'
@@ -627,7 +643,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_issue_blocker_event_keys('CAT-1', '2002-01-01 00:00:00+00')`),
 	},
 	"dispatch_issue_inherited_values": {
-		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents},
+		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents, cataloguePriority},
 		Calls: ownerCalls(
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,
@@ -647,6 +663,18 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select public.dispatch_lock_going_inputs('` + catalogueGoingRequestID + `', array['issue', 'document', 'ask', 'comment', 'message', 'session'],
 			array['CAT-1', '` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', '` + catalogueMessageID + `', 'cat-session'],
 			array['` + catalogueStatusCommentID + `']::uuid[], array['` + catalogueDirectMessageID + `']::uuid[])`),
+	},
+	"dispatch_lock_graph_inputs": {
+		Rows: []string{
+			catalogueSession, catalogueIssues, catalogueIssueNode, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			catalogueComponents, catalogueResult, catalogueHandoff, catalogueGoing, catalogueGoingRun,
+		},
+		Calls: ownerCalls(`select public.dispatch_lock_graph_inputs(
+			array['artifact', 'ask', 'comment', 'component', 'handoff', 'interaction', 'message', 'result'],
+			array['` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', 'CAT/cat-child',
+				'` + catalogueHandoffID + `', '` + catalogueGoingRequestID + `', '` + catalogueMessageID + `', '` + catalogueResultID + `'],
+			array_fill(''::text, array[8]),
+			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'])`),
 	},
 	"dispatch_read_issue_rank_revision": {
 		Rows:  []string{catalogueProject, catalogueIssues},

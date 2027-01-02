@@ -5,6 +5,7 @@ package issues_test
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -79,6 +80,64 @@ func TestANewIssueThatAHeadAlreadyNamesKeepsItsNumber(t *testing.T) {
 		}
 		return claimed, claimed
 	})
+}
+
+// A new issue and a new document store a graph node before their own row, and the node's stamp takes the lock on the row's
+// name too. So each takes that lock before the node: while an open write holds it, the write can store that node itself.
+func TestANewRowWaitsForItsNameBeforeItStoresItsNode(t *testing.T) {
+	t.Parallel()
+	create := func(t testing.TB, handler http.Handler) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "NAMED", "title": "The second issue", "force": true}, "alice")
+	}
+	for _, save := range []struct {
+		name, parent, kind, value string
+		send                      func(t testing.TB, handler http.Handler) *httptest.ResponseRecorder
+	}{
+		{"an issue", "issues", "issue", "NAMED-2", create},
+		{"the spec of an issue", "artifacts", "artifact", "NAMED-2/spec", create},
+		{"a document", "artifacts", "artifact", "NAMED-1/notes-md", func(t testing.TB, handler http.Handler) *httptest.ResponseRecorder {
+			return apitest.IssueDocumentUpload(t, handler, "NAMED-1", "notes.md", "The notes")
+		}},
+	} {
+		t.Run(save.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			ctx := testwait.Context(t)
+			testserver.CreateTestIssue(t, handler, "NAMED", "The first issue")
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			var backend int
+			if err := holder.QueryRow(ctx, `select pg_backend_pid() from (select pg_advisory_xact_lock_shared($1, `+store.ValueLockKey(save.parent, "$2::text")+`)) held`,
+				store.ValueLockNamespace, save.value).Scan(&backend); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- save.send(t, handler) }()
+			testwait.Until(t, "the save to wait for the open write", func() (int, bool) {
+				var waiting int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, backend).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting > 0
+			})
+			if _, err := holder.Exec(ctx, `set local lock_timeout = '300ms'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := holder.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+				values ($1, $2, $1, 'project', 'live', '{}'::jsonb, now(), '{"kind":"system","id":"open-write"}', 0, 'NAMED')`, save.kind, save.value); err != nil {
+				t.Errorf("the save waits for the name %s after it stored the node: %v", save.value, err)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if saved := testwait.Receive(t, "the save to answer once the open write ended", answered); saved.Code != http.StatusCreated {
+				t.Errorf("the save answers %d %s, want 201", saved.Code, saved.Body.String())
+			}
+		})
+	}
 }
 
 // Each statement of the server that stores a link stops at its own limit, as the one that stores an issue does.

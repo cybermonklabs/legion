@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -138,6 +139,37 @@ func runCrossing(t *testing.T, pool *store.Pool, held crossingWriter, at stateme
 	if heldErr != nil || queuedErr != nil {
 		t.FailNow()
 	}
+}
+
+func crossBehindALock(t *testing.T, pool *store.Pool, held string, first, second crossingWriter) bool {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if tag, err := holder.Exec(ctx, held); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold %s between two locks: %d rows, %v", first.name, tag.RowsAffected(), err)
+	}
+	firstPool, firstPID := crossingPool(t, pool, nil, endsTheCycle)
+	secondPool, secondPID := crossingPool(t, pool, nil, leavesTheCycle)
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	go func() { firstDone <- first.run(ctx, firstPool) }()
+	if err, ended := storetest.WaitForQueuedBehind(t, holder, firstPID, firstDone); ended {
+		t.Fatalf("%s ended (%v) while a lock that it needs was held", first.name, err)
+	}
+	go func() { secondDone <- second.run(ctx, secondPool) }()
+	secondErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: pool}, firstPID, secondPID, secondDone)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the held lock: %v", err)
+	}
+	requireNotDeadlocked(t, first.name, testwait.Receive(t, first.name+" to end", firstDone))
+	if !ended {
+		secondErr = testwait.Receive(t, second.name+" to end", secondDone)
+	}
+	requireNotDeadlocked(t, second.name, secondErr)
+	return !ended
 }
 
 func crossingHead(repo string, number int, issue, headSHA string, at time.Time) PullRequestHead {
@@ -913,6 +945,59 @@ func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirItem(t *testing.T) {
+	t.Parallel()
+	r := newItemProtectionRig(t)
+	const number = 933
+	for _, repo := range []string{gadgetsRepo, gadgetsRepo + ".git"} {
+		head := crossingHead(repo, number, r.own, formerH0, formerHeadsAt(0))
+		if err := UpsertPullRequestHead(r.ctx, r.pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.settle(t)
+	push := func(pool *store.Pool, repo string) chan error {
+		pushed := make(chan error, 1)
+		go func() {
+			head := crossingHead(repo, number, r.own, formerH1, formerHeadsAt(20))
+			head.Before, head.FromEvent = formerH0, true
+			pushed <- UpsertPullRequestHead(r.ctx, pool, nil, head)
+		}()
+		return pushed
+	}
+	holder, err := r.pool.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(r.ctx, `select 1 from pull_request_items where repo = $1 and number = $2 for update`, gadgetsRepo, number); err != nil {
+		t.Fatal(err)
+	}
+	barePool, barePID := crossingPool(t, r.pool, nil, endsTheCycle)
+	bare := push(barePool, gadgetsRepo)
+	if err, ended := storetest.WaitForQueuedBehind(t, holder, barePID, bare); ended {
+		t.Fatalf("the bare head ended (%v) while its item was held", err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `select 1 from pull_request_heads where repo = $1 and number = $2 for no key update nowait`,
+		gadgetsRepo+".git", number); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Errorf("the bare head waits for its item and has not locked the row of the other spelling: %v", err)
+	}
+	spelled := push(r.pool, gadgetsRepo+".git")
+	if err := holder.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, pushed := range map[string]chan error{"the bare head": bare, "its .git spelling": spelled} {
+		if err := testwait.Receive(t, name+" to end", pushed); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	r.settle(t)
+	var heads int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from pull_request_heads where number = $1 and head_sha = $2`, number, formerH1).Scan(&heads); err != nil || heads != 2 {
+		t.Errorf("pushed heads = %d (%v), want both spellings", heads, err)
 	}
 }
 
