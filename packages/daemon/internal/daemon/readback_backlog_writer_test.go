@@ -130,7 +130,7 @@ func (c readbackLaunchCall) String() string {
 	if c.loc != nil {
 		named = c.loc.Label() + " incarnation " + c.loc.Incarnation
 	}
-	return fmt.Sprintf("%s(%s, %s) at %s with the original processes alive %t, error %v",
+	return fmt.Sprintf("%s(%s, %s) at %s with the original agent alive %t, error %v",
 		c.kind, c.token, named, c.at.Format(time.RFC3339Nano), c.alive, c.err)
 }
 
@@ -465,7 +465,7 @@ func (r *readbackRig) boot() {
 			if err != nil {
 				return nil, err
 			}
-			r.launcher = &readbackLauncher{Runtime: rt, live: func() bool { return r.process("agent").live() || r.process("writer").live() }}
+			r.launcher = &readbackLauncher{Runtime: rt, live: func() bool { return r.process("agent").live() }}
 			return r.launcher, nil
 		}
 	})
@@ -625,7 +625,7 @@ func (r *readbackRig) requireOneStop(seq int64) {
 		case call.loc != nil && call.loc.Incarnation == r.original.Incarnation:
 			ended = append(ended, call)
 		case call.alive:
-			t.Errorf("the launcher action %s reached the original processes without naming the original launch", call)
+			t.Errorf("the launcher action %s reached the live original agent without naming the original launch", call)
 		}
 	}
 	if len(ended) != 1 || ended[0].err != nil {
@@ -753,6 +753,9 @@ func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
 		t.Errorf("the recovery read %s, below %s's recorded cursor %d: it replays events the record already took", replay, r.key, cursor)
 	}
 	for _, path := range r.readsSince(restored) {
+		if strings.Contains(path, "/"+r.key+"/events?") {
+			t.Errorf("the recovery read %s, the event log of %s: it replays events instead of reading the current facts", path, r.key)
+		}
 		if strings.Contains(path, "blocker") || strings.Contains(path, "blocked") {
 			t.Errorf("the recovery read %s, a poll for blockers", path)
 		}
