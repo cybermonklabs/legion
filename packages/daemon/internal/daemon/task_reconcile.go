@@ -78,9 +78,6 @@ type taskIssueQueue struct {
 	pass            *rosterPass
 	retryReplays    []listedReplay
 	retryAdmissions map[string]bool
-	owedWake        chan struct{}
-	owedIssues      sync.Map
-	owedOffered     sync.Map
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -92,8 +89,7 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 		return nil, err
 	}
 	return &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
-		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1),
-		owedWake: make(chan struct{}, 1)}, nil
+		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}, nil
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
@@ -257,9 +253,12 @@ func (e workflowBehindError) Error() string {
 
 const dispatchNoticeSource = "dispatch-notice"
 
+func dispatchNoticeKey(issue string, event int64) string {
+	return issue + "/" + intake.DispatchEventID(event)
+}
+
 type notifiedEvent struct {
 	hint     intake.IssueHint
-	read     bool
 	numbered bool
 	absent   bool
 	settled  bool
@@ -273,20 +272,18 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 	if q.work.pool != nil {
 		id := intake.DispatchEventID(hint.Event)
 		sources, err := store.ReadOnly(ctx, q.work.pool, "read the receipts of "+id, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-			rows, err := tx.Query(ctx, `select source from processed_events where source = any($1) and event_id = $2`,
-				[]string{"dispatch", dispatchNoticeSource}, id)
+			rows, err := tx.Query(ctx, `select source from processed_events where source = $1 and event_id = $2`,
+				dispatchNoticeSource, dispatchNoticeKey(hint.Issue, hint.Event))
 			if err != nil {
 				return nil, err
 			}
 			return pgx.CollectRows(rows, pgx.RowTo[string])
 		})
-		switch {
-		case err != nil:
+		if err != nil {
 			return notifiedEvent{}, err
-		case slices.Contains(sources, dispatchNoticeSource):
+		}
+		if slices.Contains(sources, dispatchNoticeSource) {
 			return notifiedEvent{settled: true}, nil
-		case len(sources) != 0:
-			return notifiedEvent{hint: intake.IssueHint{Issue: hint.Issue, Reload: true}, numbered: true}, nil
 		}
 	}
 	raw, found, err := events.read(ctx, hint.Issue, hint.Event)
@@ -299,19 +296,19 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 			return notifiedEvent{}, err
 		}
 		if matched {
-			return notifiedEvent{hint: stored, read: true, numbered: true}, nil
+			return notifiedEvent{hint: stored, numbered: true}, nil
 		}
 	}
-	return notifiedEvent{hint: hint, read: true, absent: true}, nil
+	return notifiedEvent{hint: hint, absent: true}, nil
 }
 
-func (q *taskIssueQueue) settleNotice(ctx context.Context, event int64) error {
+func (q *taskIssueQueue) settleNotice(ctx context.Context, issue string, event int64) error {
 	if q.work.pool == nil {
 		return nil
 	}
 	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`,
-			dispatchNoticeSource, intake.DispatchEventID(event))
+			dispatchNoticeSource, dispatchNoticeKey(issue, event))
 		return err
 	})
 }
@@ -329,16 +326,10 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	if _, behind := err.(workflowBehindError); behind && ctx.Err() == nil &&
 		hint.Event > 0 && hint.Revision > 0 && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
-		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision,
-			Read: notified.read, Found: notified.numbered, Err: err}
+		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
 	}
 	if err == nil && notified.numbered && ctx.Err() == nil {
-		err = q.settleNotice(ctx, hint.Event)
-	}
-	if err == nil && ctx.Err() == nil {
-		if _, owed := q.owedIssues.Load(hint.Issue); owed {
-			wake(q.owedWake)
-		}
+		err = q.settleNotice(ctx, hint.Issue, hint.Event)
 	}
 	return err
 }
@@ -1104,7 +1095,6 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
-	spec.OweIssueNotice = q.oweNotice
 	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
 		q.requestRoster()

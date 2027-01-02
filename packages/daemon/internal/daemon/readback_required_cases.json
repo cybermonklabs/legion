@@ -35,17 +35,20 @@
   "//packages/daemon/internal/daemon:daemon_readback_held_issue_read_test": [
     "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_frees_work_test": [
+    "TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_restart_test": [
+    "TestReadbackARestartDuringTheRetryLosesNoNotice"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_lagging_notice_unacked_test": [
+    "TestReadbackALaggingNoticeStaysUnacknowledgedUntilItsEventTakesEffect"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_lagging_snapshot_test": [
     "TestReadbackRetriesWhileTheSnapshotLags"
   ],
   "//packages/daemon/internal/daemon:daemon_readback_other_issue_event_test": [
     "TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor"
-  ],
-  "//packages/daemon/internal/daemon:daemon_readback_owed_notice_absent_test": [
-    "TestReadbackAKeptNoticeWhoseEventStaysAbsentIsWarnedOnceTheWorkflowReachesIt"
-  ],
-  "//packages/daemon/internal/daemon:daemon_readback_owed_notice_taken_test": [
-    "TestReadbackANoticeKeptWhileItsWorkflowLagsTakesEffectOnceTheWorkflowReachesIt"
   ],
   "//packages/daemon/internal/daemon:daemon_readback_rank_foreign_genuine_test": [
     "TestReadbackRankGenuineForeignEventUnderTheAbsentIDInvalidatesOnce"

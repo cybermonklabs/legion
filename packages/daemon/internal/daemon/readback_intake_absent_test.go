@@ -214,4 +214,18 @@ func TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor(t *testing.T) {
 	if warnings := r.notStoredLines(dispatchSubject(owner, stored.Type), stored.ID); len(warnings) != 0 {
 		t.Errorf("event %d on its own issue was warned about as absent: %+v", stored.ID, warnings)
 	}
+	subject := dispatchSubject(other, offered.Type)
+	warned := len(r.notStoredLines(subject, stored.ID))
+	if seq := r.publish(offered); !readbackSettled(t, r, seq) {
+		t.Fatalf("a notice naming event %d under %s stayed unacknowledged after the event settled on %s", stored.ID, other, owner)
+	}
+	if got := len(r.notStoredLines(subject, stored.ID)); got != warned+1 {
+		t.Errorf("after event %d settled on %s, a notice naming it under %s got %d warnings beside the %d before, want one more", stored.ID, owner, other, got-warned, warned)
+	}
+	if reads := r.board.idReadsOf(stored.ID); len(reads) != 3 || reads[2].Issue != other {
+		t.Errorf("the reads of event %d = %+v, want a third one under %s", stored.ID, reads, other)
+	}
+	if issue := r.recorded(other); issue.LastDispatchSeq != 1 || issue.Priority.String() == "P1" {
+		t.Errorf("event %d, settled for %s, changed %s: sequence %d, priority %s", stored.ID, owner, other, issue.LastDispatchSeq, issue.Priority.String())
+	}
 }

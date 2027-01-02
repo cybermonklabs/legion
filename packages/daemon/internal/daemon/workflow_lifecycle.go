@@ -217,10 +217,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 			w.taskIssues.runRoster(pg.Worker(running, pg.ClassSupervise))
 			return nil
 		})
-		group.Go(func() error {
-			w.taskIssues.runOwedNotices(pg.Worker(running, pg.ClassSupervise))
-			return nil
-		})
 	}
 
 	group.Go(func() error {
