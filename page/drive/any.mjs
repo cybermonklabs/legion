@@ -89,7 +89,11 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
       await fresh();await press(await spot());const ok=await asked();
       const refuse=route=>route.request().method()==='PUT'?route.fulfill({status,contentType:'application/problem+json',body:JSON.stringify({status,detail:error,error,code})}):route.continue();await page.route('**'+access(key),refuse);
       if(ok)await hit(button('Add and make private'));await sleep(status===503?7000:2000);const s=await now();await page.unroute('**'+access(key),refuse);
-      want(n(`beyond the check: '${what}' in answer to 'Add and make private': the page stays on Public and says so`),ok&&untouched(s)&&(s.alerts.length>0||s.dialogs>0),{...s,words:await words()});await shot('4-'+code);await leave();
+      const saving=/Saving/.test(await text());
+      if(status!==503)want(n(`beyond the check: '${what}' in answer to 'Add and make private': the page stays on Public and says so`),ok&&untouched(s)&&(s.alerts.length>0||s.dialogs>0),{...s,words:await words()});
+      else{note(n('7 s after the database stopped answering the page shows'),{saving,...s});let e;for(let i=0;i<60;i++){await sleep(500);e=await now();if(e.alerts.length||(e.server==='private'&&!e.disabled))break}
+        want(n(`beyond the check: '${what}' for 7 s in answer to 'Add and make private': nothing changes meanwhile, and the same press then makes it private with the person on the list once`),ok&&untouched(s)&&e.server==='private'&&e.listed===1&&e.checked==='true'&&e.alerts.length===0,{while:s,after:e})}
+      await shot('4-'+code);await leave();
     }
     await fresh();await press(await spot());const ok=await asked();
     execFileSync(process.execPath,[process.env.DAEMON_TOOL,'signin',process.env.DAEMON_KEY,base,key,E]);sent=[];
