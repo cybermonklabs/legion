@@ -118,6 +118,39 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
 }
 
+interface SeenPart {
+  readonly element: Element;
+  readonly path: readonly number[];
+  readonly top: number;
+}
+
+function seenPartOf(row: HTMLElement): SeenPart | undefined {
+  if (row.getBoundingClientRect().top >= 0) return undefined;
+  const path: number[] = [];
+  let part: Element = row;
+  for (;;) {
+    const at = [...part.children].findIndex((child) => child.getBoundingClientRect().bottom > 0);
+    const next = part.children[at];
+    if (next === undefined) break;
+    path.push(at);
+    part = next;
+  }
+  return path.length === 0
+    ? undefined
+    : { element: part, path, top: part.getBoundingClientRect().top };
+}
+
+function driftOf(row: HTMLElement, rowTop: number, seen: SeenPart | undefined): number {
+  let part: Element | undefined = seen?.element;
+  if (seen !== undefined && !(seen.element.isConnected && row.contains(seen.element))) {
+    part = row;
+    for (const at of seen.path) part = part?.children[at];
+  }
+  return seen === undefined || part === undefined
+    ? row.getBoundingClientRect().top - rowTop
+    : part.getBoundingClientRect().top - seen.top;
+}
+
 interface TreeTabProps {
   readonly issueKey: string;
   readonly isClosed: boolean;
@@ -481,7 +514,8 @@ function ReadersTree({
   }, [answering, changesAnswer, focusRow, tree.rows]);
 
   const anchor = useRef<
-    { id: string; top: number; box: HTMLElement | null; scroll: number } | undefined
+    | { id: string; top: number; box: HTMLElement | null; scroll: number; seen?: SeenPart }
+    | undefined
   >(undefined);
   const ownScroll = useRef<{ box: HTMLElement; top: number } | undefined>(undefined);
   const listSeen = useRef<number | undefined>(undefined);
@@ -494,9 +528,8 @@ function ReadersTree({
       const { list: drawn, visible: shownNow } = anchorState.current;
       if (before === undefined || drawn === null || !shownNow) return;
       const element = document.getElementById(rowDomId(before.id));
-      const top = element?.getBoundingClientRect().top;
-      if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
-      const moved = top - before.top;
+      if (element === null || drawn.getClientRects().length === 0) return;
+      const moved = driftOf(element, before.top, before.seen);
       if (Math.abs(moved) < 1) return;
       const box = roomToScroll(room.current, () => scrollerOf(element), moved);
       if (box === null) return;
@@ -538,7 +571,9 @@ function ReadersTree({
       const top = element?.getBoundingClientRect().top;
       const box = element === null ? null : scrollerOf(element);
       anchor.current =
-        id == null || top === undefined ? undefined : { box, id, scroll: box?.scrollTop ?? 0, top };
+        element === null || id == null || top === undefined
+          ? undefined
+          : { box, id, scroll: box?.scrollTop ?? 0, seen: seenPartOf(element), top };
     },
     waits: (): boolean => {
       const before = anchor.current;

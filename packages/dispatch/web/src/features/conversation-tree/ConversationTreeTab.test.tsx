@@ -2813,7 +2813,7 @@ function rectOf(top: number, height: number): DOMRect {
   };
 }
 
-function laidOutTree() {
+function laidOutTree({ inner = false } = {}) {
   const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
   const original = {
     observer: globalThis.ResizeObserver,
@@ -2843,6 +2843,14 @@ function laidOutTree() {
   const sized = (element: Element): DOMRect | undefined => {
     if (element === list()) {
       return rectOf(LIST_TOP - scroll, rows().length * ROW_HEIGHT + grown);
+    }
+    const first = rows()[0];
+    const words = inner ? first?.querySelector("[data-tree-words]") : null;
+    if (words != null && first !== element && first?.contains(element) && element.contains(words)) {
+      const top = LIST_TOP - scroll;
+      return element === words
+        ? rectOf(top + grown + ROW_HEIGHT / 2, ROW_HEIGHT / 2)
+        : rectOf(top, ROW_HEIGHT + grown);
     }
     const at = rows().indexOf(element);
     if (at < 0) return undefined;
