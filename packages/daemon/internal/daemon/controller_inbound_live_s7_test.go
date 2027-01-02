@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -21,14 +20,14 @@ import (
 
 const boardQuietMarkerKind = "board-quiet-marker"
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
+//nolint:paralleltest // startControllerInboundRig owns the process environment through fixtureenv.Live.
 func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/controller-inbound-rig.sh", model: rigModelStandin})
-	firstMessagePauseRuntime(t, r)
-	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
-	r.boot()
-	controller := claim.ControllerToken(r.project)
-	session := r.registered("controller-registration", controller)
+	// Task E (INFRA-9487): the Dispatch-backed rig, so the controller claim comes from edge authority with the
+	// delivery gate on for Dispatch and the listener (plan v71 line 104), as in production.
+	inbound := startControllerInboundRig(t, controllerInboundScript, "PAUSE", nil)
+	r := inbound.rig
+	controller := inbound.controller
+	session := inbound.controllerSession()
 	marker := "board-quiet-" + randomSuffix(t)
 	r.boardQuietBarrier(controller, session, marker+"-before-pause")
 

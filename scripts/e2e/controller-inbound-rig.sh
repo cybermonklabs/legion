@@ -20,7 +20,9 @@ pause_test=TestAPauseAndAResumeReachNoControllerLive
 run_case() (
   local scenario=$1 test_name=$2 evidence_dir=$3
   local dispatch_mode=''
-  if [ "$scenario" = messages ]; then
+  # Task E (INFRA-9487): the pause-resume driver runs on the Dispatch-backed rig too, so the controller claim
+  # comes from edge authority with the delivery gate on (plan v71 line 104).
+  if [ "$scenario" = messages ] || [ "$scenario" = pause-resume ]; then
     dispatch_mode=checkout
   fi
   controller_rig_unset_session

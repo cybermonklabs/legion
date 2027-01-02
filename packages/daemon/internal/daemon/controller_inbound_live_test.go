@@ -69,6 +69,13 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 			opts.listenerEnv = append(opts.listenerEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
 			opts.dispatchEnv = append(opts.dispatchEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
 		}
+		// Task E (INFRA-9487 plan v71 line 104, production-intended settings): c-silence runs with the controller
+		// delivery gate on for Dispatch and the listener. CONTROLLER_INBOUND_DELIVERY_GATE=off is a diagnostic only.
+		if os.Getenv("CONTROLLER_INBOUND_DELIVERY_GATE") != "off" {
+			opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			opts.listenerEnv = append(opts.listenerEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			t.Log("production-intended settings: DISPATCH_CONTROLLER_DELIVERY_GATE=on for scratch Dispatch and the listener")
+		}
 	} else {
 		opts.shared = shared.rig
 	}
