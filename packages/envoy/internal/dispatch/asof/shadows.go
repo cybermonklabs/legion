@@ -197,15 +197,21 @@ func historyEventsCount(events, rewrites, cut string) string {
 //
 // PostgreSQL has no statistics of what a payload names and takes an item to have hundreds of events, so beside the function
 // another index can look cheaper, such as one of a type, of events_created_at or of events_post_text_changes, and a read then
-// goes through it to its end. So each event is looked up by its id alone (the inner OFFSET 0), and a caller tests the time,
-// orders and limits outside the select (the outer one).
+// goes through it to its end. So each event is looked up by its id alone (foundEvent), and a caller tests the time, orders and
+// limits outside the select, which OFFSET 0 keeps its own.
 func keyedEvents(function, arguments, types string) string {
 	return `select e.id, e.type, e.created_at, e.payload, e.actor
 			from public.` + function + `(` + arguments + `) found
-			cross join lateral (select one.id, one.type, one.created_at, one.payload, one.actor
-				from public.events one where one.id = found.id offset 0) e
+			` + foundEvent("public.events", "id", "type", "created_at", "payload", "actor") + `
 			where e.type in ` + types + `
 			offset 0`
+}
+
+// foundEvent is the join of the columns of the one event whose id a key function gave as found.id, from the table events. Its
+// OFFSET 0 keeps the lookup by the id.
+func foundEvent(events string, columns ...string) string {
+	return `cross join lateral (select one.` + strings.Join(columns, `, one.`) + `
+				from ` + events + ` one where one.id = found.id offset 0) e`
 }
 
 // ownEvents is keyedEvents of the one item whose id the expression id gives.

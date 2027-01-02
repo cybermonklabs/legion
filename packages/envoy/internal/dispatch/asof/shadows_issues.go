@@ -175,13 +175,13 @@ func IssueAtCut(key, cut string) string {
 func IssuesNamingParent(parent string) string {
 	return `select e.issue_key
 		from public.dispatch_issue_parent_event_keys(array[` + parent + `::text], 'infinity') found
-		join events e on e.id = found.id`
+		` + foundEvent("events", "issue_key")
 }
 
 func IssuesNamingBlocker(target string) string {
 	return `select e.issue_key
 		from public.dispatch_issue_blocker_event_keys((` + target + `)::text, 'infinity') found
-		join events e on e.id = found.id`
+		` + foundEvent("events", "issue_key")
 }
 
 func issueLinksShadow(cut string) string {

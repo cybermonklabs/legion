@@ -67,7 +67,7 @@ var (
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
 	return explaintest.Spliced(t, apiissues.IssueBlocksStatementAtCutForTest, explaintest.Part{
-		Name: "the candidate read of the table events", Opens: "from events e ", Closes: "where ", Text: "from public.events e ",
+		Name: "the candidate read of the table events", Opens: "from events one ", Closes: "where ", Text: "from public.events one ",
 	})
 }
 

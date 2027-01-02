@@ -63,7 +63,7 @@ func askCandidates(cut, scope string) string {
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id
 		from public.dispatch_approval_document_event_keys(` + ids + `) found
-		join events e on e.id = found.id`
+		` + foundEvent("events", "payload")
 }
 
 var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
