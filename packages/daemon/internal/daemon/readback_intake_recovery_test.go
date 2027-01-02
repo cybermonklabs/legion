@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -121,13 +122,16 @@ func readbackRecovery(t *testing.T, block string) {
 	r.board.feed(key, seq)
 	armed.Store(true)
 	stream := r.publish(stored)
-	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return held.Load() >= 2 }) {
-		t.Fatalf("the %s read of event %d was held %d times, want the notice tried at least twice while it was held", block, stored.ID, held.Load())
-	}
+	acknowledged := func() bool { return readbackConsumer(t, r).AckFloor.Stream >= stream }
+	testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return held.Load() >= 2 || acknowledged() })
 	before := readbackConsumer(t, r)
 	if before.Delivered.Stream < stream || before.AckFloor.Stream >= stream || r.processed(stored.ID) || record.GateOpen(r.gate(key)) {
-		t.Errorf("while the %s read was held, event %d was acknowledged or applied: delivered %d, ack floor %d, notice %d, receipt %t, gate %s",
-			block, stored.ID, before.Delivered.Stream, before.AckFloor.Stream, stream, r.processed(stored.ID), gateShown(r.gate(key)))
+		t.Fatalf("while the %s read was held, event %d was acknowledged or applied after %d held reads and %d empty lookups: delivered %d, ack floor %d, notice %d, receipt %t, gate %s, kept lines %d",
+			block, stored.ID, held.Load(), emptyLookups.Load(), before.Delivered.Stream, before.AckFloor.Stream, stream, r.processed(stored.ID), gateShown(r.gate(key)),
+			len(r.lines(intake.DispatchNoticeOwedLine, nil)))
+	}
+	if held.Load() < 2 {
+		t.Fatalf("the %s read of event %d was held %d times, want the notice tried at least twice while it was held", block, stored.ID, held.Load())
 	}
 	if warnings := r.notStoredLines(dispatchSubject(key, stored.Type), stored.ID); len(warnings) != 0 {
 		t.Errorf("while the %s read was held, event %d was warned about as absent: %+v", block, stored.ID, warnings)
