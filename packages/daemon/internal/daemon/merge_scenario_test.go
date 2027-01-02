@@ -72,6 +72,7 @@ func newMergeScenario(t *testing.T) *mergeScenario {
 		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "merge-scenario", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+mergeScenarioWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
+		r.githubCore.scopedMints.Store(true)
 	})
 	s := &mergeScenario{t: t, r: r, client: client, listener: listener, base: r.repo.Head(t, "main"),
 		block: "dispatch://" + r.key + "/artifact/plan-md#b-", heads: map[string]string{}}

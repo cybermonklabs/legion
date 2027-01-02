@@ -154,6 +154,8 @@ _ATTESTATION = {
     "daemon_merge_f_names_merge_test": "TestTheMergeTaskScenarioWhereFNamesTheMerge",
     "daemon_merge_join_own_merge_test": "TestAJoinWithItsOwnMergeTaskOpensThePullRequestOfItsJoinedInputs",
     "daemon_merge_join_released_test": "TestAJoinNamesTheWorkThatAProtectedMergeReleased",
+    "daemon_merge_refused_retry_test": "TestARefusedMergeReturnsOnlyTheNamedWorkAndTheRetryStartsOnlyTheMerger",
+    "daemon_merge_two_producers_test": "TestTwoTopLevelProducersMergeApartAndTheIssueClosesOnceEachDeliveryHasItsPass",
     "daemon_merge_unchanged_test": "TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumerInTheDaemon",
     "daemon_merge_without_test": "TestWorkWithoutAMergeTaskDeliversNothingSeparately",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
