@@ -44,7 +44,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			name := apptest.RouteName(route)
 			drive, driven := driveOf(name)
 			if !driven {
-				t.Errorf("%s has no drive in ReadRowDrives, GetWriteDrives or MadeUpDrives", name)
+				t.Errorf("%s has no drive in ReadRowDrives or GetWriteDrives", name)
 				continue
 			}
 			target := world.Fill(t, testserver.DriveAt(t, table, route, drive).Target)

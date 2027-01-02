@@ -130,17 +130,16 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {
-		for _, stated := range slices.Concat([]core.RouteRow{row.Row}, row.Row.EntriesOfCases()) {
-			if stated.Kind == routing.KindComputation {
-				computations[stated.Method+" "+stated.Pattern] = true
-			}
+		if row.Row.Kind == routing.KindComputation {
+			computations[row.Row.Method+" "+row.Row.Pattern] = true
 		}
 		for _, route := range requestkit.MountRow(row.Row) {
-			route.SetRef(row.Ref)
+			route.Ref = row.Ref
 			routes = append(routes, route)
 		}
 	}
-	for route := range core.AnsweringRoutes(routes) {
+	for index := range routes {
+		route := &routes[index]
 		route.StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		switch {
@@ -156,14 +155,10 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 			route.Description += apiaccess.ControllerRuleText
 		}
 	}
-	for index := range routes {
-		routes[index].Description += pastTimesOfCases(routes[index])
-	}
-	judged := core.RoutesAndEntries(routes)
-	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
+	if faults := asks.ApprovePolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
+	if faults := apiaccess.DelegationPolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
 	return routes, s.mountBrokerReplays(routes)
