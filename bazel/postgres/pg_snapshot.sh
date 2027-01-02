@@ -3,7 +3,7 @@ set -euo pipefail
 
 if (($# < 7)); then
   echo "usage: pg_snapshot.sh LAUNCHER POSTGRES LOCALE_CTYPE CLOCK BUILDER TAR OUT [BUILDER_ARG ...]
-Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory and arguments, stop it, and write its cluster to OUT." >&2
+Start LAUNCHER's server with CLOCK's fixed time, run BUILDER with its socket directory and arguments, stop it, and write its cluster to OUT, the same bytes from the same inputs on machines with one GNU libc version." >&2
   exit 2
 fi
 launcher=$1 postgres=$2 locale=$3 clock=$PWD/$4 builder=$5 tar=$6 out=$7
@@ -18,13 +18,18 @@ bin=$(dirname -- "$postgres")
 trap '[[ ! -f $data/postmaster.pid ]] || "$bin/pg_ctl" -D "$data" -w -m immediate stop >&2 || true; rm -rf -- "$work"' EXIT
 fail() { echo "pg_snapshot.sh: $*" >&2; tail -n 40 -- "$log" >&2; exit 1; }
 
+preload=()
+if [[ -n ${PG_SNAPSHOT_PRELOAD_LIBRARY:-} ]]; then
+  preload=(-c "shared_preload_libraries=pg_textsearch,\"$PWD/$PG_SNAPSHOT_PRELOAD_LIBRARY\"")
+fi
+
 # Nothing here may write by the time of day or the machine's load: no background vacuum, no timed
 # checkpoint or log record, no parallel index build, and no hint bit that waits for a later flush.
 LD_PRELOAD=$clock RUNFILES_DIR=$PWD POSTGRES=$postgres LOCALE_CTYPE=$locale PORT=5432 TEST_TMPDIR=$work \
   bash "$launcher" -c listen_addresses= -c unix_socket_directories="$work" \
   -c autovacuum=off -c checkpoint_timeout=1d -c max_wal_size=16GB -c wal_level=minimal -c max_wal_senders=0 \
   -c max_parallel_maintenance_workers=0 -c max_parallel_workers_per_gather=0 -c synchronous_commit=on \
-  >"$log" 2>&1 &
+  "${preload[@]}" >"$log" 2>&1 &
 server=$!
 end=$((SECONDS + 120))
 until "$bin/pg_isready" -q -h "$work" -p 5432; do
