@@ -46,7 +46,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
-	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {

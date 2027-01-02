@@ -2,7 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 import { AnchoringHold } from "../lib/native-anchoring";
 import {
   moveTheBox,
-  scrollportHeight,
+  theBrowserPulledItBack,
   thePageShowedPartOf,
   thePagesOwnScrollCount,
   whereTheReaderIs,
@@ -237,6 +237,7 @@ export class ViewportAnchor extends Component<
       id: this.idOf(row),
       inner,
       offset: whereTheReaderIs(scroller),
+      owed: 0,
       top: row.getBoundingClientRect().top,
     };
   }
@@ -304,15 +305,9 @@ export class ViewportAnchor extends Component<
     const held = this.held;
     if (held === null || !this.carryToBox(held)) return null;
     const unmoved =
-      held.offset === whereTheReaderIs(held.box) || this.pulledBack(held.offset, held.box);
+      held.offset === whereTheReaderIs(held.box) || theBrowserPulledItBack(held.offset, held.box);
     const holds = held.id === id && held.group === group && unmoved;
     return holds ? held.top : null;
-  }
-
-  private pulledBack(savedAt: number, scroller: HTMLElement | null): boolean {
-    const scrollTop = whereTheReaderIs(scroller);
-    const scrollHeight = (scroller ?? document.documentElement).scrollHeight;
-    return scrollTop < savedAt && scrollTop >= scrollHeight - scrollportHeight(scroller) - 1;
   }
 
   private restampHeld(id: string, from: number, to: number): void {
@@ -392,7 +387,7 @@ export class ViewportAnchor extends Component<
         return;
       }
       const held = this.held;
-      if (held !== null && scroller !== null && this.pulledBack(held.offset, scroller)) {
+      if (held !== null && scroller !== null && theBrowserPulledItBack(held.offset, scroller)) {
         this.contentResized();
         const hostRow = this.held?.hostRow ?? null;
         if (hostRow !== null) {
@@ -411,7 +406,7 @@ export class ViewportAnchor extends Component<
     this.contentResized();
     const held = this.held;
     if (held !== null && held.offset === whereTheReaderIs(scroller)) return;
-    if (!reader || (held !== null && this.pulledBack(held.offset, scroller))) {
+    if (!reader || (held !== null && theBrowserPulledItBack(held.offset, scroller))) {
       this.rebaseHeld();
       return;
     }
@@ -438,7 +433,7 @@ export class ViewportAnchor extends Component<
     const scroller = held.box;
     if (this.groupOf(element) !== held.group) return;
     const offset = whereTheReaderIs(scroller);
-    const holds = held.offset === offset || this.pulledBack(held.offset, scroller);
+    const holds = held.offset === offset || theBrowserPulledItBack(held.offset, scroller);
     if (!holds && this.owns === null) return;
     const at = element.getBoundingClientRect();
     const own = inner === null ? at : inner.element.getBoundingClientRect();
@@ -447,9 +442,14 @@ export class ViewportAnchor extends Component<
     if (!holds) {
       const scrolled = offset - held.offset;
       if (drift !== 0) {
+        if (drift === -scrolled) return;
+        if (Math.abs(drift) < 1) {
+          this.rebaseHeld();
+          return;
+        }
         const left = keptAt - scrolled;
         const box = scroller?.getBoundingClientRect() ?? this.view();
-        if (drift === -scrolled || !overlaps({ bottom: left + own.height, top: left }, box)) return;
+        if (!overlaps({ bottom: left + own.height, top: left }, box)) return;
         drift += scrolled;
         if (inner !== null) inner.top -= scrolled;
       }
@@ -457,12 +457,16 @@ export class ViewportAnchor extends Component<
     }
     held.top = at.top - drift;
     if (drift === 0) return;
-    this.moveBy(drift);
+    const due = drift + held.owed;
+    this.moveBy(due);
     this.restampHeld(held.id, held.top, held.top);
-    const short = drift - (whereTheReaderIs(scroller) - offset);
-    if (short === 0 || this.owns === null) return;
-    held.top += short;
-    if (inner !== null) inner.top += short;
+    if (this.owns === null) return;
+    const short = due - (whereTheReaderIs(scroller) - offset);
+    const moved = short - held.owed;
+    held.owed = Math.abs(short) < 1 ? short : 0;
+    if (moved === 0) return;
+    held.top += moved;
+    if (inner !== null) inner.top += moved;
     if (
       !overlaps(element.getBoundingClientRect(), scroller?.getBoundingClientRect() ?? this.view())
     ) {

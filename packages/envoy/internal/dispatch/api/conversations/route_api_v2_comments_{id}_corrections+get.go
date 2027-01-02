@@ -25,6 +25,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List:     routing.ListBounds{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
 		IDs:      V2CommentIDs(),
-		Refusals: core.ListRefusals(core.PositionRefusal, CommentMissingRefusal),
+		Refusals: core.ListRefusals(core.PositionRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, CommentMissingRefusal, core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal),
 	}
 })

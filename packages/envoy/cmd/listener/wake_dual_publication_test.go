@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -132,7 +133,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 			return recorded, recorded
 		})
 	}
-	agents, err := legionagents.Open(ctx, conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(ctx, conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the Legion agent registry: %v", err)
 	}
@@ -201,7 +202,7 @@ type dualMessage struct {
 }
 
 func (m dualMessage) key() string {
-	return "legion.wake.agent." + m.session + "." + bus.MsgIDKey(m.item).String()
+	return id.Keyed("legion.wake.agent." + m.session + "." + bus.MsgIDKey(m.item).String())
 }
 
 func (l dualListener) send(t *testing.T, ctx context.Context, js natsgo.JetStreamContext, sessionID string) dualMessage {

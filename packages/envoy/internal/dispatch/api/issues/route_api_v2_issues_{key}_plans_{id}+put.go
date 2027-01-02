@@ -55,8 +55,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version 0. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
-			"and archives for removed work. Until a take records the issue's plan task, only the proven daemon of the issue's project " +
-			"can select this form. After that, only the plan task's current holder can, through its team's proven daemon or its " +
+			"and archives for removed work. " +
+			"With tasks_from_document true, a null tasks, source owner, an artifact_id and its version, Dispatch reads the tasks from " +
+			"the plan_task blocks of that version. A plan_role block there gives its role's type and model. A block under another task " +
+			"is a detail of it, and a task that attests others without a role goes to a reviewer. 400 PLAN_INPUT names each task that " +
+			"cannot run. " +
+			"Until a take records the issue's plan task, the proven daemon of the issue's project can select this form. So can, through " +
+			"its own proven session, the issue's current architect while the issue runs or, for an issue without an architect of its " +
+			"own, the nearest architect above it. " +
+			"After that, only the plan task's current holder can, through its team's proven daemon or its " +
 			"architect's own proven session. " +
 			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
 			"Dispatch returns 400 PLAN_INPUT and names any work with no check. The architect-only experiment is exempt. " +

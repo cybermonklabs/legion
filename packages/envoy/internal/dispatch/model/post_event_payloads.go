@@ -4,6 +4,7 @@ import "encoding/json"
 
 // These declarations bind the comment.* and suggestion.* writers and readers to their payload types.
 var (
+	CommentAccepted        = declareEventPayload[CommentAcceptedEventPayload]("comment.accepted")
 	CommentAnchorRefreshed = declareEventPayloadRead("comment.anchor_refreshed", readCommentEventPayload)
 	CommentAnswered        = declareEventPayloadRead("comment.answered", readCommentEventPayload)
 	CommentCreated         = declareEventPayloadRead("comment.created", readCommentEventPayload)
@@ -12,6 +13,8 @@ var (
 	CommentEdited          = declareEventPayloadRead("comment.edited", readCommentEventPayload)
 	CommentReopened        = declareEventPayloadRead("comment.reopened", readCommentEventPayload)
 	CommentResolved        = declareEventPayloadRead("comment.resolved", readCommentEventPayload)
+	CommentWithdrawn       = declareEventPayload[CommentWithdrawnEventPayload]("comment.withdrawn")
+	CommentWritten         = declareEventPayload[CommentWrittenEventPayload]("comment.written")
 	SuggestionAccepted     = declareEventPayloadRead("suggestion.accepted", readCommentEventPayload)
 	SuggestionRejected     = declareEventPayloadRead("suggestion.rejected", readCommentEventPayload)
 )

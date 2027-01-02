@@ -105,6 +105,10 @@ func (p sightPlanter) plantDocuments() {
 		map[string]any{"question": "Which way does the document go?" + f.Plant("planted33documentquestion", "a question on a project document", "HIDDEN's notes.md")}, "alice"), http.StatusCreated)
 	apitest.RequireTaken(t, "comment on HIDDEN's document", apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/artifacts/"+f.Hidden.Document+"/comments",
 		map[string]any{"body": "A comment on the document." + f.Plant("planted34documentcomment", "a comment on a project document", "HIDDEN's notes.md")}, "alice"), http.StatusCreated)
+	apitest.CreateIssueMessage(t, tour.Handler, issue.Key, map[string]any{
+		"body":   "HIDDEN's note to a session." + f.Plant("planted34sessionnote", "a note to a session on a hidden issue", issue.Key),
+		"target": "session:" + apitest.TourRecipient, "delivery": "btw",
+	}, "alice")
 	apitest.RequireTaken(t, "a session's question in HIDDEN", apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way does the tour go?" + f.Plant("planted35agentquestion", "a question by another agent", issue.Key),
 		"actor":    map[string]any{"kind": "session", "id": apitest.TourSession},

@@ -106,8 +106,9 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 		pending = &pendingTaskIssue{}
 	}
 	local := claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
-	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
-	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
+	dependencyChanged := hint.Kind == report.TaskDependencyChangedEvent
+	discoverOutside := local && (dependencyChanged || hint.BySession)
+	refreshRank := local && (dependencyChanged || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
 	coalesce := hint.Reload && replayGuard == nil
 	if coalesce && pending.reload != nil {
@@ -296,7 +297,9 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
-	q.work.letWithdrawnRetrosGo(snapshot)
+	if err := q.work.letWithdrawnRetrosGo(ctx, snapshot); err != nil {
+		return q.withUnstoredEvent(ctx, hint, events, err)
+	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
@@ -3176,8 +3179,6 @@ type rosterPass struct {
 
 const bootPassLine = "legion workflow boot finished its first task roster pass"
 
-// bootPassEvent is the processed event that marks the end of a boot's first roster pass: every issue
-// the pass offered has had its reconcile, its task import among them.
 func bootPassEvent(project string, boot int64) string {
 	return fmt.Sprintf("boot-pass:%s:%d", project, boot)
 }
@@ -4466,17 +4467,26 @@ func (w *workflowRuntime) submitTaskReturn(ctx context.Context, client dispatch.
 }
 
 func (w *workflowRuntime) tellTaskReturnRefused(ctx context.Context, saved store.SavedTaskTake, teamIssue, reason string) error {
+	return w.tellArchitectOnce(ctx, teamIssue, "task-return-refused", saved.RequestID,
+		fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason))
+}
+
+func (w *workflowRuntime) tellArchitectOnce(ctx context.Context, teamIssue, source, id, body string, with ...func(context.Context, pgx.Tx) error) error {
 	worker, err := claim.NewToken(w.projectID, teamIssue, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}
 	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		first, err := w.records.MarkProcessed(ctx, tx, "task-return-refused", saved.RequestID)
+		first, err := w.records.MarkProcessed(ctx, tx, source, id)
 		if err != nil || !first {
 			return err
 		}
-		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker),
-			Body: fmt.Sprintf("Dispatch refused the return of task %s in %s. %s", saved.Task, saved.Issue, reason)}, w.clockNow())
+		for _, write := range with {
+			if err := write(ctx, tx); err != nil {
+				return err
+			}
+		}
+		row, err := record.NewOutboxRow(teamIssue, record.RoleMessage{Role: string(worker), Body: body}, w.clockNow())
 		if err != nil {
 			return err
 		}
@@ -4701,8 +4711,9 @@ func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue str
 	cause := storetext.FarSideError(refusal.Error())
 	remedy := "The issue stays open until a later version of its plan, or a person, removes what Dispatch names."
 	if refusal.Code == "CLOSE_CHECK_FAILED" || refusal.Code == "CLOSE_CHECK_PENDING" {
-		remedy = "For each check Dispatch names, you can run the check and record its result yourself, " +
-			"or add a task with role design that waits for delivery, runs the check and records its result."
+		remedy = "For each check Dispatch names, record the observation of a CI job that ran its case at the tested commit; " +
+			"where no job can run it, run the check. Record the result yourself, or add a task with role design " +
+			"that waits for delivery and records it."
 	}
 	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 		"Dispatch did not close %s after its selected tasks finished. %s. %s "+
