@@ -27,6 +27,7 @@
   The text starts the writers as `/bin/sh` and `/usr/bin/setsid`, because Oh My Pi runs a plain `sh -c` inside its own process, where no list of processes shows it.
   `agent-stop-texts/work.model.json` has the same work as a list of steps for each agent, for a run with a scripted model.
   `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person.
+  On a copy of the system, which `STAGING_RUN_TARGET=scratch` names, the script does that itself and needs no such command.
   The evidence is in `DIR/stop`.
 
   In the case `one-task` a comment asks the architect to cancel the task of the background job.

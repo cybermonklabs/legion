@@ -3,8 +3,8 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
+import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
   inboxIssue,

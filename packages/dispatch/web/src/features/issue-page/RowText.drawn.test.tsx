@@ -11,6 +11,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
+import { useKeymapScope } from "../../hooks/keymap";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -21,7 +22,6 @@ import {
   type PublishedReferences,
   ReferenceNamesProvider,
 } from "../refs/reference-names";
-import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
 import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
@@ -466,7 +466,7 @@ test.each<[string, HeldRead]>([
     {
       address: "dispatch://CORE-1/message/m-9",
       kind: `CORE-1 · ${NODE_REFERENCES_WORDS.kinds.message}`,
-      read: (asked) => spyOn(api, "getMessage").mockImplementation(() => asked.then(notFound)),
+      read: (asked) => spyOn(api, "getComment").mockImplementation(() => asked.then(notFound)),
     },
   ],
   [
