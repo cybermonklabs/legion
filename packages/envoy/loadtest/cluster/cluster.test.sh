@@ -1206,7 +1206,7 @@ cat >"$bin/curl" <<'EOF'
 url=${*: -1}
 case $url in
   */token\?*) echo '{"token": "anonymous"}' ;;
-  */api/v2/issues/*/artifacts\?slug=*)
+  */api/v2/artifacts\?issue=*\&slug=*)
     cat >/dev/null
     slug=${url##*slug=}
     [ -f "$FAKE_DIR/parts/$slug" ] || exit 22

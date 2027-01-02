@@ -368,7 +368,7 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 		"GET /api/v2/artifacts/{review_page_artifact_id}?include=text":            240,
 		"GET /api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200": 210,
 		"GET /api/v2/artifacts/{review_index_artifact_id}?include=text":           100,
-		"GET /api/v2/issues/{key}/artifacts?slug={part_slug}&include=text":        30,
+		"GET /api/v2/artifacts?issue={key}&slug={part_slug}&include=text":         30,
 	}
 	const draws = 990
 	counts := make(map[string]int, len(want))
@@ -417,7 +417,7 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 		"/api/v2/artifacts/{review_page_artifact_id}?include=text":            {"/api/v2/artifacts/review-page?include=text", "/api/v2/artifacts/review-page-2?include=text"},
 		"/api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200": {"/api/v2/issues/LOOP-1/comments?artifact=part-1&limit=200", "/api/v2/issues/LOOP-1/comments?artifact=part-2&limit=200"},
 		"/api/v2/artifacts/{review_index_artifact_id}?include=text":           {"/api/v2/artifacts/review-index?include=text"},
-		"/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text":        {"/api/v2/issues/LOOP-1/artifacts?slug=intro.md&include=text", "/api/v2/issues/LOOP-1/artifacts?slug=details.md&include=text"},
+		"/api/v2/artifacts?issue={key}&slug={part_slug}&include=text":         {"/api/v2/artifacts?issue=LOOP-1&slug=intro.md&include=text", "/api/v2/artifacts?issue=LOOP-1&slug=details.md&include=text"},
 	}
 	for _, route := range mix.Routes {
 		expected, found := want[route.Template]
@@ -453,7 +453,7 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 	for hole, path := range map[string]string{
 		"part_artifact_id":         "/api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200",
-		"part_slug":                "/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text",
+		"part_slug":                "/api/v2/artifacts?issue={key}&slug={part_slug}&include=text",
 		"review_page_artifact_id":  "/api/v2/artifacts/{review_page_artifact_id}?include=text",
 		"review_index_artifact_id": "/api/v2/artifacts/{review_index_artifact_id}?include=text",
 		"search_term":              "/api/v2/search-results?q={search_term}",
