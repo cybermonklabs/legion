@@ -1477,6 +1477,7 @@ go_test(
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
+        "//packages/envoy/presence",
         "//packages/envoy/roleresolution",
         "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/roundtrip",

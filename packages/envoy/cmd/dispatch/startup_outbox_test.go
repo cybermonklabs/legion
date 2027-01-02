@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,6 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -145,6 +151,68 @@ func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
 	testwait.Until(t, "the outage told after five minutes of nothing but reads", lineAt(slog.LevelError, "dispatch outbox: role sends are not taken"))
 	if sends := service.sends.Load(); sends != 0 {
 		t.Errorf("the outbox made %d sends, want none while the holder cannot be read", sends)
+	}
+}
+
+// The listener's session bucket is opened with no record in it, since a read of a missing bucket fails
+// where this one says that it holds no such session.
+func TestAFeedGoesOnceToAControllerThatTheListenersStoreDoesNotHold(t *testing.T) {
+	t.Parallel()
+	const role, controller, process = "legion-tt-controller", "ses_feed_controller", "feed-controller-process"
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	roleresolutiontest.OpenSessionRegistry(t, admin)
+	testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket})
+	if _, err := presence.Write(testwait.Context(t), admin, controller, native.Presence{
+		SessionID: controller, ClientInstanceID: process, Plugin: "pi-envoy", PluginVersion: "9.1.0", Host: "example-host", Dir: "/work", Title: "Controller",
+	}); err != nil {
+		t.Fatalf("write the controller's presence: %v", err)
+	}
+
+	boot := resolveWith(t, map[string]string{
+		sessionDeliverySetting: sessionDeliveryEnvoy, roleDeliverySetting: roleDeliveryService, machineIDSetting: "dispatch", "DISPATCH_ROLES": "worker",
+	})
+	reads, err := bus.RoleReadEndpoint(boot.RoleCaller.Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 1, Holder: &native.RoleLeaseHolder{
+		Session: controller, ClientInstanceID: process, HolderState: native.HolderLive,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Subscribe(reads, func(asked *natsgo.Msg) { _ = asked.Respond(lease) }); err != nil {
+		t.Fatal(err)
+	}
+	sends := make(chan native.RoleSendRequest, 8)
+	envoybustest.ServeRoleSends(t, admin, func(_ context.Context, request native.RoleSendRequest) (native.RoleSendAnswer, error) {
+		sends <- request
+		return native.RoleSendAnswer{PublicationID: request.PublicationID, Outcome: native.RoleSendOutcomeDelivered, EventID: "evt-feed"}, nil
+	}, slog.New(slog.DiscardHandler))
+
+	state, _ := startWithOutboxAs(t, boot, clock.Real(), url)
+	awaitReplyPath(t, state.replyPath, "the outbox's reply path confirmed", confirmedAndOpen)
+	database, broker := storetest.Open(t), events.NewBroker()
+	seedIssues(t, database, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`)
+	runOutboxOf(t, state, database, broker)
+	feed := []model.Event{{ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+		Payload: model.ControllerFeedEventPayload{Project: "TT", Text: "A feed for the controller."}}}
+	appendEvents(t, database, broker, feed)
+	testwait.Until(t, "the feed published", func() (held string, published bool) {
+		if err := database.Pool.QueryRow(t.Context(),
+			`select coalesce(publish_error, ''), published_at is not null from event_delivery where id = $1`, feed[0].ID).Scan(&held, &published); err != nil {
+			t.Fatalf("read the feed: %v", err)
+		}
+		return held, published
+	})
+	if count := len(sends); count != 1 {
+		t.Fatalf("the role service took the feed %d times, want once", count)
+	}
+	if sent := <-sends; sent.Role != role || sent.Project != "TT" || sent.DeliveryMode != native.RoleDeliveryConnectedOnly {
+		t.Errorf("the feed went to role %q of project %q as %q, want %q of TT as %q", sent.Role, sent.Project, sent.DeliveryMode, role, native.RoleDeliveryConnectedOnly)
 	}
 }
 
