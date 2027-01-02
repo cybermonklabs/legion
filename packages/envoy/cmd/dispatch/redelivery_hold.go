@@ -523,11 +523,18 @@ func (h *listenerAppHolds) holdLocked(at, end time.Time) {
 
 // refused takes a refusal GitHub answered an App call of the process with, as the answer came
 // (githubapp.AppAdmission.Refused), while the watch of the hold is current: it holds every App call
-// of the process for GitHub's wait from then, read as main read it (Wait), in the process's memory,
-// with no read of NATS or of the database, whether or not the refusal's record in the rate limits
-// lands, and however long it takes.
+// of the process from then, in the process's memory, with no read of NATS or of the database,
+// whether or not the refusal's record in the rate limits lands, and however long it takes. It
+// holds for GitHub's wait as main read it (Wait), and where the answer has GitHub's Date, for no
+// less than GitHub's wait as GitHub's own clock reads it (refusedBlind), so a process whose clock
+// is ahead of GitHub's, which reads a reset a few seconds away as past, sends no App call before
+// GitHub's end.
 func (h *listenerAppHolds) refused(limited *githubapp.RateLimitError) {
-	h.refusedFor(limited.Wait)
+	wait := limited.Wait
+	if !limited.Date.IsZero() && !limited.Stated.IsZero() {
+		wait = max(wait, limited.Stated.Sub(limited.Date)+redeliver.StatedEndMargin)
+	}
+	h.refusedFor(wait)
 }
 
 // refusedBlind is refused for an App call that took the slot (take), while the watch of the hold is
