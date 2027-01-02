@@ -1,0 +1,16 @@
+--bazel //packages/envoy/internal/dispatch/refs:refs_test
+--bazel //packages/envoy/internal/dispatch/docs:docs_test
+--bazel //packages/envoy/internal/dispatch/docs/docspeer:docspeer_test
+--bazel //packages/envoy/internal/dispatch/docs/roombus:roombus_test
+--bazel //packages/envoy/internal/dispatch/docs/roomowner:roomowner_test
+--bazel //packages/envoy/internal/dispatch/docs/roomwork:roomwork_test
+--bazel //packages/envoy/internal/dispatch/graphcensus:graphcensus_test
+--bazel //packages/envoy/internal/dispatch/graphstore:graphstore_test
+--bazel //packages/envoy/internal/dispatch/graphstore/graphstoretest:graphstoretest_test
+--bazel //packages/envoy/internal/dispatch/architecture:architecture_test
+--bazel //packages/envoy/internal/dispatch/architecture/notes:notes_test
+--bazel //packages/envoy/cmd/dispatch-seed:dispatch-seed_test
+--bazel //packages/envoy/going:going_test
+--bazel //packages/envoy/going/agentwire:agentwire_test
+--bazel //packages/envoy/going/chips:chips_test
+--bazel //packages/envoy/going/eval:eval_test

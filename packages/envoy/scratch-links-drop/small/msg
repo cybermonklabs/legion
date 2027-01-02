@@ -1,0 +1,7 @@
+feat(dispatch): requests have no rights on the four older tables of links (INFRA-10504)
+
+text_links holds every link, and release 2 reads and writes the older tables only through functions and statements of their owner. Row security needs no keys on a table that no request may read, so the four tables become tables of the server alone.
+
+Omp-Session: 01a2d473-bba0-753f-842d-1573eccb1b8f
+Legion-Role: implementer
+
