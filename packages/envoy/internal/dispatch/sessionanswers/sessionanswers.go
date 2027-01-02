@@ -126,7 +126,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		if position, err = PositionAt(ctx, tx, viewer, horizon, floor); err != nil {
+		if position, err = positionInSnapshot(ctx, tx, viewer, horizon, floor); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
