@@ -160,7 +160,7 @@ Then give each process of the server the same value.
 The change is done once `/readyz` of each new process names nothing in `missing` and a message to a running session has arrived once.
 While nobody serves the endpoints, messages to sessions wait and go out once they are served. None goes to the listener instead.
 At `envoy` a comment in a private project, and a follower's copy of an event there, goes to no session that lacks the project: Dispatch asks Envoy before it stores the copy, and a refused mention says so on its delivery line. Envoy has no list of projects for a session that runs without a registration, so that session gets its copy, as at `listener`.
-To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each. The Legion daemon of a stopped agent can be handed such a message a second time, and takes it once.
+To go back, set `listener`: what waits goes out that way. Dispatch gives a message the same id at both values, so the stream keeps one copy for the session of a message that was tried at each.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
