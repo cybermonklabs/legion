@@ -212,9 +212,6 @@ func (e *Engine) queueFailedChildArchitect(ctx context.Context, tx pgx.Tx, issue
 		if start.Tree != issue.Tree || !start.StartsWork() || start.Phase != "" || start.RuleResume || start.FirstMessage {
 			continue
 		}
-		if start.RetryFailedLaunch != nil && *start.RetryFailedLaunch == run.Claim.Launch {
-			return ownerStartQueued, nil
-		}
 	}
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
 		Generation: issue.Generation, RetryFailedLaunch: new(run.Claim.Launch)}
