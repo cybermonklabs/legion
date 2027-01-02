@@ -15,6 +15,12 @@
       ],
       "type": "string"
     },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "plan": {
       "$ref": "#/components/schemas/MeInboxPlan"
     },
