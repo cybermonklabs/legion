@@ -610,15 +610,23 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 	}
 	source.selectEarlierImportResults(converted, input.Attempts, source.latestTaskWork(stage.Generation, selectedWork))
 	for i, row := range converted {
-		if row.historical {
-			continue
+		if !row.historical {
+			input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
 		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i, row := range converted {
+			attempt := &input.Attempts[i]
+			if !row.historical && row.run.PublishedCompletion && attempt.Decision == "pass" &&
+				!hasAllImportedInputs(row.task, attempt.Inputs, input.Attempts, input.CompletedWithoutCommit) {
+				attempt.Decision = string(report.TaskStale)
+				changed = true
+			}
+		}
+	}
+	for i, row := range converted {
 		attempt := &input.Attempts[i]
-		attempt.Inputs = source.inputs(i, row, converted, input.Attempts)
-		if row.run.PublishedCompletion && attempt.Decision == "pass" &&
-			!hasAllImportedInputs(row.task, attempt.Inputs, input.Attempts, input.CompletedWithoutCommit, selected) {
-			attempt.Decision = string(report.TaskStale)
-		}
 		if source.importResultGap != nil && attempt.Current && row.run.State == "ended" {
 			switch {
 			case attempt.Report == nil:
@@ -720,17 +728,19 @@ func hasEarlierRetroReport(run store.LegacyTaskRun) bool {
 func (step legacyTaskDefinition) matchesStepRole(run store.LegacyTaskRun) bool {
 	role := step.Role
 	if step.Agent == "owner" && run.Role == string(claim.RoleArchitect) {
+		if run.PublishedRole != "" && run.PublishedRole != role {
+			return false
+		}
 		role = run.Role
 	}
 	return run.Role == role && (step.Type == "" || run.Record.Type == "" || run.Record.Type == step.Type)
 }
 
 func hasAllImportedInputs(task legacyTaskDefinition, inputs []dispatch.WorkflowInput, attempts []dispatch.TaskImportAttempt,
-	completed []string, selected map[string]legacyTaskDefinition,
+	completed []string,
 ) bool {
 	for _, required := range slices.Concat(task.Needs, task.Attests) {
-		if !slices.Contains(task.Attests, required) && slices.Contains(completed, required) &&
-			canImportNeedWithoutCommit(task, selected[required]) {
+		if !slices.Contains(task.Attests, required) && slices.Contains(completed, required) {
 			continue
 		}
 		if !slices.ContainsFunc(inputs, func(input dispatch.WorkflowInput) bool {
@@ -741,14 +751,6 @@ func hasAllImportedInputs(task legacyTaskDefinition, inputs []dispatch.WorkflowI
 		}
 	}
 	return true
-}
-
-func canImportNeedWithoutCommit(task, need legacyTaskDefinition) bool {
-	if need.Merges != nil && !*need.Merges || len(need.Attests) != 0 {
-		return true
-	}
-	return len(task.Attests) != 0 || task.Role == "tester" || task.Role == "reviewer" || task.Role == "acceptance" ||
-		task.Role == "joiner" || task.Type == "testing" || task.Type == "reviewing" || task.Type == "joining"
 }
 
 type legacyTaskPlace struct {

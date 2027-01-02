@@ -108,6 +108,7 @@ type LegacyTaskRun struct {
 	FailedWork          bool       `json:"-"`
 	AmbiguousCompletion bool       `json:"-"`
 	PublishedCompletion bool       `json:"-"`
+	PublishedRole       string     `json:"-"`
 	CompletionRefusal   string     `json:"-"`
 }
 
@@ -815,6 +816,7 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 			run.StartCommit = legacyText(step.StartCommit)
 		}
 		run.PublishedCompletion = true
+		run.PublishedRole = step.Role
 	}
 	return kept
 }
@@ -823,7 +825,7 @@ func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecor
 	// The run has the version it used. Dispatch infers its plan document from publication time.
 	switch {
 	case step.Issue != issue || step.Task != run.Task || step.Step != run.Place || step.Kind != run.Kind ||
-		step.Role != run.Role && (run.Role != "architect" || step.Role != "acceptance") ||
+		step.Role == "" || step.Role != run.Role && (run.Kind != "step" || run.Role != "architect") ||
 		step.Agent != run.Claim || step.Generation != run.Generation ||
 		run.Record.Type != "" && step.Type != "" && step.Type != run.Record.Type:
 		return "step-identity"
@@ -862,7 +864,7 @@ func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecor
 		return "pull-identity"
 	}
 	if step.EndedAt == nil || step.Session == "" || step.Result == "" ||
-		head == "" && (run.Kind != "step" || run.Role != "planner" && run.Role != "architect" && run.Role != "acceptance") {
+		head == "" && (run.Kind != "step" || step.Role != "planner" && step.Role != "architect" && step.Role != "acceptance") {
 		return "incomplete-completion"
 	}
 	var latest, exact uint64
