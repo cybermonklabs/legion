@@ -7515,11 +7515,11 @@ describe("a change that waits when the session goes back to the relay", () => {
       const asked = await handedOn(mail, [{ topic: "deploys", kind: waiting }]);
       await mail.close();
       const relay = world.relayRecords();
-      await relay.saveFollows({ topics: overtaken });
+      await relay.saveFollows({ topics: [...overtaken] });
       world.holdWrite = (batch) => {
         if (!batch.some((record) => newsOf(record)?.changes !== undefined)) return undefined;
         world.holdWrite = () => undefined;
-        return relay.saveFollows({ topics }).then(() => undefined);
+        return relay.saveFollows({ topics: [...topics] }).then(() => undefined);
       };
       const { options } = (await world.start()).mail;
       expect({
