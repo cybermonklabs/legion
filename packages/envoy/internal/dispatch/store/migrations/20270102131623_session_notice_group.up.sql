@@ -1,9 +1,9 @@
--- 20270102091500_session_notice_group.up.sql: the notice of a changed session says which group of sessions it is of.
+-- 20270102131623_session_notice_group.up.sql: the notice of a changed session says which group of sessions it is of.
 --
 -- A server that hears it forgets the remembered sessions of that group alone (events.SessionGroup), where an empty message
 -- makes it forget all of them. A server of an earlier release reads no message and forgets all, as before.
 --
--- Locks: none on a table. Rollback: 20270102091500_session_notice_group.down.sql.
+-- Locks: none on a table. Rollback: 20270102131623_session_notice_group.down.sql.
 set local lock_timeout = '500ms';
 create or replace function public.agent_sessions_access_changed() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$
