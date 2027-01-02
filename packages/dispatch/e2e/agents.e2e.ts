@@ -1,6 +1,6 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
-import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import type { CreateBroadcastV2Input, Message } from "../web/src/api/types";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,
@@ -1450,7 +1450,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
   try {
     const page = await alice.newPage();
     const held = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    const posted: KeyedWrite<CreateBroadcastInput>[] = [];
+    const posted: KeyedWrite<CreateBroadcastV2Input>[] = [];
     await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const send = keyedWrite(route.request(), isBroadcastInput);
@@ -2125,7 +2125,7 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await assertPageFits(page);
 
     await option.click();
-    await expect(machine).toHaveText("Machine · 1");
+    await expect(machine).toHaveText(`Machine${machine59}`);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("listbox")).toHaveCount(0);
     await closeControlPanel(page);

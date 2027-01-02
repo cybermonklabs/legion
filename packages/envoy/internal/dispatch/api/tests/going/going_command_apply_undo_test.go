@@ -150,7 +150,11 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	})
 
 	t.Run("changed_item_requires_a_fresh_review_without_writing", func(t *testing.T) {
-		w := testserver.NewCommandWitness(t)
+		claimClock := clocktest.New(time.Now())
+		w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{
+			Store:           storetest.Open(t),
+			GoingClaimClock: claimClock,
+		})
 		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
 		before := w.Issues(t)
 		path, client := w.Propose(t, "Rename the tide chart", apitest.E4Rename(t, issue, "Published tide chart"))
@@ -171,9 +175,34 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			apitest.RequireCommandStatus(t, "re-review via PUT /api/v2/going-runs/{id}/plan-review", res, http.StatusOK)
 		}
 		w.Unchanged(t, afterBob)
-		claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "stale-review-witness"})
-		if err != nil || claim.Run != nil {
-			t.Fatalf("stale approval released work to a worker: %+v, %v", claim.Run, err)
+		type claimReply struct {
+			answer agentwire.ClaimAnswer
+			err    error
+		}
+		claimed := make(chan claimReply, 1)
+		go func() {
+			answer, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "stale-review-witness"})
+			claimed <- claimReply{answer: answer, err: err}
+		}()
+		const idleClaimWait = 25 * time.Second
+		deadlines := testwait.UntilBeforeAnswer(t, "the idle claim timer to arm", "the stale worker claim", claimed, func() ([]time.Time, bool) {
+			armed := claimClock.Armed()
+			return armed, len(armed) != 0
+		})
+		wantDeadline := claimClock.Now().Add(idleClaimWait)
+		if !slices.Equal(deadlines, []time.Time{wantDeadline}) {
+			t.Fatalf("worker claim timers = %v, want one at %v (idle wait %v)", deadlines, wantDeadline, idleClaimWait)
+		}
+		claimClock.Advance(idleClaimWait - time.Nanosecond)
+		select {
+		case early := <-claimed:
+			t.Fatalf("worker claim ended before its idle deadline: %+v, %v", early.answer.Run, early.err)
+		default:
+		}
+		claimClock.Advance(time.Nanosecond)
+		claim := testwait.Receive(t, "the stale worker claim to end at its idle deadline", claimed)
+		if claim.err != nil || claim.answer.Run != nil {
+			t.Fatalf("stale approval released work to a worker: %+v, %v", claim.answer.Run, claim.err)
 		}
 		fresh := w.ReadPlan(t, path)
 		if fresh.Version == shown.Version || fresh.State != "waiting" || len(fresh.Rows) != 1 || fresh.Rows[0].State != "waiting" {
@@ -185,6 +214,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		}
 		res = w.Review(t, path, fresh, apitest.CommandTick{Row: 0, Tick: true})
 		apitest.RequireCommandStatus(t, "approve the refreshed version", res, http.StatusOK)
+		claimClock.MoveAtEachArm(t)
 		apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 		apitest.E4IssueTitle(t, w.Alice, issue, "", "Published tide chart")
 	})

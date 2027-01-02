@@ -12,6 +12,7 @@ import { Link } from "../forms/Link";
 import { Person } from "../forms/Person";
 import { PersonAvatar } from "../forms/PersonAvatar";
 import { PriorityBars, Urgency } from "../forms/Priority";
+import { Sign } from "../forms/Sign";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type {
@@ -35,7 +36,6 @@ import {
 } from "../ui/Combobox";
 import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
-import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { pressOnce } from "../ui/press-once";
 import { useTooltipsOn } from "../ui/TooltipsOff";
@@ -87,8 +87,6 @@ export type CardHeaderWho =
       readonly avatar?: boolean;
     }
   | { readonly words: string };
-
-export type CardHeaderKind = Omit<KindValue, "kind"> & { readonly kind: KindGlyphName };
 
 export type CardHeaderPriorityWrite =
   | { readonly kind: "pending" }
@@ -152,7 +150,7 @@ export interface CardHeaderProps {
   readonly replied?: string;
   readonly actions?: CardHeaderActions;
   readonly steps?: CardHeaderSteps;
-  readonly kind?: CardHeaderKind;
+  readonly kind?: KindValue;
   readonly who?: CardHeaderWho;
   readonly time?: TimeValue;
   readonly snooze?: CardHeaderSnooze;
@@ -825,7 +823,7 @@ export function CardHeader({
                   aria-hidden="true"
                   className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/cardhead:inline-flex"
                 >
-                  <KindGlyph kind="agent" />
+                  <Sign sign="agent" />
                 </span>
               </span>
             )}
@@ -846,7 +844,7 @@ export function CardHeader({
                 className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-xs font-semibold text-text-muted"
                 data-kind-mark=""
               >
-                <KindGlyph kind={kind.kind} />
+                <Sign sign={kind.kind} />
               </span>
               <span
                 {...kind.dataAttributes}

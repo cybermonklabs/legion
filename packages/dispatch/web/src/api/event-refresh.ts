@@ -33,7 +33,9 @@ import { edgeCase } from "../features/refs/edge-names";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
+import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
 import { isArtifactDeleted } from "./client";
+import { doneIssuesKey } from "./done-issues";
 import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
@@ -869,6 +871,12 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
+function movesIssueCounts(event: DispatchEvent): boolean {
+  if (event.type !== "issue.updated")
+    return event.type === "issue.created" || event.type === "issue.closed";
+  return issueChanges(event)?.has("status") !== false;
+}
+
 const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
 
 function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
@@ -922,6 +930,9 @@ function issueWriteTargets(
   }
   if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
+  }
+  if (!created && (closed || moved("status") || moved("closed_at"))) {
+    targets.push({ exact: true, queryKey: issueCheckInQuery(key).queryKey });
   }
   if (
     !created &&
@@ -1346,11 +1357,13 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
-// An answer read before an access change may hold what the reader can no longer see, so these
-// reads drop their data, and any answer still in flight, rather than show it until the next read.
-export const accessSensitiveReads: readonly RefreshTarget[] = [
+export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
-  { queryKey: ["project-plans"], discardData: true },
+  {
+    queryKey: ["issues", "project"],
+    matchesKey: (key) => key[3] === "done" || key[3] === "count",
+    discardData: true,
+  },
   { queryKey: ["handoffs"], discardData: true },
   { queryKey: ["handoff"], discardData: true },
   {
@@ -1363,6 +1376,24 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   {
     queryKey: ["issue"],
     matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    discardData: true,
+  },
+];
+
+export const accessChangeReads: readonly RefreshTarget[] = [
+  ...lostConnectionReads,
+  { queryKey: checkInsKey, discardData: true },
+  { queryKey: checkInThreadsKey, discardData: true },
+  { queryKey: ["referenced-by"], discardData: true },
+  { queryKey: ["referenced-by-count"], discardData: true },
+  {
+    queryKey: ["references", "to"],
+    matchesKey: (key) => key[3] !== "node",
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) => key[2] === "references",
     discardData: true,
   },
 ];
@@ -1456,10 +1487,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
   if (event.type === "check_in.reminded") {
-    return [];
+    const { issue, thread_id: thread } = event.payload;
+    return [
+      { queryKey: issueCheckInQuery(issue).queryKey },
+      inboxThreadRowsWhere((row) => row.thread_id === thread),
+    ];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
+    return [
+      {
+        matchesKey: (key) => key[4] !== "every",
+        queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
+      },
+    ];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1467,15 +1507,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? [...accessSensitiveReads]
+      ? [...accessChangeReads]
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
           { queryKey: projectsKey },
-          ...accessSensitiveReads,
+          ...accessChangeReads,
         ];
   }
   if (event.type === "access_group.changed") {
-    return [{ queryKey: projectsKey }, ...accessSensitiveReads];
+    return [{ queryKey: projectsKey }, ...accessChangeReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1533,7 +1573,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key] },
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
-    { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    {
+      ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),
+      queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project],
+    },
     {
       ...documentIssueQueries,
       when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
@@ -1555,16 +1598,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
-  }
-  if (
-    event.type === "issue.closed" ||
-    event.type === "workflow.report.accepted" ||
-    (event.type === "issue.updated" &&
-      (issueChanges(event) === undefined ||
-        issueChanges(event)?.has("status") ||
-        issueChanges(event)?.has("title")))
-  ) {
-    targets.push({ queryKey: ["project-plans", project || issueProject(key)] });
   }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
@@ -1775,11 +1808,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["handoffs", key] });
     return targets;
   }
-  if (
-    event.type === "thread.follower_added" ||
-    event.type === "thread.follower_removed" ||
-    event.type === "check_in.changed"
-  ) {
+  if (event.type === "check_in.changed") {
+    targets.push(
+      { queryKey: issueCheckInQuery(key).queryKey },
+      { queryKey: checkInThreadsKey },
+      inboxThreadRowsOf(key)
+    );
+    return targets;
+  }
+  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
     return targets;
   }
   if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {

@@ -137,7 +137,7 @@ with_vars S1 "read the deleted rows" \
   fail S1 "the lens supertag row and its attribute rows are gone from the store" "$answer of them are still there"
 pass S1 "the lens supertag row and its attribute rows are gone from the store"
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 send GET "/api/v1/lenses?on=$(q "$spec")"
@@ -145,7 +145,7 @@ want_status 200 S1 "read the spec's lenses after the write"
 stored="$(jq -c '[.lenses[].address]' "$work/body")"
 [[ "$stored" == "[]" ]] ||
   fail S1 "the write of a lens, whose type the store no longer holds, is refused" \
-    "the write POST /api/v1/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
+    "the write POST /api/v2/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
 pass S1 "the spec holds no lens after the write"
 query S1 "count what the store holds of lenses after the write" "$lens_census"
 [[ "$answer" == "$census_before" ]] ||
@@ -172,7 +172,7 @@ query S2 "read the rows written back" \
   fail S2 "the rows are back as they were" "before: $(<"$work/lens-type-rows.json"); now: $answer"
 pass S2 "the rows are back as they were, column for column"
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 [[ "$status" == 201 ]] ||
   fail S2 "the same lens write is taken by the same server" "the write $lens_write answered HTTP $status: $(body)"
 lens="$(jq -er '.address' "$work/body")" || fail S2 "the same lens write is taken" "no address: $(body)"

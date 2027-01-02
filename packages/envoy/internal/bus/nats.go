@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -1096,6 +1097,8 @@ func (c *Client) ConnectedConn() *nats.Conn {
 type connectionReport struct {
 	up         bool
 	maxPayload int64
+	renewals   uint64
+	renewalCut time.Time
 }
 
 func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
@@ -1124,6 +1127,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 		c.connReports = make(map[*nats.Conn]connectionReport)
 	}
 	report := c.connReports[nc]
+	renewals := natscred.Renewals(nc).Began
+	switch {
+	case connected:
+		report.renewals, report.renewalCut = renewals, time.Time{}
+	case report.up && renewals != report.renewals:
+		report.renewalCut = c.ownClock().Now()
+	}
 	report.up = connected
 	c.connReports[nc] = report
 	if c.installedConn != nc {

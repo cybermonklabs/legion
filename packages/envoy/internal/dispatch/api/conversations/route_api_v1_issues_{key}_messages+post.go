@@ -23,11 +23,8 @@ var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 		"occurrence select text from the named block on all three message routes, using the same matching " +
 		"rules as a comment quote. A block quote ambiguity does not include candidate ranges. A reply written " +
 		"before deletion keeps its body and place in the thread.",
-	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: s}).createMessage(arg0, arg1)
-	},
-	Replay: func(s *core.Server) core.KeyedReplay {
-		return issueMessageReplay((&Server{Server: s}).Server)
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createMessage, Replay: (&Server{Server: s}).replayIssueMessage}.On(s)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: routing.ScopeProject,

@@ -121,7 +121,7 @@ func moveStates(t *testing.T, database *store.Store, document preStoreDocument, 
 	nodes := make([]graphstore.Node, len(moves))
 	for index, move := range moves {
 		nodes[index] = graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: document.refKey + "#" + move.id, Supertag: refs.BlockSupertag,
+			Type: graphstore.TypeBlock, ID: document.refKey + "#" + move.id,
 			Visibility: graphstore.VisibilityProject, State: move.state, Project: "CORE",
 			MadeAt: at, MadeBy: censusWriter, SourceEvent: graphstore.NoEvent,
 		}

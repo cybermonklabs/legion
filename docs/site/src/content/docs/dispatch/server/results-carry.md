@@ -13,7 +13,7 @@ The work of a joined delivery's inputs counts only when a read of the merge comm
 So while a check of a joined pull request waits, merge it with a merge commit that keeps its head as a parent, not with a squash.
 After a squash merge made while the check waited and no joined approval held, no later result or carry delivers the inputs' work, as the squash holds none of their commits, and the joined delivery stays held: tell the issue's architect, who owns its plan.
 If the setting is switched back to `off`, a carry that the gate recorded while a check waited no longer lets the merger launch.
-For a joined pull request, Dispatch then reads the merge gate again, also where the merge bot is off, so the merger can launch once the gate approves the join with the setting `off`.
+For a joined pull request, Dispatch reads the merge gate again at the next change of the issue or move of its base, also where the merge bot is off, so the merger can launch once the gate approves the join with the setting `off`.
 While the setting is `off`, its default, the merge gate of a Legion issue still counts the pass at the commit before a merge of `main` for the merge commit when the delivery's evidence carries across that merge.
 It stores no result at the merge commit.
 

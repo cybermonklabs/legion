@@ -19,6 +19,7 @@ The reference graph combines present projections with tuple history, so it canno
 Imports replace the component rows, so those rows cannot supply a past component model.
 Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
 `pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
+`issue_role_session_holders` keeps only the present sessions, so it cannot supply the holders of an issue's roles at a cut.
 A result's `not_counted` can depend on the live deploy, or on the issue's present workflow steps, selected plan or role holders, so a read at a cut leaves it out there.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
@@ -89,14 +90,17 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 
 - `embeddings`: the windows of items that did not change after the cut, embedded at or before the cut.
 
+- `workflow_task_attempts`, `workflow_run_launches` and `workflow_run_reports`, in the runs of an issue: the attempts that started at or before the cut, less those that an import brought later (`workflow_task_imports`), the end of a launch at or before the cut, and the reports that Dispatch accepted by then.
+  No record dates the rest of a launch, so the answer leaves each member out that only those values give (`workflowstore.IssueNativeRuns`).
+
 - `post_body_history`: the body that the first edit or delete after the cut replaced, for an event since the table began.
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
 
 - `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
   A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
 
-- `text_trees`: the tree of a text that the read shapes, by that text's sum.
-  A tree is a function of its text alone, so it is as true to the cut as its text.
+- `text_trees`: the tree of a text that the read shapes, by that text's sum and the block schema that the server serves now.
+  A tree is made from its text and that schema, so a read at a past time shows the words of that time in today's schema.
 
 ## Read-only tokens with a cut
 
@@ -157,7 +161,7 @@ So the events of other kinds on an issue, and the attempts on other posts, add n
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
 The issue lists, `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, filter and order an issue that nobody touched since the cut by its row as it stands, and build only the others from their events (`asof.IssueRowsAtCut`).
 Each then builds the issues it lists by their keys, so the issues it does not list and that nobody touched add no read of events, with three exceptions.
-A filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`) reads one event of each closed issue.
+A filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`), or `sort=closed_at` in either direction, reads one event of each closed issue.
 `ref` and, without `own=true`, `advances` read the newest state event of every issue, since the links and the parent of an issue at a cut stand in no other record.
 At the present the `/api/v2` lists read tables that are kept up to date with each write and hold no past state, such as `issue_resolved`, `priority_members` and `issue_last_event`, so at a cut they send a statement of their own that names none of them (`issues.answerIssueListV2AtCut`).
 A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed after the cut, between two pages, is neither skipped nor shown twice.

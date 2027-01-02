@@ -20,6 +20,6 @@ func ActorAgentSettings(t *testing.T, role string, start shimwire.LauncherStart)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := m.agentSettings(start, start.Env, dir)
+	_, _, err := m.agentSettings(start, start.Env, dir, "")
 	return err
 }

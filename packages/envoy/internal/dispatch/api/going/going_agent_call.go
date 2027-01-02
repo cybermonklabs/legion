@@ -226,7 +226,7 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	if tool != agentwire.ReadRoster {
 		return a.serveRead(ctx, caller, path), nil
 	}
-	listed, answer, err := core.GoingPages(nil, func(row core.AgentResponse) string { return row.SessionID },
+	listed, answer, err := core.GoingPages(url.Values{"sort": {"-last_seen"}}, func(row core.AgentResponse) string { return row.SessionID },
 		func(page url.Values) (agentwire.CallAnswer, error) {
 			return a.serveRead(ctx, caller, path+"?"+page.Encode()), nil
 		})

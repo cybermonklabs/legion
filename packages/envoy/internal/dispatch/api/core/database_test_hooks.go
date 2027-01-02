@@ -3,6 +3,7 @@
 package core
 
 import (
+	"container/list"
 	"fmt"
 	"time"
 
@@ -23,8 +24,7 @@ func (s *Server) forgetDatabaseReads() error {
 		return fmt.Errorf("the document service %T has no ForgetColdReads, so its renderings cannot be forgotten", s.Deps.Docs)
 	}
 	s.Deps.IdentityCache.ForgetAll()
-	s.ListAnswers.Forget()
-	s.CommentLists.Forget()
+	s.forgetLists()
 	if s.QuestionBlocksCache != nil {
 		s.QuestionBlocksCache.Clear()
 	}
@@ -39,4 +39,19 @@ func (s *Server) forgetDatabaseReads() error {
 	s.Rosters.built, s.Rosters.fetched, s.Rosters.failedAhead = RouteRoster{}, RouteRoster{}, time.Time{}
 	s.Rosters.mu.Unlock()
 	return nil
+}
+
+// forgetLists drops each comment list and each list answer that the server keeps.
+func (s *Server) forgetLists() {
+	s.Hooks.ForgetLists(func() {
+		if s.ListAnswers != nil {
+			s.ListAnswers.DeleteFunc(func(ListAnswerKey) bool { return true })
+		}
+		if lists := s.CommentLists; lists != nil {
+			lists.mu.Lock()
+			defer lists.mu.Unlock()
+			lists.Items, lists.Order = map[CommentListKey]*list.Element{}, list.New()
+			lists.held, lists.evicted = 0, 0
+		}
+	})
 }

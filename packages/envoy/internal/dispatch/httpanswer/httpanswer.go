@@ -25,7 +25,10 @@
 // answer's place, an http.ErrAbortHandler counts as the handler's return: a layer aborts where its
 // write is refused, and the 503 still goes out whole.
 //
-// Both fixed answers drop what the handler set and keep what Dispatch's layers put on every answer
+// Package apirefusal writes both fixed answers, in the form of the request's path, so under /api/v2
+// each is the problem that the API's document declares. The request's access-log line names the code
+// sent, in place of a refusal that the handler wrote before.
+// Both drop what the handler set and keep what Dispatch's layers put on every answer
 // to the request: the Link to the API document or to the successor route, Deprecation,
 // Dispatch-Token-Expires, Dispatch-Caller and Connection: close. A Link to a next page goes, since
 // the page before it was not sent. The 500 says no-store to a read alone: a browser can lose the body
@@ -54,6 +57,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -103,7 +109,6 @@ type Options struct {
 // HandlerPanicsMetric counts unexpected handler panics by the answer sent.
 const HandlerPanicsMetric = "envoy_dispatch_handler_panics_total"
 
-const internalBody = "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
 const copyChunk = 64 << 10
 
 var heldBodies = sync.Pool{New: func() any { return new([accesslog.BufferBeforeChunkingSize]byte) }}
@@ -206,7 +211,7 @@ func Wrap(next http.Handler, options Options) http.Handler {
 		panics.Declare([2]string{"answer", "aborted"})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		answer := &writer{ResponseWriter: w, options: &options, observation: accesslog.AnswerObservation{Whole: true}}
+		answer := &writer{ResponseWriter: w, request: r, options: &options, observation: accesslog.AnswerObservation{Whole: true}}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = answer.startRead(r)
 			defer answer.endRead()
@@ -224,6 +229,7 @@ func Wrap(next http.Handler, options Options) http.Handler {
 
 type writer struct {
 	http.ResponseWriter
+	request     *http.Request
 	options     *Options
 	observation accesslog.AnswerObservation
 	body        requestBody
@@ -263,8 +269,6 @@ func (c readDeadlineCause) Error() string {
 }
 
 func (readDeadlineCause) Unwrap() error { return accesslog.ErrReadDeadline }
-
-const readTimeoutBody = "{\"code\":\"REQUEST_TIMEOUT\",\"error\":\"%s; send it again\"}\n"
 
 func (w *writer) startRead(r *http.Request) *http.Request {
 	w.read, w.cancelRead = context.WithCancelCause(r.Context())
@@ -393,7 +397,7 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	if answered {
 		label = "500"
 		w.observation.Record(accesslog.Panic500)
-		w.answerInternal(r.Method)
+		w.answerInternal()
 	} else {
 		w.observation.Record(accesslog.PanicAborted)
 	}
@@ -403,36 +407,34 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	return answered
 }
 
-func (w *writer) answerInternal(method string) {
+func (w *writer) answerInternal() {
 	policy := "private, no-cache"
-	if method == http.MethodGet || method == http.MethodHead {
+	if w.request.Method == http.MethodGet || w.request.Method == http.MethodHead {
 		policy = "no-store"
 	}
-	w.answerFixed(http.StatusInternalServerError, internalBody, [2]string{"Cache-Control", policy})
+	w.answerFixed(apicode.InternalError, "internal server error", [2]string{"Cache-Control", policy})
 }
 
 func (w *writer) answerReadDeadline(cause readDeadlineCause) {
-	w.answerFixed(http.StatusServiceUnavailable, fmt.Sprintf(readTimeoutBody, cause.Error()), [2]string{"Retry-After", "1"}, [2]string{"Cache-Control", "no-store"})
+	w.answerFixed(apicode.RequestTimeout, cause.Error()+"; send it again", [2]string{"Retry-After", "1"}, [2]string{"Cache-Control", "no-store"})
 	w.readCut = true
 	w.observation.Record(accesslog.ReadDeadline)
 }
 
-func (w *writer) answerFixed(status int, body string, headers ...[2]string) {
+func (w *writer) answerFixed(code apicode.Code, message string, headers ...[2]string) {
 	w.status, w.heldLen = 0, 0
 	w.setKind(Whole)
 	header := w.Header()
 	kept := layerHeaders(header)
 	clear(header)
 	maps.Copy(header, kept)
-	header.Set("Content-Type", "application/json")
 	header.Set("X-Content-Type-Options", "nosniff")
 	for _, pair := range headers {
 		header.Set(pair[0], pair[1])
 	}
-	header.Set("Content-Length", strconv.Itoa(len(body)))
-	w.WriteHeader(status)
-	written, _ := io.WriteString(w, body)
-	w.observation.FixedBody = int64(written)
+	apirefusal.Write(w, w.request, routing.FormOfPath(w.request), code, message)
+	header.Set("Content-Length", strconv.Itoa(w.heldLen))
+	w.observation.FixedBody, w.observation.Refusal = int64(w.heldLen), code.Name()
 }
 
 func layerHeaders(header http.Header) http.Header {

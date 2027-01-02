@@ -31,11 +31,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -653,6 +655,30 @@ func TestReadCounts(t *testing.T) {
 	}
 }
 
+func TestAPageAnswersTheTreeOfARepeatedTextOnce(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	question := "Which way, " + alice + "?"
+	if err := texttrees.For(s.db).Store(t.Context(), pmdoc.DisplayLatest, question); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	r.Trees, r.Schema = true, pmdoc.ServedSchema()
+	trees := 0
+	for _, record := range read(t, s.db.Pool, r).Trees {
+		var held []byte
+		if err := record.Scan(&held, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if sum := pmdoc.TextSum(question); bytes.Equal(held, sum[:]) {
+			trees++
+		}
+	}
+	if trees != 1 {
+		t.Fatalf("a page with two asks of one question answers %d trees of it, want one", trees)
+	}
+}
+
 // TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
 // plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
@@ -766,7 +792,7 @@ func TestReadPriorityRank(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(title string, fields map[string]any) string {
 		fields["project"], fields["title"] = "CORE", title
@@ -812,7 +838,7 @@ func TestReadPriorityRankOfAViewer(t *testing.T) {
 	s := seedInbox(t)
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(project, parent string, advances ...string) string {
 		fields := map[string]any{"project": project, "title": "Ranked", "force": true}

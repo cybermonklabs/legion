@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -78,7 +79,7 @@ func settleAskOnItsNode(t *testing.T, service *Service, askID string, change ask
 		t.Fatalf("begin the answer state's write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := asks.SettleAtOnce(ctx, tx, askID, change); err != nil {
+	if _, err := askstest.SettleAtOnce(ctx, tx, askID, change); err != nil {
 		t.Fatalf("write the answer state of ask %s: %v", askID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -172,7 +173,7 @@ func TestACopysSourceDocumentIsTheSourceAsksPartOf(t *testing.T) {
 		t.Fatalf("read the other document's address: %v", err)
 	}
 	arms, params, err := graphstore.WriteArms(1, nil, nil, []graphstore.Claim{{
-		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.TuplePartOf,
+		FromKind: graphstore.KindAsk, FromID: source, Kind: graphstore.LinkPartOf,
 		ToKind: graphstore.KindArtifact, ToID: elsewhereKey,
 		At: time.Now().UTC(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}})

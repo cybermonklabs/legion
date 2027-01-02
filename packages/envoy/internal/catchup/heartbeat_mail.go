@@ -44,6 +44,7 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 	if read != nil {
 		p.underWay.Go(func() { s.followUp(p, read) })
 	}
+	s.watchOwed(p, sid, request, mail)
 	return outcome
 }
 

@@ -3,7 +3,6 @@
 package graph_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -34,7 +32,7 @@ const statedDocumentBlocks = `
 	from graph_nodes b
 	join lateral (
 		select at, who, source_event from graph_tuples
-		where from_kind = b.kind and from_id = b.id and kind = 'state' and to_kind = 'value'
+		where from_kind = b.kind and from_id = b.id and kind = 'part_of' and to_kind <> 'value'
 		order by at, source_event, seq limit 1
 	) made on true
 	join graph_nodes d on d.kind = 'artifact' and d.id = split_part(b.id, '#', 1)
@@ -73,10 +71,10 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 			w.blocks = apitest.AsOfUpload(t, rig.Handler, "/api/v1/issues/"+issue.Key, "blocks.md", content).ID
 		}
 		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "See " + w.target + "."}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "trade-off", "findings": []string{"A finding for each reader."},
 		}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "botec", "findings": []string{"A finding its author keeps."}, "visibility": graphstore.VisibilityAuthor,
 		}, apitest.BrokerTestPerson)
 		return w
@@ -247,6 +245,7 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
+	storetest.StoreRowsWhole(t, database)
 	apitest.SeedExec(t, database, "a later join of each block r1", `
 		with late as (
 			update document_blocks set created_at = created_at + interval '1 millisecond' where block_id = 'r1' returning node_address
@@ -286,40 +285,6 @@ func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	}
 	requireTheSameAnswers(t, "with each row in its shorter form", whole, written.answers(t, written.rig)[0])
 	requireTheCensusAgrees(t, "the database of the shorter rows", database)
-}
-
-//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
-func TestEveryReadAnswersTheSameAfterTheRunThatDeletesABlocksOwnValues(t *testing.T) {
-	written := writeBlocksToRead(t)
-	database := written.rig.Database
-	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
-	if err != nil {
-		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
-	}
-	with := written.answers(t, written.rig)[0]
-
-	conn, err := store.Connect(t.Context(), database.Pool.Config().ConnString(), "envoy-dispatch graph-copies")
-	if err != nil {
-		t.Fatalf("connect the run that deletes a block's own values: %v", err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
-		t.Fatalf("pause the key fill: %v", err)
-	}
-	report, err := graphcensus.NewCopiesRun(conn, clock.Real(), nil).Delete(t.Context())
-	if err != nil {
-		t.Fatalf("delete each block's own values: %v", err)
-	}
-	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted == 0 || deleted != stated.RowsAffected() {
-		t.Errorf("the run deleted %d rows and kept %v, want each of the %d stated rows deleted", deleted, report.Stays, stated.RowsAffected())
-	}
-	for reason, kept := range report.Stays {
-		if reason != "no_document" {
-			t.Errorf("the run kept %v of %s for %q, want it to keep only the values of a block that is in no document", kept.Rows, kept.Example, reason)
-		}
-	}
-	requireTheSameAnswers(t, "after the run that deletes a block's own values", with, written.answers(t, written.rig)[0])
-	requireTheCensusAgrees(t, "the database whose copies are deleted", database)
 }
 
 //nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.

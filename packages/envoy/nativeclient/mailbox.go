@@ -78,6 +78,7 @@ func newMailbox(session string) *mailbox {
 func (m *mailbox) connected() {
 	m.reach = max(m.reach, m.number.Seq)
 	m.reading, m.number = noReading, spot{}
+	m.sentMost = min(m.sentMost, m.stands.Seq)
 }
 
 func (m *mailbox) moved(store string) bool {

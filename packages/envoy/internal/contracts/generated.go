@@ -447,6 +447,11 @@ const SpecCheckObservedEnd = 1381
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = 60000 * time.Millisecond
 
+// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take: the
+// server answers then that it is not made. Generated from ASK_COMPARISON_LIMIT_MS in
+// packages/contracts, since `dispatch ask` waits a little longer, to hear that answer.
+const AskComparisonLimit = 15000 * time.Millisecond
+
 // SessionWritesSinceHumanMax is the most writes a write's advice counts in
 // session_writes_since_human: the read stops at it and answers it for any count at or above it,
 // so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in
@@ -477,7 +482,7 @@ const IssueTitleMax = 1000
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = 300
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.

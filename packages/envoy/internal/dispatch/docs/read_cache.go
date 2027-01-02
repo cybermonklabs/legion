@@ -355,7 +355,7 @@ func (s *Service) coldReadAt(ctx context.Context, artifactID string, stamp Docum
 			return nil, nil, ctxErr
 		}
 		if blamesDocument(stampErr) {
-			s.failRoom(artifactID, stampErr)
+			s.failRoomOf(store.RoomAttemptFrom(ctx), artifactID, stampErr)
 		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, stampErr)
 	}
@@ -379,7 +379,7 @@ func (s *Service) coldReadUnder(ctx context.Context, artifactID string, stamp Do
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
 		fold, err := s.foldDocument(ctx, artifactID, schema)
 		if err != nil && !errors.Is(err, errLoadTimedOut) && !errors.Is(err, errSchemaMoved) {
-			s.failRoom(artifactID, err)
+			s.failRoomOf(store.RoomAttemptFrom(ctx), artifactID, err)
 		}
 		return fold, err
 	})

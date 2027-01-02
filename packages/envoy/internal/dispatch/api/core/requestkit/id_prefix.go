@@ -137,13 +137,6 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	if access.SeesEveryRow(caller.Viewer) {
 		viewer.Projects = *model.ServerViewer
 	}
-	if id != "" && step.Linked != (refs.Scope{}) {
-		whole, err := s.WholeID(ctx, q, route.IDs.Kind, step.Linked, id, caller.Actor, viewer)
-		if err != nil || whole == "" {
-			return false, err
-		}
-		resolved["id"], id = whole, ""
-	}
 	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, caller.Actor, viewer)
 	return missing == nil && err == nil, err
 }
