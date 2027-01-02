@@ -395,6 +395,7 @@ func (s *server) background() Background {
 		SettleDeliveries:          (&conversations.Server{Server: s.Server}).SettleOwedDeliveries,
 		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
 		PageLogin:                 (&apiaccess.Server{Server: s.Server}).PageLogin,
+		PageMemberKind:            (&apiaccess.Server{Server: s.Server}).PageMemberKind,
 		EventHorizon:              s.Horizon,
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
@@ -449,9 +450,12 @@ type Background struct {
 	EventHead func(context.Context) (int64, error)
 	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
 	// request's credential (pageLogin): the sign-in, or the credential its Authorization header
-	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
+	// presents, which must act for a person. page.Human says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
-	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
+	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (page core.PageCaller, ok bool)
+	// PageMemberKind is the member_kind GET /auth/whoami answers for page's caller, by the rule of GET /api/v2/me: nil where the
+	// server has no Store. A refusal is written, and ok is false.
+	PageMemberKind func(w http.ResponseWriter, r *http.Request, page core.PageCaller) (kind *string, ok bool)
 	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so

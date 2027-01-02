@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchaccess "github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -180,6 +181,72 @@ func TestWhoamiCarriesTheNewestEventID(t *testing.T) {
 	if answer := askWhoami(t, handler); answer.EventHead != strconv.FormatInt(ids[2], 10) {
 		t.Fatalf("whoami after three events: event_head = %q, want the third's id %d", answer.EventHead, ids[2])
 	}
+}
+
+// A page reads its lists by the member_kind of GET /auth/whoami, so that answer and GET /api/v2/me name the same kind, of a
+// full member, a limited one, and a limited one whom a group alone admits to a project.
+func TestWhoamiNamesTheMemberKindThatMeNames(t *testing.T) {
+	t.Parallel()
+	const person = "alice@d.example"
+	database := storetest.Open(t)
+	handler := storeRouter(t, database)
+	write := func(what string, run func(tx pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(t.Context(), database.Pool, run); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	ask := func(path string, answer any) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+		request.Header.Set("X-Dispatch-User", person)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if err := json.Unmarshal(response.Body.Bytes(), answer); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, response.Code, response.Body.String())
+		}
+	}
+	wantKind := func(what string, want model.MemberKind) {
+		t.Helper()
+		var me struct {
+			MemberKind string `json:"member_kind"`
+		}
+		ask("/api/v2/me", &me)
+		answer := askWhoami(t, handler)
+		if answer.MemberKind == nil {
+			t.Fatalf("%s: GET /auth/whoami names no member_kind, want %s", what, want)
+		}
+		if *answer.MemberKind != string(want) || me.MemberKind != string(want) {
+			t.Fatalf("%s: GET /auth/whoami names member_kind %s and GET /api/v2/me %s, want %s of both", what, *answer.MemberKind, me.MemberKind, want)
+		}
+	}
+
+	wantKind("a full member", model.MemberFull)
+	write("make the person a limited member", func(tx pgx.Tx) error {
+		_, err := dispatchaccess.SetMemberKind(t.Context(), tx, person, model.MemberRestricted)
+		return err
+	})
+	wantKind("a limited member", model.MemberRestricted)
+	write("admit a group of the person to a project", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `
+			insert into projects (key, name, default_assignee) values ('CREW', 'Crew', 'olga@d.example');
+			insert into access_groups (name, owner) values ('crew', 'olga@d.example');
+			insert into access_group_members (group_name, person) values ('crew', 'alice@d.example');
+		`); err != nil {
+			return err
+		}
+		_, _, err := dispatchaccess.AddPrincipal(t.Context(), tx, events.NewBroker(), "CREW", dispatchaccess.PrincipalGroup, "crew", model.Actor{Kind: "user", ID: "olga@d.example"})
+		return err
+	})
+	var projects struct {
+		Items []struct {
+			Key string `json:"key"`
+		} `json:"items"`
+	}
+	if ask("/api/v2/projects", &projects); len(projects.Items) != 1 || projects.Items[0].Key != "CREW" {
+		t.Fatalf("the limited member reads the projects %v, want CREW alone, by the group", projects.Items)
+	}
+	wantKind("a limited member whom a group admits to a project", model.MemberRestricted)
 }
 
 // A page starts its event-affected reads only after whoami answers and resumes its first events
