@@ -564,38 +564,6 @@ func (c batchedCommitBetweenReads) TraceBatchQuery(ctx context.Context, conn *pg
 
 func (batchedCommitBetweenReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// A stored list that holds the retired `decisions` step reads without it in the gate, as every
-// read of a stored list does (gatedStepsWithout): the issue read and the Inbox draw no line of
-// that step, and a list of that step alone gates the spec.
-func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	for _, held := range []struct {
-		project string
-		stored  []string
-	}{
-		{"GATEHELD", []string{inboxsql.RetiredDecisionsStep, model.GatedStepSpec, model.GatedStepCriteria}},
-		{"GATEALONE", []string{inboxsql.RetiredDecisionsStep}},
-	} {
-		apitest.CreateReferenceAPIProject(t, handler, held.project)
-		if _, err := database.Pool.Exec(t.Context(), `update projects set gated_steps = $1 where key = $2`, held.stored, held.project); err != nil {
-			t.Fatalf("store %v on %s as the release before published it: %v", held.stored, held.project, err)
-		}
-		seeded := seedGateIssue(t, handler, gateSeed{project: held.project, gated: true, spec: "draft", verification: "draft"},
-			"A root of a project that stores "+strings.Join(held.stored, ", "))
-		if len(held.stored) == 1 {
-			seeded.lines = seeded.lines[:1]
-		}
-		requireSeededGate(t, "issue detail", seeded, readIssueApprovalGate(t, handler, seeded.issue.Key))
-		rows := apitest.GateRows(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone", nil, "alice"), "/api/v2/me/inbox")
-		row := slices.IndexFunc(rows, func(row apitest.GateReadRow) bool { return row.Issue != nil && row.Issue.Key == seeded.issue.Key })
-		if row < 0 {
-			t.Fatalf("the Inbox holds no row of %s: %+v", seeded.issue.Key, rows)
-		}
-		requireSeededGate(t, "Inbox", seeded, rows[row].Gate)
-	}
-}
-
 func TestWorkflowSnapshotShowsTheCurrentRequiredApprovalGate(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

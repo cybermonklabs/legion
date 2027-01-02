@@ -810,7 +810,7 @@ func TestVerificationResultsWithAndWithoutAnApprovalRequirement(t *testing.T) {
 		approved bool
 	}{
 		{"no steps", []string{}, false},
-		{"only the retired decisions step", []string{"decisions"}, true},
+		{"the criteria step", []string{"criteria"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, database := testserver.ResultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })

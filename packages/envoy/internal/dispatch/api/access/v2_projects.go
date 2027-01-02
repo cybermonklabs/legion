@@ -83,8 +83,6 @@ func collectProjectsV2(rows pgx.Rows, withDefault bool) ([]projectV2, error) {
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
 			return projectV2{}, err
 		}
-		// kept for one release: check-narrowings
-		project.GatedSteps = core.GatedStepsWithout(project.GatedSteps)
 		if withDefault {
 			project.DefaultAssignee = &assignee
 		}

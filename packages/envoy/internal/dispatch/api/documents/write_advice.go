@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -66,12 +65,9 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		join issues i on i.key = g.issue
 		join projects p on p.key = i.project_key
 		where g.artifact_id = $1 and i.status <> 'done'
-		  and g.step = any($2::text[]) -- kept for one release: design-gate-rows
-		  and coalesce(g.holds, g.step = any(p.gated_steps) or (g.step = $3 and p.gated_steps = array[$4]::text[])) -- kept for one release: check-narrowings
+		  and coalesce(g.holds, g.step = any(p.gated_steps))
 		order by g.issue, array_position($2::text[], g.step)
-	`, artifactID, model.GatedStepsKnown,
-		// kept for one release: check-narrowings
-		model.GatedStepSpec, inboxsql.RetiredDecisionsStep)
+	`, artifactID, model.GatedStepsKnown)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
