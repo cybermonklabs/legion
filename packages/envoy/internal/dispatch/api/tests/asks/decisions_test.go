@@ -369,7 +369,7 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", apitest.ShipIt("Ship it.")+"\n\n"+holdIt("Hold it.")+"\n")
-	path := "/api/v2/me/marks/document/" + issue.PrimaryArtifactID
+	path := "/api/v2/me/marks/artifact/" + issue.PrimaryArtifactID
 
 	first := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if first.Code != http.StatusOK {

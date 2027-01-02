@@ -871,6 +871,25 @@ route_marked() {
   deleted_answer "$label"
 }
 
+route_item() {
+  local label="$1" id="$2"
+  shift 2
+  if [[ "$walking" == live ]]; then
+    route "$label" "$@"
+  else
+    each item_marked "$label" "$id" "$@"
+  fi
+}
+item_marked() {
+  local label="$1" id="$2"
+  shift 2
+  request "$@"
+  want_status 410 "$row" "$label answers 410"
+  expect "$row" "$label answers 410 ARTIFACT_DELETED with the kind and the id alone" \
+    "$(jq -cn --arg e "the artifact with the id $id was deleted" '["ARTIFACT_DELETED", $e, false, false]')" \
+    '[.code, .error, has("deleted_at"), has("deleted_by")]'
+}
+
 live_answer() {
   local code
   code="$(jq -r '.code? // ""' "$work/body" 2>/dev/null)"
@@ -991,10 +1010,10 @@ walk_reaching() {
     "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
   route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
-  route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
-  route "PATCH /api/v2/me/marks/document/{id}" person PATCH "/api/v2/me/marks/document/$id" '{"read_version": 1}'
-  route "PATCH /api/v2/me/marks naming it" person PATCH "/api/v2/me/marks" \
-    "$(jq -cn --arg i "$id" '{items: [{kind: "document", id: $i, read_version: 1}]}')"
+  route "GET /api/v2/me/marks/artifact/{id}" person GET "/api/v2/me/marks/artifact/$id"
+  route "PATCH /api/v2/me/marks/artifact/{id}" person PATCH "/api/v2/me/marks/artifact/$id" '{"read_version": 1}'
+  route_item "PATCH /api/v2/me/marks naming it" "$id" person PATCH "/api/v2/me/marks" \
+    "$(jq -cn --arg i "$id" '{items: [{kind: "artifact", id: $i, read_version: 1}]}')"
   route "GET /api/v1/references/questions?kind=artifact" agent GET "/api/v1/references/questions?kind=artifact&id=$id"
   route "GET /api/v1/references?to={block}" agent GET "/api/v1/references?to=$(q "$block_ref")"
   route "GET /api/v1/references?to={block}@v2" agent GET "/api/v1/references?to=$(q "$block_ref@v2")"
@@ -1138,9 +1157,9 @@ references_mark() {
 }
 
 marks_leave_out() {
-  request person GET "/api/v2/me/marks?kind=document"
-  want_status 200 "$row" "GET /api/v2/me/marks?kind=document answers"
-  expect "$row" "GET /api/v2/me/marks?kind=document leaves the marked document out" false \
+  request person GET "/api/v2/me/marks?kind=artifact"
+  want_status 200 "$row" "GET /api/v2/me/marks?kind=artifact answers"
+  expect "$row" "GET /api/v2/me/marks?kind=artifact leaves the marked document out" false \
     --arg d "$1" 'any(.items[]; .id == $d)'
 }
 
@@ -1172,9 +1191,9 @@ walk_fixture() {
   doc_lens="$lens"
   anchor_ask "$key" "$doc_slug"
   doc_anchored_ask="$anchored_ask"
-  request person PATCH "/api/v2/me/marks/document/$doc_id" '{"read_version": 1}'
+  request person PATCH "/api/v2/me/marks/artifact/$doc_id" '{"read_version": 1}'
   want_status 200 "$row" "mark design.md read for $person"
-  request person GET "/api/v2/me/marks?kind=document"
+  request person GET "/api/v2/me/marks?kind=artifact"
   want_status 200 "$row" "read $person's marks of documents"
   jq -e --arg d "$doc_id" 'any(.items[]; .id == $d)' "$work/body" >/dev/null ||
     fail "$row" "$person's marks list the document marked read" "$(body)"

@@ -226,7 +226,7 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(apiinbox.MarkItemV2{}):      {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}):      {Key: "kind", Arms: apiinbox.MarkItemArms},
 	reflect.TypeOf(askroutes.MyAnswerItemV2{}): {Key: "kind", Arms: askroutes.MyAnswerArms()},
 }
 

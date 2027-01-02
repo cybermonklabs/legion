@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET` and `PATCH /api/v2/me/marks` and `/api/v2/me/marks/{kind}/{id}` name the kind of a mark on a document or a file `artifact`, in the address, the body, the query and the answer. They named it `document`, which is now refused like any unknown kind. `GET` and `PUT /api/v1/me/documents/{id}/read` do not change.
+time: 2027-01-01T04:00:00Z
+custom:
+  Issue: INFRA-10469

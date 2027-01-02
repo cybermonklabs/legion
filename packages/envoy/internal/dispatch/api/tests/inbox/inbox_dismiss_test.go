@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -323,9 +324,9 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 //
 // Then what a named dismissal carries of the row that the page drew: a thread's one version, and a
 // message's newest_reply and unread_replies. Each is refused where a value is of the wrong type,
-// where the row's own member is left out, and where the other kind's members stand in its place (a
-// member beside its own is ignored instead: TestDismissIgnoresAMemberANewerPageAdds), and where an
-// id is not a uuid.
+// where the other kind's members stand in its place (a member beside its own is ignored instead:
+// TestDismissIgnoresAMemberANewerPageAdds), and where an id is not a uuid. What a row leaves out is
+// in TestADismissalNamesTheRevisionThatItLacks.
 func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().Add(-time.Hour))
@@ -348,50 +349,49 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		body map[string]any
 		code string
 	}{
-		"an ask row":            {items(item("ask", ask, nil)), "SNOOZE_INPUT"},
-		"a row with no kind":    {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_KIND"},
-		"a row of another kind": {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_KIND"},
-		"not a uuid":            {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
-		"threads with a mark":   {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_QUERY"},
-		"threads with a filter": {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_QUERY"},
-		"no mark":               {map[string]any{}, "INVALID_QUERY"},
-		"no mark with filters":  {map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{}}, "INVALID_STATE"},
-		"unreadable mark":       {through("yesterday", nil), "INVALID_STATE"},
-		"mark ahead":            {through(fake.Now().Add(time.Minute+time.Second).UTC().Format(time.RFC3339Nano), nil), "INVALID_STATE"},
-		"both owners":           {through(now, map[string]any{"issue": seed.FirstIssue, "artifact": seed.First}), "INVALID_QUERY"},
-		"unknown kind":          {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_QUERY"},
-		"unknown priority":      {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_QUERY"},
-		"unreadable owner":      {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_QUERY"},
-		"a row with no version beside a whole one": {items(item("message", seed.Agent, map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}}),
-			item("thread", seed.First, nil)), "INVALID_STATE"},
-		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_JSON"},
-		"a reply entry with no version":     {items(item("thread", seed.First, nil)), "INVALID_STATE"},
+		"an ask row":                        {items(item("ask", ask, nil)), "INVALID_INPUT"},
+		"an ask with no member":             {items(map[string]any{"kind": "ask", "id": ask}), "SNOOZE_INPUT"},
+		"a row with no kind":                {items(map[string]any{"id": seed.First, "dismissed": true, "version": 3}), "INVALID_INPUT"},
+		"a row of another kind":             {items(item("comment", seed.First, map[string]any{"version": 3})), "INVALID_INPUT"},
+		"a row of a document":               {items(item("document", seed.First, map[string]any{"version": 3})), "INVALID_INPUT"},
+		"not a uuid":                        {items(item("thread", "not-a-uuid", map[string]any{"version": 3})), "THREAD_NOT_FOUND"},
+		"threads with a mark":               {map[string]any{"items": []any{replyRow}, "set": map[string]any{"dismissed_through": now}}, "INVALID_INPUT"},
+		"threads with a filter":             {map[string]any{"items": []any{replyRow}, "filter": map[string]any{"issue": seed.FirstIssue}}, "INVALID_INPUT"},
+		"no mark":                           {map[string]any{}, "INVALID_INPUT"},
+		"no mark with filters":              {map[string]any{"filter": map[string]any{"project": []string{"TEST"}}, "set": map[string]any{}}, "INVALID_INPUT"},
+		"unreadable mark":                   {through("yesterday", nil), "INVALID_STATE"},
+		"mark ahead":                        {through(fake.Now().Add(time.Minute+time.Second).UTC().Format(time.RFC3339Nano), nil), "INVALID_STATE"},
+		"both owners":                       {through(now, map[string]any{"issue": seed.FirstIssue, "artifact": seed.First}), "INVALID_INPUT"},
+		"unknown kind":                      {through(now, map[string]any{"kind": []string{"ask"}}), "INVALID_INPUT"},
+		"unknown priority":                  {through(now, map[string]any{"priority": []string{"P9"}}), "INVALID_INPUT"},
+		"unreadable owner":                  {through(now, map[string]any{"artifact": "not-a-uuid"}), "INVALID_INPUT"},
+		"a reply version of the wrong type": {items(item("thread", seed.First, map[string]any{"version": "3"})), "INVALID_INPUT"},
 		"a reply version below zero":        {items(item("thread", seed.First, map[string]any{"version": -1})), "INVALID_STATE"},
 		"a reply entry that is an agent entry": {items(item("thread", seed.First,
-			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_STATE"},
+			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{drawnReply}})), "INVALID_INPUT"},
 		"an agent newest_reply of the wrong type": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_JSON"},
+			map[string]any{"newest_reply": 3, "unread_replies": []string{}})), "INVALID_INPUT"},
 		"an agent unread_replies of the wrong type": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": drawnReply, "unread_replies": drawnReply})), "INVALID_JSON"},
-		"an agent entry with no newest_reply": {items(item("message", seed.Agent,
-			map[string]any{"unread_replies": []string{drawnReply}})), "INVALID_STATE"},
-		"an agent entry with no unread_replies": {items(item("message", seed.Agent,
-			map[string]any{"newest_reply": drawnReply})), "INVALID_STATE"},
+			map[string]any{"newest_reply": drawnReply, "unread_replies": drawnReply})), "INVALID_INPUT"},
 		"an agent entry that is a reply entry": {items(item("message", seed.Agent,
-			map[string]any{"version": 3})), "INVALID_STATE"},
+			map[string]any{"version": 3})), "INVALID_INPUT"},
 		"a newest_reply that is not a reply id": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": "not-a-uuid", "unread_replies": []string{}})), "INVALID_STATE"},
 		"an unread_replies holding what is not a reply id": {items(item("message", seed.Agent,
 			map[string]any{"newest_reply": drawnReply, "unread_replies": []string{"not-a-uuid"}})), "INVALID_STATE"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			status := http.StatusBadRequest
-			if refusal.code == "THREAD_NOT_FOUND" {
-				status = http.StatusNotFound
+			status, text := http.StatusBadRequest, map[string]string{
+				"an ask row":                           "dismissed is a member of thread and message marks alone",
+				"a reply entry that is an agent entry": "newest_reply is a member of message marks alone",
+				"an agent entry that is a reply entry": "version is a member of thread marks alone",
+			}[name]
+			if refusal.code == apicode.ThreadNotFound.Name() {
+				status = apicode.ThreadNotFound.Status()
 			}
 			response := apitest.PatchMarksV2(t, handler, "alice", refusal.body)
-			if response.Code != status || !strings.Contains(response.Body.String(), `"code":"`+refusal.code+`"`) {
-				t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, refusal.code)
+			if body := response.Body.String(); response.Code != status || !strings.Contains(body, `"code":"`+refusal.code+`"`) || !strings.Contains(body, text) {
+				t.Fatalf("status=%d body=%s, want %d %s %s", response.Code, body, status, refusal.code, text)
 			}
 		})
 	}
@@ -401,6 +401,72 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	bearer := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", items(replyRow))
 	if bearer.Code != http.StatusForbidden {
 		t.Fatalf("a session's dismiss: status=%d body=%s, want 403", bearer.Code, bearer.Body.String())
+	}
+}
+
+// TestADismissalNamesTheRevisionThatItLacks leaves out, at the list of marks and at the route of one mark, each part of the
+// revision that the page drew, beside an issue mark that could be written.
+func TestADismissalNamesTheRevisionThatItLacks(t *testing.T) {
+	t.Parallel()
+	seed := testserver.SeedInboxRead(t)
+	takes := map[string]map[string]any{
+		"thread":  {"dismissed": true, "version": 3},
+		"message": {"dismissed": true, "newest_reply": seed.AgentReply, "unread_replies": []string{seed.AgentReply}},
+	}
+	ids := map[string]string{"thread": seed.First, "message": seed.Agent}
+	marks := func() (count int) {
+		t.Helper()
+		if err := seed.Database.Pool.QueryRow(t.Context(), `
+			select (select count(*) from user_issue_state) + (select count(*) from user_threads where dismissed_at is not null)
+			     + (select count(*) from events)`).Scan(&count); err != nil {
+			t.Fatalf("count the marks and the events: %v", err)
+		}
+		return count
+	}
+	before := marks()
+	for _, lacks := range []struct {
+		kind    string
+		members []string
+	}{{"thread", []string{"version"}}, {"message", []string{"newest_reply"}}, {"message", []string{"unread_replies"}}, {"message", []string{"newest_reply", "unread_replies"}}} {
+		fields := maps.Clone(takes[lacks.kind])
+		for _, member := range lacks.members {
+			delete(fields, member)
+		}
+		lacking := strings.Join(lacks.members, " and ")
+		says := []string{"a dismissal of a direct conversation requires newest_reply and unread_replies, ", "; missing " + lacking}
+		if lacks.kind == "thread" {
+			says = []string{"a dismissal of a thread requires version, "}
+		}
+		one := apitest.DispatchRequest(t, seed.Handler, http.MethodPatch, "/api/v2/me/marks/"+lacks.kind+"/"+ids[lacks.kind], fields, "alice")
+		item := maps.Clone(fields)
+		item["kind"], item["id"] = lacks.kind, ids[lacks.kind]
+		list := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": []any{map[string]any{"kind": "issue", "id": seed.FirstIssue, "pinned": true}, item}})
+		for route, response := range map[string]*httptest.ResponseRecorder{"one mark": one, "a list": list} {
+			t.Run(route+" without "+lacking, func(t *testing.T) {
+				apitest.RequireRefused(t, response, http.StatusPreconditionRequired, "PRECONDITION_REQUIRED", says...)
+			})
+		}
+	}
+	if after := marks(); after != before {
+		t.Fatalf("the refused dismissals left %d more marks and events, want none", after-before)
+	}
+}
+
+func TestADismissalUnderAnOldVersionLeavesThatThreadAndPutsTheOthersAway(t *testing.T) {
+	t.Parallel()
+	seed := testserver.SeedInboxRead(t)
+	drawn := testserver.DismissItemsV2(t, seed.Database, "alice", apitest.ThreadV2(seed.First), apitest.MessageV2(seed.Agent), apitest.ThreadV2(seed.Other))
+	apitest.SessionComment(t, seed.Handler, "/api/v1/issues/"+seed.FirstIssue+"/comments", map[string]any{"body": "One more thing.", "reply_to": seed.First})
+	response := apitest.PatchMarksV2(t, seed.Handler, "alice", map[string]any{"items": drawn})
+	apitest.RequireTaken(t, "dismiss a thread that moved on, beside two that did not", response, http.StatusOK)
+	if updated := apitest.MarksUpdatedV2(t, response); updated != 2 {
+		t.Errorf("updated = %d, want the two threads that hold what the page drew", updated)
+	}
+	away, want := apitest.ThreadsInStateV2(t, seed.Handler, "alice", apiinbox.MyRepliesStateDismissedForTest), []string{seed.Agent, seed.Other}
+	slices.Sort(away)
+	slices.Sort(want)
+	if !slices.Equal(away, want) {
+		t.Errorf("state=dismissed = %v, want %v, the two that did not move on", away, want)
 	}
 }
 

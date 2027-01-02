@@ -33,11 +33,16 @@ var (
 	tourKeyWord     = regexp.MustCompile(`(TOUR|Tour|tour)([0-9]+|ROSTER)\b`)
 	absentKeyWord   = regexp.MustCompile(`(NONE|None|none)([0-9]+|ROSTER)\b`)
 	rowID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	sentWord        = regexp.MustCompile(`[\w:.+-]+`)
+	heldID          = regexp.MustCompile(rowID.String() + `|[0-9]+`)
 	ownOfEachAnswer = regexp.MustCompile(`"(?:took_ms|search_id)":(?:"[^"]*"|[0-9]+)|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?(?:Z|[+-]\d\d(?::?\d\d)?)?|[0-9a-f]{40,64}|X-Dispatch-Snippet-Validity-Ms:\[\d+\]|127\.0\.0\.1:\d+`)
 	itsReadersPage  = regexp.MustCompile(`page_token=[\w-]+`)
 )
 
-const hiddenTourWord = "Zanzibar"
+const (
+	hiddenTourWord = "Zanzibar"
+	nobodysAnswer  = "9000000"
+)
 
 var leftOut = []string{
 	"GET /api/v2/events/pages",
@@ -58,6 +63,14 @@ var leftOut = []string{
 
 type absentTwin map[string]string
 
+func absentTwinOf(request testserver.TourRequest) absentTwin {
+	twin := absentTwin{}
+	if request.AnswerID != "" {
+		twin[nobodysAnswer+request.AnswerID] = request.AnswerID
+	}
+	return twin
+}
+
 func otherHexDigit(digit rune) rune {
 	const digits = "0123456789abcdef"
 	return rune(digits[15-strings.IndexRune(digits, digit)])
@@ -66,6 +79,12 @@ func otherHexDigit(digit rune) rune {
 func (twin absentTwin) of(text string) string {
 	words := map[string]string{"TOUR": "NONE", "Tour": "None", "tour": "none"}
 	text = tourKeyWord.ReplaceAllStringFunc(text, func(key string) string { return words[key[:4]] + key[4:] })
+	text = sentWord.ReplaceAllStringFunc(text, func(word string) string {
+		if twin[nobodysAnswer+word] == word {
+			return nobodysAnswer + word
+		}
+		return word
+	})
 	return rowID.ReplaceAllStringFunc(text, func(id string) string {
 		absent := id[:24] + strings.Map(otherHexDigit, id[24:28]) + id[28:]
 		twin[absent] = id
@@ -76,7 +95,7 @@ func (twin absentTwin) of(text string) string {
 func (twin absentTwin) back(text string) string {
 	words := map[string]string{"NONE": "TOUR", "None": "Tour", "none": "tour"}
 	text = absentKeyWord.ReplaceAllStringFunc(text, func(key string) string { return words[key[:4]] + key[4:] })
-	return rowID.ReplaceAllStringFunc(text, func(id string) string {
+	return heldID.ReplaceAllStringFunc(text, func(id string) string {
 		if held, known := twin[id]; known {
 			return held
 		}
@@ -619,7 +638,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 					t.Errorf("the project's daemon is refused for a member too: %t, want %t, as refusesEveryDaemon says: %.700s", !answers, answers, want)
 				}
 			}
-			twin, sent := absentTwin{}, sentWords(t, request)
+			twin, sent := absentTwinOf(request), sentWords(t, request)
 			unsent := twin.of(sent) == sent || len(tour.keys) == 0
 			if sends := sendsARowOfAProject(step, route.Sight); sends && unsent {
 				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or move it from sendsARow to sendsNothing, where its route is %s: %s", route.Sight, sent)

@@ -1201,7 +1201,7 @@
     "status": 409,
     "content_type": "application/json",
     "headers": {
-      "Link": ["\u003c/api/v2/me/marks/issue/ACME-1\u003e; rel=\"successor-version\""]
+      "Link": ["\u003c/api/v2/me/marks\u003e; rel=\"successor-version\""]
     },
     "body": "{\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"pinned\":false,\"last_read_seq\":0,\"dismissed\":[\"kept\"],\"seq\":1}}\n"
   },
@@ -2047,7 +2047,7 @@
     "status": 409,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"user state was updated by another write\",\"code\":\"STATE_STALE\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[\"kept\"],\"seq\":5}}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#precondition_failed\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"user state was updated by another write\",\"code\":\"PRECONDITION_FAILED\",\"error\":\"user state was updated by another write\",\"state\":{\"kind\":\"issue\",\"id\":\"ACME-1\",\"pinned\":true,\"last_read_seq\":0,\"pinned_items\":[{\"kind\":\"event\",\"id\":\"7\"}],\"seq\":5}}\n"
   },
   "v2/parent-status-conflict": {
     "status": 409,

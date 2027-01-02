@@ -940,7 +940,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Others read an ask through `internal/dispatch/asks`, and no other subject names its tables but the graph, the store and the reads at a past time, which copy none of its rules.
   A read that names no issue, document or ask leaves out what its reader may not see, by one rule (`access.OwnedRowClause`); the caller of one that names them has judged them before.
   The list of what a person said to asks (`asks.Reads.SaidBy` and `asks.Reads.SaidAndMarked`) holds an item to two rules, so that it is never wider than either: `access.ProjectClause` on the project of the item's `person_answers` row, and `access.ItemClause` on its ask, which reads the table of asks for each row that is counted.
-  The marks that a person put on answers (`asks.Reads.Agreements`, and those that `asks.Reads.SaidAndMarked` reads with its page) are held to two rules of the mark's ask in the same way: its sight (`rows.Sight`) and `access.ItemClause`.
+  The marks that a person put on answers (`asks.Reads.Agreements`, `asks.Reads.AgreedAnswers`, and those that `asks.Reads.SaidAndMarked` reads with its page) are held to two rules of the mark's ask in the same way: its sight (`rows.Sight`) and `access.ItemClause`.
   The functions that end in `Unchecked` and the select `Judged` hold no such rule.
   `Locked`, `OfBlocks` and `OpenRequest` read for a write: they take the lock of the ask's owner, judge nobody, and need no such name.
   An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.

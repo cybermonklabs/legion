@@ -676,7 +676,7 @@ test("an upload Dispatch required a version of is told it named none, not that t
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new ApiError(400, {
+    new ApiError(428, {
       code: "PRECONDITION_REQUIRED",
       error:
         'an upload replacing document "notes.md" must name the token of the version it ' +

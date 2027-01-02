@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET` and `PATCH /api/v2/me/marks` and `/api/v2/me/marks/{kind}/{id}` hold the `pinned_items` of an issue mark as a list of `{"kind", "id"}`, where they held strings such as `pinned_items:event:7`, so that a pin names its target by the kinds of the rest of the API: `ask`, `comment`, `event` and `handoff`, and a message is a `comment`. Another kind or an empty `id` is refused with 400, and so is a string. `GET /api/v1/me/state` and `PUT /api/v1/me/issues/{key}/state` still hold the strings in `dismissed`.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10469

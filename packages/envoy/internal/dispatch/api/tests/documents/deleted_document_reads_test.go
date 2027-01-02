@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -173,7 +174,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 			map[string]any{"state": "approved", "reason": "It reads well."}, "alice"); review.Code != http.StatusCreated {
 			t.Fatalf("review %s: status=%d body=%s", subject.name, review.Code, review.Body.String())
 		}
-		if mark := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/document/"+id,
+		if mark := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/artifact/"+id,
 			map[string]any{"read_version": 1}, "alice"); mark.Code != http.StatusOK {
 			t.Fatalf("mark %s read: status=%d body=%s", subject.name, mark.Code, mark.Body.String())
 		}
@@ -604,8 +605,8 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			response := walk.Send(t, route, f, subject)
 			what := route + " for the deleted " + subject.name
 			switch deletedDocumentAnswers[route] {
-			case answer410:
-				apitest.RequireDeletedAnswer(t, what, response)
+			case answer410, answer410OfItem:
+				requireDeletedAnswerOf(t, route, what, subject, response)
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {
@@ -651,6 +652,23 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	}
 }
 
+func requireDeletedAnswerOf(t *testing.T, route, what string, subject deletedSubject, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if deletedDocumentAnswers[route] == answer410 {
+		apitest.RequireDeletedAnswer(t, what, response)
+		return
+	}
+	apitest.RequireRefused(t, response, http.StatusGone, "ARTIFACT_DELETED", "the artifact with the id "+subject.artifact.ID+" was deleted")
+	for _, told := range []string{"deleted_at", "deleted_by", "alice", subject.artifact.Slug, subject.name} {
+		if strings.Contains(response.Body.String(), told) {
+			t.Errorf("%s tells %q in %s, want the kind and the id alone", what, told, response.Body.String())
+		}
+	}
+	if control := response.Header().Get("Cache-Control"); control != "no-store" {
+		t.Errorf("%s: Cache-Control = %q, want no-store", what, control)
+	}
+}
+
 func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 	t.Parallel()
 	f := newDeletedFixture(t, "DELH")
@@ -661,16 +679,19 @@ func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 	}
 	held := map[core.ApiVersionForTest]int{}
 	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
-		if deletedDocumentAnswers[route] != answer410 {
+		if answer := deletedDocumentAnswers[route]; answer != answer410 && answer != answer410OfItem {
 			continue
 		}
 		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
 		for _, subject := range f.subjects(walk.kinds) {
 			response := walk.Send(t, route, f, subject)
-			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
-			if row.Version == core.ApiV2ForTest {
+			requireDeletedAnswerOf(t, route, route+" for the deleted "+subject.name, subject, response)
+			switch {
+			case deletedDocumentAnswers[route] == answer410OfItem:
+				contracts[row.Version].HoldRefusalAnswer(t, row, response, apicode.ArtifactDeleted)
+			case row.Version == core.ApiV2ForTest:
 				contracts[row.Version].Hold(t, row, response)
-			} else {
+			default:
 				contracts[row.Version].HoldStatusOrDefault(t, row, response)
 			}
 			held[row.Version]++

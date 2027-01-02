@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
@@ -31,19 +33,25 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		if input.PinnedItems != nil {
-			apiform.WarnLoneCR(r.Context(), "pinned_items", (*input.PinnedItems)...)
+			if err := pinnedItemsRefusal(*input.PinnedItems); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return nil, false
+			}
+			for _, item := range *input.PinnedItems {
+				apiform.WarnLoneCR(r.Context(), "pinned_items.id", item.ID)
+			}
 		}
-		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state)
+		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Seq: input.Seq}
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
+			_, event, err := s.writeUserIssueStateIn(ctx, tx, acting, write.id, state, input.PinnedItems)
 			var stale *userStateStale
 			if errors.As(err, &stale) {
-				return 0, nil, &markStale{mark: IssueMark(write.id, stale.state)}
+				return markUpdatesV2{}, nil, &markStale{mark: IssueMark(write.id, stale.state)}
 			}
 			if err != nil {
-				return 0, nil, err
+				return markUpdatesV2{}, nil, err
 			}
-			return 1, []model.Event{event}, nil
+			return markUpdatesV2{Updated: 1}, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
 		parsed, err := parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(input))
@@ -52,21 +60,21 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return nil, false
 		}
 		dismissals.cutoffs = append(dismissals.cutoffs, parsed.clearedBefore, parsed.readThrough)
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
 			if err != nil || !announced {
-				return 0, nil, err
+				return markUpdatesV2{}, nil, err
 			}
-			return 1, []model.Event{userAgentStateEvent(actor, write.id)}, nil
+			return markUpdatesV2{Updated: 1}, []model.Event{userAgentStateEvent(actor, write.id)}, nil
 		}, true
-	case documentMarkV2Input:
+	case artifactMarkV2Input:
 		if input.ReadVersion == nil || *input.ReadVersion < 0 || !core.FitsIntegerColumn(*input.ReadVersion) {
 			core.WriteError(w, r, apicode.InvalidState, fmt.Sprintf("read_version must be a whole number from 0 to %d", core.MaxIntegerColumn))
 			return nil, false
 		}
-		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 			_, err := writeDocumentRead(ctx, tx, model.CanonicalLogin(actor.ID), write.id, *input.ReadVersion)
-			return 1, nil, err
+			return markUpdatesV2{Updated: 1}, nil, err
 		}, true
 	case threadMarkV2Input:
 		return s.planThreadMark(w, r, actor, write.id, input, dismissals)
@@ -75,6 +83,8 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 	case AskMarkV2Input:
 		dismissals.asks = append(dismissals.asks, write.id)
 		return s.planAskMark(w, r, actor, write.id, input)
+	case answerMarkV2Input:
+		return s.planAnswerMark(w, r, actor, write, input, dismissals)
 	}
 	s.WriteHandlerError(w, r, fmt.Errorf("a %s mark's write was read as %T, which no kind's arm is", write.kind, write.arm))
 	return nil, false
@@ -96,8 +106,12 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	case !*input.Dismissed:
 		dismissals.restore.threads = append(dismissals.restore.threads, id)
 	case input.Version == nil || *input.Version < 0:
-		core.WriteError(w, r, apicode.InvalidState, "dismissed true takes version, the thread's version as GET "+
-			"/api/v2/me/threads answered it, a non-negative integer: a dismissal is written only while the thread still holds it")
+		code := apicode.InvalidState
+		if input.Version == nil {
+			code = apicode.PreconditionRequired
+		}
+		core.WriteError(w, r, code, "a dismissal of a thread requires version, the thread's version as GET "+
+			"/api/v2/me/threads answered it, a non-negative integer: it is written only while the thread still holds it")
 		return nil, false
 	default:
 		dismissals.dismiss.threads = append(dismissals.dismiss.threads, id)
@@ -108,10 +122,10 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 	}
 	dismissals.read = append(dismissals.read, id)
 	dismissals.cutoffs = append(dismissals.cutoffs, input.ReadThrough)
-	return func(ctx context.Context, tx pgx.Tx, held markHeld) (int, []model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, held markHeld) (markUpdatesV2, []model.Event, error) {
 		project, taken := held[id]
 		if !taken {
-			return 0, nil, nil
+			return markUpdatesV2{}, nil, nil
 		}
 		event, err := writeThreadReadIn(ctx, tx, actor, id, project, *input.ReadThrough)
 		changed, events := markEvents(event)
@@ -120,8 +134,8 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 }
 
 func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input messageMarkV2Input, dismissals *markDismissals) (markStep, bool) {
-	const takes = "dismissed true takes newest_reply and unread_replies, each a message id: the newest session reply " +
-		"the page drew in the thread and the replies it drew as unread"
+	const requires = "a dismissal of a direct conversation requires newest_reply and unread_replies, each a message id: " +
+		"the newest session reply the page drew in the thread and the replies it drew as unread"
 	switch {
 	case input.Dismissed == nil:
 		core.WriteError(w, r, apicode.InvalidState, "dismissed is required")
@@ -129,20 +143,28 @@ func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input me
 	case !*input.Dismissed:
 		dismissals.restore.roots = append(dismissals.restore.roots, id)
 		return nil, true
-	case input.NewestReply == nil || input.UnreadReplies == nil:
-		core.WriteError(w, r, apicode.InvalidState, takes)
+	}
+	var missing []string
+	if input.NewestReply == nil {
+		missing = append(missing, "newest_reply")
+	}
+	if input.UnreadReplies == nil {
+		missing = append(missing, "unread_replies")
+	}
+	if len(missing) > 0 {
+		core.WriteError(w, r, apicode.PreconditionRequired, requires+"; missing "+strings.Join(missing, " and "))
 		return nil, false
 	}
 	newest, err := uuid.Parse(*input.NewestReply)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidState, takes)
+		core.WriteError(w, r, apicode.InvalidState, requires)
 		return nil, false
 	}
 	unread := make([]string, 0, len(*input.UnreadReplies))
 	for _, reply := range *input.UnreadReplies {
 		parsed, err := uuid.Parse(reply)
 		if err != nil {
-			core.WriteError(w, r, apicode.InvalidState, takes)
+			core.WriteError(w, r, apicode.InvalidState, requires)
 			return nil, false
 		}
 		unread = append(unread, parsed.String())
@@ -170,23 +192,56 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		core.WriteError(w, r, apicode.SnoozeInput, "snoozed_until must be an RFC3339 timestamp, or null to un-snooze the ask")
 		return nil, false
 	}
-	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 		event, err := conversationkit.Of(s.Server).AskUses().SnoozeIn(ctx, tx, id, until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true
 }
 
+func (s *Server) planAnswerMark(w http.ResponseWriter, r *http.Request, actor model.Actor, write markWrite, input answerMarkV2Input, dismissals *markDismissals) (markStep, bool) {
+	if input.Agreed == nil {
+		core.WriteError(w, r, apicode.InvalidInput, "agreed is required: true marks the answer, and false takes the mark off")
+		return nil, false
+	}
+	dismissals.answers = append(dismissals.answers, write.answer)
+	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
+		agreement, err := conversationkit.Of(s.Server).AskUses().AgreeIn(ctx, tx, write.answer, *input.Agreed, actor)
+		switch {
+		case errors.Is(err, asks.ErrNone):
+			return markUpdatesV2{}, nil, missingAnswer(write.sent)
+		case err != nil:
+			return markUpdatesV2{}, nil, err
+		case agreement.Changed:
+			return markUpdatesV2{Updated: 1}, nil, nil
+		case agreement.Kept:
+			return markUpdatesV2{Kept: []keptAgreementV2{{Kind: write.kind, ID: write.id}}}, nil, nil
+		}
+		return markUpdatesV2{}, nil, nil
+	}, true
+}
+
 const restoreThroughAll = "infinity"
 
-func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, actor model.Actor, filter *inboxThreadFilters, set markSetV2) (int, bool) {
+func parseMarksScope(types []string, filters inboxThreadFilters) (inboxReadScope, error) {
+	switch {
+	case len(types) == 0:
+		return parseInboxReadScope(filters)
+	case len(filters.Kind) > 0:
+		return inboxReadScope{}, core.Errorf(apicode.InvalidInput, "narrow the threads by type or by filter.kind, not by both")
+	default:
+		return parseInboxTypedScope(inboxTypedThreadFilters{Type: types, inboxScopeFilters: filters.inboxScopeFilters})
+	}
+}
+
+func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, actor model.Actor, types []string, filter *inboxThreadFilters, set markSetV2) (int, bool) {
 	var filters inboxThreadFilters
 	if filter != nil {
 		filters = *filter
 	}
-	scope, err := parseInboxReadScope(filters)
+	scope, err := parseMarksScope(types, filters)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		core.WriteError(w, r, apicode.InvalidInput, err.Error())
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
@@ -222,7 +277,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		changed, events, committed, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
-		core.WriteError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+
+		core.WriteError(w, r, apicode.InvalidInput, "set takes read_through, dismissed_through, or dismissed false "+
 			"(with dismissed_through to bound the restore), one of the three")
 		return 0, false
 	}

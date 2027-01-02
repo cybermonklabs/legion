@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "agreed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agreed"
+  ],
+  "type": "object"
+}

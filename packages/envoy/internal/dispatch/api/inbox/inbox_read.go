@@ -261,9 +261,9 @@ func (s *Server) markInboxReadUnder(
 // a filter. PUT /api/v1/me/threads/{id}/read and the PATCH routes that name items follow the part of
 // it that is given below the list.
 //
-// The order is the person's marks lock, then the owners of the threads, documents before issues,
-// then the threads' projects, then the root of every Agent thread a dismissal writes a mark for,
-// then the caller's rows, then the agent rows it writes.
+// The order is the person's marks lock, then the owners of the threads, documents and issues
+// together, then the threads' projects, then the root of every Agent thread a dismissal writes a
+// mark for, then the caller's rows, then the agent rows it writes.
 // Mark all read takes neither step 3 nor step 5 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
 // writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
@@ -272,7 +272,7 @@ func (s *Server) markInboxReadUnder(
 //  0. the advisory lock of the caller's marks
 //     (core.LockPersonMarks, core.MarksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
-//     then issues, each statement taking its own in ascending lock-key order
+//     and issues in one statement, which takes them in ascending lock-key order
 //     (lockInboxReadOwners);
 //  2. the project of every thread it marks, exclusively, in one call that takes each once in
 //     ascending lock-key order, and then the rows of these projects, which its events number, in
@@ -311,8 +311,9 @@ func (s *Server) markInboxReadUnder(
 // (lockThreadRead, replies.go). A PATCH of /api/v2/me/marks that names items and a PATCH of
 // /api/v2/me/marks/{kind}/{id} take steps 0 to 5 once for all the marks the request names
 // (writeMarksIn and lockMarkTargets, mark_writes.go): step 0 exclusively (core.MarksAlone), step 1
-// exclusively where the request moves a thread's read mark, and step 2 with the projects of the
-// issues and the asks it marks as well.
+// exclusively where the request moves a thread's read mark, and together with the owners of the
+// asks whose answers it marks, and step 2 with the projects of the issues and the asks it marks as
+// well.
 //
 // Two presses of this button by one person - two tabs, two devices, a narrowed press against an
 // unfiltered one - take turns at step 2, since a row they share gives them a project they share.
@@ -639,19 +640,15 @@ func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
 	lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
-	documents := make([]store.Owner, 0, len(read.documents))
+	owners := make([]store.Owner, 0, len(read.documents)+len(read.issues))
 	for _, document := range read.documents {
-		documents = append(documents, store.ArtifactOwner(document))
+		owners = append(owners, store.ArtifactOwner(document))
 	}
-	if err := lock(ctx, tx, documents...); err != nil {
-		return fmt.Errorf("lock the marked threads' documents: %w", err)
-	}
-	issues := make([]store.Owner, 0, len(read.issues))
 	for _, issue := range read.issues {
-		issues = append(issues, store.IssueOwner(issue))
+		owners = append(owners, store.IssueOwner(issue))
 	}
-	if err := lock(ctx, tx, issues...); err != nil {
-		return fmt.Errorf("lock the marked threads' issues: %w", err)
+	if err := lock(ctx, tx, owners...); err != nil {
+		return fmt.Errorf("lock the marked threads' documents and issues: %w", err)
 	}
 	return nil
 }

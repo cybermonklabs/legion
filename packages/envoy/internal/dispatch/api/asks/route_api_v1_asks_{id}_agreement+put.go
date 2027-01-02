@@ -18,6 +18,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler:     askRoute((*askroutes.Routes).PutAgreement),
 	GoingExempt: "a person's own word that an answer given for them was right",
 	WriteClass:  routing.ScopeSession,
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	ID:          &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: askroutes.AnswerAgreement{}, Request: askroutes.AnswerAgreementInput{},

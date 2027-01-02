@@ -427,17 +427,19 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			key := issue(t)
 			method, path := http.MethodPut, "/api/v1/me/issues/"+key+"/state"
+			body, marker := func(sent string) any { return []string{sent} }, ""
 			if field == "pinned_items" {
-				method, path = http.MethodPatch, "/api/v2/me/marks/issue/"+key
+				method, path, marker = http.MethodPatch, "/api/v2/me/marks/issue/"+key, "pinned_items:event:"
+				body = func(sent string) any { return []map[string]any{{"kind": "event", "id": sent}} }
 			}
 			for _, sent := range identifierForms("item-marker") {
-				response := apitest.DispatchRequest(t, handler, method, path, map[string]any{field: []string{sent}}, "alice")
+				response := apitest.DispatchRequest(t, handler, method, path, map[string]any{field: body(sent)}, "alice")
 				apitest.WantStatus(t, "write marker", response, http.StatusOK)
-				if got := stored(t, "the marker", `select dismissed->>0 from user_issue_state where issue_key = $1`, key); got != sent {
-					t.Errorf("marker = %q, want %q", got, sent)
+				if got := stored(t, "the marker", `select dismissed->>0 from user_issue_state where issue_key = $1`, key); got != marker+sent {
+					t.Errorf("marker = %q, want %q", got, marker+sent)
 				}
-				if got := stored(t, "the event marker", `select payload->'state'->'dismissed'->>0 from events where type = 'user_state.updated' and project_key = $1 order by id desc limit 1`, strings.Split(key, "-")[0]); got != sent {
-					t.Errorf("event marker = %q, want %q", got, sent)
+				if got := stored(t, "the event marker", `select payload->'state'->'dismissed'->>0 from events where type = 'user_state.updated' and project_key = $1 order by id desc limit 1`, strings.Split(key, "-")[0]); got != marker+sent {
+					t.Errorf("event marker = %q, want %q", got, marker+sent)
 				}
 			}
 		})

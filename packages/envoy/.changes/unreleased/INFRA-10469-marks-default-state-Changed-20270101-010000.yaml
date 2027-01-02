@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/me/marks` takes `ids`, separated by commas, in place of the repeated key `id`, which it now refuses as a key that it does not know. With `kind` it answers one row for each target that `ids` names, in that order: a target with no stored mark comes back with its default state, and one that is missing, malformed or hidden from the caller is left out of the items and of `total`.
+time: 2027-01-01T01:00:00Z
+custom:
+  Issue: INFRA-10469

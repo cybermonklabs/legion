@@ -87,14 +87,12 @@ var (
 	SettingValueInvalid = Condition{"setting value invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
 	MarkKindUnknown = Condition{"mark kind unknown"}
-	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
+	// MarkStateInvalid is a value that a field of a mark refuses, such as an artifact mark's read_version.
 	MarkStateInvalid = Condition{"mark state invalid"}
 )
 
 // The conditions of a write another write changed the ground under.
 var (
-	// MarkStateMoved is a mark write under a token or version the mark no longer stands at.
-	MarkStateMoved = Condition{"mark state moved"}
 	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
 	// transaction before its COMMIT, waiting on a lock another writer held or on its own
 	// statements, so it rolled back and wrote nothing.

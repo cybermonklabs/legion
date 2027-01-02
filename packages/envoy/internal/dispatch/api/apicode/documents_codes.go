@@ -20,7 +20,7 @@ var (
 	ArtifactAgentOwned = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest, "The artifact belongs to an agent's conversation, which holds files and images only: it has no comments, asks, events or subscribers.")
 	// ArtifactDeleted must carry Cache-Control: no-store because a browser may cache a 410
 	// without an explicit cache header.
-	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone, "The document was deleted. The answer names who deleted it and when, in deleted_by and deleted_at, and carries Cache-Control: no-store.")
+	ArtifactDeleted = both("ARTIFACT_DELETED", http.StatusGone, "The document was deleted. The answer names who deleted it and when, in deleted_by and deleted_at, except where a list of marks names the document, and carries Cache-Control: no-store.")
 
 	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest, "The input of an artifact write is invalid: for example an upload is neither JSON nor multipart, its multipart syntax is malformed, it sets primary, or it uploads a document to an agent's conversation, which holds files and images only, or a v1 pre-mortem conversion's input is refused.")
 	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest, "The artifact is not of the kind the request needs: for example an upload is of another kind than the artifact its name names, or a restore, a rename or the delete-mark test hook names an artifact that is not a document of an issue or a project.")
