@@ -275,6 +275,17 @@ func FailedRootArchitect(fact intake.ClaimFailed, architect claim.Token) string 
 		fact.Issue, cmp.Or(fact.Reason, "none"), orderOfFailedArchitect(fact, architect))
 }
 
+// SilentArchitect is the notice to the project's controller that the architect of an issue leaves the launch of its own
+// acceptance or retro open and says nothing about it, although the launcher asked it.
+func SilentArchitect(issue string, launch claim.TaskLaunch, architect claim.Token) string {
+	return fmt.Sprintf("The architect of %s leaves its own task %s open and says nothing about it (%s, attempt %s, launch %d): there is no report, "+
+		"and no wait that it declared is open. Legion asked it once, and it ended that turn without an answer too. "+
+		"The architect still runs, but Legion does not ask it again, and no other architect hears of this. The issue does not go on before the task has a report.\n\n"+
+		"Start the architect in a new conversation with %s. It gets the task again there, and the old conversation stays saved. "+
+		"You need no order for it. Then tell the people of the issue. The daemon sends no second notice for this launch.",
+		issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, record.ControllerOrder("new-conversation", architect))
+}
+
 func orderOfFailedArchitect(fact intake.ClaimFailed, architect claim.Token) string {
 	if fact.TooLong {
 		return "Its conversation is longer than the model takes, so a start in that conversation fails again. Start it in a new conversation with " +

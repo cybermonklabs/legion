@@ -1575,6 +1575,12 @@ The architect's plugin asks again at `reminderMs` (5 minutes) when it finds no t
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 An architect whose plugin was built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask: check its `pluginContract` as for a phase worker ([A worker that stopped taking turns](#a-worker-that-stopped-taking-turns)); the daemon relaunches it onto its own plugin with the step it owes.
 
+An architect that the launcher runs has no such timer.
+The launcher asks it once when it ends its turn and leaves its own acceptance or its own retro open: it started the task, or was told of it, and there is no report and no wait that it declared.
+When it ends that turn so too, the daemon tells the project's controller once for that launch of the task, with a `worker-died` notice that says that the architect still runs.
+The notice has the command that starts the architect in a new conversation, `legion controller new-conversation --claim <TOKEN>`, and the task goes to it there as its next launch.
+About its other tasks the launcher asks it nothing.
+
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 After a model error that no new try clears, such as HTTP 400 or a conversation that is too long, the daemon does not start it again by itself. The notice says so.
 If the child architect fails on each start, its managing architect can stop the local team by moving the active child to Backlog in Dispatch.

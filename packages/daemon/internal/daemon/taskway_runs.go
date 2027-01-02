@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -40,6 +42,17 @@ func noticeKeeper(st *store.Store) func(ctx context.Context, issue, key, reason 
 	records := record.NewStore()
 	return func(ctx context.Context, issue, key, reason string) error {
 		return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, "", time.Now())
+	}
+}
+
+func controllerNoticeKeeper(st *store.Store) func(ctx context.Context, issue, key, text string) error {
+	records := record.NewStore()
+	return func(ctx context.Context, issue, key, text string) error {
+		now := time.Now()
+		return store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.TellController(ctx, tx, records, record.ControllerWord{Issue: issue, Key: key, At: now, Since: &time.Time{},
+				Role: claim.RoleArchitect, Text: text}, now)
+		})
 	}
 }
 
@@ -117,15 +130,16 @@ func newTaskwayRuns() *taskwayRuns {
 }
 
 type taskCustodyRefusals struct {
-	mu       sync.Mutex
-	seen     map[claim.TaskLaunch]map[string]bool
-	over     map[claim.TaskLaunch]bool
-	held     map[claim.TaskLaunch]bool
-	refusing map[claim.TaskLaunch]refusalSpan
-	told     map[string]bool
-	tell     func(ctx context.Context, issue, key, reason string) error
-	tellLate func(ctx context.Context, issue, key, reason string, worker claim.Token) error
-	now      func() time.Time
+	mu             sync.Mutex
+	seen           map[claim.TaskLaunch]map[string]bool
+	over           map[claim.TaskLaunch]bool
+	held           map[claim.TaskLaunch]bool
+	refusing       map[claim.TaskLaunch]refusalSpan
+	told           map[string]bool
+	tell           func(ctx context.Context, issue, key, reason string) error
+	tellLate       func(ctx context.Context, issue, key, reason string, worker claim.Token) error
+	tellController func(ctx context.Context, issue, key, text string) error
+	now            func() time.Time
 }
 
 type refusalSpan struct{ since, last time.Time }
@@ -542,7 +556,8 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 }
 
 // silent tells the architect once of each launch that the agent left open without a report or a wait, although the
-// launcher had asked it. When that is not saved, the launcher sends the end of the turn again.
+// launcher had asked it. Of a launch that the architect itself left open it tells the project's controller. When that is
+// not saved, the launcher sends the end of the turn again.
 func (t *taskwayRuns) silent(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
 	launches := t.launches
@@ -564,6 +579,12 @@ func (t *taskwayRuns) silent(ctx context.Context, token claim.Token, ended shimw
 		named := row.Attempt == ended.End.Silent.Attempt && row.Launch == ended.End.Silent.Launch ||
 			ended.End.Silent.Attempt == "" && row.ProcessGeneration == ended.Generation
 		if !named || row.EndedAt != nil || row.Session != ended.Session {
+			continue
+		}
+		if slot == claim.Agent(claim.RoleArchitect) {
+			if err := t.tellController(issue, "silent/"+row.BindingID, workflow.SilentArchitect(issue, row.TaskLaunch, token)); err != nil {
+				return fmt.Errorf("save the notice about a silent architect: %w", err)
+			}
 			continue
 		}
 		if err := t.tellArchitect(issue, "silent/"+row.BindingID, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
@@ -740,6 +761,21 @@ func (t *taskwayRuns) tellArchitect(issue, key, reason string, worker claim.Toke
 	return errors.New("the daemon still starts")
 }
 
+func (t *taskwayRuns) tellController(issue, key, text string) error {
+	t.mu.RLock()
+	refusals := t.refusals
+	t.mu.RUnlock()
+	refusals.mu.Lock()
+	tell := refusals.tellController
+	refusals.mu.Unlock()
+	if tell == nil {
+		return errors.New("the daemon still starts")
+	}
+	ctx, done := context.WithTimeout(context.Background(), lateNoticeBound)
+	defer done()
+	return tell(ctx, issue, key, text)
+}
+
 func (t *taskwayRuns) ordered(token claim.Token, generation uint64) bool {
 	if t == nil {
 		return false
@@ -866,6 +902,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.tellLate = lateNoticeKeeper(st)
+	w.custodyRefusals.tellController = controllerNoticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()
 	p.agentRuns.mu.Lock()
 	p.agentRuns.readIssues = func(token claim.Token) {
@@ -910,6 +947,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
+	notices.role = w.taskRole
 	if launcher, ok := sup.deps.Runtime.(taskWaitsLauncher); ok {
 		notices.launcher = func(ctx context.Context, token claim.Token, run taskway.Run, session string, launch shimwire.LauncherTaskLaunch) error {
 			ctx, cancel := context.WithTimeout(ctx, taskNoticePace)

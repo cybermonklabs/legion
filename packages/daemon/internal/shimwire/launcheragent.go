@@ -324,7 +324,8 @@ type LauncherCompactAnswer struct {
 // LauncherTaskWaits says that Envoy took the daemon's notice that Launch waits for the agent of Session. The
 // agent's own Envoy plugin can deliver that notice, so the launcher does not always see it. It treats the
 // launch as one that it heard of itself: a turn that the agent ends by itself without a start of that launch
-// gets one question about it, and the next such turn names it as silent.
+// gets one question about it, and the next such turn names it as silent. Launch of an architect has the Role of its
+// task, because the launcher asks an architect only about an acceptance or a retro.
 type LauncherTaskWaits struct {
 	ID         string             `json:"id"`
 	Generation uint64             `json:"generation"`

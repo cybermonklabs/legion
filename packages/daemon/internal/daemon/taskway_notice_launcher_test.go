@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -158,5 +159,44 @@ func TestTheArchitectHearsOnceOfATaskThatTheAgentWasToldOfAndDidNotStart(t *test
 	}
 	if notices := noticesOfKind(t, st.Pool(), startTaskIssue, "message-refused"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
 		t.Fatalf("the notices are %+v, want one for the architect", notices)
+	}
+}
+
+// The launcher asks an architect only about its acceptance and its retro, so it has to hear which task waits.
+func TestTheLauncherHearsTheRoleOfATaskThatWaitsForAnArchitect(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		agent claim.Role
+		want  string
+		reads int
+	}{
+		"an architect": {claim.RoleArchitect, "acceptance", 2},
+		"a worker":     {claim.RoleImplementer, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			token := mustClaimToken(t, startTaskIssue, tc.agent)
+			row := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+			rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
+			rig.notices.registry = taskway.NewRegistry()
+			rig.notices.registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+			var heard []shimwire.LauncherTaskLaunch
+			rig.notices.launcher = func(_ context.Context, _ claim.Token, _ taskway.Run, _ string, launch shimwire.LauncherTaskLaunch) error {
+				heard = append(heard, launch)
+				return nil
+			}
+			reads := 0
+			rig.notices.role = func(_ context.Context, asked store.SavedTaskLaunch) (string, error) {
+				if reads++; reads == 1 {
+					return "", errors.New("Dispatch returned 503")
+				}
+				return map[string]string{row.Attempt: "acceptance"}[asked.Attempt], nil
+			}
+			rig.passes(time.Hour)
+			if len(rig.sent) != 1 || reads != tc.reads || !slices.Equal(heard, []shimwire.LauncherTaskLaunch{{TaskLaunch: row.TaskLaunch, BindingID: row.BindingID, Role: tc.want}}) {
+				t.Fatalf("the daemon sent %d notices, read the role %d times and the launcher heard %+v; want one notice, %d reads and one word with the role %q",
+					len(rig.sent), reads, heard, tc.reads, tc.want)
+			}
+		})
 	}
 }

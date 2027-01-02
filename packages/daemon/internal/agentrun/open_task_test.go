@@ -1470,13 +1470,11 @@ func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
 	t.Parallel()
 	next := journal.Launch{Issue: "LEG-7", Task: "accept", Role: "acceptance", Attempt: "a2", Number: 1, BindingID: "b2"}
 	for name, tc := range map[string]struct {
-		turn    func(r *rig)
-		waits   journal.Launch
-		message bool
-		asked   bool
+		turn  func(r *rig)
+		waits journal.Launch
+		asked bool
 	}{
 		"it goes on without a start":                      {waits: next, asked: true},
-		"the notice comes after the daemon's word":        {waits: next, message: true, asked: true},
 		"it starts it and reports":                        {turn: func(r *rig) { r.startTask(next); r.save(reportOf(next.Attempt, next.Number, 0)) }, waits: next},
 		"a design waits":                                  {waits: withRole(next, "architect")},
 		"a task waits whose role the daemon does not say": {waits: withRole(next, "")},
@@ -1500,14 +1498,8 @@ func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
 					t.Fatal(err)
 				}
 				prompts := []string{"Do m1."}
-				if tc.message {
-					r.view("write").hearsOf("d-1", waiting(tc.waits))
-				}
 				close(told)
 				pass(time.Minute)
-				if tc.message {
-					prompts = append(prompts, "A task waits for you.")
-				}
 				if !tc.asked {
 					wantPrompts(t, r, prompts...)
 					wantSilent(t, r)
@@ -1515,16 +1507,29 @@ func TestAnArchitectIsAskedOnceToStartAnAcceptanceThatWaits(t *testing.T) {
 				}
 				prompts = append(prompts, asksStart)
 				wantPrompts(t, r, prompts...)
-				silent := tc.waits
-				if tc.message {
-					silent.Task, silent.BindingID = "", ""
-				}
-				wantSilent(t, r, silent)
+				wantSilent(t, r, tc.waits)
 				r.says("m2")
 				wantPrompts(t, r, append(prompts, "Do m2.")...)
 			})
 		})
 	}
+}
+
+func TestTheNoticeOfAnAcceptanceThatComesAfterTheDaemonsWordIsAskedAbout(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		next := journal.Launch{Issue: "LEG-7", Task: "accept", Role: "acceptance", Attempt: "a2", Number: 1, BindingID: "b2"}
+		r := architect(t)
+		r.launch()
+		r.says("m1")
+		if err := r.daemon.orders().TaskWaits(r.opened, next); err != nil {
+			t.Fatal(err)
+		}
+		r.view("write").hearsOf("d-1", waiting(next))
+		wantPrompts(t, r, "Do m1.", "A task waits for you.", asksStart)
+		next.Task, next.BindingID = "", ""
+		wantSilent(t, r, next)
+	})
 }
 
 func TestAnArchitectThatWasStartedAnewIsAskedOnceToStartItsAcceptance(t *testing.T) {

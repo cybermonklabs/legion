@@ -74,6 +74,7 @@ type taskwayNotices struct {
 	waits     func(context.Context, []store.SavedTaskLaunch) (bool, error)
 	send      func(context.Context, notify.Message) error
 	launcher  func(ctx context.Context, token claim.Token, run taskway.Run, session string, launch shimwire.LauncherTaskLaunch) error
+	role      func(context.Context, store.SavedTaskLaunch) (string, error)
 	project   string
 	now       func() time.Time
 	log       *slog.Logger
@@ -286,7 +287,14 @@ func (n *taskwayNotices) tellLauncher(ctx context.Context, token claim.Token, ru
 	if n.launcher == nil {
 		return
 	}
-	err := n.launcher(ctx, token, run, row.Session, shimwire.LauncherTaskLaunch{TaskLaunch: row.TaskLaunch, BindingID: row.BindingID})
+	launch := shimwire.LauncherTaskLaunch{TaskLaunch: row.TaskLaunch, BindingID: row.BindingID}
+	var err error
+	if slot, _ := token.Slot(); slot == claim.Agent(claim.RoleArchitect) && n.role != nil {
+		launch.Role, err = n.role(ctx, row)
+	}
+	if err == nil {
+		err = n.launcher(ctx, token, run, row.Session, launch)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	state, ok := n.told[token][row.TaskLaunch]

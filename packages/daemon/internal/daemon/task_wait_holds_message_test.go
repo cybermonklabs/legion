@@ -283,6 +283,32 @@ func TestTheWaitInATaskOfAnotherIssueHoldsTheMessageToo(t *testing.T) {
 	}
 }
 
+func TestTheRoleOfATaskComesFromItsAttempt(t *testing.T) {
+	t.Parallel()
+	r := newWaitingAgentRig(t)
+	const issue = "OTHER-1"
+	snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{
+		{ID: "a-1", Definition: dispatch.WorkflowTask{Role: "implementer"}}, {ID: "a-2", Definition: dispatch.WorkflowTask{Role: "acceptance"}}}}
+	away := errors.New("Dispatch returned 503")
+	for name, c := range map[string]struct {
+		attempt string
+		err     error
+		want    string
+		fails   bool
+	}{
+		"its attempt is there":     {attempt: "a-2", want: "acceptance"},
+		"its attempt is gone":      {attempt: "a-3"},
+		"the issue is gone":        {attempt: "a-2", err: &dispatch.Error{Status: 404, Code: "ISSUE_NOT_FOUND"}},
+		"Dispatch does not answer": {attempt: "a-2", err: away, fails: true},
+	} {
+		r.w.dispatch = &waitsByIssue{deadWaitDispatch: r.board, issues: map[string]dispatch.WorkflowSnapshot{issue: snapshot}, errs: map[string]error{issue: c.err}}
+		role, err := r.w.taskRole(r.ctx, store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: issue, Task: "accept", Attempt: c.attempt, Launch: 1}})
+		if role != c.want || (err != nil) != c.fails || c.fails && !errors.Is(err, away) {
+			t.Errorf("%s: the role is %q, %v; want %q and an error: %t", name, role, err, c.want, c.fails)
+		}
+	}
+}
+
 type waitsByIssue struct {
 	*deadWaitDispatch
 	issues map[string]dispatch.WorkflowSnapshot

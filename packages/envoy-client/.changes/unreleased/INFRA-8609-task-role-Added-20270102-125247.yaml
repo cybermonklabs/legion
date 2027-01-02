@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In an agent that Legion's launcher runs, `dispatch task start` saves the role of the task for the launcher, when Dispatch says it.
+time: 2027-01-02T12:52:47Z
+custom:
+    Issue: INFRA-8609

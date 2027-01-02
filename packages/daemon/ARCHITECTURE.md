@@ -75,9 +75,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The agent gets its task with `dispatch task start`, which asks Dispatch itself and writes what it got into the file `task.json` beside the saved reports.
   The launcher only reads that file, and removes it before a new run of the agent, so a task that the agent started is always the one in the file.
 
-- The launcher asks a worker about a launch of which the worker says nothing (`internal/agentrun/open_task.go`).
+- The launcher asks an agent about a launch of which the agent says nothing (`internal/agentrun/open_task.go`).
+  It asks a worker about each of its tasks, and an architect only about its own acceptance and its own retro, because the issue stands still until they have a report.
+  An architect talks with people while another task of it is open, so nobody asks it about that one.
+  The launcher reads the role of a started task from `task.json`, where the command writes the role that Dispatch says, and the role of a launch that waits for an architect from the daemon's word about it.
+  When neither says the role, as with a Dispatch or a daemon from before, the architect is not asked.
   It looks when a turn ends by itself: a task is started, no report of that launch is saved, and no wait that the agent declared for it is open; or a message said that a launch waits and the agent did not start it.
-  The daemon's notice that a launch waits can reach the worker past the launcher, through the program's own Envoy plugin, so the daemon also sends the launcher `launcher_task_waits` for each launch whose notice Envoy took, and again after the session registered anew or the daemon started anew: the launcher counts that word as such a message.
+  The daemon's notice that a launch waits can reach the agent past the launcher, through the program's own Envoy plugin, so the daemon also sends the launcher `launcher_task_waits` for each launch whose notice Envoy took, and again after the session registered anew or the daemon started anew: the launcher counts that word as such a message.
   A wait is open until its `wake_at`, or until a later turn of the agent starts that is not a compaction.
   So an agent that answers another message during its wait, and ends that turn, is asked: it declares the wait again, or nobody would wake it.
   A background job that runs does not count as a wait, because a job that never ends would hold the task and nobody would hear of it: the question names the job and asks for a wait with a time.
@@ -88,6 +92,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A question that waits goes with the verdict on the next turn that ends by itself: the program can work by itself while turn admission is closed, and report.
   It never goes into a turn that works, and it does not start when the worker has saved its report by then.
   When the agent ends its turn again without an answer, the turn's end names the launch in `silent`, and the daemon tells the architect once for each launch.
+  When the silent agent is the architect itself, the daemon tells the project's controller instead, once for each launch, with the command that starts the architect in a new conversation: its task goes there as the next launch, which can be asked about again.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn`, `launcher_compact` and `launcher_task_waits` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
