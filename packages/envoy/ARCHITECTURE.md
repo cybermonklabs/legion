@@ -2304,9 +2304,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A handler that reads it in its own transaction (`SnapshotViewerOf`) reads it on that transaction's pool.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
+  The key of a write stays on the system pool: its claim, the renewal of its lease, its kept answer, its release, and the note that a write outside the database begins.
+  Only what has to commit with the write is in the handler's own transaction: the mark that the write committed, and the point from which a repeat goes on.
+  It runs there as the tables' owner, under `store.OwnerMaintainsRequestKeys`.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
   A route that moves loses its file in the same change, and a new route gets none: the test cannot tell a new route from an old one, so a reviewer looks for that.
-  The one exception is a new route that takes an `Idempotency-Key`: it gets a file, and moves once the tables of the kept answers are closed to requests.
   Each route that moves brings a test that sends it beside a request pool in each state of row security (`testserver.InEachRowSecurityState`), and then hides the rows that it reads from the role of requests (`storetest.HideFromRequests`), as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
   Without the second part, a statement that still runs as the tables' owner stays unseen.
   Hiding the rows shows nothing for a route that reads only through a function that runs as the tables' owner: there the test requires the role of each of its statements (`storetest.RequestRoles`).

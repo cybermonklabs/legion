@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Eight writes of what belongs to the caller run on the server's request pool (`OnRequestPool`), and no answer changes. Under `/api/v2`, `POST /me/agent-tokens`, and `PATCH` and `DELETE /me/agent-tokens/{id}`, read and change the tables of the tokens there as the tables' owner, under their owner rule. `DELETE /me/github-account`, `POST /me/push-subscriptions` and `DELETE /me/push-subscriptions/{id}` work there in the role of requests, and under owner rules where no request may read or write a row. `DELETE /me/signins/{id}` and `DELETE /machine-logins/{id}` ask the secrets broker and run no statement of their own. A route that takes an `Idempotency-Key` can run there from now on: its key and its kept answer stay on the server's own pool.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-10022
