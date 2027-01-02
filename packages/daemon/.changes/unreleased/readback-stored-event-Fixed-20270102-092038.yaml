@@ -9,7 +9,8 @@ body: >-
   with a backoff of at most thirty seconds, with no age limit, until its event takes effect or is shown
   absent; a restart redelivers it. While such a notice waits on its workflow, the Dispatch consumer's
   position counts it as read, so it holds no admission of later work. A notice that retries no longer
-  delays a later notice of the same issue.
+  delays a later notice of the same issue, and a plain reload of an issue, such as an operator retry's
+  wake, no longer waits behind two numbered notices of it.
 time: 2027-01-02T09:20:38Z
 custom:
     Issue: readback-stored-event
