@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 98,
+    "event_types": 103,
     "production_recordings": 249,
-    "additional_recordings": 192,
-    "total_recordings": 441
+    "additional_recordings": 198,
+    "total_recordings": 447
   },
   "copied_recordings": [
     {
@@ -1638,6 +1638,34 @@
       ]
     },
     {
+      "file": "artifact.placed-writer-top.json",
+      "event_type": "artifact.placed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/documents/folder_writes.go",
+      "source_symbol": "Server.placeArtifactV2",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/folder_event_payloads.go",
+          "symbol": "Folder"
+        }
+      ],
+      "source_commit": "08772ba50e7f"
+    },
+    {
+      "file": "artifact.placed-writer.json",
+      "event_type": "artifact.placed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/documents/folder_writes.go",
+      "source_symbol": "Server.placeArtifactV2",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/folder_event_payloads.go",
+          "symbol": "Folder"
+        }
+      ],
+      "source_commit": "08772ba50e7f"
+    },
+    {
       "file": "artifact.removed-writer.json",
       "event_type": "artifact.removed",
       "construction": "manually_constructed_from_writer",
@@ -2702,6 +2730,62 @@
           "symbol": "SupersededApproval"
         }
       ]
+    },
+    {
+      "file": "folder.created-writer.json",
+      "event_type": "folder.created",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/documents/folder_writes.go",
+      "source_symbol": "Server.createFolderV2",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/folder_event_payloads.go",
+          "symbol": "Folder"
+        }
+      ],
+      "source_commit": "08772ba50e7f"
+    },
+    {
+      "file": "folder.moved-writer.json",
+      "event_type": "folder.moved",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/documents/folder_writes.go",
+      "source_symbol": "Server.patchFolderV2",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/folder_event_payloads.go",
+          "symbol": "Folder"
+        }
+      ],
+      "source_commit": "08772ba50e7f"
+    },
+    {
+      "file": "folder.removed-writer.json",
+      "event_type": "folder.removed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/documents/folder_writes.go",
+      "source_symbol": "Server.deleteFolderV2",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/folder_event_payloads.go",
+          "symbol": "Folder"
+        }
+      ],
+      "source_commit": "08772ba50e7f"
+    },
+    {
+      "file": "folder.renamed-writer.json",
+      "event_type": "folder.renamed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/documents/folder_writes.go",
+      "source_symbol": "Server.patchFolderV2",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/folder_event_payloads.go",
+          "symbol": "Folder"
+        }
+      ],
+      "source_commit": "08772ba50e7f"
     },
     {
       "file": "github_repository.invalidated-writer-every-repository.json",
@@ -4066,6 +4150,11 @@
       ]
     },
     {
+      "event_type": "artifact.placed",
+      "files": ["artifact.placed-writer-top.json", "artifact.placed-writer.json"],
+      "payload_members": ["artifact_id", "folder_id", "previous_folder_id", "slug"]
+    },
+    {
       "event_type": "artifact.removed",
       "files": ["artifact.removed-writer.json"],
       "payload_members": ["artifact"]
@@ -5033,6 +5122,26 @@
       ]
     },
     {
+      "event_type": "folder.created",
+      "files": ["folder.created-writer.json"],
+      "payload_members": ["folder"]
+    },
+    {
+      "event_type": "folder.moved",
+      "files": ["folder.moved-writer.json"],
+      "payload_members": ["folder", "previous_parent_id"]
+    },
+    {
+      "event_type": "folder.removed",
+      "files": ["folder.removed-writer.json"],
+      "payload_members": ["folder", "moved_documents", "moved_folders", "parent_id"]
+    },
+    {
+      "event_type": "folder.renamed",
+      "files": ["folder.renamed-writer.json"],
+      "payload_members": ["folder", "previous_name"]
+    },
+    {
       "event_type": "github_repository.invalidated",
       "files": [
         "github_repository.invalidated-writer-every-repository.json",
@@ -5972,7 +6081,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 172,
+    "manually_constructed_from_writer": 178,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

@@ -120,6 +120,8 @@ func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPa
 		return routing.ProjectPathMessage
 	case Addresses(pattern, "/results/{id}"):
 		return routing.ProjectPathResult
+	case Addresses(pattern, "/folders/{id}"):
+		return routing.ProjectPathFolder
 	}
 	return routing.ProjectPathNone
 }

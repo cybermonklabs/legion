@@ -164,6 +164,7 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
   "/api/v2/credential-grants/{id}": (api, bounds) => api.revokeCredentialGrant("grant-1", bounds),
+  "/api/v2/folders/{id}": (api, bounds) => api.deleteFolder("folder-1", bounds),
   "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeIssueSession("CORE-1", "planner", bounds),
   "/api/v2/machine-logins/{id}": (api, bounds) => api.revokeMachineLogin("login-1", bounds),
@@ -184,6 +185,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
   ...Object.fromEntries(
     Object.entries(DELETES).map(([route, send]) => [`DELETE ${unnamed(route)}`, send])
   ),
+  "PUT /api/v2/artifacts/{}/folder": (api, bounds) =>
+    api.placeArtifact("artifact-1", "folder-1", bounds),
   "PUT /api/v2/asks/{}/rewrite": (api, bounds) => api.rewriteAsk("ask-1", bounds),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),

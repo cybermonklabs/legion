@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
@@ -88,6 +89,11 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 				f.request(http.MethodPost, "/api/v2/artifacts/"+f.rebuiltV2+"/rebuilds", map[string]any{"markdown": "Rebuilt at v2.\n"})},
 			{"PATCH /api/v2/artifacts/{id}", f.notes.ID, http.StatusOK,
 				f.request(http.MethodPatch, "/api/v2/artifacts/"+f.notes.ID, map[string]string{"name": "Notes again"})},
+			{"PUT /api/v2/artifacts/{id}/folder", f.notes.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+				folder := testserver.TourFolder(t, f.tour, f.issueKey, "Folder for the content write probe")
+				return apitest.DispatchRequest(t, f.handler, http.MethodPut, "/api/v2/artifacts/"+f.notes.ID+"/folder",
+					map[string]any{"folder_id": folder}, "alice")
+			}},
 			{"DELETE /api/v2/artifacts/{id}", f.removedV2.ID, http.StatusNoContent,
 				f.request(http.MethodDelete, "/api/v2/artifacts/"+f.removedV2.ID, nil)},
 			{"POST /api/v2/artifacts/{id}/versions", f.spec, http.StatusCreated,

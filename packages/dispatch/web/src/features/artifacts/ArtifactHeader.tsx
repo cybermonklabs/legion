@@ -45,20 +45,13 @@ import { formatArtifactBytes } from "./file-words";
 import { useVersionPages } from "./useVersionPages";
 import type { Comparison } from "./VersionComparison";
 import { VersionMenu, versionLabel } from "./VersionMenu";
-import { artifactVersionUrl } from "./version-address";
+import { artifactVersionUrl, saveDownload } from "./version-address";
 
 function versionShown(
   versions: readonly Version[],
   version: number | undefined
 ): Version | undefined {
   return version === undefined ? versions[0] : versions.find(({ number }) => number === version);
-}
-
-function download(href: string): void {
-  const link = document.createElement("a");
-  link.href = href;
-  link.download = "";
-  link.click();
 }
 
 function VersionFacts({
@@ -317,7 +310,7 @@ export function ArtifactHeader({
   const menuActions: BarActionProps[] = [
     ...(downloadUrl === undefined
       ? []
-      : [{ label: "Download", onPress: () => download(downloadUrl) }]),
+      : [{ label: "Download", onPress: () => saveDownload(downloadUrl) }]),
     ...(comparisonAction === undefined ? [] : [comparisonAction]),
     ...(correctTitle === null || titleDraft !== undefined
       ? []

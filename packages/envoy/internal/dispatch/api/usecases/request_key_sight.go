@@ -182,20 +182,28 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		return err
 	}
 	var named struct {
-		Key     string `json:"key"`
-		Project string `json:"project"`
+		Key      string `json:"key"`
+		IssueKey string `json:"issue_key"`
+		Project  string `json:"project"`
 	}
 	if err := json.Unmarshal(stored, &named); err != nil {
 		return errKeptUnjudged
 	}
 	project := named.Key
 	switch names {
-	case routing.KeptIssue:
-		if named.Key == "" {
+	case routing.KeptIssue, routing.KeptIssueKey:
+		issue := named.Key
+		if names == routing.KeptIssueKey {
+			issue = named.IssueKey
+		}
+		if issue == "" {
 			return errKeptUnjudged
 		}
-		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{named.Key})
+		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{issue})
 		if err == nil && len(seen) == 0 {
+			if names == routing.KeptIssueKey {
+				return core.IssueNotFoundV2(issue)
+			}
 			err = pgx.ErrNoRows
 		}
 		return err

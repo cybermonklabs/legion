@@ -1,5 +1,5 @@
 import type { Artifact } from "@legion/contracts";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { KeptPanel } from "../../components/KeptPanel";
 import { QueryError } from "../../components/QueryError";
@@ -12,6 +12,7 @@ import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
 import { DeletedDocumentRoute } from "./DeletedDocument";
+import { noteShownDocument } from "./fold-store";
 
 export function ArtifactRoutePanel({
   active,
@@ -49,6 +50,13 @@ export function ArtifactRoutePanel({
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
   const listOf = (key: string) => `${buildIssuePath({ key, kind: "artifacts" })}${listSearch}`;
+  const shownIssue = active && !isPrimaryArtifactRoute ? artifactRoute?.key : undefined;
+  const shownDocument = shownIssue === undefined ? undefined : artifact?.id;
+  useEffect(() => {
+    if (shownIssue !== undefined && shownDocument !== undefined) {
+      noteShownDocument(shownIssue, shownDocument);
+    }
+  }, [shownDocument, shownIssue]);
   return (
     <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (

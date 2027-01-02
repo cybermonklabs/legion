@@ -309,6 +309,7 @@ go_library(
         "routes_v2_tour_edit_tokens.go",
         "routes_v2_tour_first_commit.go",
         "routes_v2_tour_fixtures.go",
+        "routes_v2_tour_folders.go",
         "routes_v2_tour_github_account_hooks.go",
         "routes_v2_tour_hooks.go",
         "routes_v2_tour_index_hooks.go",

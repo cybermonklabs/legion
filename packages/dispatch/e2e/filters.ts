@@ -16,6 +16,26 @@ export function controlRow(within: Locator | Page): Locator {
   return control(within, CONTROL.controlRow);
 }
 
+export async function openRowMenu(
+  row: Locator,
+  open: (control: Locator) => Promise<void> = (control) => control.click()
+): Promise<Locator> {
+  await open(row.getByRole("button", { exact: true, name: "More actions" }).first());
+  const menu = row.page().getByRole("menu", { name: "More actions" });
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+export async function rowMenuItem(
+  row: Locator,
+  name: string,
+  open?: (control: Locator) => Promise<void>
+): Promise<Locator> {
+  const item = (await openRowMenu(row, open)).getByRole("menuitem", { exact: true, name });
+  await expect(item).toBeVisible();
+  return item;
+}
+
 /** Show the actual Key and Status cells without a sticky title covering either one. */
 export async function showStatusColumns(page: Page) {
   const button = control(controlRow(page.getByTestId("main-content")), CONTROL.columnsMenu);

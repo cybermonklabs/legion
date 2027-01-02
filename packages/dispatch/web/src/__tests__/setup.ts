@@ -13,6 +13,7 @@ import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
 import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
+import { resetFolds } from "../features/artifacts/fold-store";
 import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -149,6 +150,7 @@ afterEach(resetDraftStorage);
 afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
 afterEach(resetTreeLineStores);
+afterEach(resetFolds);
 
 const madeStores = new Set<Writes>();
 watchWriteStores((store) => madeStores.add(store));

@@ -6,11 +6,12 @@ package issues
 // The events that one request appends share the time of its transaction and count as one write
 // whatever their types, so a type that a write sometimes brings along with it is still a write.
 var timelineWriteTypes = []string{
-	"access_group.changed", "artifact.approved", "artifact.changes_requested", "artifact.created", "artifact.removed",
-	"artifact.renamed", "artifact.restored", "artifact.version", "ask.answered", "ask.asked_of", "ask.edited",
+	"access_group.changed", "artifact.approved", "artifact.changes_requested", "artifact.created", "artifact.placed",
+	"artifact.removed", "artifact.renamed", "artifact.restored", "artifact.version", "ask.answered", "ask.asked_of", "ask.edited",
 	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewriting",
 	"check_in.changed", "comment.answered", "comment.created", "comment.deleted", "comment.edited", "comment.reopened",
-	"comment.resolved", "decision.kept", "deploy.written", "document.retired", "handoff.recorded", "issue.claimed",
+	"comment.resolved", "decision.kept", "deploy.written", "document.retired", "folder.created", "folder.moved",
+	"folder.removed", "folder.renamed", "handoff.recorded", "issue.claimed",
 	"issue.closed", "issue.created", "issue.released", "issue.updated", "message.answered", "message.created", "message.deleted",
 	"message.edited", "node.changed", "priority.updated", "project.access_changed", "project.controller_changed",
 	"project.created", "project.updated", "result.recorded", "result.retracted", "result.superseded",

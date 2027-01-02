@@ -13,7 +13,7 @@ import {
   releaseClaim,
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
-import { barAction } from "./filters";
+import { barAction, rowMenuItem } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { onBody } from "./keyboard-issue";
 import { resetDatabase } from "./reset";
@@ -77,7 +77,7 @@ test("a document's title is corrected and a document made by mistake is deleted,
   await expect(documentEditor(page)).toBeAttached();
   await navigateInApp(page, documents);
   const draftRow = page.getByTestId("artifact-draft-notes");
-  await draftRow.getByRole("button", { exact: true, name: "Delete" }).click();
+  await (await rowMenuItem(draftRow, "Delete")).click();
   await page
     .getByRole("dialog", { name: "Delete Draft notes?" })
     .getByRole("button", { exact: true, name: "Delete" })

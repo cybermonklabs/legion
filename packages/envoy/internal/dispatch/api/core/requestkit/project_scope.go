@@ -62,6 +62,21 @@ func AskProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 	`, id))
 }
 
+// ProjectOfFolder reads the project of the live folder that the path's id names, and whether that project is private. An
+// id that is no uuid, a deleted folder and one that no folder has name no project.
+func (s *Server) ProjectOfFolder(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+	id, ok := access.CanonicalID(path.PathValue("id"))
+	if !ok {
+		return "", false, nil
+	}
+	return core.ScanProjectKey(q.QueryRow(ctx, `
+		select coalesce(n.project_key, ''), coalesce(p.visibility = 'private', false)
+		from graph_nodes n
+		left join projects p on p.key = n.project_key
+		where n.kind = 'folder' and n.id = $1 and n.state <> 'gone'
+	`, id))
+}
+
 func (s *Server) ProjectOfCheckResult(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {

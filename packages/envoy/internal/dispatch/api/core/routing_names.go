@@ -151,6 +151,7 @@ const (
 	ProjectPathProject   = routing.ProjectPathProject
 	ProjectPathResult    = routing.ProjectPathResult
 	ProjectPathSession   = routing.ProjectPathSession
+	ProjectPathFolder    = routing.ProjectPathFolder
 	QueryFilterValue     = routing.QueryFilterValue
 	QueryLimit           = routing.QueryLimit
 	QueryList            = routing.QueryList

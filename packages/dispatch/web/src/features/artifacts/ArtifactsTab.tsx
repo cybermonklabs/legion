@@ -5,13 +5,14 @@ import type {
   ReferenceLink,
 } from "@legion/contracts";
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+import type { FolderV2 } from "@legion/contracts/dispatch-api-v2";
 import { Sign } from "@legion/design/forms";
 import { Button, DisclosureButton } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage } from "../../api/client";
-import { issueArtifactsQuery } from "../../api/queries";
+import { foldersQuery, issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
   issueReferencesPageQuery,
@@ -19,7 +20,7 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import type { BarActionProps, BarActionRefusal, MoreRowProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { useReadPress } from "../../components/held-press";
@@ -27,6 +28,7 @@ import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { badgePrimary } from "../../theme/classes";
@@ -41,12 +43,12 @@ import {
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { useReadAgainFocus } from "../doc/read-again-focus";
 import { AgentName } from "../refs/AgentName";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
+  buildDispatchReference,
   buildReferencePath,
   documentRoute,
   isAgentArtifact,
@@ -67,11 +69,15 @@ import {
 import {
   ARTIFACTS_NOT_LOADED,
   CLOSED_ISSUE_DELETE_REFUSAL,
-  RemoveDocument,
   removalIsOffered,
+  useRemoveDocument,
 } from "./DocumentWayBack";
+import { type DocumentRowParts, FolderTree, ROW_ATTRIBUTE, RowMenu } from "./FolderTree";
 import { formatArtifactBytes } from "./file-words";
-import { artifactVersionUrl } from "./version-address";
+import { FOLDER_WORDS } from "./folder-words";
+import { useNewFolder } from "./folder-writes";
+import { TitleForm } from "./TitleForm";
+import { artifactVersionUrl, saveDownload } from "./version-address";
 
 const ARTIFACT_WORDS = {
   document: "Document artifact",
@@ -398,17 +404,83 @@ function PagedReferences({
   );
 }
 
+function RemovableMenu({
+  actions,
+  artifact,
+  isClosed,
+}: {
+  actions: readonly MoreRowProps[];
+  artifact: ArtifactWithTrees;
+  isClosed: boolean;
+}): ReactNode {
+  const removal = useRemoveDocument({
+    artifact,
+    refusal: isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null,
+  });
+  return (
+    <>
+      <RowMenu actions={[...actions, removal.action]} />
+      {removal.notice}
+      {removal.problem === undefined ? null : (
+        <p className={`w-full text-sm ${dangerText}`} role="alert">
+          {removal.problem}
+        </p>
+      )}
+    </>
+  );
+}
+
+function DocumentMenu({
+  artifact,
+  isClosed,
+  move,
+}: {
+  artifact: ArtifactWithTrees;
+  isClosed: boolean;
+  move: MoreRowProps;
+}): ReactNode {
+  const { copy, reset, status } = useCopyFeedback();
+  const latestVersion = (artifact.versions ?? []).at(-1);
+  const reference = buildDispatchReference(documentRoute(artifact));
+  const actions: MoreRowProps[] = [move];
+  if (latestVersion !== undefined) {
+    const href = artifactVersionUrl(artifact.id, latestVersion.number, { download: true });
+    actions.push({
+      href,
+      label: `Download version ${latestVersion.number}`,
+      onPress: () => saveDownload(href),
+    });
+  }
+  actions.push({
+    copied: status,
+    label: "Copy reference",
+    name: `Copy reference ${reference}`,
+    onPress: () => {
+      reset();
+      copy(reference);
+    },
+    stays: true,
+  });
+  return removalIsOffered(artifact) ? (
+    <RemovableMenu actions={actions} artifact={artifact} isClosed={isClosed} />
+  ) : (
+    <RowMenu actions={actions} />
+  );
+}
+
 function ArtifactRow({
   artifact,
   firstScreen,
   isClosed,
   issueKey,
+  lead,
+  move,
+  place,
 }: {
   artifact: ArtifactWithTrees;
-  firstScreen: boolean;
   isClosed: boolean;
   issueKey: string;
-}): ReactNode {
+} & DocumentRowParts): ReactNode {
   const latestVersion = (artifact.versions ?? []).at(-1);
   const versionCount = artifact.version_count ?? artifact.versions?.length ?? 0;
 
@@ -416,8 +488,10 @@ function ArtifactRow({
     <li
       className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-b py-3 last:border-b-0 ${borderDefault}`}
       data-testid={`artifact-${artifact.slug}`}
+      {...{ [ROW_ATTRIBUTE]: artifact.id }}
     >
-      <div className="flex min-w-32 flex-1 items-center gap-3">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        {lead}
         <ArtifactKindIcon kind={artifact.kind} />
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img
@@ -459,9 +533,12 @@ function ArtifactRow({
               Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
             </span>
           </p>
+          {place === undefined ? null : (
+            <p className={`text-xs [overflow-wrap:anywhere] ${textMutedOnSurface}`}>{place}</p>
+          )}
         </div>
       </div>
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
+      <div className="flex shrink-0 items-center gap-2 empty:hidden">
         {artifact.primary ? (
           <span
             className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
@@ -471,30 +548,14 @@ function ArtifactRow({
         ) : null}
         <ApprovalChip artifact={artifact} />
       </div>
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-        <CopyRefButton route={documentRoute(artifact)} />
-        {latestVersion === undefined ? null : (
-          <a
-            className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
-            download=""
-            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
-          >
-            Download version {latestVersion.number}
-          </a>
-        )}
-        {}
-        {removalIsOffered(artifact) ? (
-          <RemoveDocument
-            artifact={artifact}
-            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
-          />
-        ) : null}
-      </div>
+      <DocumentMenu artifact={artifact} isClosed={isClosed} move={move} />
     </li>
   );
 }
 
 const UPLOAD_GLYPH = textGlyph("↑");
+
+const NO_FOLDERS: readonly FolderV2[] = [];
 
 const UPLOAD_LABEL = "Upload";
 
@@ -533,6 +594,12 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     refusal,
   });
   const uploadAction = useCallback(() => barActionOrMoreIn(tab.current, UPLOAD_LABEL), []);
+  const folders = useQuery({ ...foldersQuery(issueKey ?? ""), enabled: issueKey !== undefined });
+  const folderOpener = useCallback(
+    () => barActionOrMoreIn(tab.current, FOLDER_WORDS.newFolder),
+    []
+  );
+  const newFolder = useNewFolder({ issueKey: issueKey ?? "", refusal });
   const filterQuery = filter.trim().toLocaleLowerCase();
   const visibleArtifacts =
     filterQuery === ""
@@ -548,15 +615,22 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
     );
   }
-  if (artifacts.isPending) {
+  if (artifacts.isPending || folders.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
   if (artifacts.data === undefined) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
+  const folderList = folders.data ?? NO_FOLDERS;
+  const empty =
+    filterQuery === ""
+      ? orderedArtifacts.length === 0 && folderList.length === 0
+      : visibleArtifacts.length === 0 &&
+        !folderList.some(({ name }) => name.toLocaleLowerCase().includes(filterQuery));
   const actions: BarActionProps[] = [
     newDocument.action,
+    newFolder.action,
     ...(upload.pendingFile === null
       ? [{ icon: UPLOAD_GLYPH, label: UPLOAD_LABEL, onPress: upload.openPicker, refusal }]
       : []),
@@ -575,6 +649,21 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       />
       {}
       <DocumentForm {...newDocument.form} opener={opener} />
+      <TitleForm
+        busyLabel={FOLDER_WORDS.creating}
+        cancelOnEscape
+        fieldLabel={FOLDER_WORDS.folderName}
+        formLabel={FOLDER_WORDS.newFolder}
+        onCancel={newFolder.form.onCancel}
+        onTitleSubmit={newFolder.form.onSubmit}
+        open={newFolder.form.open}
+        opener={folderOpener}
+        pending={newFolder.form.pending}
+        problem={newFolder.form.problem}
+        refusal={newFolder.form.refusal}
+        refusalShownBy={newFolder.form.refusalShownBy}
+        submitLabel={FOLDER_WORDS.create}
+      />
       <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
       {refusal === undefined ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>
@@ -600,8 +689,16 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
           retrying={artifacts.isFetching}
         />
       ) : null}
+      {folders.isError ? (
+        <QueryError
+          error={folders.error}
+          message={FOLDER_WORDS.foldersNotLoaded}
+          onRetry={() => folders.refetch()}
+          retrying={folders.isFetching}
+        />
+      ) : null}
       <ArtifactDropZone upload={upload}>
-        {visibleArtifacts.length === 0 ? (
+        {empty ? (
           <p
             className={`text-sm ${textMutedOnSurface}`}
             {...{ elementtiming: "issue-panel-empty" }}
@@ -611,17 +708,23 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
               : "No artifacts match this filter."}
           </p>
         ) : (
-          <ul className={`rounded-lg border px-3 ${borderDefault}`}>
-            {visibleArtifacts.map((artifact, index) => (
+          <FolderTree
+            documents={orderedArtifacts}
+            filter={filterQuery}
+            folders={folderList}
+            issueKey={issueKey}
+            refusal={refusal}
+            row={(artifact, parts) => (
               <ArtifactRow
+                {...parts}
                 artifact={artifact}
-                firstScreen={index === 0}
                 isClosed={isClosed}
                 issueKey={issueKey}
                 key={artifact.id}
               />
-            ))}
-          </ul>
+            )}
+            visible={visibleArtifacts}
+          />
         )}
       </ArtifactDropZone>
     </div>

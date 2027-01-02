@@ -2818,6 +2818,17 @@ test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   }
 );
 
+const folderFixture = {
+  created_at: "2026-10-26T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  documents: [],
+  id: "f2000000-0000-4000-8000-000000000001",
+  issue_key: "CORE-1",
+  name: "Launch",
+  parent_id: null,
+  project: "CORE",
+};
+
 const eventsByType: Record<EventType, DispatchEvent> = {
   "access_group.changed": event(
     "access_group.changed",
@@ -2835,6 +2846,12 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "artifact.renamed": event("artifact.renamed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
     previous_name: "Lanuch notes",
+  }),
+  "artifact.placed": event("artifact.placed", {
+    artifact_id: "artifact-3",
+    folder_id: folderFixture.id,
+    previous_folder_id: null,
+    slug: "launch-notes",
   }),
   "artifact.removed": event("artifact.removed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
@@ -2943,6 +2960,18 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     role: "decisions",
     superseded_approval: null,
     versions_through: 2,
+  }),
+  "folder.created": event("folder.created", { folder: folderFixture }),
+  "folder.renamed": event("folder.renamed", { folder: folderFixture, previous_name: "Lanch" }),
+  "folder.moved": event("folder.moved", {
+    folder: folderFixture,
+    previous_parent_id: "f2000000-0000-4000-8000-000000000002",
+  }),
+  "folder.removed": event("folder.removed", {
+    folder: folderFixture,
+    moved_documents: ["artifact-3"],
+    moved_folders: [],
+    parent_id: null,
   }),
   "github_repository.invalidated": event(
     "github_repository.invalidated",

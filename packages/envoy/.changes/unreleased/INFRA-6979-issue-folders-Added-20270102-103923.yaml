@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  An issue's documents can be kept in folders. GET /api/v2/folders?issue=KEY lists an issue's
+  folders with the documents each holds. POST /api/v2/folders makes a folder, PATCH
+  /api/v2/folders/{id} renames it or moves it under another folder or to the top, DELETE
+  /api/v2/folders/{id} deletes it and moves what it held up one level, and PUT
+  /api/v2/artifacts/{id}/folder files a document in a folder or at the top. A document keeps its id,
+  address, versions and links when it moves. Folders nest at most 8 levels. The writes append the
+  issue's quiet events folder.created, folder.renamed, folder.moved, folder.removed and
+  artifact.placed. A write that changes nothing appends no event, and a refused write writes nothing.
+  Refusals: ISSUE_NOT_FOUND, ISSUE_CLOSED, FOLDER_NOT_FOUND, INVALID_FOLDER (a bad name, or a
+  document whose address is over 1,024 bytes), FOLDER_CYCLE and FOLDER_TOO_DEEP.
+
+  Two migrations add the folder supertag node and judge the folder events by their issue. Roll back
+  the image alone; the migrations are additive and stay in the store.
+time: 2027-01-02T10:39:23Z
+custom:
+    Issue: INFRA-6979

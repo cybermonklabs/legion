@@ -104,7 +104,7 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	fits := graphstore.AddressFits(artifact.RefKey)
 	var held, lensed bool
 	var removedAt time.Time
-	var marks []graphstore.Tuple
+	var marks, filed []graphstore.Tuple
 	if fits {
 		var err error
 		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
@@ -123,6 +123,10 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+		}
+		if filed, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleFiledIn}); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
 		placed, err := graphstore.CurrentIn(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
 		if err != nil {
@@ -148,6 +152,9 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 				FromKind: mark.FromKind, FromID: mark.FromID, Kind: graphstore.LinkChangedByRun, ToKind: mark.ToKind, ToID: mark.ToID,
 				At: removedAt, Who: actor, Asserted: false,
 			}
+		}
+		for _, placed := range filed {
+			retractions = append(retractions, graphstore.FiledIn(graphstore.KindArtifact, artifact.RefKey, placed.ToID, false, actor, removedAt))
 		}
 		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, retractions)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

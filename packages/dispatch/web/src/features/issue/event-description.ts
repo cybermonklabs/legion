@@ -439,6 +439,20 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Restored ${event.payload.artifact.name}`;
     case "document.retired":
       return `Retired ${event.payload.name}`;
+    case "artifact.placed":
+      return event.payload.folder_id === null
+        ? `Moved ${event.payload.slug} to the top of the documents`
+        : `Moved ${event.payload.slug} into a folder`;
+    case "folder.created":
+      return `Made the folder ${event.payload.folder.name}`;
+    case "folder.renamed":
+      return `Renamed the folder ${event.payload.previous_name} to ${event.payload.folder.name}`;
+    case "folder.moved":
+      return event.payload.folder.parent_id === null
+        ? `Moved the folder ${event.payload.folder.name} to the top of the documents`
+        : `Moved the folder ${event.payload.folder.name} into another folder`;
+    case "folder.removed":
+      return `Deleted the folder ${event.payload.folder.name}`;
     case "artifact.approved":
       return `Approved ${event.payload.name} v${event.payload.version}`;
     case "artifact.changes_requested":

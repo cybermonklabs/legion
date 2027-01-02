@@ -1,4 +1,5 @@
 import type { Actor, IssueAskRow } from "@legion/contracts";
+import type { FolderV2 } from "@legion/contracts/dispatch-api-v2";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
@@ -28,6 +29,7 @@ type AskResolution = NonNullable<IssueAskRow["resolution"]>;
 interface IssueStore {
   readonly states: Map<string, IssueState>;
   readonly events: Map<string, IssueEvent[]>;
+  readonly folders: Map<string, FolderV2[]>;
 }
 
 const issueStores = new WeakMap<World, IssueStore>();
@@ -35,7 +37,7 @@ const issueStores = new WeakMap<World, IssueStore>();
 function issueStore(world: World): IssueStore {
   let store = issueStores.get(world);
   if (store === undefined) {
-    store = { events: new Map(), states: new Map() };
+    store = { events: new Map(), folders: new Map(), states: new Map() };
     issueStores.set(world, store);
   }
   return store;
@@ -135,4 +137,23 @@ export function appendIssueEvent(world: World, event: Omit<IssueEvent, "id">): I
   const appended = { ...event, id: [...logs.values()].flat().length + 1 };
   log.push(appended);
   return appended;
+}
+
+export function foldersOf(world: World, issue: Issue): FolderV2[] {
+  const store = issueStore(world).folders;
+  let held = store.get(issue.key);
+  if (held === undefined) {
+    held = (issue.folders ?? []).map((seed) => ({
+      created_at: issueCreatedAt(world, issue.key),
+      created_by: signedIn(world),
+      documents: [...seed.documents],
+      id: seed.id,
+      issue_key: issue.key,
+      name: seed.name,
+      parent_id: seed.parent,
+      project: issue.project,
+    }));
+    store.set(issue.key, held);
+  }
+  return held;
 }

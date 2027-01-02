@@ -30,7 +30,7 @@ import { expectFieldRow } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
-import { barAction } from "./filters";
+import { barAction, rowMenuItem } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
 import { openView, viewPanel, viewTab } from "./issue-views";
@@ -177,10 +177,11 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   await upload.setInputFiles(diagramUpload);
   await confirmUpload(page);
   await expect(diagram).toContainText("2 versions");
-  await expect(diagram.getByRole("link", { name: "Download version 2" })).toHaveAttribute(
-    "download",
-    ""
+  await expect(await rowMenuItem(diagram, "Download version 2")).toHaveAttribute(
+    "href",
+    /\/versions\/2\?download=true$/
   );
+  await page.keyboard.press("Escape");
   await expect(diagram.getByRole("button", { name: "Show all versions" })).toHaveCount(0);
   await expect(page.getByLabel("Filter artifacts")).toBeVisible();
 
@@ -976,7 +977,7 @@ test("More opens on its last item with ArrowUp, Tab leaves it for the control af
   }
   await page.setViewportSize({ height: 600, width: 1280 });
   await page.goto(`/issues/${issue.key}/artifacts`);
-  await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+  await expect(page.getByRole("link", { name: /notes-12\.md/ })).toBeAttached();
   const more = page.getByRole("button", { exact: true, name: "More" });
   const menu = page.getByRole("menu", { exact: true, name: "More" });
   const items = menu.getByRole("menuitem");
@@ -1050,7 +1051,7 @@ test("by touch, a swipe shuts a More that the page has scrolled away, gives it t
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/artifacts`);
-    await expect(page.getByRole("link", { name: /notes-1\.md/ })).toBeAttached();
+    await expect(page.getByRole("link", { name: /notes-12\.md/ })).toBeAttached();
     const more = page.getByRole("button", { exact: true, name: "More" });
     const menu = page.getByRole("menu", { exact: true, name: "More" });
     await more.click();
@@ -1075,7 +1076,7 @@ test("by touch, a swipe shuts a More that the page has scrolled away, gives it t
 });
 
 // SLOW(>=2s): it seeds an issue and loads its Artifacts tab.
-test("Upload pressed with Enter hands the focus to New document when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
+test("Upload pressed with Enter hands the focus to New folder when a message queued in the press's frame takes Upload away @webkit @firefox", async ({
   page,
 }) => {
   await createProject({ key: "QUEUE", name: "Queued removal" });
@@ -1108,7 +1109,7 @@ test("Upload pressed with Enter hands the focus to New document when a message q
     await page.keyboard.press("Enter");
     await expect(upload).toHaveCount(0, { timeout: 1000 });
   }).toPass();
-  await expect(page.getByRole("button", { exact: true, name: "New document" })).toBeFocused();
+  await expect(page.getByRole("button", { exact: true, name: "New folder" })).toBeFocused();
 });
 
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({

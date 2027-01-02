@@ -85,6 +85,8 @@ const (
 	KeptAgent
 	// KeptReminder holds a receipt or a refusal for its writer alone, also where the issue is public.
 	KeptReminder
+	// KeptIssueKey names the issue of the answer's member issue_key, as a folder of an issue does.
+	KeptIssueKey
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -429,6 +431,7 @@ const (
 	ProjectPathMessage
 	ProjectPathResult
 	ProjectPathSession
+	ProjectPathFolder
 )
 
 func (bounds ListBounds) Limits() (least, fallback, most int) {

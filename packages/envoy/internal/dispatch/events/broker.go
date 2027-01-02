@@ -746,6 +746,8 @@ func Quiet(e model.Event) bool {
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", wireevents.GitHubRepositoryInvalidatedEvent,
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.MilestoneRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
+	case model.FolderCreated.Type(), model.FolderRenamed.Type(), model.FolderMoved.Type(), model.FolderRemoved.Type(), model.ArtifactPlaced.Type():
+		return true
 	case "ask.edited":
 		edit, err := model.AskEdited.Payload(e)
 		return err == nil && edit.Quiet

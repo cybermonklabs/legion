@@ -16,12 +16,30 @@ export interface IssueDocument {
   readonly text: string;
 }
 
+export interface FiledDocument {
+  readonly id: string;
+  readonly kind: "doc" | "file" | "image";
+  readonly name: string;
+  readonly slug: string;
+  readonly size: number;
+  readonly updatedAt: string;
+}
+
+export interface SeedFolder {
+  readonly id: string;
+  readonly name: string;
+  readonly parent: string | null;
+  readonly documents: readonly string[];
+}
+
 export interface Issue {
   readonly key: string;
   readonly title: string;
   readonly project: string;
   readonly status?: IssueStatus;
   readonly spec?: IssueDocument;
+  readonly filed?: readonly FiledDocument[];
+  readonly folders?: readonly SeedFolder[];
   readonly conversationNodes?: boolean;
 }
 
