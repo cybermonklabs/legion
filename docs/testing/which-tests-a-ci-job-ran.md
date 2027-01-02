@@ -54,8 +54,9 @@ It runs when a pull request is opened or marked ready for review, or when the `f
 On a draft, and when a label other than `full-ci` is added, no job of `Full CI` runs, even if the pull request has the label.
 On the events above, when the pull request carries that label, the first job, `Find an earlier Full CI run`, removes it (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
 Without the label, that job skips and `Larger package tests` starts at once.
-After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
-It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
+After merging, `Main cache` checks the test inventory and runs the affected tests of every size, including those omitted from the required check.
+It leaves out only the tests in `bazel/main-run-exceptions.tsv`, each with its reason there.
+It runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.

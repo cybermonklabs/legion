@@ -123,6 +123,7 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.bun_timeouts import _CHECK_PATH as BUN_TIMEOUTS_CHECK, held_files, registration_scope, tracked_files  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import change_base, check as check_test_sizes, check_deadlines  # noqa: E402
+import main_run  # noqa: E402
 import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
@@ -537,6 +538,7 @@ try:
 except (OSError, ValueError):
     slow_rows = {}
 problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
+problems.extend(f"tests of main: {problem}" for problem in main_run.check(graph))
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)

@@ -18,6 +18,7 @@ import yaml
 SCRIPT = Path(__file__).with_name("main-cache-parts.py")
 WORKFLOW = Path(__file__).parents[1] / "workflows/main-cache.yaml"
 MODULE = runpy.run_path(str(SCRIPT))
+EVERY_SIZE = "small,medium,large,enormous"
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
 # A step that runs a script of .github/scripts/ci-steps is read as the script it runs.
 STEP_SCRIPT = re.compile(r"exec bash -e \.github/scripts/(ci-steps/[\w.-]+\.sh)")
@@ -52,6 +53,7 @@ class MainGroupsTest(unittest.TestCase):
         packages = {
             'packages/daemon': 'daemon',
             'packages/daemon/internal/agentsession/e2e': 'sessions',
+            'packages/daemon/internal/launcher': 'sessions',
             'packages/daemon/internal/runtime': 'sessions',
             'packages/daemon/internal/runtime/sandbox': 'sessions',
             'packages/daemon/internal/runtime-extra': 'daemon',
@@ -476,7 +478,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         cls.tree = shared / "tree"
         origin = shared / "origin"
         subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
-        for path in ("lint", "packages/daemon", ".github/scripts"):
+        for path in ("lint", "packages/daemon", ".github/scripts", "bazel"):
             (origin / path).mkdir(parents=True)
         for path in ("BUILD.bazel", "lint/BUILD.bazel", "packages/daemon/BUILD.bazel"):
             (origin / path).touch()
@@ -484,6 +486,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
                      "ci-failed-targets.py", "ci-oom-kills.sh", "ci-collect-test-reports.py"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
+        for name in ("main_run.py", "main-run-exceptions.tsv"):
+            (origin / "bazel" / name).write_bytes((SCRIPT.absolute().parents[2] / "bazel" / name).read_bytes())
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         cls.environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", **identity)
         cls.commits = []
@@ -504,6 +508,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             '--target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;;\n'
             '--build_event_json_file=*) events=${arg#*=} ;;\n'
             '--jobs=*) jobs=${arg#*=} ;;\n--test_size_filters=*) small=${arg#*=} ;;\n'
+            '--test_tag_filters=*) echo "$1 ${arg#*=}" >> "$BAZEL_SAW/tags" ;;\n'
             '--keep_going=*) keep=${arg#*=} ;;\n'
             'esac; done\necho "$1 $small $jobs keep_going=$keep" >> "$BAZEL_SAW/calls"\n'
             '[[ $1 != build || ! $small ]] || status=$BAZEL_TEST_BUILD_EXIT\n[[ $status != crashed ]] || exit 37\necho "$started" > "$events"\n'
@@ -850,7 +855,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
         machine = self.machine(f"{part}-{test_build_exit}-{test_exit}-{build_exit}-{event}", PART=part, **exits, **settings)
         machine["GITHUB_JOB"] = "main-cache"
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
-        return self.step("main-cache", "Take this part of the selection", machine), machine
+        taken = self.step("main-cache", "Take this part of the selection", machine)
+        # ci.yaml runs the same Build and test step for a pull request and for the merge train, and gives it no sizes.
+        if event != "push":
+            del machine["LEGION_TEST_SIZES"]
+        return taken, machine
 
     def build(self, selection, part, test_exit=0):
         taken, machine = self.take(selection, part, test_exit)
@@ -877,7 +886,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             seen = [label for file in self.saw.glob(f"*.{command}") for label in file.read_text().split()]
             self.assertEqual(sorted(seen), ["//:all", "//lint:all", "//packages/daemon:all"])
 
-    def test_a_part_passes_with_no_small_test_and_with_no_target_and_fails_with_its_tests(self):
+    def test_a_part_passes_with_no_test_and_with_no_target_and_fails_with_its_tests(self):
         selection, parts = self.select()
         self.assertEqual(parts, ["rest"])
         for test_exit, want in ((4, 0), (0, 0), (3, 3)):
@@ -886,19 +895,20 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 self.assertEqual(status, want)
                 self.assertEqual((self.saw / "rest.test").read_text(), "")
 
-    def test_runner_bound_parts_test_every_size_and_the_others_only_small_tests(self):
+    def test_each_part_tests_every_size_and_leaves_out_manual_tests_alone(self):
         test = "//packages/daemon/internal/daemon:daemon_test"
         selection, parts = self.select(f"{test}_shard_1", f"{test}_shard_2", "//packages/daemon:x")
         self.assertEqual(["daemon", "runner-bound-1"], parts)
-        for part, sizes, labels in (("runner-bound-1", "small,medium,large,enormous", [f"{test}_shard_1", f"{test}_shard_2"]),
-                                    ("daemon", "small", ["//packages/daemon:x"])):
+        for part, labels in (("runner-bound-1", [f"{test}_shard_1", f"{test}_shard_2"]), ("daemon", ["//packages/daemon:x"])):
             with self.subTest(part=part):
                 status, _ = self.build(selection, part)
                 self.assertEqual(0, status)
                 calls = (self.saw / "calls").read_text().splitlines()
                 (self.saw / "calls").unlink()
-                self.assertEqual(["build  100 keep_going=1", f"test {sizes} 8 keep_going=default"], calls)
+                self.assertEqual(["build  100 keep_going=1", f"test {EVERY_SIZE} 8 keep_going=default"], calls)
                 self.assertEqual(labels, (self.saw / f"{part}.test").read_text().split())
+                self.assertEqual("test -manual\n", (self.saw / "tags").read_text())
+                (self.saw / "tags").unlink()
 
     def test_a_runner_bound_part_that_judged_no_test_fails(self):
         test = "//packages/daemon/internal/daemon:daemon_test"
@@ -913,7 +923,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
         selection, _ = self.select()
         for event, want in (
             ("pull_request", ["build small 100 keep_going=0", "test small 8 keep_going=default", "build  100 keep_going=0"]),
-            ("push", ["build  100 keep_going=1", "test small 8 keep_going=default"]),
+            ("push", ["build  100 keep_going=1", f"test {EVERY_SIZE} 8 keep_going=default"]),
             (None, ["build  100 keep_going=1", "test small 8 keep_going=default"]),
         ):
             with self.subTest(event=event):

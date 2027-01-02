@@ -162,8 +162,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
   Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
-  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
-  It also runs the affected shards of the daemon test, at most 14 shards to a job.
+  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their tests of every size without these omissions.
+  It runs the affected shards of the daemon test too, at most 14 shards to a job.
+  It leaves out the tests in `bazel/main-run-exceptions.tsv` alone, which gives the reason for each.
+  The test inventory refuses a test that this run leaves out and that the list does not name, such as a new test with the tag `manual`.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
@@ -192,7 +194,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The Dispatch multiprocess suites, their tests and their helpers share a job with `event-jobs`.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
-  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
+  The launcher's tests run with them, because they need the processors of the job's own runner.
+  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`.
+  Each job runs tests of every size.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.

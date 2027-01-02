@@ -916,7 +916,7 @@ jobs:
             keep_going=0
           fi
           if [[ -n $collect_parts ]]; then phases=(); fi
-          result=0
+          result=0 judged=()
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
@@ -941,8 +941,8 @@ jobs:
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-              # the complete selection above.
-              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
+              # the complete selection above. Main cache's runner-bound parts hold nothing but tests.
+              if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && ${LEGION_REPORT_SUFFIX:-} != -runner-bound-* ]]; then status=0; fi
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
             recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
@@ -958,7 +958,10 @@ jobs:
             if [[ $phase == test-build && $status != 0 ]]; then
               echo "::error::The first build of the small tests failed (exit $status). CI will try the selected tests in the remaining time." >&2
             fi
+            case $phase in build) judged+=("$BEP_DIR/build.json") ;; test) judged+=("$BEP_DIR/bep.json") ;; esac
           done
+          # Bazel exits 0 although it skipped a test that this machine cannot run.
+          python3 -I bazel/main_run.py "${judged[@]}" || result=$((result ? result : 1))
           if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             check_results() {
               python3 -I .github/scripts/ci-package-results.py "$1" "$2" "$3"

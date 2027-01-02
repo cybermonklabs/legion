@@ -8,12 +8,14 @@ DIRECTORY/<part>.txt for each part that has a target and prints those parts as a
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
 package. Dispatch layout tests run on layout and multiprocess targets on events, apart from web.
 Expand the browser suite e2e_all first so web does not repeat tests assigned to other parts.
-The agent-session tests share a job with their control inventory.
+The agent-session tests share a job with their control inventory. The launcher's shards, which the build
+service cannot run, take the processors of their job's own runner, so they run there too, apart from the
+daemon's other tests.
 The listener's controls run apart from its other targets, since each compiles and links its own copy
 of a large test binary. A selection gives labels and no rule class, so the name tells a control.
 The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that one runner cannot finish,
-go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
-test every size of test; the others run only the small tests. build-parts, for disk-cache.yaml,
+go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Each job
+tests every size of test. build-parts, for disk-cache.yaml,
 which builds the parts one after another on one machine and runs no test, puts them all in
 runner-bound-1 instead, so that it builds their test binary once.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
@@ -41,7 +43,8 @@ BOUND = 'runner-bound'
 REST = 'rest'
 PARTS = {
     'daemon': ('packages/daemon',),
-    'sessions': ('packages/daemon/internal/agentsession', 'packages/daemon/internal/runtime'),
+    'sessions': ('packages/daemon/internal/agentsession', 'packages/daemon/internal/launcher',
+                 'packages/daemon/internal/runtime'),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),

@@ -18,7 +18,7 @@ BAZEL = Path(__file__).resolve().parent.parent
 # rules of the real repository's Go tree (a plugin-pack test file, a race target), so they would
 # fail here on every run: bazel/go/testhooks_off.py is an empty stub, and the run of
 # bazel/go/go_name_lists.py reports no problem, while the inventory still imports its helpers.
-FILES = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
+FILES = ("test-inventory.sh", "bazel_patterns.py", "main_run.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
          "casecap/bun_timeouts.py", "casecap/graph.py", "casecap/stale.py", "go/go_build_tags.py",
          "go/go_name_lists.py")
 
