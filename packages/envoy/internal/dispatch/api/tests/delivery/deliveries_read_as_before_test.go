@@ -58,11 +58,9 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // so no mention's resolution decides the comment's other routes (mentions_decide_routes).
 //
 // Rows of that table this build cannot produce, and so this test does not hold:
-//   - a transport failure that is a connection refused or reset, and an account token Dispatch
-//     could not present: the first's text names the stand-in's address and the operating
-//     system's words, which differ between runs, and every test server writes a live token file
-//     (testEnvoyAccountTokenFile); the outage status, maybe_stored and the receipt timeout are
-//     held;
+//   - an account token that Dispatch could not present, and the operating system's words for a
+//     connection refused or reset: Dispatch asks Envoy on NATS; the outage, maybe_stored and the
+//     receipt timeout are held;
 //   - a mention an edit removed: no route of this build removes a comment_mentions row, so the
 //     delivery sweep's settle of one (undeliverableMentionGone) has no write that leads to it;
 //   - a document gone: this build's sweep cannot settle such an attempt, its owner being gone
