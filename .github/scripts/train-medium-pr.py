@@ -5,10 +5,15 @@ Usage: python3 -I .github/scripts/train-medium-pr.py PR HEAD MAIN_BASE
 Standard output is one JSON record. Exit 0 means PASS, 1 means BLOCK, and 2 means
 UNKNOWN. Only BLOCK stops the squash; UNKNOWN is not a block. A label that fails on
 the squash is never PASS, because a failure that main already has can hide a test
-that the pull request changed. It is BLOCK when main passed every selected label and
-one of its failing tests passed there, and UNKNOWN otherwise. Use a record only for
-its exact head and main base. A missing record (for example if the build job stops)
-is UNKNOWN.
+that the pull request changed. It is BLOCK when main passed every selected label that
+it has and one of its failing tests passed there, and UNKNOWN otherwise. Bazel refuses
+a test run that names a target main does not have, so the main replay runs only the
+selected labels that Bazel lists as test rules at MAIN_BASE, and compares nothing if
+it cannot list them. A label that main does not have (the range added or renamed it)
+has no result on main: it is PASS when it passes on the squash, BLOCK when it fails
+there with a test report that this script can read, and UNKNOWN when it fails with
+no such report. Use a record only for its exact head and main base. A missing record
+(for example if the build job stops) is UNKNOWN.
 """
 
 import argparse
@@ -377,20 +382,30 @@ def compare_main(runner, base, work, labels, pending):
         require_clean_checkout(base)
         run = BazelRun(runner, base, '--replay', output, labels)
         require_clean_checkout(base)
-        if read_labels(output / 'labels') != labels:
-            raise ValueError('the main replay did not run exactly the selected labels')
-        summaries, attempts = read_run(run, base, labels)
-        main = {label: label_attempts(run, label, summaries, attempts) for label in labels}
+        if run.code not in (0, 3):
+            raise ValueError(f'the main replay did not complete (exit {run.code})')
+        held = read_labels(output / 'labels')
+        if not set(held) <= set(labels):
+            raise ValueError('the main replay ran a label that was not selected')
+        if held:
+            summaries, attempts = read_run(run, base, held)
+        elif run.code or os.path.lexists(output / 'bep.json'):
+            raise ValueError('the main replay ran no label, but did not exit 0 or wrote test events')
+        main = {label: label_attempts(run, label, summaries, attempts) for label in held}
     except INVALID_EVIDENCE as error:
         for _, row, *_ in pending:
             row.update(reason=f'cannot compare with main: {error}')
         return
     # A pull request can move a failure that main already has to a name that passed on main: Go numbers some
     # subtests by position, and some tests deal one table of rows to several top-level tests and labels. So a
-    # failing case is new only when main passed every selected label.
+    # failing case is new only when main passed every selected label that it has.
     main_red = any(status == 'FAILED' for status, _, _ in main.values())
 
     for label, row, is_go, failures in pending:
+        if label not in main:
+            row.update(verdict='BLOCK', unjudged_on_main=[],
+                       reason="main does not have this label, so its failing tests are the range's own")
+            continue
         _, shards, results = main[label]
         try:
             go_report, cases = reported_cases(run, label, shards, results)
@@ -410,7 +425,8 @@ def compare_main(runner, base, work, labels, pending):
         row['passing_on_main'] = new
         row['unjudged_on_main'] = moved + missing
         if new:
-            row.update(verdict='BLOCK', reason='a failing test passed on main, which passed every selected label')
+            row.update(verdict='BLOCK', reason='a failing test passed on main, which passed every selected label that '
+                                               'it has')
         elif moved:
             row.update(reason='a failing test passed on main, but main failed a selected label, so a failure it '
                               'already has may have moved to that name')
@@ -519,7 +535,7 @@ def examine(record, work):
     compare_main(runner, base, work, labels, pending)
     verdicts = {row['verdict'] for row in rows}
     if 'BLOCK' in verdicts:
-        return 'BLOCK', 'at least one failing test passed on main'
+        return 'BLOCK', 'at least one failing test passed on main, or is in a label that main does not have'
     if 'UNKNOWN' in verdicts:
         return 'UNKNOWN', 'at least one selected label failed with no test that passed on main, or has no verdict'
     return 'PASS', 'every selected label passed on the squash'

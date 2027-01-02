@@ -21,3 +21,7 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 		}
 	},
 })
+
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/issues/{key}/checks", Reads: asOfOne(func(w *AsOfWorld) string { return "/api/v2/issues/" + w.Parent + "/checks" })},
+})

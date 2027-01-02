@@ -754,7 +754,7 @@ func (r *Runtime) completeAdoption(ctx context.Context, l *launch, s *sandbox, p
 		if err := r.writeLauncherSecrets(ctx, s, l); err != nil {
 			return fmt.Errorf("write its launcher secrets: %w", err)
 		}
-		if err := r.bindLauncherSecrets(ctx, s, l.roles, string(pod.UID)); err != nil {
+		if err := r.bindLauncherSecrets(ctx, s, l.roles, l.launcherSecrets, string(pod.UID)); err != nil {
 			return fmt.Errorf("bind its role launchers to the warm pod: %w", err)
 		}
 	}

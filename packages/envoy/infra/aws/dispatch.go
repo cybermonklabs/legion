@@ -29,6 +29,7 @@ type DispatchArgs struct {
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	NativeNatsUrls         []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
+	NatsAudience           string             `pulumi:"natsAudience,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
 	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
@@ -189,6 +190,7 @@ type Dispatch struct {
 	TaskSecurityGroupId          pulumi.StringOutput      `pulumi:"taskSecurityGroupId"`
 	Region                       pulumi.StringOutput      `pulumi:"region"`
 	ExecutionRoleArn             pulumi.StringOutput      `pulumi:"executionRoleArn"`
+	TaskRoleArn                  pulumi.StringOutput      `pulumi:"taskRoleArn"`
 	DatabaseName                 pulumi.StringOutput      `pulumi:"databaseName"`
 	DatabaseCredentialsSecretArn pulumi.StringOutput      `pulumi:"databaseCredentialsSecretArn"`
 	AlarmTopicArn                pulumi.StringOutput      `pulumi:"alarmTopicArn"`
@@ -280,12 +282,27 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if args.NatsAudience != "" {
+		if args.NatsSeedSecretArn != nil {
+			return dispatchSettings{}, core.InputErrorf("natsSeedSecretArn", "natsSeedSecretArn and natsAudience both configure Dispatch's identity at NATS")
+		}
+		if err := checkListenerAudience("natsAudience", args.NatsAudience); err != nil {
+			return dispatchSettings{}, err
+		}
+	}
 	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
 		return dispatchSettings{}, err
 	}
 	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
 	if err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.NatsAudience != "" {
+		for i, u := range args.NativeNatsUrls {
+			if err := core.RefuseNATSURLLogin("nativeNatsUrls", fmt.Sprintf("nativeNatsUrls[%d]", i), u); err != nil {
+				return dispatchSettings{}, err
+			}
+		}
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
 		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
@@ -565,10 +582,10 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Url = pulumi.String(s.publicURL).ToStringOutput()
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
 	held := pulumi.String("").ToStringOutput()
-	comp.ServiceName = held
+	comp.ServiceName, comp.TaskRoleArn = held, held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
-		comp.ServiceName = b.service.Name
+		comp.ServiceName, comp.TaskRoleArn = b.service.Name, b.roles.task.Arn
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name

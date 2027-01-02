@@ -9,10 +9,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	changedElsewhere = "changed_elsewhere"
-	takenOnByMove    = "move"
-)
+const takenOnByMove = "move"
 
 type followWord int
 
@@ -1078,7 +1075,7 @@ func (f *follows) judges(n *followNews, r *native.SessionListResult) {
 			n.ours = append(n.ours, t)
 		case f.wished(t).follows:
 		case isComparable:
-			n.brought[t] = changedElsewhere
+			n.brought[t] = ChangedElsewhere
 		default:
 			has.untold = append(has.untold, t)
 		}
@@ -1111,7 +1108,7 @@ func (f *follows) says(n followNews) *followNews {
 		n.takenOff[r.topic] = r.reason
 	}
 	for _, t := range n.restored {
-		n.takenOn[t] = changedElsewhere
+		n.takenOn[t] = ChangedElsewhere
 	}
 	newest := func(t string) (c followChange) {
 		if wishes := f.standing(t); len(wishes) > 0 {
@@ -1133,15 +1130,15 @@ func (f *follows) says(n followNews) *followNews {
 		switch {
 		case !slices.Contains(told, t) && !f.believes(t), n.takenOff[t] != "", n.takenOn[t] != "":
 		case slices.Contains(n.list.topics, t):
-			n.takenOn[t] = changedElsewhere
+			n.takenOn[t] = ChangedElsewhere
 		case newest(t).ends:
 		default:
-			n.takenOff[t] = changedElsewhere
+			n.takenOff[t] = ChangedElsewhere
 		}
 	}
 	for t, reason := range n.brought {
 		c := newest(t)
-		if n.takenOn[t] == "" && (reason != changedElsewhere || c.topic == "" || c.ends) {
+		if n.takenOn[t] == "" && (reason != ChangedElsewhere || c.topic == "" || c.ends) {
 			n.takenOn[t] = reason
 		}
 	}
