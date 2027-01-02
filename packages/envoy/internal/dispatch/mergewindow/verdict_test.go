@@ -91,7 +91,7 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	requireDatabaseInCI(t)
 	var options []mergewindowtest.Option
 	if strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/") {
-		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs))
+		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs), mergewindowtest.WithFixtureOriginObjects)
 	}
 	return newVerdictRigOn(t, storetest.Open(t), options...)
 }
