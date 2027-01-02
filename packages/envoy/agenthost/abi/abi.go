@@ -1,0 +1,124 @@
+package abi
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/sjawhar/envoy/agentsocket"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type Frame struct {
+	Subject string
+	Reply   string
+	Header  map[string][]string
+	Data    []byte
+}
+
+type Inbound interface {
+	Run(ctx context.Context) error
+	Subscribe(subject string) error
+	Publish(subject string, data []byte) error
+	Frames() <-chan Frame
+	Connected() bool
+	Flush(ctx context.Context) error
+}
+
+type Registrar interface {
+	Register(ctx context.Context, r Registration) (Answer, error)
+	Follow(ctx context.Context, topics []string) (FollowAnswer, error)
+	Unfollow(ctx context.Context, topics []string) (FollowAnswer, error)
+	Role(ctx context.Context, want string) (RoleAnswer, error)
+	End(ctx context.Context) error
+	Describe(ctx context.Context) (SessionView, error)
+}
+
+type Sink interface {
+	Deliver(ctx context.Context, m Message, settled func(Evidence)) error
+	Withdraw(id string, why string)
+	Sources(ctx context.Context) ([]Source, error)
+}
+
+type Store interface {
+	Append(ctx context.Context, rec Record) error
+	Load(ctx context.Context) ([]Record, error)
+	FlushState(ctx context.Context) error
+}
+
+type Registration listenerwire.SubscribeRequest
+
+type Answer listenerwire.SubscribeResponse
+
+type Topic = agentsocket.Topic
+
+type TopicRefusal = agentsocket.TopicRefusal
+
+// FollowAnswer represents either socket response. A non-nil empty slice writes [] for a member of that response.
+type FollowAnswer struct {
+	Added             []string       `json:"added,omitzero"`
+	Already           []string       `json:"already,omitzero"`
+	Refused           []TopicRefusal `json:"refused,omitzero"`
+	Warnings          []string       `json:"warnings,omitzero"`
+	Removed           []string       `json:"removed,omitzero"`
+	Kept              []string       `json:"kept,omitzero"`
+	RegistrationError string         `json:"registration_error,omitempty"`
+}
+
+type RoleAnswer agentsocket.RoleAnswer
+
+type SessionView struct {
+	Session           string         `json:"session"`
+	Title             string         `json:"title"`
+	MachineID         string         `json:"machine_id"`
+	Dir               string         `json:"dir"`
+	Role              string         `json:"role,omitempty"`
+	Connected         bool           `json:"connected"`
+	Topics            []Topic        `json:"topics"`
+	Refused           []TopicRefusal `json:"refused"`
+	RegistrationError string         `json:"registration_error,omitempty"`
+	ReplyAddress      ReplyAddress   `json:"reply_address,omitzero"`
+}
+
+// ReplyAddress preserves whether a direct message uses the session, no address, or an alias.
+type ReplyAddress agentsocket.ReplyAddress
+
+func (a ReplyAddress) IsZero() bool { return !a.Present }
+
+func (a ReplyAddress) MarshalJSON() ([]byte, error) { return json.Marshal(a.Value) }
+
+func (a *ReplyAddress) UnmarshalJSON(data []byte) error {
+	var address agentsocket.ReplyAddress
+	if err := address.UnmarshalJSON(data); err != nil {
+		return err
+	}
+	*a = ReplyAddress(address)
+	return nil
+}
+
+type Message agentsocket.Message
+
+const (
+	Applied        = "applied"
+	AlreadyApplied = "already-applied"
+	Waiting        = "waiting"
+)
+
+type Evidence struct {
+	Status string `json:"status"`
+}
+
+type Source struct {
+	Kind     string   `json:"kind"`
+	Sessions []string `json:"sessions,omitzero"`
+}
+
+type Record struct {
+	Format     int             `json:"format"`
+	Required   bool            `json:"required"`
+	SessionID  string          `json:"sessionId"`
+	JournalID  string          `json:"journalId"`
+	ID         string          `json:"id"`
+	RecordedAt int64           `json:"recordedAt"`
+	Kind       string          `json:"kind"`
+	Payload    json.RawMessage `json:"payload"`
+}
