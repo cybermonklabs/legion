@@ -26,6 +26,7 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
@@ -373,6 +374,12 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_person_words_with_declines",
 		"events_post_text_changes",
 		"comment_deliveries_session",
+		"comment_deliveries_open_receipts",
+		"comment_deliveries_send_due",
+		"comment_deliveries_send_event",
+		"comment_deliveries_send_key",
+		"comment_deliveries_send_target",
+		"comment_deliveries_queued_no_session",
 		"message_deliveries_session_taken",
 		"delivery_intents_attempt",
 		"delivery_intents_dedupe_id",
@@ -613,11 +620,24 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates.
+// name it finds is a table or a view the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
 	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheTouchedTablesCheckRefusesAViewNoEarlierMigrationCreates(t *testing.T) {
+	t.Parallel()
+	create := &fstest.MapFile{Data: []byte("create table things (id integer); create or replace view public.things_seen as select id from things;")}
+	lock := &fstest.MapFile{Data: []byte("lock table public.things_seen in access exclusive mode nowait;")}
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_create.up.sql": create, "migrations/0002_lock.up.sql": lock}, "migrations"); err != nil {
+		t.Errorf("a migration that locks a view of an earlier one: %v", err)
+	}
+	err := pgmigratetest.CheckTouchedTablesAreKnown(fstest.MapFS{"migrations/0001_lock.up.sql": lock, "migrations/0002_create.up.sql": create}, "migrations")
+	if err == nil || !strings.Contains(err.Error(), `0001_lock.up.sql touches "things_seen"`) {
+		t.Errorf("a migration that locks a view before one creates it: %v, want a refusal that names both", err)
 	}
 }
 
@@ -722,6 +742,28 @@ func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, failingBaselineSet(t), "migrations"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A new baseline covers files that the set still holds, and the first-lock check reads those too: it starts from the
+// baseline that covers the missing files alone.
+func TestTheFirstLockCheckReadsAFileThatANewerBaselineCovers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	const first, things, others = "migrations/0001_first.up.sql", "create table things (id integer);\n", "create table others (id integer);\n"
+	set := fstest.MapFS{first: {Data: []byte(things)}, "migrations/0002_second.up.sql": {Data: []byte(others + "reindex table things;\n")}}
+	files, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covers := []pgmigrate.Covered{pgmigrate.CoveredRecord(files[0]), pgmigrate.CoveredRecord(files[1])}
+	delete(set, first)
+	set["migrations/0003_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers[:1], things))}
+	set["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, things+others))}
+	err = pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, set, "migrations")
+	if want := "migration 0002_second.up.sql locks things in "; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("CheckFirstLocksAgainstLocks = %v, want an error that starts with %q", err, want)
 	}
 }
 
@@ -1050,18 +1092,18 @@ func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *test
 // deallocates the server's prepared statements, and DeallocateAll clears pgx's own cache of them,
 // so the next parameterized query on that connection prepares again rather than naming a statement
 // the server dropped. The runner still sends some statements in pgx's cache mode on a pooled
-// connection that holds its key: Pin's set_config, its prepare's read of the version table's
-// columns, and the unlock (keyUnlock), which runs last before the reset, so every connection
-// the runner used held the unlock in its cache when the reset ran. The try for the key, the
-// recheck's reads of the version table and the record go with pgx.QueryExecModeExec and are cached
-// nowhere. After migrate the unlock's own text succeeds on every connection the pool can give.
+// connection that holds its key, Pin's set_config and its prepare's read of the version table's
+// columns, so every connection the runner used held them in its cache when the reset ran. The try
+// for the key, the recheck's reads of the version table, the record and the unlock
+// (advisorystore.LockMigration's Unlock, which duty.FreeSessionUnlockThenReset sends last before
+// the reset) go with pgx.QueryExecModeExec and are cached nowhere. After migrate a statement sent in
+// pgx's cache mode, the unlock's own text, succeeds on every connection the pool can give.
 //
 // Control: remove the DeallocateAll call from pgmigrate.ResetSession, keeping DISCARD ALL, and this
 // fails with SQLSTATE 26000 ("prepared statement ... does not exist"): migrate itself fails at the
 // first cached statement it sends on a connection after its reset, Pin's set_config at the first
 // migration, which names a server statement that DISCARD ALL dropped while pgx's cache still holds
-// it. A connection whose reset left the cache so and that the run did not use again fails the
-// unlock below the same way.
+// it.
 func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1076,9 +1118,6 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The runner sent keyUnlock in pgx's cache mode on each connection it held the key on,
-	// last before that connection's reset, so pgx held it in that connection's statement cache
-	// until the reset cleared it.
 	var held []*pgxpool.Conn
 	for i := range poolSize {
 		conn, err := store.Pool.Acquire(ctx)
@@ -1088,10 +1127,8 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 		held = append(held, conn)
 	}
 	for _, conn := range held {
-		// No connection holds the key now, so the unlock answers false, which says nothing here.
-		var freed bool
-		if err := conn.QueryRow(ctx, keyUnlock, migrationLockKey).Scan(&freed); err != nil {
-			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
+		if _, err := advisorystore.LockMigration().Unlock().Try(ctx, conn); err != nil {
+			t.Errorf("a statement sent in pgx's cache mode failed on a connection the runner reset: %v", err)
 		}
 	}
 	for _, conn := range held {
@@ -1364,6 +1401,17 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	return shipped.migrations
 }
 
+func shippedMigration(t *testing.T, version int) pgmigrate.Migration {
+	t.Helper()
+	for _, m := range shippedMigrations(t) {
+		if m.Version == version {
+			return m
+		}
+	}
+	t.Fatalf("migration %d is missing", version)
+	return pgmigrate.Migration{}
+}
+
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
 	newest, ok := pgmigrate.NewestBaseline(migrations)
@@ -1473,7 +1521,11 @@ func migrateHeadTemplate(databaseURL string) error {
 }
 
 func migrateHeadOn(ctx context.Context, database *Store) error {
-	if err := database.Migrate(ctx); err != nil {
+	return migrateHeadSetOn(ctx, database, database.migrationSet)
+}
+
+func migrateHeadSetOn(ctx context.Context, database *Store, load func() ([]pgmigrate.Migration, error)) error {
+	if _, err := database.MigrateLoaded(ctx, load, pgmigrate.Through(latestVersion)); err != nil {
 		return fmt.Errorf("migrate the head template using the production baseline: %w", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {

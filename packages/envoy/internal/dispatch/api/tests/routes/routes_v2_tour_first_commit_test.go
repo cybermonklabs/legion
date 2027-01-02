@@ -48,6 +48,7 @@ var (
 )
 
 var firstCommitDifferences = map[string]firstCommitDifference{
+	"POST /api/internal/access/logins":                                              {Tables: []string{"agent_sessions"}, Reason: recordsAUse},
 	"POST /api/v2/projects/{key}/architecture-syncs":                                recordsAFailedSync,
 	"POST /api/v2/projects/{key}/architecture-syncs: every source":                  recordsAFailedSync,
 	"POST /api/v2/projects/{key}/architecture-syncs: one source that GitHub grants": storesASyncedTree,
@@ -81,12 +82,14 @@ const (
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
 	storesNoSearch = "It answers the items that it reads and stores nothing."
+	recordsAUse    = "It records a session's use in the transaction that every request has for its own, outside the route's attempts."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
 	"DELETE /api/v2/credential-grants/{id}":                  brokerWrites,
 	"DELETE /api/v2/machine-logins/{id}":                     brokerWrites,
 	"DELETE /api/v2/me/signins/{id}":                         brokerWrites,
+	"POST /api/internal/access/logins":                       recordsAUse,
 	"POST /api/v2/agents/{session_id}/interrupts":            stopsAnAgent,
 	"POST /api/v2/artifacts/{id}/restores":                   refusesRestore,
 	"POST /api/v2/issues/{key}/result-carries/dry-run":       onlyDryRun,

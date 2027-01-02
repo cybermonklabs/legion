@@ -13,6 +13,10 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/settings/credential-broker": "the server's own setup, the same for every caller: no project's row",
 })
 
+var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"POST /api/internal/access/logins",
+})
+
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"DELETE /api/v2/credential-grants/{id}",
 	"DELETE /api/v2/machine-logins/{id}",

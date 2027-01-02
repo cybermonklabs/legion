@@ -434,7 +434,7 @@ func TestStoreSourceReadsBlockTextAtIndexedVersion(t *testing.T) {
 			tx, source := selectionFixture(t, database)
 			doc := selectionDoc(t, tx, "spec", "", true)
 			selectionIndex(t, tx, doc, selectionBlock{"need", "requirement", first})
-			selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,text)
+			selectionExec(t, tx, `insert into document_block_texts (artifact_id,block_id,version,kept_text)
 				values ($1,'need',2,$2)`, doc.id, second)
 			selectionExec(t, tx, index.sql, doc.id)
 			sets, err := source.Children(t.Context(), []Position{{Kind: "issue", ID: "TREE-1"}}, MaxChildren)
@@ -512,8 +512,8 @@ func TestStoreSourceRelationalOwnerBranches(t *testing.T) {
 					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible question?')`, owner.ID)
 			case "message":
 				owner = Position{Kind: "comment", ID: "00000000-0000-4000-8000-000000000003"}
-				selectionExec(t, tx, `insert into messages (id,issue_key,author,body)
-					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible message')`, owner.ID)
+				selectionExec(t, tx, `insert into comments (id,issue_key,author,body,moved)
+					values ($1,'TREE-1','{"kind":"user","id":"alice"}','Visible message',true)`, owner.ID)
 			}
 			lens, risk := selectionOwnedNodes(t, tx, Position{Kind: kind, ID: owner.ID})
 			rootOwner := owner.ID

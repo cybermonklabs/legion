@@ -1005,13 +1005,17 @@ const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
-// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
-// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// of its own for the check. CheckCICasesEnded are all the cases where it ended: that one and the
+// conclusions GitHub writes, which a program asks cievidence for (Conclusion.Ended).
 // CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
 // be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
 // the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
 // a case is of.
 const CheckCICaseJobRecorded = ${JSON.stringify(checkCICaseJobRecorded)}
+
+var CheckCICasesEnded = []string{
+${CHECK_CI_CASES_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
+}
 
 var CheckCICasesNotEnded = []string{
 ${CHECK_CI_CASES_NOT_ENDED.map((ciCase) => `\t${JSON.stringify(ciCase)},`).join("\n")}
