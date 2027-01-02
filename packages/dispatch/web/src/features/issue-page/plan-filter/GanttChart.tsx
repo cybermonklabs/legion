@@ -254,7 +254,6 @@ export function GanttChart({
 }: GanttChartProps): ReactNode {
   const chart = useRef<HTMLDivElement | null>(null);
   const axisColumn = useRef<HTMLDivElement | null>(null);
-  // The places the chart draws, in the layout's order.
   const places = useMemo(
     () =>
       layout.rows.map((line): DrawnPlace => ({ key: line.row.key, line, stands: line.row.key })),
@@ -271,14 +270,11 @@ export function GanttChart({
     setStop(place.key);
     onFocusRow(place.stands);
   };
-  // The chart lets go of its focused row by its caller's rule: its mark and its heavier arrows go
-  // as the outline's row lets go of its look. A focus moving within the chart is no leave.
   const leave = useCallback(() => {
     setFocused(undefined);
     onLeave?.();
   }, [onLeave]);
   const blur = useReleaseFocus({ editing: false, onLeave: leave });
-  // The row the address names takes the focus by the caller's landing, once it is drawn.
   useEffect(() => {
     if (land === undefined) return;
     const index = places.findIndex((place) => place.stands === land);
@@ -288,8 +284,6 @@ export function GanttChart({
     onLand(row, land);
   }, [land, onLand, places]);
 
-  // The arrows, from where the browser laid the rows out, read again whenever the chart's box
-  // changes. An arrow whose row is not drawn, or no shape of which meets its end, is not drawn.
   const [links, setLinks] = useState<DrawnLinks>(NO_LINKS);
   const arrows = layout.arrows;
   useLayoutEffect(() => {
@@ -334,7 +328,6 @@ export function GanttChart({
           },
         ];
       });
-      // A pass that finds every arrow where it was keeps the arrows held, and draws nothing anew.
       setLinks((previous) =>
         previous.height === frame.height &&
         previous.width === frame.width &&

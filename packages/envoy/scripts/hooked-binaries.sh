@@ -33,7 +33,6 @@ output=$PWD/${10}
 shift 10
 
 work=$(mktemp -d "$PWD/hooked-binaries.XXXXXX")
-# Go's module cache is read-only unless -modcacherw; rm needs the write bit throughout.
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"

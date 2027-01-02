@@ -300,7 +300,7 @@ func readBun(r io.Reader, directory string, observe observation) error {
 				return errors.New("Bun case missing its name")
 			}
 			if row.Line == "" && *row.Name == "(unnamed)" && row.Skipped != nil && row.Failure == nil && row.Error == nil {
-				continue // Bun reports independent skipped suite hooks with no source line.
+				continue
 			}
 			seconds, err := strconv.ParseFloat(row.Time, 64)
 			line, lineErr := strconv.Atoi(row.Line)

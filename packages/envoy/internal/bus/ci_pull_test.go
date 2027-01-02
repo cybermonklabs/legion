@@ -187,8 +187,6 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 		t.Fatalf("the durable's created time and configuration = %d, %+v; want %d (microseconds) and the filter %s with an ack wait of %s",
 			state.Created, state.Config, info.Created.UnixMicro(), ciPullTestFilter, ciPullTestAckWait)
 	}
-	// The durable holds the three, so the server fills the batch of two at once; the pull's expiry
-	// is the give-up, so no expiry of its own ends it with fewer.
 	first, err := client.FetchCI(rowWait(t), ciPullTestDurable, 2, testwait.UntilGiveUp(t))
 	if err != nil || len(first) != 2 {
 		t.Fatalf("a pull of 2 = %d messages, %v; want 2", len(first), err)
@@ -249,12 +247,6 @@ func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testin
 	if err != nil || len(quiet) != 0 {
 		t.Fatalf("the quiet pull, of a durable with nothing pending, = %d messages, %v; want none and no error", len(quiet), err)
 	}
-	// before is read ahead of the pull's request, and each release is recorded in FetchCI's own
-	// deferred cancel, before FetchCI returns and drops the pull's subscription. nats.go counts each
-	// message it reads on client's connection, and in between the pull's status is the only one:
-	// every request of the start and the durable's create had its answer by the time before is read
-	// (ciPullClientWithMargins), the keeper's and the subjects' first reads come only after an hour
-	// (WithKeepInterval, WithStreamSubjectsRefresh), and watchPulls reads on a connection of its own.
 	if released := margins.released(); len(released) != 1 || released[0] != before+1 {
 		t.Fatalf("FetchCI armed and released %d margins for the quiet pull, %v (messages its connection had read at each release, %d before the pull); want one, released once the pull's status, and only it, had come",
 			len(released), released, before)

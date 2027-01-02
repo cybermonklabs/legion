@@ -891,7 +891,6 @@ FROM (SELECT number AS n FROM numbers(%[1]d)) ARRAY JOIN [0, 1] AS later`, issue
 
 func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStore(t)
-	// The cases read live views and the insert-triggered change feed, not refreshed rows.
 	stopRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue)
 	t.Run("TestALiveDispatchEventOutranksItsHistoryCopy", func(t *testing.T) {
 		liveDispatchEventOutranksItsHistoryCopy(t, store)

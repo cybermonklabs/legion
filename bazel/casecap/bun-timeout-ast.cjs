@@ -1,5 +1,3 @@
-// One syntax-tree pass for every source read by bun_timeouts.py. The compiler comes
-// from the repository's pinned Bazel target, not a globally installed parser.
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const ts = require(process.argv[2]);
@@ -692,8 +690,6 @@ function scan(file, text) {
       });
       return;
     }
-    // The ordinal is the site's position within this describe path and hook phase.
-    // Changing the callback must not create a new allowance or lose the old one.
     const identity =
       kind === "hook" || kind === "default"
         ? [...scopes, root]

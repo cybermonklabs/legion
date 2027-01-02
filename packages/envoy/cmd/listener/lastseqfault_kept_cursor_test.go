@@ -301,8 +301,6 @@ func (r *cursorRace) walkSecond(ctx context.Context, answered func()) error {
 		return errLastSeqWalkReadNothing
 	}
 	result, err := walkKeptRole(ctx, r.secondWalk, lane, lsfKeptHolder, liveRoleActEntry, head, time.Now, reportsInline)
-	// A walk finishes a copy only past a cursor write that landed, so one that finished none is
-	// answered as a writer whose write did not.
 	switch {
 	case err != nil:
 		return err
