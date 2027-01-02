@@ -2491,15 +2491,15 @@ func catalogOf(entries ...string) []column {
 // It runs each subtest whose name is a left-out name followed by a number, whether go test or t.Run
 // gave it that number, when no column the candidate adds has that numbered name, and the subtest for a
 // column whose name holds /, for which the replay makes no skip of its own. It runs the subtest of a
-// column that a migration adds if not exists when the untouched test template already has that column
+// column that ADD COLUMN IF NOT EXISTS names when the untouched test template already has that column
 // in the same schema and table, or, for CREATE TABLE IF NOT EXISTS, a relation of that table's schema
 // and name, also an index or another relation with no column. It leaves that subtest out when only
 // another schema has the table, or when the table's name is a relation's name, a dot and more, and it
 // leaves out a column whose name ends in a dot when a relation's name is the column's table's name, a
 // dot and the column's name without that dot. It runs the subtest of a column that ADD COLUMN IF NOT
-// EXISTS adds to a table of another schema that already has that column, and leaves out the subtest of
-// a column that ADD COLUMN adds to a table of another schema when only the public table of that name
-// has that column, also beside an ADD COLUMN IF NOT EXISTS of that column to the public table, which
+// EXISTS names for a table of another schema that already has that column, and leaves out the subtest
+// of a column that ADD COLUMN adds to a table of another schema when only the public table of that
+// name has that column, beside an ADD COLUMN IF NOT EXISTS of that column to the public table, which
 // adds nothing. It leaves out the subtest of a column that ADD COLUMN adds to a table that lacks it,
 // when another table of the same schema has a column of that name. It refuses as UNKNOWN when the
 // untouched run read no relation or column of a template. Each expected subtest name comes from go
@@ -2563,7 +2563,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a failure on a column the candidate adds that the untouched schema already has",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths"), refused: fields("claims.deaths"), added: []string{"claims.deaths"},
 			wantFailed: []int{0}},
-		{name: "a column that a migration adds if not exists, which the untouched schema already has, whose subtest runs on the candidate-migrated schema alone",
+		{name: "a column that ADD COLUMN IF NOT EXISTS names, which the untouched schema already has, whose subtest runs on the candidate-migrated schema alone",
 			untouched: fields("claims.deaths"), catalog: catalogOf("claims.deaths", "claims.tree_left"), migrated: fields("claims.deaths claims.tree_left"),
 			migration: ifNotExists, wantUnknown: []int{1}},
 		{name: "a column that a migration adds if not exists, which the untouched schema lacks",
@@ -2589,7 +2589,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a column of a CREATE TABLE IF NOT EXISTS of a table that only another schema has",
 			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths"), column{relation: relation{schema: "other", table: "goal_notes"}}, column{relation: relation{schema: "other", table: "goal_notes"}, name: "due_at"}),
 			migrated: fields("claims.deaths goal_notes.due_at"), migration: "create table if not exists goal_notes (due_at integer);", wantNotRun: []string{"goal_notes.due_at"}},
-		{name: "a column that ADD COLUMN IF NOT EXISTS adds to a table of another schema that already has it, whose subtest runs on the candidate-migrated schema alone",
+		{name: "a column that ADD COLUMN IF NOT EXISTS names for a table of another schema that already has it, whose subtest runs on the candidate-migrated schema alone",
 			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths"), column{relation: relation{schema: "other", table: "claims"}}, column{relation: relation{schema: "other", table: "claims"}, name: "tree_left"}),
 			migrated: fields("claims.deaths claims.tree_left"), migration: "alter table other.claims add column if not exists tree_left integer;", wantUnknown: []int{1}},
 		{name: "a column that ADD COLUMN adds to a table of another schema, which only the public table of that name has, beside an ADD COLUMN IF NOT EXISTS of it to the public table",
