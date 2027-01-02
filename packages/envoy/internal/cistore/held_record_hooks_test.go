@@ -23,7 +23,7 @@ func TestRecordHeldOmitsARecordDeletedBeforeItsRetry(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/recreate=%t", kind, recreate), func(t *testing.T) {
 				conn, cleanup := connectNATS(t)
 				defer cleanup()
-				s := openStore(t, conn)
+				s := openStore(t, conn, WithClock(stampsOn(t, standingFake())))
 				h := head{"acme", "widgets", "7", heldCommit}
 				run := heldRun(h.owner, h.repo, h.sha)
 				run.SuiteID = "9021"
