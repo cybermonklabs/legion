@@ -7,17 +7,15 @@ import {
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 import { type StoredFacts, storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
-import { shorterInterval } from "@legion/pi-shared/shorter-interval";
 import { savedPosts } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 export const STARTUP_CARD_CAP_MS = 30_000;
 
 const BUSY_CHECK_POLL_MS = 1_000;
+
+const RESUME_CHECK_POLL_MS = 1_000;
 
 type EnvoyCardEntryMarker = {
   readonly envoyCard: string;
@@ -186,12 +184,8 @@ export class CardWake {
   #startupPhase = true;
   readonly #unseenStartup = new Map<string, number>();
   #seen: SeenCard[] = [];
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  readonly #owed = new Set<string>();
   #left: ReadonlySet<unknown> = new Set();
   #unreadable: string | undefined;
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   #checkDue: number | undefined;
   #checkGeneration = 0;
 
@@ -203,18 +197,11 @@ export class CardWake {
   deliveryFor(targetedAside: boolean, context: CardWakeContext | undefined): CardDelivery {
     const idle = context?.isIdle?.();
     if (idle === true) this.#runActive = false;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     if (idle === true && this.#run === 0 && isPromptRun(context)) {
       const details: EnvoyCardMarker = { envoyCard: randomUUID(), handOver: "startup" };
       return { deliverAs: "followUp", triggerTurn: false, details };
     }
-    const held =
-      this.#startupPhase &&
-      idle === true &&
-      (context?.mode === "rpc" || this.#startTurnHold() !== undefined);
-=======
     const held = this.#startupPhase && idle === true && context?.mode === "rpc";
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     const handOver = this.#handOverOf(idle, held);
     const setup = handOver === "prompt-setup";
     const wake = held ? "startup" : setup || targetedAside ? undefined : "fold";
@@ -279,7 +266,7 @@ export class CardWake {
     this.#unreadable = branch === undefined ? sessionId : undefined;
     if (branch !== undefined) this.#left = leftUnread(branch, sessionId);
     const waiting = this.#left.size + this.#seen.length + this.#unseenStartup.size;
-    if (branch === undefined || waiting > 0) this.#arm(context, STARTUP_TURN_POLL_MS);
+    if (branch === undefined || waiting > 0) this.#arm(context, RESUME_CHECK_POLL_MS);
   }
 
   noteIfIdle(context: Pick<CardWakeContext, "isIdle">): void {
@@ -335,20 +322,6 @@ export class CardWake {
       return;
     }
     this.#runActive = false;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-    const held = this.#startTurnHold(now, this.#startupPhase);
-    if (held !== undefined) {
-      for (const card of this.#seen) {
-        if (card.startup) this.#owed.add(card.id);
-      }
-      if (this.#seen.length + this.#left.size > 0) {
-        this.#deps.record?.({ heldFor: held, at: now });
-        this.#arm(context, held);
-      }
-      return;
-    }
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
@@ -362,16 +335,10 @@ export class CardWake {
       left.has(field(line, "id")) &&
       !pending.has(envoyCardMarker(field(line, "details"))?.envoyCard ?? "");
     const unread =
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-      (pending.size === 0 ? 0 : unreadCards(branch, pending, this.#owed)) +
+      (pending.size === 0 ? 0 : unreadCards(branch, pending)) +
       sinceModelOutput(branch).filter(isLeft).length;
     this.#seen = [];
     this.#left = new Set();
-    this.#owed.clear();
-=======
-      pending.size === 0 ? 0 : unreadCards(context.sessionManager.getBranch?.() ?? [], pending);
-    this.#seen = [];
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     this.#startupPhase = false;
     if (unread === 0) return;
     this.#deps.record?.({ woke: unread });

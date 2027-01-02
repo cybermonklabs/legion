@@ -66,7 +66,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 	rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
 		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private',
-		       case when $4 or owed.artifact_id is not null then `+resultLatestStoredSQL+` else 0 end
+		       case when $4 or owed.artifact_id is not null then `+checkkit.ResultLatestStoredSQL+` else 0 end
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
@@ -257,7 +257,6 @@ func withResultIndexRetry[T any](ctx context.Context, s *core.Server, waited *bo
 const (
 	resultCheckIndexSQL     = `coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')`
 	resultCheckIndexJoinSQL = `document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2`
-	resultLatestStoredSQL   = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
 )
 
 func unknownResultPin(value string, latest int) error {

@@ -3286,17 +3286,14 @@ test("an architect's operation set is the tree's operations and none of the agen
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
   expect(declared).toContain("read_record");
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   for (const retired of [
     "set_status",
     "release_children",
     "rerun_child",
     "stop_task",
     "register_gate",
+    "escalate",
   ]) {
-=======
-  for (const retired of ["set_status", "release_children", "rerun_child", "escalate"]) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     expect(declared).not.toContain(retired);
   }
   for (const issue of ["LEGION-208", "LEGION-209"]) {

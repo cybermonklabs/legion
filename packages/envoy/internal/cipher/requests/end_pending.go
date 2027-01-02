@@ -103,27 +103,21 @@ const endPendingRequestsStatement = `with ended as (
 )
 select id, enrollment_id, record_id from ended`
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // endedRequestWakesQuery answers, for each request of $1 that is owed a receipt, what the session
 // it goes to is read from: the session its enrollment records, whatever the request named; and,
 // for an enrollment that records none, as a person's sign-in on a machine records none, the
-// session the request named when it was made, with what holds that name as the sweep runs
+// session the request named when it was made (requestSessionWhereUsable: only an unrevoked,
+// non-dormant interactive enrollment uses it), with what holds that name as the sweep runs
 // (heldByAnother reads it): the principal of its live binding (oauth_session_bindings) and, where
 // it has none, the kind, operator, subject and launcher service of each enrollment that records it
 // and still carries it (enrollmentCarriesItsSession). A request with neither session is owed
 // none. Neither is a request of a revoked enrollment, unless the enrollment ended dormant, as
 // carriesForItsSession in package enroll reads it: a box whose lease lapsed leaves its pending
-// request standing for its session, which still hears of the request's end.
+// request standing for its session, which still hears of the request's end at its stored session.
 //
 // "As the sweep runs" is at now(), the instant the sweep's transaction began: the instant it
 // measures the requests' deadlines from, and the one enrollment_lease_live and a grant's expiry
 // measure from, so the sweep reads one instant throughout.
-=======
-// endedRequestWakesQuery reads the session owed a receipt for each ended request. The
-// enrollment's stored session takes precedence. Only an unrevoked, non-dormant interactive
-// enrollment without a stored session uses the request's session. A dormant enrollment can
-// still receive a wake at its stored session, as carriesForItsSession in package enroll allows.
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 //
 // It must be a statement of its own, after endPendingRequestsStatement in the same READ COMMITTED
 // transaction. An adoption moves a box's requests, overdue ones too, to the enrollment that
@@ -131,8 +125,7 @@ select id, enrollment_id, record_id from ended`
 // end it under the adopting enrollment; a join in that statement reads its first snapshot, which
 // does not hold that enrollment, and would find no session. This statement takes a snapshot of its
 // own, which does.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-var endedRequestWakesQuery = `select r.id::text, nullif(e.session_id, ''), nullif(r.session_id, ''), e.kind, coalesce(e.operator, ''),
+var endedRequestWakesQuery = `select r.id::text, nullif(e.session_id, ''), ` + requestSessionWhereUsable + `, e.kind, coalesce(e.operator, ''),
 		coalesce(e.subject, ''), coalesce(ec.service, ''), held.principal, coalesce(recorded.kinds, '{}'),
 		coalesce(recorded.operators, '{}'), coalesce(recorded.subjects, '{}'), coalesce(recorded.services, '{}')
 	from requests r join enrollments e on e.id = r.enrollment_id
@@ -145,18 +138,13 @@ var endedRequestWakesQuery = `select r.id::text, nullif(e.session_id, ''), nulli
 		from enrollments s left join launcher_credentials sc on sc.id = s.launcher_credential_id
 		where nullif(e.session_id, '') is null and held.session is null and s.session_id = r.session_id
 			and exists (select 1 from enrollments e where e.id = s.id and (` + enrollmentCarriesItsSession + `))) recorded on true
-	where r.id = any($1::uuid[]) and ` + storedRequestSession + ` is not null`
-=======
-const endedRequestWakesQuery = `select request_id, session_id from (
-	select r.id::text as request_id, coalesce(nullif(e.session_id, ''), case
-		when e.kind = 'session' and e.revoked_at is null and e.dormant_since is null
-		then nullif(r.session_id, '')
-	end) as session_id
-	from requests r join enrollments e on e.id = r.enrollment_id
-		and (e.revoked_at is null or e.dormant_since is not null)
-	where r.id = any($1::uuid[])
-) as recipients where session_id is not null`
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+	where r.id = any($1::uuid[]) and coalesce(nullif(e.session_id, ''), ` + requestSessionWhereUsable + `) is not null`
+
+// requestSessionWhereUsable is the session request r named, where its enrollment e may be woken
+// there: only an unrevoked, non-dormant interactive (session) enrollment uses the request's
+// session. Any other enrollment that records no session is owed no receipt.
+const requestSessionWhereUsable = `case when e.kind = 'session' and e.revoked_at is null and e.dormant_since is null
+		then nullif(r.session_id, '') end`
 
 // enrollmentCarriesItsSession is "enrollment e still carries the session it records, now": it is
 // dormant, or it is not revoked and either its lease is live (enrollment_lease_live) or an end of
@@ -169,7 +157,8 @@ const enrollmentCarriesItsSession = `e.dormant_since is not null or (e.revoked_a
 // endedRequestRow is one row of endedRequestWakesQuery.
 type endedRequestRow struct {
 	RequestID string
-	// Enrolled is the session the request's enrollment records, Named the one the request named.
+	// Enrolled is the session the request's enrollment records, Named the one the request named
+	// where its enrollment may use it (requestSessionWhereUsable).
 	Enrolled, Named *string
 	// Kind, Operator, Subject and Service are the request's enrollment's, Service its launcher
 	// credential's, "" where it has none.

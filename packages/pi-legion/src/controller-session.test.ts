@@ -535,17 +535,7 @@ function operatorLaunchedController(answers: {
       return new Response(null, { status: 204 });
     }) as typeof fetch,
   });
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   const exits: number[] = [];
-  const controller = createControllerSession({
-    daemon: () => daemon,
-    persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
-    pi: { sendUserMessage: () => undefined } as unknown as PiApi,
-    exitProcess: (code) => {
-      exits.push(code);
-      return undefined as never;
-    },
-=======
   const userTurns: unknown[] = [];
   const deps = {
     daemon: () => daemon,
@@ -557,8 +547,10 @@ function operatorLaunchedController(answers: {
         return Promise.resolve({ handled: "prompt" });
       },
     } as unknown as PiApi,
-    exitProcess: () => undefined as never,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+    exitProcess: (code: number) => {
+      exits.push(code);
+      return undefined as never;
+    },
     hostStop: () => undefined,
   };
   const controller = createControllerSession(deps);
@@ -580,12 +572,10 @@ function operatorLaunchedController(answers: {
   const stopSink = logger.registerLogSink((entry) => {
     lines.push(entry.message);
   });
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  return { controller, context, exits, shown, lines, stopSink };
-=======
   return {
     controller,
     context,
+    exits,
     shown,
     lines,
     stopSink,
@@ -594,7 +584,6 @@ function operatorLaunchedController(answers: {
       session = id;
     },
   };
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 test("terminal start claims without sending a turn, even with the start message older plug-ins need, and a session change claims the new session", async () => {

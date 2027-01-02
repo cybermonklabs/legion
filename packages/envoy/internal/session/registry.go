@@ -73,7 +73,6 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	ConsumerStart     uint64    `json:"consumer_start,omitempty"`
 	ConsumerCreatedAt time.Time `json:"consumer_created_at,omitzero"`
 	ConsumerStay      uint64    `json:"consumer_stay,omitempty"`
@@ -83,6 +82,8 @@ type SessionEntry struct {
 	Plugin              string   `json:"plugin,omitempty"`
 	PluginVersion       string   `json:"plugin_version,omitempty"`
 	ClientInstanceID    string   `json:"client_instance_id,omitempty"`
+	TaskReceiveKeyHash  string   `json:"task_receive_key_hash,omitempty"`
+	TaskReceiveProofKey string   `json:"task_receive_proof_key,omitempty"`
 	Projects            []string `json:"projects"`
 	BrokerToken         bool     `json:"broker_token,omitempty"`
 	CredentialAt        int64    `json:"credential_at,omitempty"`
@@ -110,20 +111,6 @@ type SessionEntry struct {
 
 	RefusedProjects   []string `json:"refused_projects,omitempty"`
 	ProjectsCheckedAt int64    `json:"projects_checked_at,omitempty"`
-=======
-	ConsumerStart       uint64           `json:"consumer_start,omitempty"`
-	Plugin              string           `json:"plugin,omitempty"`
-	PluginVersion       string           `json:"plugin_version,omitempty"`
-	ClientInstanceID    string           `json:"client_instance_id,omitempty"`
-	TaskReceiveKeyHash  string           `json:"task_receive_key_hash,omitempty"`
-	TaskReceiveProofKey string           `json:"task_receive_proof_key,omitempty"`
-	Projects            []string         `json:"projects"`
-	BrokerToken         bool             `json:"broker_token,omitempty"`
-	CredentialAt        int64            `json:"credential_at,omitempty"`
-	RepositoryGap       string           `json:"repository_gap,omitempty"`
-	ToldResumeGap       *ToldResumePoint `json:"told_resume_gap,omitempty"`
-	ConfirmsGap         bool             `json:"confirms_gap,omitempty"`
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 	unknown map[string]json.RawMessage
 }
@@ -1201,21 +1188,18 @@ func (r *SessionRegistry) RewriteUnchanged(ctx context.Context, sessionID string
 	return 0, RewriteAnswerLost, fmt.Errorf("write session %s back unchanged at revision %d: %w", sessionID, read.Revision, err)
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) (written uint64, err error) {
-=======
 // FenceTaskRegistration orders a task handoff against registration replacement at the writer's row.
 func (r *SessionRegistry) FenceTaskRegistration(ctx context.Context, sessionID string, matches func(SessionEntry) bool) (bool, error) {
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
-		entry, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
+		entry, read, found, err := readEntryFromLeader(ctx, kv, sessionID)
 		if err != nil {
 			return false, err
 		}
 		if !found || r.EntryState(entry) != Live || !matches(entry) {
 			return false, nil
 		}
-		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, entry.UpdatedAt, revision, nil)
+		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, entry.UpdatedAt, read.Revision, nil)
 		if err != nil || !lost {
 			return err == nil, err
 		}
@@ -1223,8 +1207,7 @@ func (r *SessionRegistry) FenceTaskRegistration(ctx context.Context, sessionID s
 	return false, ErrWriteConflict
 }
 
-func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) (rewritten bool, err error) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool, sent bus.Sent) (written uint64, err error) {
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
 		entry, read, found, err := readEntryFromLeader(ctx, kv, sessionID)

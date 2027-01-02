@@ -3,17 +3,11 @@
 package issuestate_test
 
 import (
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382:packages/envoy/internal/dispatch/api/tests/issuestate/closed_issue_writes_test.go
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"reflect"
-=======
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31:packages/envoy/internal/dispatch/api/tests/issues/closed_issue_writes_test.go
+	"reflect"
 	"slices"
 	"strings"
 	"testing"

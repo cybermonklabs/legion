@@ -104,15 +104,12 @@ import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 import {
   holdPlainTimers,
   letPlainTimersRun,
   plainIntervals,
 } from "../../pi-envoy/test/plain-timers";
-=======
 import { originalFetch, rowFetch } from "../../pi-envoy/test/listener-stand-in";
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
 import {
@@ -4498,13 +4495,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       sessionId: "ses_plan_profile",
       envoyEntry: profileEnvoy,
     });
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     const asked: URL[] = [];
-    const paneFetch = globalThis.fetch;
-=======
-    const dispatchHosts: string[] = [];
     const paneFetch = rowFetch();
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host.endsWith("dispatch.example")) {
@@ -5500,11 +5492,7 @@ interface LaunchedControllerOptions {
     body: Record<string, unknown> | undefined
   ) => Response | undefined;
   readonly roleClaim?: () => Response | undefined | Promise<Response | undefined>;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   readonly freesRole?: true;
-  readonly sendUserMessage?: () => Promise<void>;
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   readonly daemonContract?: number;
 }
 
@@ -5597,15 +5585,9 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       const refused = body?.role === token ? await options.roleClaim?.() : undefined;
       if (refused !== undefined) return refused;
       if (
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         (body?.soft === true || url.pathname === "/v1/roles/set-if-holder") &&
-        body.session_id !== holder &&
-        body.previous_session_id !== holder &&
-=======
-        body?.soft === true &&
         body.session_id !== listener.holder &&
         body.previous_session_id !== listener.holder &&
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         !listener.lost
       ) {
         return Response.json(
@@ -5639,7 +5621,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       for (const topic of body.topics ?? []) interests.get(body.session_id)?.delete(topic);
       if (
         options.freesRole &&
-        body.session_id === holder &&
+        body.session_id === listener.holder &&
         body.topics?.includes(`${ROLE_TOPIC_PREFIX}${token}`)
       ) {
         listener.lost = true;
@@ -7263,54 +7245,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   });
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  test("subscribes to its project's controller topic: it follows it and registers it with the listener", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const controller = await launchedController({ sessionId: "ses_controller_notices" });
-    const context = controller.context("ses_controller_notices");
-    await startOperatorController(controller, context);
-
-    expect(await followedTopics(controller, context)).toContain(topic);
-    expect(registeredTopics(controller.requests, "ses_controller_notices")).toContain(topic);
-  });
-
-  test("closes its controller-topic subscription once a later controller takes the role: it unregisters the topic, and the later controller keeps its own", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const first = await launchedController({ sessionId: "ses_controller_first" });
-    const ticks: (() => void)[] = [];
-    const refused = Promise.withResolvers<void>();
-    const firstContext = first.context("ses_controller_first");
-    await startOperatorController(first, {
-      ...firstContext,
-      setInterval: (callback) => ticks.push(callback),
-      ui: {
-        notify: (message) => {
-          if (message.includes("this session no longer holds it")) refused.resolve();
-        },
-      },
-    });
-    expect(await followedTopics(first, firstContext)).toContain(topic);
-    envoyPluginInterface().bootstrappedSession.file = undefined;
-    const second = await createPi();
-    legionExtension(second.pi);
-    const secondContext = first.context("ses_controller_second");
-    await startOperatorController(second, secondContext);
-
-    tickAll(ticks);
-    await settled("the notice that this session no longer holds the role", refused.promise);
-
-    expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-    expect(await followedTopics(first, firstContext)).not.toContain(topic);
-    expect(registeredTopics(first.requests, "ses_controller_second")).toContain(topic);
-    expect(await followedTopics(second, secondContext)).toContain(topic);
-    expect(unregisteredTopics(first.requests, "ses_controller_second")).toEqual([]);
-  });
-
-  test("a replaced controller that is resumed takes no controller wakes", async () => {
-    const topic = "notifications.legion.omp.controller";
-=======
   test("a replaced controller can resume its direct inbox but cannot reclaim the role", async () => {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     let replaced = false;
     const first = await launchedController({
       sessionId: "ses_controller_first",
@@ -7475,220 +7410,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   });
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  test("a controller whose role ends while its topic subscription is opening hands the lane back, and no registration after it carries the lane", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const ticks: (() => void)[] = [];
-    const refused = Promise.withResolvers<void>();
-    const connectGate = Promise.withResolvers<void>();
-    const reconnecting = Promise.withResolvers<void>();
-    const first = await launchedController({
-      sessionId: "ses_controller_first",
-      register: () => {
-        const live = natsConnections.find(
-          (candidate) => candidate.name === "omp-ses_controller_first"
-        );
-        if (live !== undefined) live.closed = true;
-        natsConnectGates.set("omp-ses_controller_first", () => connectGate.promise);
-        reconnecting.resolve();
-        return undefined;
-      },
-    });
-    const firstContext = first.context("ses_controller_first");
-    const starting = startOperatorController(first, {
-      ...firstContext,
-      setInterval: (callback) => ticks.push(callback),
-      ui: {
-        notify: (message) => {
-          if (message.includes("this session no longer holds it")) refused.resolve();
-        },
-      },
-    });
-    await settled("the registration that gates the redial", reconnecting.promise);
-    envoyPluginInterface().bootstrappedSession.file = undefined;
-    const second = await createPi();
-    legionExtension(second.pi);
-    await startOperatorController(second, first.context("ses_controller_second"));
-    tickAll(ticks);
-    await settled("the notice that this session no longer holds the role", refused.promise);
-    connectGate.resolve();
-    await starting;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-
-    expect(await followedTopics(first, firstContext)).not.toContain(topic);
-    expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-    const requestsBefore = first.requests.length;
-    tickAll(ticks);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const next = registeredTopics(first.requests.slice(requestsBefore), "ses_controller_first");
-    expect(next).toContain("notifications.agent.ses_controller_first");
-    expect(next).not.toContain(topic);
-  });
-
-  test("a controller whose role ended does not take its lane back when its dropped connection reconnects", async () => {
-    const topic = "notifications.legion.omp.controller";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
-    try {
-      const first = await launchedController({ sessionId: "ses_controller_first" });
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const firstContext = first.context("ses_controller_first");
-      await startOperatorController(first, {
-        ...firstContext,
-        setInterval: (callback) => ticks.push(callback),
-        ui: {
-          notify: (message) => {
-            if (message.includes("this session no longer holds it")) refused.resolve();
-          },
-        },
-      });
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await startOperatorController(second, first.context("ses_controller_second"));
-      tickAll(ticks);
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-      const requestsAfterEnd = first.requests.length;
-
-      const relaySubject = deliverSubject("ses_controller_first");
-      const reopened = Promise.withResolvers<void>();
-      natsSubscribeObserver = (subject) => {
-        if (subject === relaySubject) reopened.resolve();
-      };
-      natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
-      await settled("the relay subject to be subscribed again", reopened.promise);
-      tickAll(ticks);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-
-      const openSubjects = natsConnections
-        .filter((candidate) => candidate.name === "omp-ses_controller_first" && !candidate.closed)
-        .flatMap((connection) =>
-          connection.subjects.filter((subject) => !connection.unsubscribed.includes(subject))
-        );
-      expect(openSubjects).toContain(relaySubject);
-      expect(await followedTopics(first, firstContext)).not.toContain(topic);
-      const next = registeredTopics(first.requests.slice(requestsAfterEnd), "ses_controller_first");
-      expect(next).toContain("notifications.agent.ses_controller_first");
-      expect(next).not.toContain(topic);
-    } finally {
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("a controller whose role ended keeps its lane out of every later retry's registration, and a resume does not get it back", async () => {
-    const topic = "notifications.legion.omp.controller";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
-    try {
-      let replaced = false;
-      const first = await launchedController({
-        sessionId: "ses_controller_first",
-        register: (body) =>
-          replaced && body.sessionId === "ses_controller_first"
-            ? Response.json({ error: "Invalid boot token" }, { status: 403 })
-            : undefined,
-      });
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      await startOperatorController(first, {
-        ...first.context("ses_controller_first"),
-        setInterval: (callback) => ticks.push(callback),
-        ui: {
-          notify: (message) => {
-            if (message.includes("this session no longer holds it")) refused.resolve();
-          },
-        },
-      });
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await startOperatorController(second, first.context("ses_controller_second"));
-      replaced = true;
-      tickAll(ticks);
-      await settled("the notice that this session no longer holds the role", refused.promise);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-      const requestsAfterEnd = first.requests.length;
-
-      const failingConnect = Promise.withResolvers<void>();
-      const reconnecting = Promise.withResolvers<void>();
-      natsConnectGates.set("omp-ses_controller_first", () => {
-        reconnecting.resolve();
-        return failingConnect.promise;
-      });
-      natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
-      await settled("the redial to reach its held connect", reconnecting.promise);
-      await refused.promise;
-      const relaySubject = deliverSubject("ses_controller_first");
-      const reopened = Promise.withResolvers<void>();
-      natsSubscribeObserver = (subject) => {
-        if (subject === relaySubject) reopened.resolve();
-      };
-      jest.useFakeTimers();
-      natsConnectGates.set("omp-ses_controller_first", async () => undefined);
-      failingConnect.reject(new Error("nats: connection refused"));
-      let reopenedYet = false;
-      void reopened.promise.then(() => {
-        reopenedYet = true;
-      });
-      await turnsUntil("the relay subject subscribed again", () => reopenedYet, {
-        each: () => {
-          if (jest.getTimerCount() > 0) jest.advanceTimersByTime(60_000);
-        },
-      });
-      jest.useRealTimers();
-      await turn();
-      tickAll(ticks);
-      await turn();
-
-      const openSubjects = natsConnections
-        .filter((candidate) => candidate.name === "omp-ses_controller_first" && !candidate.closed)
-        .flatMap((connection) =>
-          connection.subjects.filter((subject) => !connection.unsubscribed.includes(subject))
-        );
-      expect(openSubjects).toContain(relaySubject);
-      const afterRetries = registeredTopics(
-        first.requests.slice(requestsAfterEnd),
-        "ses_controller_first"
-      );
-      expect(afterRetries).toContain("notifications.agent.ses_controller_first");
-      expect(afterRetries).not.toContain(topic);
-
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const requestsBeforeResume = first.requests.length;
-
-      const resumed = await createPi();
-      legionExtension(resumed.pi);
-      const context = first.context("ses_controller_first");
-      const { notices } = await startRefusedController(resumed, {
-        ...context,
-        sessionManager: {
-          ...context.sessionManager,
-          getBranch: () => [
-            { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-          ],
-        },
-      });
-      expect(notices).toEqual([
-        claimRefused("POST /legion/v1/claims/register failed with 403: Invalid boot token"),
-      ]);
-      const resumedRegistration = registeredTopics(
-        first.requests.slice(requestsBeforeResume),
-        "ses_controller_first"
-      );
-      expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
-      expect(resumedRegistration).not.toContain(topic);
-    } finally {
-      jest.useRealTimers();
-      delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
-    }
-  });
-
-  test("a session switch in the controller registers the new session", async () => {
-=======
   test("a controller session switch registers the new session without making the launch command claim again", async () => {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
     const controller = await launchedController({ sessionId: "ses_controller_before" });
     await startOperatorController(controller, controller.context("ses_controller_before"));
     await controller.handlers.get("session_switch")?.(
@@ -8885,7 +8607,7 @@ describe("the vendor base trial", () => {
     let reads = 0;
     let answer = (signal: AbortSignal): Promise<Response> =>
       new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
-    const paneFetch = globalThis.fetch;
+    const paneFetch = rowFetch();
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch.trial.test") return paneFetch(input, init);

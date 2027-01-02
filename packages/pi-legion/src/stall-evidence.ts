@@ -1,12 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-import type { LegionOwed } from "@legion/contracts/legion-api";
-import { cutText } from "@legion/contracts/text-cut";
-=======
 import type { LegionActivityRequestBody, LegionOwed } from "@legion/contracts/legion-api";
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+import { cutText } from "@legion/contracts/text-cut";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type KeyTakenResult,

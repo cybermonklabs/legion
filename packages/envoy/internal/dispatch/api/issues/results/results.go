@@ -463,7 +463,7 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 		var project string
 		var private bool
 		err := pool.QueryRow(ctx, `
-			select `+resultCheckIndexSQL+`, coalesce(approved.version, 0), `+core.ResultLatestStoredSQL+`,
+			select `+resultCheckIndexSQL+`, coalesce(approved.version, 0), `+checkkit.ResultLatestStoredSQL+`,
 			       i.project_key, p.visibility = 'private'
 			from artifacts a
 			left join `+resultCheckIndexJoinSQL+`
@@ -646,7 +646,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "verification must be approved")
 		return
 	}
-	if core.RefuseParameterAtCut(w, r, "verification", "a read at a cut cannot select today's standing approved Verification") {
+	if core.RefuseAtCut(w, r, apiform.RefuseAtCut(r, "verification", "a read at a cut cannot select today's standing approved Verification")) {
 		return
 	}
 	standing, check := query["results"], query["check"]
@@ -661,24 +661,17 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382:packages/envoy/internal/dispatch/api/issues/results/results.go
 	exclude := query["exclude"]
 	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
 		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
 		return
-=======
-	view := core.ResultsView{
-		Standing:      len(standing) == 1,
-		NoComparisons: len(comparisons) == 1,
-		Check:         query.Get("check"),
-		ApprovedOnly:  len(verification) == 1,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31:packages/envoy/internal/dispatch/api/results.go
 	}
 	view := checkkit.ResultsView{
 		Standing:       len(standing) == 1,
 		NoComparisons:  len(comparisons) == 1,
 		Check:          query.Get("check"),
 		ExcludeResults: len(exclude) == 1,
+		ApprovedOnly:   len(verification) == 1,
 		QueueWriters:   true,
 	}
 	if at != checkkit.NoCommitNamed && !commitid.Valid(at) {

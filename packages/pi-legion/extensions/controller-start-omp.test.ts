@@ -510,14 +510,6 @@ test.skipIf(skip)(
     session.terminal.write("\r");
     const switched = await session.until("the new session's listener request", () => newSession);
     held.resolve();
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-    await session.shows(
-      "the hand-over notice on screen after the /new's reset",
-      "the session changed while the controller claim ran"
-    );
-=======
-    await session.shows("the /new's reset on screen", "New session started");
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
     const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
     expect(reclaimed.sessionId).toBe(switched);

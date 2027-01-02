@@ -27,6 +27,8 @@ export const followUp = { deliverAs: "followUp", triggerTurn: false } as const;
 
 export const oneCard =
   "1 Envoy message above arrived with no turn to read it: read it and act on it.";
+export const twoCards =
+  "2 Envoy messages above arrived with no turn to read them: read them and act on them.";
 
 export function cardWakeHarness(
   options: {
@@ -144,6 +146,14 @@ export function cardWakeHarness(
       idle = idleThere;
       wake.noteIfIdle(context);
       idle = was;
+    },
+    startTurn: () => {
+      idle = false;
+      wake.agentStart();
+      message({ role: "user", content: "start" });
+      message(reply());
+      idle = true;
+      wake.agentEnd(context);
     },
   };
 }

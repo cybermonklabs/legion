@@ -18,21 +18,8 @@ func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]stri
 }
 
 func threadLoginsQuery(param string) string {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid and ` +
-		store.ProjectThreadPartSQL("user_threads")
-=======
-	return `select coalesce(array_agg(login order by login), '{}')
-		from user_threads where thread_id = ` + param + `::uuid and assignee_enrollment_private is not true`
-}
-
-func issueLoginsQuery(param string) string {
-	return `
-		select coalesce(array_agg(distinct u.login order by u.login), '{}')
-		from user_threads u
-		where u.thread_id in (select a.id from asks a where a.issue_key = ` + param + ` and a.state = 'open')
-	`
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		store.ProjectThreadPartSQL("user_threads") + ` and assignee_enrollment_private is not true`
 }
 
 type Logins struct {

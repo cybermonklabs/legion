@@ -8,11 +8,8 @@
   "subscribe": [
     "notifications.envoy.deliver.ses_fixture_placeholder",
     "agentstream.ses_fixture_placeholder.control",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     "envoy.acp.ses_fixture_placeholder.open",
-    "envoy.acp.ses_fixture_placeholder.down.*"
-=======
+    "envoy.acp.ses_fixture_placeholder.down.*",
     "envoy.task.v1.ses_fixture_placeholder"
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   ]
 }

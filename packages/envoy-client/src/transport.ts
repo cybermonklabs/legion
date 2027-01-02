@@ -14,10 +14,8 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
   roleClaimKey,
   SESSION_LIVE_WINDOW_MS,
-=======
   TASK_CLAIM_PATH,
   TASK_MODE,
   TASK_RECEIPT_PATH,
@@ -28,7 +26,6 @@ import {
   type TaskReceipt,
   TaskReceiptSchema,
   type TaskReceiptRequest,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   type TranscriptSources,
 } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";

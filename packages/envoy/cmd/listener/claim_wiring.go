@@ -25,15 +25,10 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 	entry.SelfSubscribed, entry.Host, entry.TmuxPlace = body.SelfSubscribed, body.Host, body.TmuxPlace
 	entry.MachineLabel = strings.Clone(strings.TrimSpace(body.MachineLabel))
 	entry.Plugin, entry.PluginVersion = strings.Clone(strings.TrimSpace(body.Plugin)), strings.Clone(strings.TrimSpace(body.PluginVersion))
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	entry.ClientInstanceID = strings.Clone(strings.TrimSpace(body.ClientInstanceID))
 	entry.Delivery, entry.Epoch, entry.ConsumerStart, entry.ConsumerCreatedAt, entry.ConfirmsGap = "", "", 0, time.Time{}, false
 	entry.ConsumerUnconfirmed, entry.ConsumerStay = "", 0
-=======
-	entry.ClientInstanceID, entry.Projects = strings.Clone(strings.TrimSpace(body.ClientInstanceID)), projects
-	entry.Delivery, entry.Epoch, entry.ConsumerStart, entry.ConfirmsGap = "", "", 0, false
 	entry.TaskReceiveKeyHash, entry.TaskReceiveProofKey = "", ""
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	if delivery.relayed() {
 		entry.Delivery = session.DeliveryConsumer
 		entry.Epoch = delivery.epoch

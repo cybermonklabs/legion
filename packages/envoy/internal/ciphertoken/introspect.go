@@ -85,10 +85,10 @@ func cutOf(answer Introspection) (time.Time, error) {
 
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		Session:         answer.Session,
 		Person:          answer.Person,
 		PersonPod:       answer.PersonPod,
+		AgentEnrolled:   answer.AgentEnrolled,
 		Service:         answer.Service,
 		Projects:        slices.Clone(answer.Projects),
 		ProjectScope:    oauthwire.BaseProjectScope(answer.ProjectScope),
@@ -109,26 +109,6 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
 	if authority, err := native.DecodeTokenAnswer(answer.Authority); err == nil {
 		caller.Authority = &authority
-=======
-		Session:       answer.Session,
-		Person:        answer.Person,
-		PersonPod:     answer.PersonPod,
-		AgentEnrolled: answer.AgentEnrolled,
-		Service:       answer.Service,
-		Projects:      slices.Clone(answer.Projects),
-		ProjectScope:  oauthwire.BaseProjectScope(answer.ProjectScope),
-		ReadOnly:      shape == shapeReadOnly,
-		ResultsOnly:   shape == shapeResults,
-		ApproveOnly:   shape == shapeApproveOnly,
-		DeploysOnly:   shape == shapeDeploys,
-		CI:            run,
-		Cut:           cut,
-		Held:          answer.Held,
-		StoredPath:    answer.StoredPath,
-		PathProblem:   answer.PathProblem,
-		PathInstall:   answer.PathInstall,
-		ListDiffers:   answer.ListDiffers,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID

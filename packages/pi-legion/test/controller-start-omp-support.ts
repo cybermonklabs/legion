@@ -265,18 +265,9 @@ async function serveController(
     hooks.onListener?.(sid);
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-    const otherHolder = hooks.roleHeldBy?.();
     const claimsRole =
       url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
     if (claimsRole && body.role === registered.claimToken && hooks.roleSetBusy?.()) {
-=======
-    if (
-      url.pathname === "/v1/roles/set" &&
-      body.role === registered.claimToken &&
-      hooks.roleSetBusy?.()
-    ) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
       return Response.json(
         {
           error:
@@ -285,21 +276,7 @@ async function serveController(
         { status: 503, headers: { "Retry-After": "1" } }
       );
     }
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     if (claimsRole) {
-      if (otherHolder !== undefined && body.role === registered.claimToken) {
-        return Response.json(
-          {
-            error: `role ${registered.claimToken} is held by ${otherHolder}`,
-            role: body.role,
-            holder: otherHolder,
-          },
-          { status: 409 }
-        );
-      }
-=======
-    if (url.pathname === "/v1/roles/set") {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
       if (body.role === registered.claimToken && roleHolder === "") {
         setImmediate(() => hooks.onRoleClaim?.(sid));
       }
@@ -649,13 +626,8 @@ async function controllerInbound(
   nats: string
 ): Promise<ControllerInbound> {
   const { cleanup } = fixture;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  let noticeFault: Error | undefined;
-  const connection = await natsConnection(connect, nats, "the controller's inbound frames");
-=======
   let sequence = 0;
-  const connection = await connect({ servers: nats });
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+  const connection = await natsConnection(connect, nats, "the controller's inbound frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();

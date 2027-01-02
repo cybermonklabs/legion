@@ -326,7 +326,6 @@ describe("what a Legion controller is told", () => {
   });
 });
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 test("a controller renders a quiet private record through the shared renderer", () => {
   const record = dispatchEvent("plan.recorded", { body: "the controller's private plan" }, agent);
   record.topic = "private.ACME.notifications.dispatch.record.ACME.ACME-7.plan.recorded";
@@ -343,7 +342,8 @@ test("a controller renders a quiet private record through the shared renderer", 
   expect(controllerInbound(rendered)).toEqual({ kind: "deliver" });
   expect(rendered.skip).toBe(false);
   expect(rendered.content).toContain("the controller's private plan");
-=======
+});
+
 describe("which daemon notices a controller settles unseen", () => {
   const KEY = "legion-outbox:73:1797665400123456";
 
@@ -423,5 +423,4 @@ describe("which daemon notices a controller settles unseen", () => {
     expect(Object.keys(fixture).length).toBeGreaterThan(0);
     expect(Object.fromEntries(RETIRED_CONTROLLER_CLASS)).toEqual(fixture);
   });
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 });

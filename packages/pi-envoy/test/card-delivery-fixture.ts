@@ -1,11 +1,7 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-=======
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 import * as path from "node:path";
 import {
   type Envelope,
@@ -276,15 +272,11 @@ export default function heldCommand(pi) {
 `;
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 function relativeSpecifier(file: string, target: string): string {
   const relative = path.relative(path.dirname(file), target);
   return JSON.stringify(relative.startsWith("../") ? relative : `./${relative}`);
 }
 
-function untypedHostExtension(entry: string, file: string): string {
-  return `import plugin from ${relativeSpecifier(file, entry)};
-=======
 function refuseRoutineInput(body: string | undefined): string {
   if (body === undefined) return "";
   return `
@@ -297,10 +289,7 @@ function refuseRoutineInput(body: string | undefined): string {
 }
 
 function untypedHostExtension(entry: string, file: string, refuseRoutine?: string): string {
-  const relative = path.relative(path.dirname(file), entry);
-  const specifier = relative.startsWith("../") ? relative : `./${relative}`;
-  return `import plugin from ${JSON.stringify(specifier)};
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+  return `import plugin from ${relativeSpecifier(file, entry)};
 
 export default function untypedHost(pi) {
   const host = new Proxy(pi, {
@@ -396,16 +385,16 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  restart(signal?: NodeJS.Signals): Promise<void>;
-=======
-  restart(mode?: {
-    readonly entry?: string;
-    readonly untyped?: true;
-    readonly sessionID?: string;
-    readonly allowRoutine?: true;
-  }): Promise<void>;
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+  restart(
+    how?:
+      | NodeJS.Signals
+      | {
+          readonly entry?: string;
+          readonly untyped?: true;
+          readonly sessionID?: string;
+          readonly allowRoutine?: true;
+        }
+  ): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
   startupEnded(): string | undefined;
@@ -441,18 +430,15 @@ async function startSession(
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     readonly showsSubagentNotices?: boolean;
     readonly heartbeatMs?: number;
     readonly skill?: { readonly name: string; readonly words: string };
     readonly env?: Readonly<Record<string, string>>;
     readonly extensions?: readonly string[];
-=======
     readonly listener?: string;
     readonly refuseRoutine?: string;
     readonly holdNativeWake?: boolean;
     readonly sessionID?: string;
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   } = {}
 ): Promise<CardSession> {
   const {
@@ -1151,11 +1137,9 @@ export default function (pi) {
         .filter((line) => line.trim() !== "")
         .map((line) => JSON.parse(line) as JournalEntry);
     },
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-    async restart(signal) {
-=======
-    async restart(mode) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+    async restart(how) {
+      const signal = typeof how === "string" ? how : undefined;
+      const mode = typeof how === "string" ? undefined : how;
       const ending = live;
       live = undefined;
       if (ending !== undefined && signal !== undefined) process.kill(ending.pid, signal);

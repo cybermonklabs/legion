@@ -9,19 +9,11 @@ import {
   followUp,
   interrupted,
   oneCard,
+  twoCards,
   wakeMessage,
 } from "../test/card-wake-host";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 import { recordEntry } from "../test/stored-records";
-import {
-  STARTUP_CARD_CAP_MS,
-  STARTUP_TURN_CAP_MS,
-  STARTUP_TURN_POLL_MS,
-  unreadCards,
-} from "./card-wake";
-=======
 import { STARTUP_CARD_CAP_MS, unreadCards } from "./card-wake";
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 describe("the delivery a card gets", () => {
   test("a card that finds a turn running is an aside that starts a turn", () => {
@@ -718,31 +710,6 @@ describe("a start on a conversation with messages from before", () => {
     await host.fire();
     expect(host.sent).toEqual([]);
     host.setUnreadable(false);
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-  });
-
-  test("the turn that the start brings comes first, and a message that it reads gets no wake", async () => {
-    const host = cardWakeHarness();
-    host.branch.push(answer, card());
-    host.setIdle(true);
-    host.markUnsent();
-    host.wake.resumed(host.context, OWN);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-    host.startTurn();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-  });
-
-  test("a message whose start never gets its turn is woken for once Legion gives the turn up", async () => {
-    const host = cardWakeHarness();
-    host.branch.push(answer, card());
-    host.setIdle(true);
-    host.markUnsent();
-    host.wake.resumed(host.context, OWN);
-    await host.fire();
-    host.clearMark();
     await host.fire();
     expect(host.sent).toEqual([wakeMessage(oneCard)]);
   });

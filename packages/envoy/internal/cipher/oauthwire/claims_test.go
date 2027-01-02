@@ -15,17 +15,10 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	"introspectors", "person_pod", "sandbox_uid", "instance", "prior_registration",
+	"introspectors", "person_pod", "sandbox_uid", "agent_enrolled", "instance", "prior_registration",
 	"owner", "binding_generation", "legion_owner",
 	"envoy_path", "envoy_path_problem", "envoy_paths", "envoy_member",
 	"person_signin_id", "session_registration",
-=======
-	"introspectors", "person_pod", "sandbox_uid", "agent_enrolled",
-	"actor_uid", "owner", "binding_generation", "legion_owner",
-	"envoy_path", "envoy_path_problem", "envoy_paths",
-	"person_signin_id", "session_registration", "binding_id",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 type claimRow struct {
@@ -335,11 +328,7 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 		{"agent_enrolled", "a string rather than a Boolean", "true"},
-		{"actor_uid", "a number", 1.0},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		{"owner", "a list", []any{"example-session"}},
 		{"legion_owner", "a number", 1.0},
 		{"binding_generation", "a fraction", 1.5},

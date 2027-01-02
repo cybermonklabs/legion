@@ -504,16 +504,12 @@ export function targetedDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
   frame: {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
     readonly attempt?: number;
     readonly bodyTruncated?: boolean;
     readonly messageID?: string;
-=======
-    readonly bodyTruncated?: boolean;
     readonly direct?: boolean;
     readonly body?: string;
     readonly summary?: string;
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   } = {}
 ): string {
   return JSON.stringify({

@@ -7,11 +7,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import { readOnce, STORED_SOURCE, storedFacts, storedTag } from "@legion/pi-shared/read-once";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { jobEndsAt, recordedJobs } from "./omp-job-ends";
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 export const DISPATCH_FIRST_ENTRY = "envoy-dispatch-first";
 

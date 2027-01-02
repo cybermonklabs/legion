@@ -27,13 +27,8 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
-	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// TaskClaimsBucket keeps each exact-session task call's claim and answer across listener restarts.
 	TaskClaimsBucket = "envoy_exact_session_tasks"
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"

@@ -2743,11 +2743,7 @@ done
   });
 });
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 function controllerLaunch(start: string) {
-=======
-function controllerLaunch(start: string | undefined, through: "launch" | "session") {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   const R = freshDir("controller-launch");
   const co = freshDir("controller-label");
   const work = freshDir("controller-work");
@@ -2847,20 +2843,6 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   expect(result.stdout).toBe(`start sent from: ${R}/start.txt\n`);
 });
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-test("controller-p0 T31: a label launch answer with no start launches without a startup prompt", () => {
-  const { R, token, result, read } = controllerLaunch(undefined, "session");
-  expect({
-    code: result.code,
-    stderr: result.stderr.replaceAll(token, "<token>"),
-    stdout: result.stdout,
-    start: existsSync(path.join(R, "start.txt")),
-  }).toEqual({ code: 0, stderr: "", stdout: "start sent from: \n", start: false });
-  expect(read("pane.env")).not.toContain("ENVOY_CARD_WAKE_RECORD_FILE=");
-});
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 describe("role_pane", () => {
   test("the worker's pane is its owner's alone, and carries the services' NATS URL", () => {
     const run = freshDir("tester-pane");

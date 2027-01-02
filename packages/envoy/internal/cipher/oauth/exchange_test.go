@@ -2305,19 +2305,6 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 			}
 			answer := f.introspected(t, f.exchanged(t, form, key))
 			want := oauthwire.Introspection{
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-				Active:       true,
-				Scope:        oauthwire.ScopeIssueCreate,
-				Session:      step.session,
-				Person:       person,
-				ProjectScope: oauthwire.ProjectScopeNamed,
-				Projects:     []string{project},
-				ExpiresAt:    answer.ExpiresAt,
-				ValidFor:     answer.ValidFor,
-				Authority:    answer.Authority,
-				ClientID:     oauthwire.ExchangeClientID,
-				Thumbprint:   jkt,
-=======
 				Active:        true,
 				AgentEnrolled: true,
 				Scope:         oauthwire.ScopeIssueCreate,
@@ -2327,9 +2314,9 @@ func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *te
 				Projects:      []string{project},
 				ExpiresAt:     answer.ExpiresAt,
 				ValidFor:      answer.ValidFor,
+				Authority:     answer.Authority,
 				ClientID:      oauthwire.ExchangeClientID,
 				Thumbprint:    jkt,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Fatalf("Introspect(%s) = %+v, want %+v", step.name, answer, want)

@@ -868,36 +868,25 @@ func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 		return nil, err
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382:packages/envoy/internal/dispatch/api/inbox/replies.go
 	return writeThreadReadIn(ctx, tx, actor, threadID, project, readThrough)
 }
 
 func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
-	moved, err := tx.Exec(ctx, `
-		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves+` and project_key = $4`, login, threadID, readThrough, project)
-	if err != nil || moved.RowsAffected() == 0 {
-		return nil, err
-	}
-	event := model.UserThreadStateUpdated.New(
-		model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login, ThreadID: threadID},
-=======
 	var publicThreadID string
-	err = tx.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves+`
+		where `+threadReadMoves+` and project_key = $4
 		returning case when assignee_enrollment_private then '' else thread_id::text end`,
-		login, threadID, readThrough).Scan(&publicThreadID)
+		login, threadID, readThrough, project).Scan(&publicThreadID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	event := core.ProjectOwner(project).Event(
-		"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login, ThreadID: publicThreadID},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31:packages/envoy/internal/dispatch/api/replies.go
+	event := model.UserThreadStateUpdated.New(
+		model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login, ThreadID: publicThreadID},
 	)
 	return &event, nil
 }

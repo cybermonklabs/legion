@@ -469,13 +469,10 @@ go_test(
         "broker_moved_test.go",
         "carried_websocket_live_test.go",
         "configuration_test.go",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         "connection_cut_live_test.go",
         "connection_cut_stand_test.go",
         "connection_cut_test.go",
-=======
         "controller_wake_test.go",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "cross_daemon_exchange_test.go",
         "decisions_multiprocess_test.go",
         "detached_reread_test.go",

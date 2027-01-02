@@ -106,11 +106,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version", "cancellations", "transfers", "archives"],
   take_task: ["issue", "task"],
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-  escalate: ["reason"],
-=======
-  stop_task: ["issue", "task"],
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -483,11 +478,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-        "Required for close_root, request_backward_move, escalate, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up."
-=======
-        "Required for close_root, request_backward_move, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up. For register_gate, give reason with basis and basisVersion, or omit all three."
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+        "Required for close_root, request_backward_move, withdraw_defect, pause, set_p0_bound, clear_p0_bound and discard_give_up."
       )
       .optional(),
     summary: phaseOp.summary,
@@ -744,35 +735,12 @@ export function createLegionTool(deps: {
         "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
         "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
         "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
         "The root architect can read the omitted records by naming `part` and copying `after` if the goal context gives a cursor.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
-        "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
-        "- `escalate (reason)`: Ask your project's controller to act on an agent or help move a tree to `backlog` under the deployment's status-write rules. " +
-        "Name the agent or tree, the action and the evidence. Legion queues a notice on your issue but takes no action directly. " +
-        "An automatic retry after a daemon restart does not send a second notice.\n" +
-=======
-        "- `stop_task (issue, task)`: Stop a task on a recorded issue in your tree. Give the selected plan's task ID. " +
-        "For a task-form plan, Legion asks Dispatch to close the release for that task's recorded attempt and team run.\n" +
-        "  - For a plan with ordered steps, tasks that need a stopped task wait. Other tasks continue. " +
-        "Legion holds the issue only if no other task runs. If the first step has not run, Legion first selects the plan that would run. " +
-        "For a next change after a merge, use the plan registered for that change or the default steps. Earlier plans do not carry over. " +
-        "On an ordinary restart, Legion can retain an earlier plan instead of the newest or default plan to preserve recorded implementation work. " +
-        "To restart a stopped task, register a new plan version that changes it. You can replace the task only if it has no implementation work. " +
-        "A person can also set a root held for the stop to `todo`. Neither action restarts the task while any task on the issue is in `verifying`. " +
-        "When the task restarts, it returns to its first step. " +
-        "If the task never started, it still waits for its gate and admission.\n" +
-        "A task whose plan role uses a model the deployment no longer lists stays stopped.\n" +
-        "  - Use a new plan version instead on a root awaiting its first human decision. You can stop the task after that answer. " +
-        "Act on the children instead for a parent in `awaiting_children`. An experiment group that runs default steps refuses stops. " +
-        "On `TASK_STALE_GENERATION`, read the issue again before deciding whether to stop a task.\n" +
-        "  - Stopping a task does not free its step's admission slot. If a person needs to pause the issue, open a Dispatch ask.\n" +
-        "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
         "Message the parent architect in Envoy if it owns the remedy. If a person must retry the claim, open a Dispatch ask naming the claim and `legion claims retry`.\n" +
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "\n#### Acceptance and close\n\n" +
         "- `sign_off (issue, task?)`: For a plan with ordered steps, accept a task in `accepting` on an issue you own. " +
         "Wait for the task's first step to start before accepting (`SIGNOFF_JOIN_WAITING`). " +
@@ -825,17 +793,13 @@ export function createLegionTool(deps: {
         "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-        "If you cannot close the child under your own Dispatch authority, ask a person to set it to `done`. " +
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
         "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before an ended close, move or remove the link of each issue that waits on the child: " +
         "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
         "Have the worker push any work the carrier needs before you message the child's architect.\n" +
-        "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
+        "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
         "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
@@ -876,34 +840,18 @@ export function createLegionTool(deps: {
         "- `replace_pod (issue)`: Request replacement of an issue pod in your project. " +
         "Use this instead of deleting the Sandbox, which gives no role time to push. " +
         "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
         "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
         "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
         "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
-=======
-        "Legion asks affected roles to push and answer `ready_for_update`. " +
-        "The round can proceed early if every role it asks answers, no turn runs and activity reports since the last turns show no running background work. " +
-        "At the bound Legion stops waiting for these conditions. " +
-        "What is not on origin when Legion replaces the pod is lost with its disk, unless the disk is a kept volume. Nobody looks for it first. " +
-        "The round asks no role that is queued or failed to start, so make sure that their work is on origin before you request.\n" +
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
         "  - An unready repository cache that the replacement needs can also hold the round. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
         "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
         "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
-=======
-        "Legion sends one `update-stalled` notice if an open round remains blocked past its bound. " +
-        "A `pod-wait-held` notice can instead report that an automatic round has not opened because its cache is not ready.\n" +
-        "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
-        "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
-        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
         "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
         "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
@@ -1152,31 +1100,6 @@ export function createLegionTool(deps: {
                 restart
               )
             );
-          }
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-          case "escalate": {
-            const reason = requiredString(parameters, operation, "reason");
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                }),
-=======
-          case "stop_task": {
-            const issue = requiredString(parameters, operation, "issue");
-            const task = requiredString(parameters, operation, "task");
-            await retryWhileDaemonRestarts(
-              "stop_task",
-              async () =>
-                client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
-              restart
-            );
-            return jsonSuccess({});
           }
           case "sign_off": {
             const issue = requiredString(parameters, operation, "issue");

@@ -1,16 +1,9 @@
 import { expect, test } from "bun:test";
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 import type { DispatchEvent } from "@legion/contracts";
-import { eventRefreshTargets } from "./event-refresh";
-import { myRepliesKey } from "./queries";
-=======
 import { QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
-import { refreshQueries } from "./query-refresh";
 import { inboxThreadsKey, myRepliesKey } from "./queries";
-import type { DispatchEvent } from "./types";
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+import { refreshQueries } from "./query-refresh";
 
 const messageID = "11111111-2222-4333-8444-555555555555";
 
