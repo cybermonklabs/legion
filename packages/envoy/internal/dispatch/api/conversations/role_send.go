@@ -72,7 +72,7 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
 			"role", role, "idempotency_key", d.idempotencyKey)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
-		if !answer.NeverLeft {
+		if !answer.NeverLeft && payloadLeftOut {
 			payloadLeftOut, request.PublicationID = true, postPublicationID(envelope.DedupeKey, role, number+1)
 		}
 		sentAt = time.Now()
