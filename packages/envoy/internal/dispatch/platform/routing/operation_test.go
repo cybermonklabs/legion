@@ -80,6 +80,21 @@ func refusalOf(declare func()) (said string) {
 	return ""
 }
 
+func TestAnOperationWhoseBodyIsAUnionCannotBeSensitive(t *testing.T) {
+	type input struct{ Body any }
+	arms := map[string]reflect.Type{"a": reflect.TypeFor[boundBody]()}
+	for name, kind := range map[string]BodyKind{"a state union": BodyStateUnion, "a kind union": BodyKindUnion} {
+		op := Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scratch"}, Body: BodyForm{Kind: kind, Arms: arms}}
+		if said := refusalOf(func() { op.Facts() }); said != "" {
+			t.Errorf("%s is refused: %s", name, said)
+		}
+		op.Body.Sensitive = true
+		if said := refusalOf(func() { op.Facts() }); !strings.Contains(said, "can quote it") {
+			t.Errorf("%s that can hold a secret is declared with %q, want a refusal that says why", name, said)
+		}
+	}
+}
+
 func TestAHeaderOfAnOutputIsInTheDocument(t *testing.T) {
 	type described struct {
 		Location string `header:"Location" doc:"Where the scratch is."`
