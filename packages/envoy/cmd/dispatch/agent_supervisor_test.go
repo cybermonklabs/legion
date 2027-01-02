@@ -555,7 +555,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_MODEL_URL=http://127.0.0.1:9",
 		"GOMAXPROCS=4",
-		"GOMEMLIMIT=1073741857",
+		"GOMEMLIMIT=1073741823",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the agent's environment is\n%s\nwant exactly\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
