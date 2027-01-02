@@ -12,7 +12,7 @@ source "$script_dir/../../bazel/sh/test-lib.sh"
 
 fixture() {
   local root="$work/$1" companion
-  mkdir -p "$root/.github/scripts" "$root/scripts" "$root/packages/daemon/cmd/"{legion,legiond,legion-harness,legion-toolwrap} "$root/packages/daemon/internal/app"
+  mkdir -p "$root/.github/scripts" "$root/scripts" "$root/packages/daemon/cmd/"{legion,legiond,legion-harness,legion-toolwrap,legion-toolreap} "$root/packages/daemon/internal/app"
   ln -s "$build_script" "$root/.github/scripts/release-build-legion.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
   printf 'module example.com/daemon\n\ngo 1.22\n' > "$root/packages/daemon/go.mod"
@@ -27,6 +27,10 @@ GO
     printf 'package main\n\nvar revision, release string\n\nfunc main() { println(revision, release) }\n' \
       > "$root/packages/daemon/cmd/$companion/main.go"
   done
+  # As in the repository, every file of legion-toolreap is for Linux alone, so a build of it for
+  # another target fails.
+  printf '//go:build linux\n\npackage main\n\nvar revision, release string\n\nfunc main() { println(revision, release) }\n' \
+    > "$root/packages/daemon/cmd/legion-toolreap/main.go"
   cat > "$root/packages/daemon/internal/app/app.go" <<'GO'
 package app
 var revision, release, piLegionVersion, piEnvoyVersion string
@@ -92,24 +96,30 @@ for target in "${targets[@]}"; do
   run_build "$root" "$target"
   check "$target: exits 0 (got $status: $out)" "$(is "$status" 0)"
   os=${target%/*} arch=${target#*/} dir="legion-${target%/*}-${target#*/}"
+  companions=(legion-harness legion-toolwrap) commands='./cmd/legion ./cmd/legiond ./cmd/legion-harness ./cmd/legion-toolwrap'
+  binaries="$dir/legion $dir/legion-harness $dir/legion-toolwrap $dir/legiond "
+  if [ "$os" = linux ]; then
+    companions+=(legion-toolreap) commands+=' ./cmd/legion-toolreap'
+    binaries="$dir/legion $dir/legion-harness $dir/legion-toolreap $dir/legion-toolwrap $dir/legiond "
+  fi
   check "$target: assets/ holds that archive alone" "$(is "$(ls "$root/assets")" "$dir.tar.gz")"
   listing=$( (tar tzf "$root/assets/$dir.tar.gz" 2>&1 || true) | LC_ALL=C sort | tr '\n' ' ')
-  check "$target: the archive holds all four binaries and their notices" \
-    "$(is "$listing" "$dir/ $dir/THIRD_PARTY_NOTICES $dir/legion $dir/legion-harness $dir/legion-toolwrap $dir/legiond ")"
+  check "$target: the archive holds the target's binaries (legion-toolreap on Linux alone) and their notices" \
+    "$(is "$listing" "$dir/ $dir/THIRD_PARTY_NOTICES $binaries")"
   info=$(go version -m "$root/out/$dir/legion" 2>&1)
   check "$target: the binary is built for $os/$arch without cgo" \
     "$(is "$(contains "$info" "GOOS=$os$")|$(contains "$info" "GOARCH=$arch$")|$(contains "$info" 'CGO_ENABLED=0$')" 'true|true|true')"
   check "$target: the binary carries the release's version, its plugin pair and the contract-order stamp" \
     "$(contains "$info" "-X main.revision=0123456789abcdef0123456789abcdef01234567 -X main.release=v1.2.3 -X main.piLegionVersion=0.4.0 -X main.piEnvoyVersion=0.5.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp")"
-  for companion in legion-harness legion-toolwrap; do
+  for companion in "${companions[@]}"; do
     info=$(go version -m "$root/out/$dir/$companion" 2>&1)
     check "$target: $companion is built for $os/$arch without cgo" \
       "$(is "$(contains "$info" "GOOS=$os$")|$(contains "$info" "GOARCH=$arch$")|$(contains "$info" 'CGO_ENABLED=0$')" 'true|true|true')"
     check "$target: $companion carries the revision and release" \
       "$(contains "$info" '-X main.revision=0123456789abcdef0123456789abcdef01234567 -X main.release=v1.2.3')"
   done
-  check "$target: the notices cover all four commands in the same environment" \
-    "$(is "$(cat "$root/out/$dir/THIRD_PARTY_NOTICES")" "dir=daemon CGO_ENABLED=0 GOOS=$os GOARCH=$arch args=./cmd/legion ./cmd/legiond ./cmd/legion-harness ./cmd/legion-toolwrap")"
+  check "$target: the notices cover the target's commands in the same environment" \
+    "$(is "$(cat "$root/out/$dir/THIRD_PARTY_NOTICES")" "dir=daemon CGO_ENABLED=0 GOOS=$os GOARCH=$arch args=$commands")"
   check "$target: the archive also holds legiond" "$(contains "$listing" "$dir/legiond ")"
   daemon_info=missing
   if [ -f "$root/out/$dir/legiond" ]; then
@@ -166,7 +176,7 @@ for target in linux/arm64 $'linux/amd64\ndarwin/arm64'; do
   check "${target@Q}: writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
 done
 
-echo "case: list runs go list over all three commands in packages/daemon with the target's environment"
+echo "case: list runs go list over the target's commands in packages/daemon with the target's environment"
 root=$(fixture list)
 printf '//go:build darwin\n\npackage main\n' > "$root/packages/daemon/cmd/legion/darwin.go"
 format='{{context.GOOS}}/{{context.GOARCH}} cgo={{context.CgoEnabled}} {{.ImportPath}} {{.GoFiles}}'
@@ -175,11 +185,11 @@ check "darwin/arm64: exits 0" "$(is "$status" 0)"
 check "darwin/arm64: lists the command for darwin/arm64 without cgo, with its darwin file" \
   "$(is "$out" $'darwin/arm64 cgo=false example.com/daemon/cmd/legion [darwin.go main.go]\ndarwin/arm64 cgo=false example.com/daemon/cmd/legion-harness [main.go]\ndarwin/arm64 cgo=false example.com/daemon/cmd/legion-toolwrap [main.go]')"
 run_mode "$root" list linux/amd64 -f "$format"
-check "linux/amd64: lists the command for linux/amd64 without cgo, without the darwin file" \
-  "$(is "$status|$out" $'0|linux/amd64 cgo=false example.com/daemon/cmd/legion [main.go]\nlinux/amd64 cgo=false example.com/daemon/cmd/legion-harness [main.go]\nlinux/amd64 cgo=false example.com/daemon/cmd/legion-toolwrap [main.go]')"
+check "linux/amd64: lists the commands for linux/amd64 without cgo, without the darwin file, with legion-toolreap" \
+  "$(is "$status|$out" $'0|linux/amd64 cgo=false example.com/daemon/cmd/legion [main.go]\nlinux/amd64 cgo=false example.com/daemon/cmd/legion-harness [main.go]\nlinux/amd64 cgo=false example.com/daemon/cmd/legion-toolwrap [main.go]\nlinux/amd64 cgo=false example.com/daemon/cmd/legion-toolreap [main.go]')"
 run_mode "$root" list linux/amd64 -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}'
-check "passes every flag on: -deps lists all three commands among their dependencies" \
-  "$(is "$status|$(grep -v '^$' <<<"$out")" $'0|example.com/daemon/cmd/legion\nexample.com/daemon/cmd/legion-harness\nexample.com/daemon/cmd/legion-toolwrap')"
+check "passes every flag on: -deps lists the four linux commands among their dependencies" \
+  "$(is "$status|$(grep -v '^$' <<<"$out")" $'0|example.com/daemon/cmd/legion\nexample.com/daemon/cmd/legion-harness\nexample.com/daemon/cmd/legion-toolwrap\nexample.com/daemon/cmd/legion-toolreap')"
 
 echo "case: listd lists legiond with the target environment"
 run_mode "$root" listd linux/amd64 -f "$format"
