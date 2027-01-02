@@ -62,24 +62,6 @@ func AskProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 	`, id))
 }
 
-func (s *Server) ProjectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return MessageProject(ctx, q, path.PathValue("id"))
-}
-
-func MessageProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := access.CanonicalID(id)
-	if !ok {
-		return "", false, nil
-	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join projects p on p.key = i.project_key
-		where m.id = $1
-	`, id))
-}
-
 func (s *Server) ProjectOfCheckResult(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {

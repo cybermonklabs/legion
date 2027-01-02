@@ -8,7 +8,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/signinlog"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const todayLetsInLegacy = "BROKER_NATS_PATHS_LET_IN=legacy"
@@ -70,6 +72,24 @@ func (s *setsStand) accountAt(t *testing.T, at letsIn, conn *nats.Conn) string {
 	return ""
 }
 
+func (s *setsStand) awaitLinesOfSignIns(t *testing.T, p pathSession, at letsIn, path string, count int) {
+	t.Helper()
+	want := map[string]any{"program": "cipher", "name": "session/" + p.name, "answer": signinlog.Yes, "path": path}
+	testwait.Until(t, "the log's line of each sign-in of "+p.name+" at "+at.name, func() ([]map[string]any, bool) {
+		var lines []map[string]any
+		for _, broker := range s.brokers {
+			for _, record := range recordsWith(broker.Log(), signinlog.Message, nil) {
+				line, _ := record[signinlog.Member].(map[string]any)
+				hub, _ := line["hub"].(string)
+				if carries(line, want) && (hub == "native") == (at == s.newServers()) {
+					lines = append(lines, line)
+				}
+			}
+		}
+		return lines, len(lines) == count
+	})
+}
+
 func TestEachSetLetsInItsOwnPaths(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
@@ -97,6 +117,7 @@ func TestEachSetLetsInItsOwnPaths(t *testing.T) {
 				conn.Close()
 				s.requireNotHere(t, p, s.otherThan(in), token)
 			}
+			s.awaitLinesOfSignIns(t, p, in, row.told, 2)
 		})
 	}
 }

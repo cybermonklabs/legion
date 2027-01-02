@@ -56,9 +56,14 @@ func TestPersonWritesRequireAnApprovedLanding(t *testing.T) {
 		values ('12c66426-248e-45ac-bcf6-5961714177c8', 'POST', '/api/v2/issues/DEMO-3/messages', '{}', 'do', 1, 2, 1);
 		insert into going_plan_rows (run_id, approval, result)
 		values ('12c66426-248e-45ac-bcf6-5961714177c8', null, '{"step":1,"call":2}');
-		insert into messages (issue_key, author, body, target)
-		values ('DEMO-3', '{"kind":"user","id":"` + evalPerson + `","act":{"run":"12c66426-248e-45ac-bcf6-5961714177c8"}}',
-		        'Please review the plan.', 'session:session-architect-01');
+		with message as (
+			insert into comments (issue_key, author, body)
+			values ('DEMO-3', '{"kind":"user","id":"` + evalPerson + `","act":{"run":"12c66426-248e-45ac-bcf6-5961714177c8"}}',
+			        'Please review the plan.')
+			returning id
+		)
+		insert into comment_mentions (comment_id, target, delivery)
+		select id, 'session:session-architect-01', 'btw' from message;
 	`)
 	after, err := ReadStore(ctx, tx)
 	if err != nil {
