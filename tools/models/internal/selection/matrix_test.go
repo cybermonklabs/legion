@@ -48,7 +48,9 @@ func deepLists(t *testing.T, root string, models []manifest.Model, o Options, r 
 }
 
 // Each deep leg runs at the --jobs the fit rule gives that leg on HostedRunner, the figure models
-// validate checked. On a runner smaller than HostedRunner it fails, naming both: it never takes a
+// validate checked. The runner the leg lands on runs it at that --jobs wherever the fit rule holds
+// there, even a runner smaller than HostedRunner. Where the runner has fewer CPUs than that --jobs,
+// or the fit rule breaks on it at that --jobs, the leg fails, naming both runners: it never takes a
 // smaller --jobs, so the run that finds the mismatch is the notice to correct HostedRunner.
 func TestSelectFitsDeepLegs(t *testing.T) {
 	m := catalogModel(t, "agentsession")
@@ -100,6 +102,16 @@ func TestSelectFitsDeepLegs(t *testing.T) {
 				}
 			}
 		})
+	}
+	smaller := manifest.Runner{CPUs: 4, MemoryGiB: 13, LimitMinutes: 360}
+	got := deepLists(t, t.TempDir(), []manifest.Model{m}, Options{}, &smaller)
+	if len(got) != len(legs) {
+		t.Fatalf("on 13 GiB: %+v, want one row for each of the %d legs", got, len(legs))
+	}
+	for i, leg := range got {
+		if leg.Route != RouteRunner || leg.Jobs != 4 || leg.Reason != want[i].Reason {
+			t.Errorf("on 13 GiB, leg %s: %+v, want it run at --jobs 4: %s", leg.ID, leg, want[i].Reason)
+		}
 	}
 }
 
@@ -217,19 +229,25 @@ func assertDeepPartition(t *testing.T, id, property, wantLeg string) {
 		t.Fatalf("got %d legs, want two", len(legs))
 	}
 	seen := make(map[string]int, len(m.Properties))
+	decider := make(map[string]string, len(m.Properties))
+	runs := make(map[string][]string, len(m.Faults))
 	for _, leg := range legs {
 		if leg.Route != RouteRunner || leg.Jobs < 1 {
 			t.Fatalf("leg %s cannot run: %s", leg.ID, leg.Reason)
 		}
-		runs, err := Select(t.Context(), root, models, Options{Models: []string{m.ID}, Depth: "deep", Leg: leg.Leg, Jobs: leg.Jobs}, nil, io.Discard)
-		if err != nil || len(runs) != 1 {
-			t.Fatalf("selecting %s: %v, %v", leg.ID, runs, err)
+		selected, err := Select(t.Context(), root, models, Options{Models: []string{m.ID}, Depth: "deep", Leg: leg.Leg, Jobs: leg.Jobs}, nil, io.Discard)
+		if err != nil || len(selected) != 1 {
+			t.Fatalf("selecting %s: %v, %v", leg.ID, selected, err)
 		}
-		if got := DeepChecks([]manifest.Model{runs[0].Model}); !slices.Equal(got, leg.Properties) {
+		if got := DeepChecks([]manifest.Model{selected[0].Model}); !slices.Equal(got, leg.Properties) {
 			t.Fatalf("run and list disagree for %s: %v vs %v", leg.ID, got, leg.Properties)
 		}
 		for _, check := range leg.Properties {
 			seen[check.Name]++
+			decider[check.Name] = leg.Leg
+		}
+		for _, f := range selected[0].Faults {
+			runs[f.Name] = append(runs[f.Name], leg.Leg)
 		}
 	}
 	deep := make(map[string]bool, len(m.Properties))
@@ -243,8 +261,17 @@ func assertDeepPartition(t *testing.T, id, property, wantLeg string) {
 		}
 	}
 	for _, f := range m.Faults {
-		if deep[f.Violates] && seen[f.Violates] != 1 {
+		if !deep[f.Violates] {
+			if len(runs[f.Name]) != 0 {
+				t.Errorf("%s runs in legs %q, though deep does not check %s", f.Name, runs[f.Name], f.Violates)
+			}
+			continue
+		}
+		if seen[f.Violates] != 1 {
 			t.Errorf("%s has no uniquely selected baseline for %s", f.Name, f.Violates)
+		}
+		if want := []string{decider[f.Violates]}; !slices.Equal(runs[f.Name], want) {
+			t.Errorf("%s runs in legs %q, want only %q, the leg that decides %s", f.Name, runs[f.Name], want, f.Violates)
 		}
 	}
 	filtered := deepLists(t, root, models, Options{Properties: []string{property}}, nil)

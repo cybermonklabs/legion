@@ -116,17 +116,55 @@ func deepLegsGap(m Model, jobs int) []string {
 }
 
 // Each leg of agentsession's deep depth runs as its own hosted job, so each must fit HostedRunner
-// at --jobs 4. Together the legs must run every command that the whole depth runs: splitting the
-// depth into jobs drops no property, fault or bound.
+// at --jobs 4, at the figures its bounds in the catalog give. Together the legs must run every
+// command that the whole depth runs, and Leg.Select must give them every fault, each to one leg:
+// splitting the depth into jobs drops no property, fault or bound.
 func TestFitAgentsessionDeepLegsFitAndCoverTheDepth(t *testing.T) {
 	m := fitCatalogModel(t, "agentsession")
 	legs := m.Depths["deep"].Legs
-	if len(legs) < 2 {
-		t.Fatalf("agentsession has %d deep legs, want the legs that the hosted runner runs", len(legs))
+	hosted := map[string]FitResult{
+		"holds":     {Jobs: 4, WorstMinutes: (257*time.Minute + 10*time.Second).Minutes(), HeapGiB: 10.5, Fits: true},
+		"witnesses": {Jobs: 4, WorstMinutes: 52, HeapGiB: 10.5, Fits: true},
+	}
+	if len(legs) != len(hosted) {
+		t.Fatalf("agentsession has %d deep legs, want the %d legs that the hosted runner runs", len(legs), len(hosted))
 	}
 	for _, leg := range legs {
-		if fit := Fit(m, "deep", leg.Name, HostedRunner); !fit.Fits || fit.Jobs != HostedRunner.CPUs {
-			t.Errorf("deep leg %s: Fit = %+v, want a fit at --jobs %d", leg.Name, fit, HostedRunner.CPUs)
+		want, ok := hosted[leg.Name]
+		if !ok {
+			t.Fatalf("agentsession has deep leg %s, want only %v", leg.Name, slices.Sorted(maps.Keys(hosted)))
+		}
+		if got := Fit(m, "deep", leg.Name, HostedRunner); got != want {
+			t.Errorf("deep leg %s: Fit = %+v, want %+v", leg.Name, got, want)
+		}
+	}
+	if serial := FitAt(m, "deep", "witnesses", HostedRunner, 1); serial.WorstMinutes != 82 {
+		t.Errorf("witnesses W(1), the serial sum = %v minutes, want 82", serial.WorstMinutes)
+	}
+	if len(m.Faults) != 34 {
+		t.Fatalf("agentsession has %d faults, want its 34", len(m.Faults))
+	}
+	deep := m
+	deep.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool { return !p.ChecksAt("deep") })
+	runs := make(map[string][]string, len(m.Faults))
+	for _, leg := range legs {
+		var got, want []string
+		for _, f := range leg.Select(deep).Faults {
+			got = append(got, f.Name)
+			runs[f.Name] = append(runs[f.Name], leg.Name)
+		}
+		for _, f := range m.Faults {
+			if slices.Contains(leg.Properties, f.Violates) {
+				want = append(want, f.Name)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("deep leg %s: Leg.Select gives faults %q, want %q, the faults of the properties it lists", leg.Name, got, want)
+		}
+	}
+	for _, f := range m.Faults {
+		if len(runs[f.Name]) != 1 {
+			t.Errorf("fault %s runs in deep legs %q, want exactly one", f.Name, runs[f.Name])
 		}
 	}
 	if gap := deepLegsGap(m, HostedRunner.CPUs); len(gap) != 0 {
