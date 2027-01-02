@@ -44,7 +44,7 @@ func searchAsOfNewestDocuments(cut, filters string) string {
           join public.artifacts a on a.id = v.artifact_id and ` + asof.DocumentMayStand("a", cut) + `, q
          cross join lateral (select case when v.words_version = v.number and querytree(q.tsq) <> 'T' then v.words_no end as no) given
          where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-           and a.project_key = any(` + searchAsOfReadableProjects + `)` + filters + `
+           and ` + searchOneProject.ofReadable("a.project_key") + filters + `
       ), holders as materialized (
         select w.no
           from document_words w
