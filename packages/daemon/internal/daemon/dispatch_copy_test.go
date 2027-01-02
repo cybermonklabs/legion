@@ -109,12 +109,16 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	t.Run("the first boot's listing", func(t *testing.T) {
 		const typed = "CAPTURE-5"
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, listing: []map[string]any{
+		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
 			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),
 			boardSummary(blocker, "in_progress", 6, []string{}, "B"),
 			boardSummary(other, "done", 5, []string{}, "C", "OTHER-1"),
-		}, workflows: map[string]map[string]any{typed: {
+		}, workflows: map[string]map[string]any{waiter: {
+			"issue": waiter, "project": "CAPTURE", "revision": 4, "open": true, "labeled": true, "status": "todo",
+			"plan":      map[string]any{"id": "positional", "source": "owner", "tasks": []map[string]any{{"id": "work"}}},
+			"admission": map[string]any{"eligible": false, "blocked_by": []string{blocker}},
+		}, typed: {
 			"issue": typed, "project": "CAPTURE", "revision": 3, "open": true, "labeled": true, "status": "todo",
 			"admission": map[string]any{"eligible": false, "blocked_by": []string{blocker}},
 		}}}, 1)
@@ -207,7 +211,13 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true}, 1)
+	positional := map[string]map[string]any{}
+	for _, key := range []string{root, child, elsewhere} {
+		positional[key] = map[string]any{"issue": key, "project": "CAPTURE", "revision": 100, "status": "in_progress", "open": true, "labeled": true,
+			"plan": map[string]any{"id": "positional", "source": "owner", "tasks": []map[string]any{{"id": "work"}}}, "admission": map[string]any{"eligible": true}}
+	}
+	w := copyRuntime(t, pool, &copyBoard{workflows: positional,
+		issues: map[string]map[string]any{root: boardIssue(root, "in_progress", 100, []string{"legion"}, "A")}}, 1)
 	var read sync.Mutex
 	var reads []string
 	w.admission.UseTaskReader(func(key string) {
@@ -267,7 +277,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	apply("controller", "tick", intake.ControllerTick{})
 	settle("tick")
 	if got, asked := recordedPhase(t, w, root), taskReads(); got != phase.Admitted || len(asked) != 0 {
-		t.Fatalf("%s after its approval and a tick = %s with the task reads %v, want it at admitted and no read: Dispatch has no workflow route, so the copy decides, and %s, open under it there, holds its first phase",
+		t.Fatalf("%s after its approval and a tick = %s with the task reads %v, want it at admitted and no read: its plan names no roles, so the copy decides, and %s, open under it there, holds its first phase",
 			root, got, asked, child)
 	}
 
@@ -282,7 +292,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}
 	settle("moved")
 	if asked := taskReads(); !slices.Contains(asked, root) {
-		t.Fatalf("the pass after the event that moved %s asked for the task reads %v, want %s's: Dispatch has no workflow route, so that pass reads %s under %s in the copy and starts %s's first phase from its task read",
+		t.Fatalf("the pass after the event that moved %s asked for the task reads %v, want %s's: its plan names no roles, so that pass reads %s under %s in the copy and starts %s's first phase from its task read",
 			child, asked, root, child, elsewhere, root)
 	}
 }
@@ -309,53 +319,110 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 type copyBoard struct {
-	listing         []map[string]any
-	issues          map[string]map[string]any
-	workflows       map[string]map[string]any
-	noWorkflowRoute bool
+	mu        sync.Mutex
+	listing   []map[string]any
+	issues    map[string]map[string]any
+	workflows map[string]map[string]any
+	moves     map[string][]copyMove
+	answers   map[string]map[string]any
+}
+
+type copyMove struct {
+	seq   int64
+	event json.RawMessage
 }
 
 func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if servedBootCall(t, w, r, "CAPTURE") {
+		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		logged, ofLog := strings.CutSuffix(key, "/events")
+		if !(v2 && ofLog && b.moved(logged)) && servedBootCall(t, w, r, "CAPTURE") {
 			return
 		}
-		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		work, ofWork := strings.CutPrefix(r.URL.Path, "/api/internal/issues/")
 		var body any
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 			body = dispatchtest.Page(r.URL.Query(), b.listing)
-		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/events") &&
-			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
-			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
-		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && b.workflows[strings.TrimSuffix(key, "/workflow")] != nil:
-			body = b.workflows[strings.TrimSuffix(key, "/workflow")]
+		case r.Method == http.MethodGet && v2 && ofLog &&
+			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == logged }):
+			after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			later := []json.RawMessage{}
+			for _, move := range b.moves[logged] {
+				if move.seq > after {
+					later = append(later, move.event)
+				}
+			}
+			body = dispatchtest.Page(r.URL.Query(), later)
+		case r.Method == http.MethodGet && ofWork && strings.HasSuffix(work, "/workflow") && b.workflows[strings.TrimSuffix(work, "/workflow")] != nil:
+			body = b.workflows[strings.TrimSuffix(work, "/workflow")]
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
-		case r.Method == http.MethodGet && v2 && b.noWorkflowRoute && strings.HasSuffix(key, "/workflow"):
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
 		case r.Method == http.MethodPatch && v2 && issue != nil:
-			var write struct {
-				Status string `json:"status"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
-				t.Errorf("decode the daemon's write of %s: %v", key, err)
-			}
-			written := maps.Clone(issue)
-			written["status"] = write.Status
-			body = written
+			body = b.write(t, key, r)
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 			http.Error(w, "not served", http.StatusNotFound)
 			return
+		}
+		if idempotencyKey := r.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(body); err != nil {
 			t.Errorf("write %s: %v", r.URL.Path, err)
 		}
 	}
+}
+
+func (b *copyBoard) moved(issue string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.moves[issue]) != 0
+}
+
+func (b *copyBoard) write(t *testing.T, key string, r *http.Request) map[string]any {
+	idempotencyKey := r.Header.Get(dispatch.IdempotencyKeyHeader)
+	if answer := b.answers[idempotencyKey]; answer != nil {
+		return answer
+	}
+	var write struct {
+		Status         *string `json:"status"`
+		CheckAdmission bool    `json:"check_admission"`
+		Actor          struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"actor"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+		t.Errorf("decode the daemon's write of %s: %v", key, err)
+	}
+	written := maps.Clone(b.issues[key])
+	written["admission_checked"] = write.CheckAdmission
+	if write.Status != nil {
+		written["status"] = *write.Status
+		if workflow := b.workflows[key]; workflow != nil {
+			moved, revision := maps.Clone(workflow), workflow["revision"].(int)+1
+			moved["status"], moved["revision"], written["last_seq"] = *write.Status, revision, revision
+			b.issues[key], b.workflows[key] = written, moved
+			update := maps.Clone(written)
+			update["changed"] = []string{"status"}
+			if b.moves == nil {
+				b.moves = map[string][]copyMove{}
+			}
+			b.moves[key] = append(b.moves[key], copyMove{seq: int64(revision), event: issueEvent(key, int64(revision), "issue.updated",
+				dispatch.Actor{Kind: write.Actor.Kind, ID: write.Actor.ID}, update)})
+		}
+	}
+	if idempotencyKey != "" {
+		if b.answers == nil {
+			b.answers = map[string]map[string]any{}
+		}
+		b.answers[idempotencyKey] = written
+	}
+	return written
 }
 
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {

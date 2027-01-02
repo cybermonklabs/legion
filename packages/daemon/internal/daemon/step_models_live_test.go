@@ -1693,7 +1693,7 @@ type stepModelsSession struct {
 
 func (r *stepModelsLive) workflowOf(issue *stepModelsIssue, into any) {
 	r.t.Helper()
-	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/internal/issues/"+issue.key+"/workflow", nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1958,7 +1958,7 @@ type stepModelsLaunchKey struct {
 }
 
 func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssue, into any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.dispatch.base+"/api/internal/issues/"+issue.key+"/workflow", nil)
 	if err != nil {
 		return err
 	}

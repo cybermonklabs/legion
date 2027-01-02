@@ -79,9 +79,9 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 			var takes, launches atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
-				case "GET /api/v2/openapi":
-					writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
-				case "POST " + path + "/tasks/" + planner + "/take":
+				case "GET /api/internal/openapi":
+					writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
+				case "POST " + internalPath(path) + "/tasks/" + planner + "/take":
 					takes.Add(1)
 					var take dispatch.TaskTake
 					if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.TeamRun == "" || take.RequestID == "" || take.ReadinessRevision != 6 {
@@ -91,7 +91,7 @@ func TestANativeRootStartsItsPlannerOnItsSelectedPlanWhetherOrNotItsDesignIsAppr
 					}
 					team.Store(take.TeamRun)
 					writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: planner, TeamRun: take.TeamRun, Attempt: plannerAttempt})
-				case "PUT " + path + "/runs/" + plannerAttempt + "/launches/1":
+				case "PUT " + internalPath(path) + "/runs/" + plannerAttempt + "/launches/1":
 					launches.Add(1)
 					var binding report.Binding
 					if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != team.Load() ||
