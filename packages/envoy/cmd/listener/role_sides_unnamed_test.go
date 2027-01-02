@@ -64,7 +64,7 @@ func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields 
 		projects []string
 		named    bool
 	}{{[]string{"INFRA", "PRIV"}, true}, {[]string{"INFRA"}, false}} {
-		answer := r.claimRole(t, r.signedIn(t, sidesHolder, caller.projects...), path, fields)
+		answer := r.claimRole(t, signSidesSession(t, r.broker, r.caller.JKT(), sidesHolder, sidesPerson, "", caller.projects...), path, fields)
 		requireStatus(t, answer, http.StatusServiceUnavailable, fmt.Sprintf("%s with a sign-in for %v", act, caller.projects))
 		if got := strings.Contains(answer.Body.String(), controller); got != caller.named {
 			t.Errorf("%s with a sign-in for %v answered %s, want the role %s named: %t", act, caller.projects, answer.Body, controller, caller.named)

@@ -130,6 +130,7 @@ export function SplitButton({
   const frameLook = tooltips ? splitButtonFrame : ON_PAGE.frame;
   const ruleLook = tooltips ? splitButtonRule : ON_PAGE.rule;
   const fill = tooltips ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg}` : ON_PAGE.fill;
+  const arrow = menuOpen ? "chevron-up" : "chevron-down";
   const chevron = {
     "aria-expanded": menuOpen,
     "aria-haspopup": "menu",
@@ -190,7 +191,7 @@ export function SplitButton({
       )}
       {action === undefined ? (
         <PagePalette>
-          <IconButton {...chevron} icon="chevron-down" label={LABEL} variant="secondary" />
+          <IconButton {...chevron} icon={arrow} label={LABEL} variant="secondary" />
         </PagePalette>
       ) : (
         <Half
@@ -205,9 +206,7 @@ export function SplitButton({
           title={tooltips ? LABEL : undefined}
           type="button"
         >
-          <span className={menuOpen ? "rotate-180" : undefined}>
-            <Icon name="chevron-down" />
-          </span>
+          <Icon name={arrow} />
         </Half>
       )}
       {menuOpen ? (
