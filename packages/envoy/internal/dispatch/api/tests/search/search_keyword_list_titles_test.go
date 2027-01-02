@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const titlesListed = 300
@@ -74,6 +75,27 @@ func bestTitles(t *testing.T, database *store.Store, text string, projects []str
 	}
 	slices.Sort(titles)
 	return titles, scores, last
+}
+
+func requireTitlesLookedUpByAddress(t *testing.T, database *store.Store, name string, fields core.SearchParametersFieldsForTest, text string) {
+	t.Helper()
+	fields.Text, fields.ListedTitles = text, titlesListed
+	parameters := keywordListSearch{fields: fields}.parameters(t, oneList)
+	read, path := testserver.Bm25ReadOf(t, database, parameters)
+	plan := testserver.ExplainBM25Read(t, t.Context(), database, "explain (analyze, buffers, format json) ", read, path, parameters)
+	byAddress, byKey := 0.0, 0.0
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		switch {
+		case scan.Relation != "search_items":
+		case scan.Node.Type == "Tid Scan":
+			byAddress += scan.RowsRead
+		case scan.Node.Index == "search_items_pkey":
+			byKey += scan.RowsRead
+		}
+	}
+	if byAddress == 0 || byKey > 0 {
+		t.Errorf("%s: %s: the read looks up %.0f rows by their address and walks %.0f by their key, want the listed titles by their address and none by key:\n%s", name, text, byAddress, byKey, explaintest.Outline(t, plan))
+	}
 }
 
 // TestATitleOfTheHundredthScoreStandsByItsAge searches titles of which more than 100 of each kind
@@ -144,6 +166,9 @@ func TestATitleOfTheHundredthScoreStandsByItsAge(t *testing.T) {
 		return answers
 	}
 	before := compare("without hidden titles")
+	for _, reader := range readers {
+		requireTitlesLookedUpByAddress(t, database, reader.name, reader.fields, "quartz opal")
+	}
 	others := 0
 	for _, reader := range readers {
 		for _, text := range searches {
