@@ -8,7 +8,7 @@ import { DeadlineError, type Json, Refusal, until } from "./host-records-runtime
 const WATCH_MS = Number(process.env.HOST_RECORDS_WATCH_MS ?? "600000");
 
 /**
- * The older conversation is on the relay when its person clears, so the newer one starts there too. Another program opens the older one again. Then the operator
+ * Each new session starts on the relay, in a program that can go native. The person clears, and the newer conversation is on the relay too. Another program opens the older one again. Then the operator
  * moves the newer one to native, and its opening there is the first to tell Envoy whom it replaced. The older one's mail never shows in the newer one.
  */
 export async function goesBackOnTheRelay(session: NativeSession): Promise<void> {
@@ -29,13 +29,9 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
     await asks(session);
     return words;
   };
+  if (process.env.HOST_RECORDS_NEW_SESSION_PATH !== "legacy") throw new Refusal("The servers start a new session on native, so the newer conversation would not be on the relay");
   await session.begin();
   const old = session.id();
-  const handled = marker("handled-on-native");
-  await arrives(session, handled);
-  await asks(session);
-  const toTheRelay = await (await moves(session, services, "legacy", false)).moving;
-  if (toTheRelay.code !== 0) throw new Refusal(`The older conversation did not move to the relay: ${JSON.stringify(toTheRelay).slice(0, 2_500)}`);
   const onTheRelay = await byTheRelay("for-the-older-one-on-the-relay");
   const cleared = await terminal.goesTo("/clear");
   if (cleared.source !== "clear") throw new Refusal(`The /clear opened no new conversation: ${JSON.stringify(cleared)}`);
@@ -76,7 +72,7 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
   });
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
-  const all: Readonly<Record<string, string>> = { handled, onTheRelay, again, waits, comesLater, ofTheNewer, own };
+  const all: Readonly<Record<string, string>> = { onTheRelay, again, waits, comesLater, ofTheNewer, own };
   const places = async (): Promise<Record<string, readonly number[]>> =>
     Object.fromEntries(
       await Promise.all(
@@ -103,11 +99,11 @@ export async function goesBackOnTheRelay(session: NativeSession): Promise<void> 
   const atTheEnd = await places();
   const readAtHome = ofTheOlder.map((words) => session.requests(words) > 0);
   const said = { inTheOlder: await told(session, old), inTheNewer: await told(session, newer) };
-  const found: Json = { old, newer, movedToTheRelayMs: toTheRelay.tookMs, movedToNativeMs: toNative.tookMs, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, copiesForTheNewer, handovers, ofTheOlderInTheNewersRecord, shownAfterMs, atTheEnd, readAtHome, lossesInTheOlder: lossesIn(A_LOSS, said.inTheOlder), lossesInTheNewer: lossesIn(A_LOSS, said.inTheNewer), framesOfTheOlder: relayFrames(session, [old], ofTheOlder), said };
+  const found: Json = { old, newer, movedToNativeMs: toNative.tookMs, cameInTheNewerAfterMs, watchedMs: WATCH_MS, inTheNewer, readInTheNewer, copiesForTheNewer, handovers, ofTheOlderInTheNewersRecord, shownAfterMs, atTheEnd, readAtHome, lossesInTheOlder: lossesIn(A_LOSS, said.inTheOlder), lossesInTheNewer: lossesIn(A_LOSS, said.inTheNewer), framesOfTheOlder: relayFrames(session, [old], ofTheOlder), said };
   judged(session, "goes-back-on-the-relay.jsonl", "native-goes-back-on-the-relay", found);
   assert.equal(cameInTheNewerAfterMs, null, "Mail of the older conversation comes in the newer one after the person went back");
   assert(readInTheNewer.every((count) => count === 0), `The newer conversation read mail of the older one: ${JSON.stringify(readInTheNewer)}`);
   assert.deepEqual(copiesForTheNewer, [0, 0], "Envoy put mail of the older conversation into the newer one's mailbox");
-  assert.deepEqual(atTheEnd, { handled: [1, 0], onTheRelay: [1, 0], again: [1, 0], waits: [1, 0], comesLater: [1, 0], ofTheNewer: [0, 1], own: [0, 1] }, "A message does not show once, in its own conversation");
+  assert.deepEqual(atTheEnd, { onTheRelay: [1, 0], again: [1, 0], waits: [1, 0], comesLater: [1, 0], ofTheNewer: [0, 1], own: [0, 1] }, "A message does not show once, in its own conversation");
   assert(readAtHome.every(Boolean), "The older conversation shows its mail, and no request to the model holds it");
 }

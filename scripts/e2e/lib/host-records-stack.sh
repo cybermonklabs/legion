@@ -120,6 +120,12 @@ if [ "${HOST_RECORDS_REAL_SERVICES:-}" = yes ]; then
   roles_at=listener
   services_script=$root/scripts/e2e/native-services.sh
   [ "${HOST_RECORDS_SERVER_SETS:-}" != one ] || services_script=$root/scripts/e2e/native-services-one-set.sh
+  if [ "${HOST_RECORDS_NEW_SESSION_PATH:-native}" = legacy ]; then
+    legacy_script=$root/scripts/e2e/native-services-new-sessions-on-the-relay.sh
+    sed -e 's/BROKER_NATS_NEW_SESSION_PATH=native/BROKER_NATS_NEW_SESSION_PATH=legacy/' -e '/^begin session$/,/^pass$/d' "$services_script" >"$legacy_script"
+    grep -q 'BROKER_NATS_NEW_SESSION_PATH=legacy' "$legacy_script" || fail "the services' script sets no path for new sessions"
+    services_script=$legacy_script
+  fi
   [ "${HOST_RECORDS_NATIVE_SERVERS:-}" != real ] || grep -q 'begin native-servers' "$services_script" || roles_at=service
   NATIVE_SERVICES_ROLES=$roles_at NATIVE_SERVICES_STAY=$real_services NATIVE_SERVICES_EVIDENCE_DIR=$(dirname "$work")/services start_process services bash "$services_script"
   await_start services "$services_pid" 1200 "Envoy's real services to be up" test -s "$real_services"
