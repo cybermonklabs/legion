@@ -127,7 +127,10 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 	return json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Claude.Parent != ""
 }
 
-var waiting = []string{"Agent", "Task", "TaskOutput", "Workflow"}
+var (
+	waiting  = []string{"Agent", "Task", "TaskOutput", "Workflow"}
+	finished = []string{"completed", "failed", "killed", "stopped"}
+)
 
 // Call gives the tool of a call as the adapter names it, and the time limit in its input, in milliseconds. A
 // call starts with an empty input, and an update brings the whole one.
@@ -160,6 +163,10 @@ func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
 // counts for Busy and for Background unless it says that it is ambient; a list with no array of tasks changes nothing
 // there, so that a broken one can only hold the actor, never free it. The end of a task that is not ambient, and that
 // Claude Code tells with no reason, is owed a turn until Claude Code's next idle (see Busy).
+//
+// The adapter shows no call of the tool Agent, since it shows the subagent. So the task of a subagent that the agent
+// itself started, and that is not in the background, is the call that waits for it. That wait is over when Claude Code
+// tells the end of the task, or that it went to the background.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -257,16 +264,40 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 				c.unread = append(c.unread, job)
 			}
 		}
-	case message.Type == "system" && message.Subtype == "task_notification":
-		var ended struct {
-			Reason  any `json:"reason"`
-			Ambient any `json:"ambient"`
+	case message.Type == "system" && message.Subtype == "task_started":
+		var task struct {
+			listed
+			Call       string `json:"tool_use_id"`
+			Background bool   `json:"is_backgrounded"`
 		}
-		err := json.Unmarshal(raw.Message, &ended)
-		reason, _ := ended.Reason.(string)
-		if err != nil || ended.Ambient != true && reason == "" {
+		if json.Unmarshal(raw.Message, &task) != nil || task.Type != "local_agent" || task.Background || task.Parent != "" || task.Call == "" {
+			return agentrun.Signal{}
+		}
+		c.waits[task.ID] = task.Call
+		return agentrun.Signal{Call: agentrun.HiddenCall{ID: task.Call, Name: "Agent", Title: task.Description}}
+	case message.Type == "system" && message.Subtype == "task_updated":
+		var changed struct {
+			ID    string `json:"task_id"`
+			Patch struct {
+				Status     string `json:"status"`
+				Background bool   `json:"is_backgrounded"`
+			} `json:"patch"`
+		}
+		if json.Unmarshal(raw.Message, &changed) == nil && (changed.Patch.Background || slices.Contains(finished, changed.Patch.Status)) {
+			return c.waited(changed.ID)
+		}
+	case message.Type == "system" && message.Subtype == "task_notification":
+		var task struct {
+			ID      string `json:"task_id"`
+			Reason  any    `json:"reason"`
+			Ambient any    `json:"ambient"`
+		}
+		err := json.Unmarshal(raw.Message, &task)
+		reason, _ := task.Reason.(string)
+		if err != nil || task.Ambient != true && reason == "" {
 			c.taskEnded = true
 		}
+		return c.waited(task.ID)
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {
@@ -280,6 +311,15 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}
+}
+
+func (c *Claude) waited(task string) agentrun.Signal {
+	call, waits := c.waits[task]
+	if !waits {
+		return agentrun.Signal{}
+	}
+	delete(c.waits, task)
+	return agentrun.Signal{Call: agentrun.HiddenCall{ID: call, Over: true}}
 }
 
 // Ending reads how a turn ended. The adapter answers end_turn also when Claude Code died, so a turn
