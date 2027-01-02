@@ -92,3 +92,4 @@
 20270102081632_search_items_bm25_terms_closed.up.sql
 20270102081633_search_items_unwritten_closed.up.sql
 20270102081634_search_index_tables_closed.up.sql
+20270102101000_attempt_send_columns.up.sql
