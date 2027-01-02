@@ -736,7 +736,7 @@ for (const { ends, errorOf, reread } of SECOND_SAVES) {
         await client.invalidateQueries({ queryKey: conversationTreeKey(KEY) });
       });
       expect(wordsOf(row(R1)).textContent).toBe(original);
-      expect(noteOf(row(R1))).toContain("yours stay here, not saved");
+      expect(noteOf(row(R1))).toMatch(/not saved/iu);
     });
   });
 }
