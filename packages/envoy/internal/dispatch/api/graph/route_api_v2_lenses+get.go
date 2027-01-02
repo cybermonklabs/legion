@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/lenses"),
-		Description: "The lenses on one part of an issue, on=<address> naming it, with their findings, risks and triggered chains, " +
+		Description: "The lenses on one node, on=<address>, with their findings, risks and triggered chains, " +
 			"in invocation order: " + lensNodeText + ". " + lensAnswerText("/api/v2/references") + " Instead, chain=<lens address> reads only that lens's entire visible chain in " +
 			"one request, in invocation order, with trigger links and stopped_at null. Reads load batches of 51. " +
 			"Exactly one of on and chain is required. An unreadable node or lens, or a lens in no visible chain, " +
