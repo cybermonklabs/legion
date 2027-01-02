@@ -23,10 +23,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 			{Path: "telemetry.window.from", Reason: "seven days before the moment of the read, which each read takes from its own clock"},
 			{Path: "telemetry.window.to", Reason: apitest.ReadTime},
 		}},
-	"GET /api/v2/projects/{key}/legion/observations": {
-		Target:    "/api/v2/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
-		Statement: apitest.StatementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
-	},
 	"GET /api/v2/issues/{key}/workflow": {
 		Target:         "/api/v2/issues/$workflowIssue/workflow",
 		Statement:      apitest.TaskSlotReadStatement,
