@@ -114,7 +114,7 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	if err := s.readAfterPage(ctx, s.SearchReads(parameters).afterPage(), parameters, response.Results); err != nil {
+	if err := s.readAfterPage(ctx, s.SearchReads(ctx, parameters).afterPage(), parameters, response.Results); err != nil {
 		err = SearchFailed(ctx, SearchEndedAt(err, s.SearchSpan(ctx)))
 		trace.fail(ctx, err)
 		return displaymodel.SearchResponse{}, err
@@ -124,7 +124,7 @@ func (s *Server) RunSearch(ctx context.Context, origin searchorigin.Origin, para
 }
 
 func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parameters SearchParameters) (response displaymodel.SearchResponse, err error) {
-	reads := s.SearchReads(parameters)
+	reads := s.SearchReads(ctx, parameters)
 	defer func() {
 		err = s.searchReadFailed(ctx, err)
 		trace.settle(ctx, response, err)
@@ -218,7 +218,7 @@ func (s *Server) runSearchPath(ctx context.Context, trace *SearchTrace, paramete
 			if err := slots.WaitForAnswerer(ctx); err != nil {
 				return searchPage{}, err
 			}
-		case !parameters.Kinds.hasMeaningArm() && !s.meaningVectorFormArmsRun(ctx, s.SearchReads(parameters), parameters):
+		case !parameters.Kinds.hasMeaningArm() && !s.meaningVectorFormArmsRun(ctx, s.serverSearchReads(parameters), parameters):
 			if !slots.TryInteractive() {
 				held = false
 				run = s.runKeywordsOnly

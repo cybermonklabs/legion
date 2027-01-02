@@ -13,12 +13,13 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightFiltered,
-		OwnerRules:  []store.OwnerRule{store.OwnerPicksSearchCandidates, store.OwnerWalksMeaningVectors},
-		Read:        s.DeclaredRead("GET /api/v1/search/results"),
-		Description: searchResultsV2Description,
-		Handler:     (&Server{Server: s}).searchResultsV2,
-		Resource:    "search-results", Kind: routing.KindCollection,
+		Sight:         routing.SightFiltered,
+		OnRequestPool: true,
+		OwnerRules:    []store.OwnerRule{store.OwnerPicksSearchCandidates, store.OwnerWalksMeaningVectors},
+		Read:          s.DeclaredRead("GET /api/v1/search/results"),
+		Description:   searchResultsV2Description,
+		Handler:       (&Server{Server: s}).searchResultsV2,
+		Resource:      "search-results", Kind: routing.KindCollection,
 		TimeFields: []string{"written_at"}, CrossProject: true,
 		Query: searchResultsV2Query{},
 		Shape: core.RouteShape{
