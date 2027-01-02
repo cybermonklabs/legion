@@ -70,7 +70,7 @@ func (r row) id() string {
 }
 
 func (read reading) listed(ctx context.Context, targets []refs.Target) (ops.NodeList, error) {
-	names, err := refs.TargetNames(ctx, read.Deps.Store.Pool, read.who, targets, read.Deps.Origins)
+	names, err := refs.TargetNames(ctx, read.StoreOf(ctx).Pool, read.who, targets, read.Deps.Origins)
 	if err != nil {
 		return ops.NodeList{}, err
 	}
