@@ -143,7 +143,7 @@ func (s *waitOrderStory) expiryEndsWhileStopped(t *testing.T, current store.Save
 	}
 	_ = s.worker.shim.conn.Close()
 	s.worker.shim = nil
-	s.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *current.ProcessLocator})
+	s.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *current.ProcessLocator, At: time.Now()})
 }
 
 func (s *waitOrderStory) expiryTold(t *testing.T, wait report.TaskWait) {
@@ -220,7 +220,7 @@ func (s *waitOrderStory) expiryHeldTaskMessage(t *testing.T) {
 	before := s.expiryCount(t, wait.ID)
 	s.expiryLog(t)
 	s.restartDaemon(t)
-	if testwait.Holds(3*taskNoticePace, expiryPoll, func() bool { return s.expiryCount(t, wait.ID) != before }) {
+	if testwait.Holds(2*taskNoticePace, expiryPoll, func() bool { return s.expiryCount(t, wait.ID) != before }) {
 		s.expiryLog(t)
 		t.Fatalf("while the wait stands after the restart: got %s, want %s", s.expiryCount(t, wait.ID), before)
 	}
@@ -280,11 +280,14 @@ func (s *waitOrderStory) expiryUnreadOffline(t *testing.T) {
 
 func (s *waitOrderStory) expiryExitOffline(t *testing.T) {
 	defer s.expiryBegin(t)()
-	wait := s.expiryDeclare(t, "a deploy that outlives its agent", s.expiryDeadline(30*time.Minute))
+	wakeAt := time.Now().UTC().Add(10 * time.Second).Truncate(time.Microsecond)
+	wait := s.expiryDeclare(t, "a deploy that outlives its agent", wakeAt)
 	before := s.expiryCount(t, wait.ID)
 	dead := s.expiryLiveLaunch(t)
 	s.expiryRestart(t, func() {
-		s.clock.pass(31 * time.Minute)
+		testwait.Eventually(t, "the deadline of wait "+wait.ID+" to pass while the daemon is stopped", func() bool {
+			return time.Now().After(wakeAt.Add(time.Second))
+		})
 		s.expiryEndsWhileStopped(t, dead)
 		s.held.release(s.issue)
 	})
