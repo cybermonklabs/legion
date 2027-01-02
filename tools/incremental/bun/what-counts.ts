@@ -163,22 +163,26 @@ export class WhatCounts {
     places: Places
   ): { key: string; unknown: string | null } {
     const { order, parts: counted, unknown } = this.#count(entries, ran, places);
-    const hash = new Bun.CryptoHasher("sha256");
-    hash.update(`${entries.join("\n")}\n\n`);
     // Which load comes first follows from code that counts, and from the entries.
-    for (const one of [...order].sort()) hash.update(`${one}\n`);
+    const lines = [...entries, "", ...[...order].sort()];
+    const others: string[] = [];
     let last = -2;
-    for (const part of [...counted].sort((a, b) => a - b)) {
-      const { module } = this.#parts[part]!;
-      if (module !== last && module >= 0) hash.update(`\n${this.#paths[module]}\n`);
+    for (const part of Int32Array.from(counted).sort()) {
+      const { module, digest } = this.#parts[part]!;
+      if (module < 0) {
+        others.push(digest);
+        continue;
+      }
+      if (module !== last) lines.push("", this.#paths[module]!);
       last = module;
-      if (module >= 0) hash.update(`${this.#bound[part]}\n`);
+      lines.push(this.#bound[part]!);
     }
     // What is no part of a module gets its number when it is first met, so its order says nothing.
-    const others = [...counted]
-      .filter((part) => this.#parts[part]!.module < 0)
-      .map((part) => this.#parts[part]!.digest);
-    return { key: hash.update(`\n${others.sort().join("\n")}`).digest("hex"), unknown };
+    lines.push("", ...others.sort());
+    return {
+      key: new Bun.CryptoHasher("sha256").update(lines.join("\n")).digest("hex"),
+      unknown,
+    };
   }
 
   /** The same for a person: each part that counts, and its digest. */

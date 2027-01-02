@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { type ModuleFacts, readModule, withMarks } from "./module-facts";
-import { Project, Sources } from "./project";
+import { Project, Sources, type Used } from "./project";
 import { CONTROLS, copyPlugin } from "./proof/controls";
 import { MARKS_GLOBAL, type Places } from "./told";
 import { WhatCounts } from "./what-counts";
@@ -1148,6 +1148,36 @@ test("what makes the elements counts where its name leads to a module of the pro
   };
   expect(key(1)).toEqual({ ...key(1), unknown: null });
   expect(key(2).answer).not.toBe(key(1).answer);
+});
+test("a project says the same of a test file until something that counts is another one", () => {
+  const at = mkdtempSync(join(scratch, "looks-"));
+  const write = (path: string, text: string) => writeFileSync(join(at, path), text);
+  write("package.json", "{}");
+  write("main.ts", 'import { used } from "./lib";\nused();\n');
+  write("lib.ts", "export function used() { return 1; }\nexport function other() { return 1; }\n");
+  const project = new Project(at, [], new Sources(at, null));
+  const key = (functions: string[]) => {
+    project.look(["main.ts"]);
+    const used: Used = {
+      ran: [
+        ["lib.ts", functions],
+        ["main.ts", []],
+      ],
+      places: [],
+    };
+    const { answer, unknown } = project.key("main.ts", used);
+    expect(unknown).toBeNull();
+    return answer;
+  };
+  const first = key(["/used~0"]);
+  expect(key(["/used~0"])).toBe(first);
+  expect(key(["/used~0", "/other~0"])).not.toBe(first);
+  write("lib.ts", "export function used() { return 1; }\nexport function other() { return 2; }\n");
+  expect(key(["/used~0"])).toBe(first);
+  write("lib.ts", "export function used() { return 2; }\nexport function other() { return 2; }\n");
+  expect(key(["/used~0"])).not.toBe(first);
+  write("lib.ts", "export function used() { return 1; }\nexport function other() { return 1; }\n");
+  expect(key(["/used~0"])).toBe(first);
 });
 test.each(Object.keys(CONTROLS))("the proof's control `%s` finds what it leaves out", (control) => {
   expect(copyPlugin(mkdtempSync(join(scratch, "control-")), control)).toEndWith(

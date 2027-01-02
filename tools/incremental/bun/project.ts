@@ -42,6 +42,9 @@ const OPTIONS = new Set(
 
 /** What a test file used of the modules: each that it loaded, with the functions that ran, or null where it had no marks. */
 export type Used = { ran: [path: string, functions: string[] | null][]; places: Places };
+/** What counts, as one text, or why nobody can tell it. */
+type Key = { answer: string; unknown: string | null };
+
 /** A file of the project whose functions this can tell apart. */
 export function isModule(path: string): boolean {
   return (
@@ -125,7 +128,8 @@ export class Project {
   #places = new Map<string, string | null>();
   /** Names in imports that lead out of the project, and where to. */
   #outside = new Map<string, string>();
-  #whole: WhatCounts | null = null;
+  /** Made from what `digest` says, so it stays as long as that is the same. */
+  #whole: { of: string; counts: WhatCounts; keys: Map<string, Key> } | null = null;
   /** For each directory the first setting above its modules that is not known here. */
   #strange = new Map<string, string | null>();
   /** What stands where imports can lead, at the first look and at the last one. Bun keeps what it found first as long as this process lives. */
@@ -144,7 +148,6 @@ export class Project {
     this.#strange.clear();
     this.#places.clear();
     this.#outside.clear();
-    this.#whole = null;
     const open = [...this.#preloads, ...units];
     while (open.length) {
       const path = open.pop()!;
@@ -160,6 +163,7 @@ export class Project {
     const last = this.#lookAround();
     const first = this.#around?.first ?? last;
     this.#around = { first, last };
+    if (this.#whole?.of !== this.digest()) this.#whole = null;
     return first === last;
   }
 
@@ -232,13 +236,26 @@ export class Project {
     return this.#modules.has(path);
   }
 
-  /** What counts for a test file, as one text. `unknown` says why nobody can tell it: then the file has to run each time. */
-  key(unit: string, { ran, places }: Used): { answer: string; unknown: string | null } {
-    this.#whole ??= new WhatCounts(
-      new Map([...this.#modules].map(([path, { facts }]) => [path, facts])),
-      this.leadsTo,
-      this.#leadsOut
-    );
+  /** What counts for a test file. Where nobody can tell it, the file has to run each time. */
+  key(unit: string, used: Used): Key {
+    this.#whole ??= {
+      of: this.digest(),
+      counts: new WhatCounts(
+        new Map([...this.#modules].map(([path, { facts }]) => [path, facts])),
+        this.leadsTo,
+        this.#leadsOut
+      ),
+      keys: new Map(),
+    };
+    const { counts, keys } = this.#whole;
+    // The engine asks for the same test file several times in a run.
+    const asked = JSON.stringify([unit, used]);
+    const key = keys.get(asked) ?? this.#keyOf(counts, unit, used);
+    keys.set(asked, key);
+    return key;
+  }
+
+  #keyOf(counts: WhatCounts, unit: string, { ran, places }: Used): Key {
     // Nobody saw which functions of a module without marks ran, or whether its code read a stack.
     const named = new Map(
       ran.map(([path, names]) => [
@@ -249,11 +266,7 @@ export class Project {
     const reads = ran.some(
       ([path, names]) => names === null && this.#modules.get(path)?.facts.readsStack
     );
-    const { key, unknown } = this.#whole.key(
-      [...this.#preloads, unit],
-      named,
-      reads ? "all" : places
-    );
+    const { key, unknown } = counts.key([...this.#preloads, unit], named, reads ? "all" : places);
     const strange = ran
       // No setting of the project stands above a module from outside of it.
       .filter(([path]) => !path.startsWith("/"))
