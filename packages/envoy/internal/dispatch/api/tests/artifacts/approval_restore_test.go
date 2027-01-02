@@ -231,6 +231,49 @@ func TestANamedVersionKeepsCurrentAnApprovalOfATextAnotherRendererVersionStored(
 	}
 }
 
+func TestACommentKeepsCurrentAnApprovalOfATextThatAnotherRendererVersionWroteOtherwise(t *testing.T) {
+	t.Parallel()
+	older, newer := pmdoc.RendererVersion-1, pmdoc.RendererVersion+1
+	for _, test := range []struct {
+		name  string
+		stamp *int
+	}{
+		{"an older renderer version", &older},
+		{"a newer renderer version", &newer},
+		{"no renderer version", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Comment on a text another renderer version wrote", "# Plan\n\nThe service ships behind a flag.\n\n- [x] Announce the dates.\n")
+			artifactID := issue.PrimaryArtifactID
+			testserver.AwaitSettled(t, database, artifactID)
+			approved := "# Plan\n\nThe service ships behind a flag.\n\n- Announce the dates.\n"
+			apitest.StoreVersionAs(t, database, artifactID, 1, approved, test.stamp)
+			if review := apitest.ReviewDocument(t, handler, artifactID, "alice", "approved", ""); review.Version != 1 {
+				t.Fatalf("review = %#v, want an approval of version 1", review)
+			}
+
+			commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				"body": "Which flag?", "anchor": map[string]any{"artifact": "spec", "quote": "behind a flag"},
+			}, "bob")
+			if commented.Code != http.StatusCreated {
+				t.Fatalf("comment on the document: status=%d body=%s", commented.Code, commented.Body.String())
+			}
+			if comment := apitest.DecodeBody[model.Comment](t, commented); comment.Anchor == nil || comment.Anchor.Version != 1 {
+				t.Errorf("the comment's anchor = %#v, want it at version 1", comment.Anchor)
+			}
+			requireNoVersionPast(t, handler, database, artifactID, 1)
+			if stored := testserver.VersionMarkdown(t, handler, artifactID, 1); stored != approved {
+				t.Errorf("version 1 = %q, want the approved text %q", stored, approved)
+			}
+			apitest.RequireNoCarry(t, handler, artifactID, 1, "approved")
+
+			testserver.AgentEdit(t, handler, artifactID, 2, apitest.ReplaceOp("behind a flag.", "behind a flag and a canary."))
+			apitest.RequireNoCarry(t, handler, artifactID, 1, "stale")
+		})
+	}
+}
+
 func approveThenOthersAnswer(t *testing.T, handler http.Handler, database *store.Store, title string) approvedDocument {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, apitest.RestoreSpec+"\n"+apitest.WaveAsk)
