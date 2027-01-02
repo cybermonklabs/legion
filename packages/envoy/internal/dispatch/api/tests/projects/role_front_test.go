@@ -301,7 +301,7 @@ func TestTheGroupSetBodyIsRefusedWholeForEachFault(t *testing.T) {
 		body any
 		want apicode.Code
 	}{
-		{"no JSON object", json.RawMessage(`["as_of"]`), apicode.GroupsBody},
+		{"no JSON object", json.RawMessage(`["as_of"]`), apicode.InvalidJSON},
 		{"no as_of", json.RawMessage(`{"groups":{}}`), apicode.GroupsBody},
 		{"groups null", json.RawMessage(`{"as_of":"` + stamp + `","groups":null}`), apicode.GroupsBody},
 		{"a key of its own", json.RawMessage(`{"as_of":"` + stamp + `","groups":{},"more":1}`), apicode.GroupsBody},

@@ -37,8 +37,8 @@ var sightListedRoutes = map[string]sightListedRoute{
 	"GET /api/v2/projects/{key}/privacy-state":              {account: apitest.PrivacyTestStoreSubject, shows: []string{"project"}, reason: "a store asks whether it has to hold the project back"},
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}": {account: apitest.PrivacyTestStoreSubject, body: map[string]any{"revision": 1, "held": "held"}, refused: apicode.PrivacyRevisionStale, reason: "a store says that it holds the project back while it turns private, and HIDDEN is private already"},
 	"POST /api/v2/session-moves/consume":                    {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightUUIDSession, "sandbox_uid": sightMovedSandbox, "person": apitest.SightControl}, reason: "the watch of the workspaces asks whose session moves into its sandbox, and gets the session and person that it named"},
-	"PUT /api/internal/groups": {account: apitest.TourAccessAccount, body: map[string]any{"as_of": "2027-01-01T00:00:00Z", "groups": map[string]any{}}, refused: apicode.GroupSetterRequired,
-		reason: "only the group feed behind the role front sends the group set, and with the role front off no account is its sender"},
+	"PUT /api/internal/groups": {account: apitest.TourAccessAccount, body: map[string]any{"as_of": "2027-01-01T00:00:00Z", "groups": map[string]any{}}, refused: apicode.Unauthorized,
+		reason: "only the group feed behind the role front sends the group set: with the role front off no account is on its list, so every service token is refused as on no list"},
 	"POST /api/v2/session-moves/assign": {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightBothUUIDSession, "sandbox_uid": sightNextSandbox, "person": apitest.SightControl, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, reason: "the watch of the workspaces says which sandbox a session moves to next, and gets the session and person that it named"},
 }
 
