@@ -17,6 +17,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { whoAmIQuery } from "../../api/queries";
+import type { DraftStoreName } from "../../contributions/ids.generated";
 import { AgentConversationPage } from "../agent-view/AgentConversationPage";
 import { type LiveViews, liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import type { ComposerOwner, ReplyTarget } from "../conversation/composer-model";
@@ -24,7 +25,6 @@ import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { type AwayDraft, awayAddressOf, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { StoreName } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { setAnswerDraft } from "./answer-drafts";
 import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture";
@@ -83,7 +83,7 @@ interface KeptDraftBox {
   readonly field: () => Promise<HTMLTextAreaElement>;
 }
 
-const BOXES = new Map<StoreName, KeptDraftBox>([
+const BOXES = new Map<DraftStoreName, KeptDraftBox>([
   [
     "unsent",
     {

@@ -32,13 +32,15 @@ const (
 )
 
 // taskWaitAuthority is the Dispatch side of the native wait gate. It shows the attempts the test
-// sets beside the rest of the issue's workflow, and keeps each declaration that reaches it.
+// sets beside the rest of the issue's workflow, and keeps each declaration that reaches it. It answers
+// each with refusal where that is set.
 type taskWaitAuthority struct {
 	*taskDeliveryAuthority
 	mu       sync.Mutex
 	attempts []dispatch.WorkflowAttempt
 	rest     dispatch.WorkflowSnapshot
 	declared []report.TaskWaitDeclaration
+	refusal  error
 }
 
 func (a *taskWaitAuthority) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -53,6 +55,9 @@ func (a *taskWaitAuthority) DeclareTaskWait(_ context.Context, _, id string, in 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.declared = append(a.declared, in)
+	if a.refusal != nil {
+		return report.TaskWait{}, a.refusal
+	}
 	return report.TaskWait{ID: id, Task: in.Task, Attempt: in.Attempt, Launch: in.Launch, Session: in.Session,
 		WaitingOn: in.WaitingOn, WakeAt: in.WakeAt, DeclaredAt: time.Now().UTC().Truncate(time.Microsecond), Current: true}, nil
 }
@@ -178,6 +183,28 @@ func (w *nativeWaitWorker) refusedWait(t *testing.T, when string) {
 	refused(t, w.declare(w.worker.secret), http.StatusConflict, "WAIT_NOT_OPEN_PHASE")
 	if declared := w.authority.declarations(); len(declared) != 0 {
 		t.Fatalf("a wait declared %s sent Dispatch %+v, want nothing", when, declared)
+	}
+}
+
+// A Dispatch that does not serve the address of a wait refused nothing, so the worker's tool must not
+// read the daemon's answer as the loss of its launch.
+func TestAWaitAtADispatchWithoutItsAddressIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		refusal *dispatch.Error
+		status  int
+		code    string
+	}{
+		{&dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}, http.StatusServiceUnavailable, "WAIT_WRITE_FAILED"},
+		{&dispatch.Error{Status: http.StatusGone, Code: "API_ROUTE_ENDED"}, http.StatusServiceUnavailable, "WAIT_WRITE_FAILED"},
+		{&dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND"}, http.StatusNotFound, "WAIT_NOT_OPEN_PHASE"},
+	} {
+		t.Run(tc.refusal.Code, func(t *testing.T) {
+			t.Parallel()
+			w := newNativeWaitWorker(t)
+			w.authority.refusal = tc.refusal
+			refused(t, w.declare(w.worker.secret), tc.status, tc.code)
+		})
 	}
 }
 

@@ -13,5 +13,6 @@ def tools_source_checks():
             data = sources + ["//:bazel_pins"],
             tags = [_GOFMT_TAG],
             test = "//tools:gofmt_command",
+            command_case = True,
             tools = ["gofmt", "source_tree"],
         )

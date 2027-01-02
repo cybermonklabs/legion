@@ -173,7 +173,7 @@ func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err e
 }
 
 type sequenceSnapshot struct {
-	state      *streamState
+	state      *leaderStreamState
 	newerEpoch bool
 }
 
@@ -206,7 +206,7 @@ func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding)
 			Replicas int               `json:"num_replicas"`
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
-		State   *streamState           `json:"state"`
+		State   *leaderStreamState     `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *nats.APIError         `json:"error"`
 	}

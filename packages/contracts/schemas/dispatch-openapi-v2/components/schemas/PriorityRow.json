@@ -51,10 +51,12 @@
       "type": "string"
     },
     "work": {
-      "$ref": "#/components/schemas/PriorityWork"
+      "$ref": "#/components/schemas/PriorityWork",
+      "description": "The work under the priority: the issues that state it, and every issue below one of them."
     }
   },
   "required": [
+    "work",
     "id",
     "title",
     "description",
@@ -62,8 +64,7 @@
     "rank",
     "state",
     "made_at",
-    "made_by",
-    "work"
+    "made_by"
   ],
   "type": "object"
 }

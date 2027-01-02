@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
@@ -26,7 +27,7 @@ import (
 )
 
 const (
-	renewEarliest = 8 * time.Minute
+	renewEarliest = natsgrant.MailLoginLife - duties.LoginStands
 	renewLatest   = 6 * time.Minute
 	renewLimit    = 10 * time.Second
 	renewAgain    = 5 * time.Second

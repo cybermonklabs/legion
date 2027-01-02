@@ -3,9 +3,9 @@ package access
 import (
 	"net/http"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getProjectAccessAnswer,
 		Read:     core.ReadNoHistory,
 		Query:    projectAccessAnswerQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.AccessAnswer{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectswire.AccessAnswer{}},
 		Resource: "membership", Kind: routing.KindSingleton,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, AccessAccountRefusal},
 	}
