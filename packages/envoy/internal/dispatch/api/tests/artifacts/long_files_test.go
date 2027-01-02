@@ -318,6 +318,7 @@ func TestALongFilesSearchLooksItsWordsUpInTheIndex(t *testing.T) {
 	rig.upload(t, "worker.log", longText("", "quokka"))
 	apitest.SeedExec(t, rig.database, "put the next file in the fourth segment", `select setval('file_text_pieces_files', 2999)`)
 	rig.upload(t, "later.log", longText("", "quokka"))
+	apitest.SeedExec(t, rig.database, "tell PostgreSQL how small the table is", `analyze file_text_pieces`)
 	var plans apitest.ReportedPlans
 	rig.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Files: filestest.NewMemory(), Store: apitest.ExplainedStoreOf(t, rig.database, 4, plans.Notice),
