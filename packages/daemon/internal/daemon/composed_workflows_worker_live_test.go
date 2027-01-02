@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -507,8 +508,12 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 
 func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch, worktree bool) composedWorker {
 	f.t.Helper()
-	session := "composed-" + uuid.NewString()
+	session := cmp.Or(launch.ResumeSessionID, launch.ResumeSession)
+	if session == "" {
+		session = "composed-" + uuid.NewString()
+	}
 	role := f.registerRole(r, session, launch.Generation)
+	sessionFile := cmp.Or(launch.ResumeSessionFile, filepath.Join(role.home, session+".jsonl"))
 	binary, err := os.Executable()
 	if err != nil {
 		f.t.Fatal(err)
@@ -588,7 +593,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
-		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
+		Session: session, SessionFile: sessionFile, Claim: launch.Claim, Generation: launch.Generation,
 		ReadCheckout: worktree, CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
 	}); err != nil {
 		f.t.Fatal(err)

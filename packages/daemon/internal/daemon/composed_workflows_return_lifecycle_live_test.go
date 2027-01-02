@@ -900,10 +900,11 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	replacement := r.workerForTaskAfter(r.home, r.issue, claim.RoleImplementer, a.start.Task, true, a.start.Generation)
 	composedCapture(t, "parallel-copy-replacement-connected.json", true)
 	r.observeStart("a", replacement.start)
-	if replacement.start.Attempt == a.start.Attempt || replacement.start.Claim != a.start.Claim ||
+	if replacement.start.Attempt != returned.start.Attempt || replacement.start.Claim != returned.start.Claim ||
+		replacement.start.Session != returned.start.Session || replacement.start.Launch <= returned.start.Launch ||
 		replacement.start.PID == a.start.PID || replacement.start.Generation <= a.start.Generation ||
 		replacement.start.BindingID == returned.start.BindingID {
-		t.Fatalf("A did not acquire a new launch in a new process after return: initial %+v, returned %+v, replacement %+v", a.start, returned.start, replacement.start)
+		t.Fatalf("A did not resume the returned task in a new process: initial %+v, returned %+v, replacement %+v", a.start, returned.start, replacement.start)
 	}
 	if got := r.placement(replacement); got.Revision != nextPull.head || replacement.start.Checkout != nextPull.head {
 		t.Fatalf("replacement placement names %s and its physical checkout has %s, want the changed assignment %s", got.Revision, replacement.start.Checkout, nextPull.head)
