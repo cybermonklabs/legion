@@ -214,7 +214,9 @@ harness_test(
     data = [
         "driver-junit.py",
         "driver_junit_test.py",
+        "//scripts:proof_selection_report.py",
     ],
+    env = {"PYTHON_UNITTEST_REPORTER": "scripts/proof_selection_report.py"},
 )
 
 harness_test(

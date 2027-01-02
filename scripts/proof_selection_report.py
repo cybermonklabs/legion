@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from xml.etree import ElementTree
@@ -33,3 +35,19 @@ class ProofSelectionResult(unittest.TextTestResult):
                                ("errors", len(self.errors)), ("skipped", len(self.skipped))]:
                 self.suite.set(key, str(count))
             ElementTree.ElementTree(self.suite).write(Path(output), encoding="unicode")
+
+
+def run_shell_test(name, argv):
+    def run():
+        completed = subprocess.run(argv, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print(completed.stdout, end="")
+        if completed.returncode:
+            raise AssertionError(completed.stdout.strip() or f"test exited {completed.returncode}")
+
+    run.__name__ = name
+    suite = unittest.TestSuite([unittest.FunctionTestCase(run)])
+    return unittest.TextTestRunner(verbosity=2, resultclass=ProofSelectionResult).run(suite).wasSuccessful()
+
+
+if __name__ == "__main__":
+    sys.exit(not run_shell_test(sys.argv[1], sys.argv[2:]))
