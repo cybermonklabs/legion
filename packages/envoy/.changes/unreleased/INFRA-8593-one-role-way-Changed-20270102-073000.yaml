@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  Dispatch sends to a role in one way, through Envoy's role service, and asks that service who holds a
+  role. `DISPATCH_ROLE_DELIVERY` takes `service` alone and changes nothing. At any other value Dispatch,
+  its `config check` and its `migrate` stop and name the setting. A Dispatch with
+  `DISPATCH_NATS_DISABLED=1` starts as before, and without `ENVOY_MACHINE_ID`.
+
+  What a deployment needs before it takes this release:
+
+  - `ENVOY_MACHINE_ID` on each Dispatch process that uses NATS, and on `outbox-oldest-sampler`. Without it
+    they do not start. It is one word with no dot, so a deployment whose id has one changes it first. The
+    listener that runs under the same id then takes the new id too, and its durable consumer gets a new
+    name.
+  - A running role service on the same NATS servers, and each listener at 95.0.0 or later.
+  - The right to Dispatch's own reply prefix, `_INBOX_envoy.dispatch.<machine id>`, and to the role
+    service, which `natsgrant` of this release and of the last ones gives.
+
+  `gcp:Dispatch` and `aws:Dispatch` no longer have the input `ownReplyInbox`, and `gcp:Dispatch` no longer
+  has `roleDelivery`: both components always set the machine id. Take the two inputs out of the stack in
+  the same update.
+
+  Messages on their way stay: what waits for a role goes out through the role service under the id that it
+  has. A copy that an earlier release left with a listener is still handed over by that listener, or its
+  author is told that nobody got it. A copy for a role that nobody took within its hour is not sent again:
+  its author is told.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-8593

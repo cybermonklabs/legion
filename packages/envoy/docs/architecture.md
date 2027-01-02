@@ -5594,7 +5594,7 @@ It stores the envelope that the listener's route would build, under the same pub
 The endpoint's hand-off to a Legion daemon takes that id too, and the endpoint asks the stream for the id before it decides, so a message that an earlier try stored at either value is not handed off beside that copy.
 Where the answer says `stored`, `Direct` stores nothing and reports the message as sent and as a repeat, also for a session that has stopped since and after the send's own limit.
 A message that the endpoint refuses as a request goes once more with its payload left out, and the refusal of that copy ends it: the endpoint gives a message that is too large no code of its own.
-A send for a role stays the listener's route's, since that route alone keeps it, or hands it on where the holder has changed.
+A send for a role goes to the role service, which keeps it, or hands it on where the holder has changed.
 `Direct` and `Client` ask the role service who holds a role (`RoleReader.Holder`), and the outbox's own read of a holder asks it too (`RoleReader.RoleClaim`), so that all of them name one holder under one claim epoch.
 Dispatch refuses no mode by that read.
 The role service refuses a mode that the holder lacks before it stores the message, and never for a message that it has stored, while a refusal of Dispatch's own could end a post as failed whose first try was stored and whose answer was lost.
