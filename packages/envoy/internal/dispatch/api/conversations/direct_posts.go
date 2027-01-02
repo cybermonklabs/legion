@@ -463,7 +463,7 @@ var agentCommentRootsCTE = `
 		  and c.author->>'kind' = 'user' and lower(c.author->>'id') = $1
 	),
 	direct_marks as (
-		select session_id, greatest(read_through, cleared_before) as at
+		select session_id, read_through as at
 		from user_agents
 		where login = $2 and session_id = $3::text
 	),
