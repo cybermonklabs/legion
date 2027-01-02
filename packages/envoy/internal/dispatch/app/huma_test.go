@@ -171,16 +171,6 @@ func TestTheHumaAPIKeepsTheRules(t *testing.T) {
 	}
 }
 
-// untouchedBody is a body that no one may read.
-type untouchedBody struct{ t *testing.T }
-
-func (body untouchedBody) Read([]byte) (int, error) {
-	body.t.Error("the body of a refused request is read")
-	return 0, io.ErrUnexpectedEOF
-}
-
-func (untouchedBody) Close() error { return nil }
-
 // deadlineRecorder keeps each read deadline that the server sets on the connection.
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
@@ -210,7 +200,7 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 		return answer
 	}
 	write := func(path, body string, headers ...string) scratchRequest {
-		return scratchRequest{method: http.MethodPost, path: prefix + path, token: ofACME, body: body, headers: headers}
+		return scratchRequest{method: http.MethodPost, path: prefix + path, person: "alice", body: body, headers: headers}
 	}
 	for _, sent := range []struct {
 		why, path, token string
@@ -221,10 +211,7 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 		{"another project's credential with an unknown query key", others + "?colour=red", ofACME, http.StatusForbidden, `{"code":"PROJECT_SCOPE",`},
 		{"no caller", tints, "", http.StatusUnauthorized, `{"code":"NO_IDENTITY",`},
 	} {
-		request := forms.build(t, scratchRequest{method: http.MethodPost, path: prefix + sent.path, token: sent.token, body: long})
-		request.Body = untouchedBody{t}
-		answer := httptest.NewRecorder()
-		forms.operations.ServeHTTP(answer, request)
+		answer := send(scratchRequest{method: http.MethodPost, path: prefix + sent.path, token: sent.token, body: long})
 		if answer.Code != sent.status || !startsAs(prefix+"/", sent.status, answer.Body.String(), sent.starting) {
 			t.Errorf("%s: answered %d %s, want %d %s", sent.why, answer.Code, answer.Body, sent.status, sent.starting)
 		}

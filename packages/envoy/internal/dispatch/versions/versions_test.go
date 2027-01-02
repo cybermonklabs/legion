@@ -549,6 +549,9 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	if err != nil || stored[1].Text != "first\n" || stored[1].File || stored[2].Text != "second\n" || stored[2].File {
 		t.Errorf("HeadForm.Texts = (%+v, %v), want the delta's text first and the whole version's second", stored, err)
 	}
+	if base, err := versions.BaseForm.Texts(ctx, db.Pool, artifactID, []int{2}); err != nil || base[2].Text != "second\n" || base[2].File || base[2].SchemaVersion != 0 {
+		t.Errorf("BaseForm.Texts = (%+v, %v), want the second version's Markdown at schema version 0", base, err)
+	}
 	if form, err := versionstest.ReadForm(ctx, db.Pool); err != nil || form != versionstest.HeadForm {
 		t.Errorf("ReadForm on a migrated database = (%+v, %v), want HeadForm", form, err)
 	}
