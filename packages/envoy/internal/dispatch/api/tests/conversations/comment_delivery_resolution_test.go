@@ -325,8 +325,8 @@ func TestAResentMentionRechecksCapabilityAgainstCurrentRegistration(t *testing.T
 }
 
 // An attempt that already carries a resolution keeps it when the relay sends it again
-// (mentionResolutionFor): the routing decision of an attempt number stays fixed, so a role that found
-// a holder between the first try and this one is not resolved again under that number, and the
+// (mentionResolutionFor): the routing decision of an attempt number stays fixed, so a session that came
+// between the first try and this one is not looked up again under that number, and the
 // attempt settles with the error its first resolution recorded.
 func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	t.Parallel()
@@ -334,31 +334,33 @@ func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener, clocktest.Held())
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Pending unresolved mention", "before")
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Keep the original resolution error.", "mentions": []map[string]any{{"target": "role:reviewer"}},
+		"body": "Keep the original resolution error.", "mentions": []map[string]any{{"target": "session:s2"}},
 	}))
-	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].Error == nil ||
-		*settled[0].Error != "no holder for role reviewer" {
+	const unresolved = contracts.NoLiveSession + " s2"
+	if settled := testserver.SettledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].Error == nil || *settled[0].Error != unresolved {
 		t.Fatalf("initial unresolved delivery = %#v", settled)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
-		where comment_id = $1 and target = 'role:reviewer' and attempt = 1
+		where comment_id = $1 and target = 'session:s2' and attempt = 1
 	`, comment.ID); err != nil {
 		t.Fatalf("restore pending unresolved delivery: %v", err)
 	}
+	lookups := func() int {
+		return listener.Calls(envoytest.AskPresent, "s2") + listener.Calls(envoytest.AskRead, "s2")
+	}
+	before := lookups()
 	listener.Set(envoytest.Live("s2", "replacement", "steer"))
-	listener.Hold("reviewer", "s2")
 	strandUntried(t, database, comment.ID)
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
 		t.Fatalf("the comment's attempts = %#v, want its one", settled)
 	}
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.SessionID != nil ||
-		attempt.Delivery != "steer" || attempt.State != "failed" || attempt.Error == nil ||
-		*attempt.Error != "no holder for role reviewer" {
+		attempt.Delivery != "steer" || attempt.State != "failed" || attempt.Error == nil || *attempt.Error != unresolved {
 		t.Fatalf("resend of an unresolved attempt = %#v, want the original failed resolution", attempt)
 	}
-	if roleLookups := listener.Calls(envoytest.AskRole, ""); roleLookups != 1 || len(listener.Sends()) != 0 {
-		t.Fatalf("resend of an unresolved attempt = lookups:%d sends:%#v, want no fresh decisions or sends", roleLookups, listener.Sends())
+	if after := lookups(); before == 0 || after != before || len(listener.Sends()) != 0 {
+		t.Fatalf("resend of an unresolved attempt = lookups:%d after %d, sends:%#v, want no fresh decisions or sends", after, before, listener.Sends())
 	}
 }

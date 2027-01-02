@@ -272,9 +272,8 @@ func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	if noHolderRetry.Code != http.StatusCreated {
 		t.Fatalf("no-holder retry: status=%d body=%s", noHolderRetry.Code, noHolderRetry.Body.String())
 	}
-	if attempt := apitest.DecodeBody[apitest.CommentDeliveryRead](t, noHolderRetry); attempt.SessionID != nil || attempt.State != "failed" ||
-		attempt.Error == nil || *attempt.Error != "no holder for role reviewer" {
-		t.Fatalf("no-holder retry attempt = %#v", attempt)
+	if attempt := apitest.DecodeBody[apitest.CommentDeliveryRead](t, noHolderRetry); attempt.SessionID != nil || attempt.State != "queued" || attempt.Error != nil {
+		t.Fatalf("no-holder retry attempt = %#v, want it kept for the next holder", attempt)
 	}
 }
 

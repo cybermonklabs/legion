@@ -132,12 +132,12 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 
 	sessionMention, sessionAnswer := comment("a mention answered 200 connected", "session:s-connected")
-	roleMention, roleAnswer := comment("a role mention whose holder answered 200 connected", "role:mention-holder")
+	roleMention, roleAnswer := comment("a role mention that reached its holder", "role:mention-holder")
 	comment("a mention answered 200 no_receiver", "session:s-no-receiver")
 	comment("a mention of a stopped session answered 200 stopped", "session:s-stopped")
 	comment("a mention answered 200 duplicate", "session:s-duplicate")
 	comment("a mention of a stopped session answered 200 duplicate", "session:s-duplicate-stopped")
-	comment("a role mention answered 202 kept by the role-marked send", "role:mention-kept")
+	comment("a role mention that the role service kept", "role:mention-kept")
 	comment("a mention of a session the listener has no record of, past the take-over window", "session:s-gone")
 	comment("a mention whose send the listener answered 404 no live session, past the take-over window", "session:s-vanished")
 	comment("a mention answered a listener outage 503, past the take-over window", "session:s-outage")
@@ -170,12 +170,12 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 
 	message("a direct message answered 200 connected", "s-connected", nil)
-	roleMessage("a role message whose holder answered 200 connected", "role:message-holder")
+	roleMessage("a role message that reached its holder", "role:message-holder")
 	message("a direct message answered 200 no_receiver", "s-no-receiver", nil)
 	message("a direct message to a stopped session answered 200 stopped", "s-stopped", nil)
 	message("a direct message answered 200 duplicate", "s-duplicate", nil)
 	message("a direct message to a stopped session answered 200 duplicate", "s-duplicate-stopped", nil)
-	roleMessage("a role message answered 202 kept by the role-marked send", "role:message-kept")
+	roleMessage("a role message that the role service kept", "role:message-kept")
 	message("a direct message to a session the listener has no record of, queued by Dispatch itself", "s-gone", nil)
 	message("a direct message whose send the listener answered 404 no live session, queued by Dispatch itself", "s-vanished", nil)
 	message("a direct message asking for a running session the listener has no record of, past the take-over window",
@@ -236,12 +236,12 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	unconfigured := newReadAsBeforeRig(t, "OFF", nil, nil)
 	{
-		const name = "a mention on a server with no listener configured"
+		const name = "a mention on a server without NATS"
 		id, _ := unconfigured.Mention(t, name, "session:s-nowhere")
 		rows = append(rows, readAsBeforeRow{name: name, rig: unconfigured, comment: id})
 	}
 	{
-		const name = "an issue message to a session on a server with no listener configured"
+		const name = "an issue message to a session on a server without NATS"
 		rows = append(rows, readAsBeforeRow{name: name, rig: unconfigured, message: unconfigured.IssueMessage(t, name, "session:s-nowhere")})
 	}
 
@@ -428,12 +428,12 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 	t.Helper()
 	wantStates := map[string][]string{
 		"a mention answered 200 connected":                                                                       {model.IntentSent},
-		"a role mention whose holder answered 200 connected":                                                     {model.IntentSent},
+		"a role mention that reached its holder":                                                                 {model.IntentSent},
 		"a mention answered 200 no_receiver":                                                                     {model.IntentSent},
 		"a mention of a stopped session answered 200 stopped":                                                    {model.IntentQueued},
 		"a mention answered 200 duplicate":                                                                       {model.IntentSent},
 		"a mention of a stopped session answered 200 duplicate":                                                  {model.IntentQueued},
-		"a role mention answered 202 kept by the role-marked send":                                               {model.IntentKept},
+		"a role mention that the role service kept":                                                              {model.IntentKept},
 		"a mention of a session the listener has no record of, past the take-over window":                        {model.IntentFailed},
 		"a mention whose send the listener answered 404 no live session, past the take-over window":              {model.IntentFailed},
 		"a mention answered a listener outage 503, past the take-over window":                                    {model.IntentFailed},
@@ -444,12 +444,12 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a mention whose comment was deleted before its send":                                                    {model.IntentFailed},
 		"a mention's older attempt whose mention a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message answered 200 connected":                                                                {model.IntentSent},
-		"a role message whose holder answered 200 connected":                                                     {model.IntentSent},
+		"a role message that reached its holder":                                                                 {model.IntentSent},
 		"a direct message answered 200 no_receiver":                                                              {model.IntentSent},
 		"a direct message to a stopped session answered 200 stopped":                                             {model.IntentQueued},
 		"a direct message answered 200 duplicate":                                                                {model.IntentSent},
 		"a direct message to a stopped session answered 200 duplicate":                                           {model.IntentQueued},
-		"a role message answered 202 kept by the role-marked send":                                               {model.IntentKept},
+		"a role message that the role service kept":                                                              {model.IntentKept},
 		"a direct message to a session the listener has no record of, queued by Dispatch itself":                 {model.IntentQueued},
 		"a direct message whose send the listener answered 404 no live session, queued by Dispatch itself":       {model.IntentQueued},
 		"a direct message asking for a running session the listener has no record of, past the take-over window": {model.IntentFailed},
@@ -463,8 +463,8 @@ func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
 		"a message's older attempt whose message a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
 		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},
 		"a mention whose send the listener never answered, past the take-over window":                            {model.IntentFailed},
-		"a mention on a server with no listener configured":                                                      {model.IntentFailed},
-		"an issue message to a session on a server with no listener configured":                                  {model.IntentFailed},
+		"a mention on a server without NATS":                                                                     {model.IntentFailed},
+		"an issue message to a session on a server without NATS":                                                 {model.IntentFailed},
 	}
 	for _, row := range rows {
 		want, ok := wantStates[row.name]

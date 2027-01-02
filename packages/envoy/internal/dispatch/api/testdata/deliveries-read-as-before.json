@@ -54,7 +54,7 @@
     ]
   },
   {
-    "row": "a role mention whose holder answered 200 connected",
+    "row": "a role mention that reached its holder",
     "v1_deliveries": [
       {
         "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -62,7 +62,7 @@
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-role-holder",
-        "envelope_id": "envelope-s-role-holder-1",
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
         "state": "sent",
         "error": null,
@@ -78,7 +78,7 @@
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-role-holder",
-        "envelope_id": "envelope-s-role-holder-1",
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
         "state": "sent",
         "error": null,
@@ -326,17 +326,17 @@
     ]
   },
   {
-    "row": "a role mention answered 202 kept by the role-marked send",
+    "row": "a role mention that the role service kept",
     "v1_deliveries": [
       {
         "comment_id": "00000000-0000-4000-8000-000000000001",
         "target": "role:mention-kept",
         "attempt": 1,
         "delivery": "steer",
-        "session_id": "s-kept",
-        "envelope_id": "kept-envelope-s-kept-1",
+        "session_id": null,
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
-        "state": "sent",
+        "state": "queued",
         "error": null,
         "resolve_error": null,
         "reply_id": null,
@@ -349,10 +349,10 @@
         "target": "role:mention-kept",
         "attempt": 1,
         "delivery": "steer",
-        "session_id": "s-kept",
-        "envelope_id": "kept-envelope-s-kept-1",
+        "session_id": null,
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
-        "state": "sent",
+        "state": "queued",
         "error": null,
         "resolve_error": null,
         "reply_id": null,
@@ -367,14 +367,14 @@
           "proven": true
         },
         "payload": {
-          "state": "sent",
+          "state": "queued",
           "ask_id": null,
           "target": "role:mention-kept",
           "attempt": 1,
           "delivery": "steer",
           "reply_id": null,
           "comment_id": "00000000-0000-4000-8000-000000000001",
-          "session_id": "s-kept"
+          "session_id": null
         }
       }
     ]
@@ -1015,14 +1015,14 @@
     ]
   },
   {
-    "row": "a role message whose holder answered 200 connected",
+    "row": "a role message that reached its holder",
     "v1_deliveries": [
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-role-holder",
-        "envelope_id": "envelope-s-role-holder-1",
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
         "state": "sent",
         "error": null,
@@ -1043,7 +1043,7 @@
         "attempt": 1,
         "delivery": "steer",
         "session_id": "s-role-holder",
-        "envelope_id": "envelope-s-role-holder-1",
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
         "state": "sent",
         "error": null,
@@ -1332,16 +1332,16 @@
     ]
   },
   {
-    "row": "a role message answered 202 kept by the role-marked send",
+    "row": "a role message that the role service kept",
     "v1_deliveries": [
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
         "attempt": 1,
         "delivery": "steer",
-        "session_id": "s-kept",
-        "envelope_id": "kept-envelope-s-kept-1",
+        "session_id": "",
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
-        "state": "sent",
+        "state": "queued",
         "error": null,
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
@@ -1359,10 +1359,10 @@
         "message_id": "00000000-0000-4000-8000-000000000001",
         "attempt": 1,
         "delivery": "steer",
-        "session_id": "s-kept",
-        "envelope_id": "kept-envelope-s-kept-1",
+        "session_id": "",
+        "envelope_id": "00000000000000000000000000000001",
         "duplicate": false,
-        "state": "sent",
+        "state": "queued",
         "error": null,
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
@@ -1383,13 +1383,13 @@
           "proven": true
         },
         "payload": {
-          "state": "sent",
+          "state": "queued",
           "title": "kept",
           "target": "role:message-kept",
           "attempt": 1,
           "delivery": "steer",
           "message_id": "00000000-0000-4000-8000-000000000001",
-          "session_id": "s-kept"
+          "session_id": ""
         }
       }
     ]
@@ -2310,7 +2310,7 @@
     ]
   },
   {
-    "row": "a mention on a server with no listener configured",
+    "row": "a mention on a server without NATS",
     "v1_deliveries": [
       {
         "comment_id": "00000000-0000-4000-8000-000000000001",
@@ -2321,8 +2321,8 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "envoy listener: ENVOY_URL is not configured",
-        "resolve_error": "envoy listener: ENVOY_URL is not configured",
+        "error": "envoy: this Dispatch runs without NATS and reaches no agent",
+        "resolve_error": "envoy: this Dispatch runs without NATS and reaches no agent",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "first_tried_at": "2026-01-01T00:00:02Z",
@@ -2339,8 +2339,8 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "envoy listener: ENVOY_URL is not configured",
-        "resolve_error": "envoy listener: ENVOY_URL is not configured",
+        "error": "envoy: this Dispatch runs without NATS and reaches no agent",
+        "resolve_error": "envoy: this Dispatch runs without NATS and reaches no agent",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "first_tried_at": "2026-01-01T00:00:02Z",
@@ -2355,7 +2355,7 @@
           "proven": true
         },
         "payload": {
-          "error": "envoy listener: ENVOY_URL is not configured",
+          "error": "envoy: this Dispatch runs without NATS and reaches no agent",
           "state": "failed",
           "ask_id": null,
           "target": "session:s-nowhere",
@@ -2369,7 +2369,7 @@
     ]
   },
   {
-    "row": "an issue message to a session on a server with no listener configured",
+    "row": "an issue message to a session on a server without NATS",
     "v1_deliveries": [
       {
         "message_id": "00000000-0000-4000-8000-000000000001",
@@ -2379,7 +2379,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "envoy listener: ENVOY_URL is not configured",
+        "error": "envoy: this Dispatch runs without NATS and reaches no agent",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2402,7 +2402,7 @@
         "envelope_id": null,
         "duplicate": false,
         "state": "failed",
-        "error": "envoy listener: ENVOY_URL is not configured",
+        "error": "envoy: this Dispatch runs without NATS and reaches no agent",
         "reply_id": null,
         "created_at": "2026-01-01T00:00:01Z",
         "requested_by": {
@@ -2424,7 +2424,7 @@
           "proven": true
         },
         "payload": {
-          "error": "envoy listener: ENVOY_URL is not configured",
+          "error": "envoy: this Dispatch runs without NATS and reaches no agent",
           "state": "failed",
           "title": "",
           "target": "session:s-nowhere",
@@ -2449,7 +2449,7 @@
         "id": "alice",
         "proven": true
       },
-      "body": "a role mention whose holder answered 200 connected",
+      "body": "a role mention that reached its holder",
       "anchor": null,
       "reply_to": null,
       "answers": null,
@@ -2505,7 +2505,7 @@
     "row": "the comment.created payload of a role mention whose lookup the listener did not answer",
     "body": {
       "id": "00000000-0000-4000-8000-000000000001",
-      "body": "a role mention whose holder answered 200 connected",
+      "body": "a role mention that reached its holder",
       "turn": null,
       "anchor": null,
       "ask_id": null,
