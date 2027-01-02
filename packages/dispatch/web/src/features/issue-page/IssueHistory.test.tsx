@@ -326,20 +326,6 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   let unmount: (() => void) | undefined;
 
   try {
-    const alone = render(
-      <MemoryRouter>
-        <QueryClientProvider client={queryClient}>{history}</QueryClientProvider>
-      </MemoryRouter>
-    );
-    try {
-      await waitFor(() =>
-        expect(document.querySelector('[data-history-item="m-turn"]')).not.toBeNull()
-      );
-      expect(document.querySelectorAll("[data-history-reply]")).toHaveLength(0);
-    } finally {
-      alone.unmount();
-    }
-
     unmount = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -359,6 +345,10 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
     await waitFor(() =>
       expect(writer?.reply).toMatchObject({ id: "m-turn", parentKind: "message" })
     );
+    expect(
+      document.querySelector("[data-history-reply-box]"),
+      "Reply with the outline's writer opened the history's own box"
+    ).toBeNull();
     expect(writer?.editing).toBeUndefined();
   } finally {
     unmount?.();

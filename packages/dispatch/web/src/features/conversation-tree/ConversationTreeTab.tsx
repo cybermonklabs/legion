@@ -42,6 +42,7 @@ import {
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  rowIdOf,
   type TreeRow,
   treeMap,
   wroteBy,
@@ -97,6 +98,7 @@ import {
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
+import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
 import { keepStanding } from "./tree-standing";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
@@ -941,6 +943,54 @@ function ReadersTree({
     },
     [besidePost, lines]
   );
+
+  const repliesTo = useCallback(
+    (comment: string): boolean => {
+      const row = tree.rows.get(rowIdOf("comment", comment));
+      return (
+        mayWrite &&
+        row !== undefined &&
+        row.node.kind === "comment" &&
+        !isRemoved(row.state) &&
+        kindsAt(row.id).includes("post")
+      );
+    },
+    [kindsAt, mayWrite, tree.rows]
+  );
+  useOfferTreeReply(repliesTo, visible);
+  const pending = useTreeReplyPending();
+  const replying = pending?.comment ?? null;
+  const takeReply = pending?.take;
+  const treeRead = read.first !== undefined;
+  useEffect(() => {
+    if (!visible || !treeRead || replying === null) return;
+    takeReply?.();
+    if (!repliesTo(replying)) return;
+    const id = rowIdOf("comment", replying);
+    const { rows } = tree;
+    setFolded((before) => {
+      let after: Set<string> | undefined;
+      for (let up: string | null | undefined = id; up != null; up = rows.get(up)?.parent) {
+        if (!before.has(up)) continue;
+        after ??= new Set(before);
+        after.delete(up);
+      }
+      return after ?? before;
+    });
+    setZoom((now) => {
+      for (let at: string | null | undefined = id; at != null; at = rows.get(at)?.parent) {
+        if (at === now) return now;
+      }
+      return null;
+    });
+    const before = liveNow.current;
+    const last = rows.get(id)?.children.at(-1) ?? null;
+    setSelected(lines.open({ after: last, parent: id }, "post"));
+    if (before === null) return;
+    const edited = rowOfLineKey(before);
+    if (edited === undefined) leaveLine(before);
+    else leaveRow(edited);
+  }, [leaveLine, leaveRow, lines, repliesTo, replying, takeReply, tree, treeRead, visible]);
 
   const reopens = useCallback(
     (line: Line): boolean =>

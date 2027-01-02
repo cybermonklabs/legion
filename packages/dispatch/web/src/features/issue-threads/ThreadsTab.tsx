@@ -80,6 +80,7 @@ import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
+import { landingTurnOf, TurnLanding } from "../inbox/turn-landing";
 import { stateForIssue } from "../issue/pins";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
@@ -1376,12 +1377,14 @@ export default function ThreadsTab({
   ) : (
     <HeadActsContext value={headActs}>
       <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
-        <ThreadPane
-          key={openedRow.thread_id}
-          thread={openedRow}
-          turnActions={turnActions}
-          withinIssue={issueKey}
-        />
+        <TurnLanding value={landingTurnOf(location.state)}>
+          <ThreadPane
+            key={openedRow.thread_id}
+            thread={openedRow}
+            turnActions={turnActions}
+            withinIssue={issueKey}
+          />
+        </TurnLanding>
       </ListedAskContext>
     </HeadActsContext>
   );
