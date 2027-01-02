@@ -350,7 +350,7 @@ func TestAnEditThatCopiesTheOpenDocumentNamesItsCase(t *testing.T) {
 		},
 		{
 			name: "an operation removes a row under a token", text: "| Key | Value |\n| --- | --- |\n| one | two |\n| three | four |\n",
-			again: accesslog.EditTableRemoval, copies: 1, want: "| Key | Value |\n| --- | --- |\n| three | four |\n",
+			want: "| Key | Value |\n| --- | --- |\n| three | four |\n",
 			guard: func(rig *openPageRig) *model.EditPrecondition {
 				table := liveTree(rig.t, rig.service, rig.id).Children[0]
 				token, err := nodeToken(table)

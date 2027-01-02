@@ -64,8 +64,6 @@ const (
 	// EditOwedPlaces: a stored comment or suggestion marks several texts of the document, and the edit
 	// first removes the marks outside its place.
 	EditOwedPlaces EditCase = "owed_places"
-	// EditTableRemoval: an operation removes a row or a column of a table under a token.
-	EditTableRemoval EditCase = "table_removal"
 	// EditImageLinks: the written document is too large and is stored without the links of its images.
 	EditImageLinks EditCase = "image_links"
 	// EditItemLimit: the document is near the number of items that one update may hold.

@@ -16,7 +16,7 @@ import (
 )
 
 func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor, working stillWorking) (*prevalidatedBatch, error) {
-	read, rendered, err := s.prevalidationTree(ctx, artifactID)
+	read, rendered, step, err := s.prevalidationTree(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
@@ -31,6 +31,9 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func(valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+			if step != nil {
+				return refuseUnwritableRetry(step.live, valid, held)
+			}
 			document, readErr := s.joinRead(ctx, artifactID)
 			if readErr != nil {
 				return readErr
@@ -44,25 +47,29 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	return prevalidated, nil
 }
 
-func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, *pmdoc.RenderedDocument, error) {
+func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, *pmdoc.RenderedDocument, *liveStep, error) {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil || len(write.updates) > 0 {
 		tree, err := s.docTree(ctx, artifactID)
-		return tree, nil, err
+		return tree, nil, nil, err
 	}
-	fork, err := s.forkLive(ctx, write)
+	step, err := s.openStep(ctx, write)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if write.prepared.tree.Node() == nil {
-		read, err := s.readMarkedTree(fork)
+	if step == nil {
+		fork, err := s.forkLive(ctx, write)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		write.prepared = read
+		if write.prepared.tree.Node() == nil {
+			if write.prepared, err = s.readMarkedTree(fork); err != nil {
+				return nil, nil, nil, err
+			}
+		}
 	}
 	tree := write.prepared.tree.Node()
-	return tree, write.renderingOf(tree), nil
+	return tree, write.renderingOf(tree), step, nil
 }
 
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
@@ -111,9 +118,6 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 	}
 	write := batchWrite{ops: ops, precondition: precondition, working: working}
 	if HasTableAnchorMutation(ops) {
-		if edit := preloadedEditOf(ctx, artifactID); edit != nil && edit.loaded.Doc == nil {
-			edit.again = accesslog.EditTableRemoval
-		}
 		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
