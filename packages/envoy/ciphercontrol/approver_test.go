@@ -239,10 +239,11 @@ func TestARefusalKeepsItsStatusItsBodyAndWhatItSays(t *testing.T) {
 		"the broker's own": {http.StatusConflict, refusal, "", cipherwire.Refusal{
 			Code: "APPROVE_ON_PAGE", Error: "decide it there", ApproveURL: "https://broker.example/approve/r1", AnswerID: "a1",
 		}, "the broker answered 409 APPROVE_ON_PAGE"},
-		"one that says when to come back": {http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"later"}`, "17", cipherwire.Refusal{Code: "RATE_LIMITED", Error: "later"}, "the broker answered 429 RATE_LIMITED"},
-		"a proxy's page":                  {http.StatusBadGateway, "<html>bad gateway</html>", "", cipherwire.Refusal{}, "the broker answered 502"},
-		"another server's JSON":           {http.StatusForbidden, `{"error":"no route"}`, "", cipherwire.Refusal{}, "the broker answered 403"},
-		"a redirect it does not follow":   {http.StatusNotModified, "", "", cipherwire.Refusal{}, "the broker answered 304"},
+		"one that says when to come back":   {http.StatusTooManyRequests, `{"code":"RATE_LIMITED","error":"later"}`, "17", cipherwire.Refusal{Code: "RATE_LIMITED", Error: "later"}, "the broker answered 429 RATE_LIMITED"},
+		"one with a member of another type": {http.StatusServiceUnavailable, `{"code":"RATE_LIMITED","error":{}}`, "7", cipherwire.Refusal{Code: "RATE_LIMITED"}, "the broker answered 503 RATE_LIMITED"},
+		"a proxy's page":                    {http.StatusBadGateway, "<html>bad gateway</html>", "", cipherwire.Refusal{}, "the broker answered 502"},
+		"another server's JSON":             {http.StatusForbidden, `{"error":"no route"}`, "", cipherwire.Refusal{}, "the broker answered 403"},
+		"a redirect it does not follow":     {http.StatusNotModified, "", "", cipherwire.Refusal{}, "the broker answered 304"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			approver, _ := broker(t, func(w http.ResponseWriter, r *http.Request) {
