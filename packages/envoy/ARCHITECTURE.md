@@ -5643,10 +5643,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the listener remembers that a session came back, it reads the record again first: the session can have moved once more through another listener, and a hand-off would then bring the message twice.
   The send route, the endpoint `sends_resolve`, which Dispatch asks before a send, and the shared consumer all ask this one reader.
   So do the answers that can name the holder of a role of the role service, where the listener has no registration of that holder: the lookup of the role, and the answers to a send and to a claim.
-  All of them ask one function (`holderEntry`), so that no answer shows a holder that another hides.
-  Before it asks for the list, it reads the registration from the leader of its bucket, since the listener's own copy can be behind a session that came back through another listener.
-  Where that read fails, no caller from whom a project can be hidden is told the holder.
-  A list that has ended counts as none, since it repeats the projects that the session had before it came back.
+  All of them ask one function (`holderEntry`), so that they judge a holder by the same registration or list.
+  Before it asks for the list, it reads the registration from the leader of its bucket and then the record of the session's move, since the listener can remember an older state of both while the session has come back through another listener.
+  Where one of these reads fails, no caller from whom a project can be hidden is told the holder.
+  A list that a move back has ended counts as none, since it repeats the projects that the session had before it came back, and so does a list that cannot be read.
   The routes that look a session up or list sessions (`/v1/registry/{session_id}`, `/v1/sessions`) do not ask it, and know a session that began on the native path as little as one that does not exist.
   So a Dispatch that still asks those routes (`DISPATCH_SESSION_DELIVERY=listener`) takes such a session for gone.
   A message to such a session is stored on the session's own subject and never handed to its Legion daemon: fan-out delivers what is stored, and a hand-off would bring the message a second time.
