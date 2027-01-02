@@ -5245,7 +5245,7 @@ test("an inactive token is dropped only by its own refreshable credential", asyn
       "ses_sender"
     );
     expect(broker.trades).toHaveLength(tradesBefore);
-    expect(afterHeaders.Authorization).toBe(`DPoP ${broker.trades[tradesBefore - 1]?.token}`);
+    expect(afterHeaders["Authorization"]).toBe(`DPoP ${broker.trades[tradesBefore - 1]?.token}`);
   }
 
   const keyDir = authStandIns.tempDir();
@@ -5339,15 +5339,15 @@ test("a schema-valid inactive token response without a JSON content type invalid
       bodyReadFailed: false,
       tokenInvalidated: true,
     });
-    expect(requests).toEqual([presented.Authorization]);
+    expect(requests).toEqual([presented["Authorization"]]);
     expect(broker.trades).toHaveLength(2);
-    expect<string | undefined>((await credential.headers("POST", url)).Authorization).toBe(
-      other?.Authorization
+    expect<string | undefined>((await credential.headers("POST", url))["Authorization"]).toBe(
+      other?.["Authorization"]
     );
     expect(broker.trades).toHaveLength(2);
     const renewed = await credential.headers("POST", url, "ses_sender");
-    expect(renewed.Authorization).not.toBe(presented.Authorization);
-    expect(renewed.Authorization).toBe(`DPoP ${broker.trades[2]?.token}`);
+    expect(renewed["Authorization"]).not.toBe(presented["Authorization"]);
+    expect(renewed["Authorization"]).toBe(`DPoP ${broker.trades[2]?.token}`);
     expect(broker.trades).toHaveLength(3);
   }
 });
