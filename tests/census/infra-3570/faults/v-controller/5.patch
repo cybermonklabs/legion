@@ -1,0 +1,12 @@
+Fault: a step whose model call totals are unavailable is written with zero calls instead of an unknown count.
+Expect: step record answers = "\[\]", want ""
+diff --git a/packages/daemon/internal/workflow/step_models.go b/packages/daemon/internal/workflow/step_models.go
+index f236afdf45b..2df5d70b42f 100644
+--- a/packages/daemon/internal/workflow/step_models.go
++++ b/packages/daemon/internal/workflow/step_models.go
+@@ -395,5 +395,2 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls, string) {
+ 	}
+-	if countsUnavailable(spans) {
+-		return setModel, nil, "model call totals are unavailable"
+-	}
+ 	sums := map[string]uint64{}
