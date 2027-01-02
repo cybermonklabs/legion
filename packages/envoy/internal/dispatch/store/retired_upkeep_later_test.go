@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -56,6 +58,24 @@ func splitMigrationsAtTheRetirement(t *testing.T) (stood, later []pgmigrate.Migr
 	return stood, later
 }
 
+func startRetirementReplay(t *testing.T, ctx context.Context, phase string) (context.Context, *[]int, func()) {
+	t.Helper()
+	timing := directPostTiming{}
+	var versions []int
+	started := time.Now()
+	finish := func() {
+		var clocks []string
+		for _, name := range []string{"planning", "migration", "ledger", "sql", "roles", "nontransactional", "finish"} {
+			clock := timing[name]
+			clocks = append(clocks, fmt.Sprintf("%s=%d,%d", name, clock.calls, clock.total.Nanoseconds()))
+		}
+		t.Logf("STORE_RELEASE_REPLAY name=%s call=%s versions=%v %s", t.Name(), phase, versions, strings.Join(clocks, " "))
+		t.Logf("STORE_RETIREMENT_REPLAY_WALL phase=%s ns=%d", phase, time.Since(started).Nanoseconds())
+	}
+	ctx = context.WithValue(ctx, directPostTimingKey{}, timing)
+	return context.WithValue(ctx, releaseMigrationVersionsKey{}, &versions), &versions, finish
+}
+
 func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 	t.Parallel()
 	stood, later := splitMigrationsAtTheRetirement(t)
@@ -63,20 +83,33 @@ func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 	if len(later) != 0 {
 		through = later[0].Version - 1
 	}
+	started := time.Now()
 	store := openMigratedTestStore(t, through)
+	opened := time.Since(started)
 	var standing runState
-	if err := applyAboveWith(context.Background(), store, stood, through, latestVersion,
+	standingCtx, versions, endStanding := startRetirementReplay(t, context.Background(), "standing")
+	if err := applyAboveWith(standingCtx, store, stood, through, latestVersion,
 		func(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-			_, err := store.applyMigrationWith(ctx, store.locking, migrations, migration, &standing, true)
+			ran, err := store.applyMigrationWith(ctx, store.locking, migrations, migration, &standing, true)
+			if ran {
+				*versions = append(*versions, migration.Version)
+			}
 			return err
 		}); err != nil {
 		t.Fatal(err)
 	}
+	endStanding()
+	started = time.Now()
 	switchExec(t, store.Pool, activateUpkeep)
+	activation := time.Since(started)
+	started = time.Now()
 	retireAll(t, store)
-	if err := store.Migrate(t.Context()); err != nil {
+	t.Logf("STORE_RETIREMENT_PHASES open_ns=%d activate_ns=%d retire_ns=%d", opened.Nanoseconds(), activation.Nanoseconds(), time.Since(started).Nanoseconds())
+	laterCtx, _, endLater := startRetirementReplay(t, t.Context(), "later")
+	if err := store.Migrate(laterCtx); err != nil {
 		t.Fatalf("a migration merged after the removal of the older search upkeep does not apply to a database that has lost it, as production has: ask whether an object stands before you name it (README.md, \"Removing the older search upkeep\"): %v", err)
 	}
+	endLater()
 }
 
 func TestNoFunctionNamesWhatTheRetirementDrops(t *testing.T) {
