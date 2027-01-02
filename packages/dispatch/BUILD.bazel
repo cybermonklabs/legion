@@ -179,7 +179,6 @@ web_test_shards(
         "web/src/components/list-pane",
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
-        "web/src/features/going/plan-card",
         "web/src/features/inbox/check-ins",
         "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
@@ -257,6 +256,7 @@ web_test_shards(
         "web/src/features/refs/model-sign-out",
         "web/src/features/refs/model-walk",
         "web/src/features/refs/model-walk-owner",
+        "web/src/features/search/plan-card",
     ],
 )
 

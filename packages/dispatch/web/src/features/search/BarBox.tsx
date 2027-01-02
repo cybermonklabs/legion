@@ -21,8 +21,8 @@ import {
   focusVisibleRing,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import type { BarHint } from "../going/plan-card/usePlanBar";
-import { RunControls, type RunControlsModel } from "../going/RunControls";
+import type { BarHint } from "./plan-card/usePlanBar";
+import { RunControls, type RunControlsModel } from "./RunControls";
 import { BOX_FIELD, BOX_FRAME, BOX_SIDE, ScopeChip } from "./ScopeChip";
 import type { BarScopeChip } from "./useBarScope";
 

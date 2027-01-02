@@ -7,7 +7,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import { LEVEL_WORDS, type RunLevel } from "./run-states";
+import { LEVEL_WORDS, type RunLevel } from "../going/run-states";
 
 export type ApprovalMode = "ask" | "auto_review";
 

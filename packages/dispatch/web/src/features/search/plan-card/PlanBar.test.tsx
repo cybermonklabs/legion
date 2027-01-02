@@ -6,9 +6,9 @@ import { ApiError, api } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
 import { appKeymap } from "../../../hooks/keymap";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { recordRecent } from "../../search/recents";
-import { searchAnswer } from "../../search/search-fixture";
 import { panelState, resetPanel } from "../panel/panel-store";
+import { recordRecent } from "../recents";
+import { searchAnswer } from "../search-fixture";
 import {
   ASKED,
   ASKER,

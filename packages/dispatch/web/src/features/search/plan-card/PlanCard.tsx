@@ -55,6 +55,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { PLAN_MOVED_NEXT, PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../../going/run-states";
 import { laneLabel } from "../../project/board-model";
 import { IssueLabels } from "../../refs/IssueLabels";
 import { ItemChip } from "../../refs/ItemChip";
@@ -66,7 +67,6 @@ import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
-import { PLAN_MOVED_NEXT, PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, labelsOf, labelWordsOf, rowEditors, rowProject } from "./plan-edits";

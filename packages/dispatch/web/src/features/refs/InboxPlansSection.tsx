@@ -14,10 +14,10 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commandBarWaitBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { planTitle } from "../going/plan-card/plan-rows";
-import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
-import { restingModel, usePlanGate } from "../going/plan-card/usePlanBar";
-import { useRun, useRunRead } from "../going/plan-card/useRun";
+import { planTitle } from "../search/plan-card/plan-rows";
+import { loadRunView, useRunView } from "../search/plan-card/run-view-store";
+import { restingModel, usePlanGate } from "../search/plan-card/usePlanBar";
+import { useRun, useRunRead } from "../search/plan-card/useRun";
 
 export const WAITING_PLANS_NOT_LOADED = "Couldn't load the command bar's plans that wait for you.";
 

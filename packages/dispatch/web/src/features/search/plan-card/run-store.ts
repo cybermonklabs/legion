@@ -1,5 +1,5 @@
 import { api, isRefusal, writeRequest } from "../../../api/client";
-import { goingBounds } from "../going-store";
+import { goingBounds } from "../../going/going-store";
 import type { Choices } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
 import { type ChangeRun, type RunPlace, runGone } from "./run-api";

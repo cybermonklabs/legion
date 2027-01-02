@@ -39,17 +39,17 @@ import {
   treeNode,
 } from "../features/conversation-tree/tree-fixtures";
 import { BLOCK_ID_ATTRIBUTE } from "../features/doc/block-id";
+import { stubReads } from "../features/issue-page/slots/stage-fixtures";
+import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { treeRowPath } from "../features/refs/page-routes";
+import { notePageSelection, readHeldSelection } from "../features/search/bar-scope";
 import {
   askInPanel,
   closePanel,
   newConversation,
   resetPanel,
-} from "../features/going/panel/panel-store";
-import { NO_PLACE } from "../features/going/plan-card/run-api";
-import { stubReads } from "../features/issue-page/slots/stage-fixtures";
-import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { treeRowPath } from "../features/refs/page-routes";
-import { notePageSelection, readHeldSelection } from "../features/search/bar-scope";
+} from "../features/search/panel/panel-store";
+import { NO_PLACE } from "../features/search/plan-card/run-api";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
 import { userPreferenceStorageKey } from "../hooks/userPreference";
 

@@ -3,11 +3,11 @@ import { createContext, type ReactNode, useContext, useEffect, useId } from "rea
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { badgeMed, diffAddedText, selectedCardBorder } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { drewRows, type PagePlan, usePagePlan } from "../going/page/page-plan";
-import { drawnRows, rowPlace } from "../going/page/plan-places";
-import { ChangeLine, Chip, DocumentChange, Parts, Spinner } from "../going/plan-card/plan-parts";
-import { type RowView, rowView } from "../going/plan-card/plan-rows";
-import type { PlanRow } from "../going/plan-card/run-api";
+import { drewRows, type PagePlan, usePagePlan } from "../search/page/page-plan";
+import { drawnRows, rowPlace } from "../search/page/plan-places";
+import { ChangeLine, Chip, DocumentChange, Parts, Spinner } from "../search/plan-card/plan-parts";
+import { type RowView, rowView } from "../search/plan-card/plan-rows";
+import type { PlanRow } from "../search/plan-card/run-api";
 
 const NO_ROWS: readonly PlanRow[] = [];
 
