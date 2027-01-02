@@ -53,9 +53,10 @@ func scratchRows() app.Module {
 }
 
 const (
-	scratchOrigin = "https://dispatch.test"
-	ofACME        = "a-session-of-acme"
-	readOnly      = "a-reader"
+	scratchOrigin  = "https://dispatch.test"
+	ofACME         = "a-session-of-acme"
+	ofEveryProject = "a-session-of-every-project"
+	readOnly       = "a-reader"
 )
 
 type scratchForms struct {
@@ -63,7 +64,8 @@ type scratchForms struct {
 	caller           *ciphertokentest.Caller
 }
 
-func newScratchForms(t *testing.T) scratchForms {
+// newScratchForms serves the scratch operations and their rows, and the modules of more beside the operations.
+func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 	t.Helper()
 	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
 	live := ciphertoken.Introspection{
@@ -74,6 +76,8 @@ func newScratchForms(t *testing.T) scratchForms {
 	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", cipheroauth.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", cipheroauth.ProjectScopeNone, cipheroauth.ScopeRead
 	broker.Says(ofACME, writer)
+	writer.ProjectScope, writer.Projects = ciphertoken.ProjectScopePerson, nil
+	broker.Says(ofEveryProject, writer)
 	broker.Says(readOnly, reader)
 	serve := func(options ...apptest.Option) http.Handler {
 		database := storetest.Open(t)
@@ -84,7 +88,7 @@ func newScratchForms(t *testing.T) scratchForms {
 		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(brokerTokens(t, broker, database)))...).Mux
 	}
 	return scratchForms{
-		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
+		operations: serve(append(more, apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations))...),
 		rows:       serve(apptest.WithModule(scratchRows())),
 		caller:     caller,
 	}

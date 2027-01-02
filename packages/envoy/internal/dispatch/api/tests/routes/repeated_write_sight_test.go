@@ -79,9 +79,11 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 
 var stepsSentByAToken = []string{
 	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/assistant-runs/{id}: a run",
 	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/artifacts/{id}/asks: dry run",
+	"POST /api/v2/assistant-runs: a run",
 	"POST /api/v2/comments/{id}/direct-replies",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
@@ -99,6 +101,8 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/projects/{key}/legion-outages",
 	"POST /api/v2/projects/{key}/spec-check-results",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
+	"PUT /api/v2/assistant-runs/{id}/plan-review",
+	"PUT /api/v2/assistant-runs/{id}/reversal",
 	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
@@ -358,6 +362,8 @@ func repeatedWrites(of apitest.ProjectFixture) []repeatedWrite {
 		{"a comment on v2", "/api/v2/issues/" + of.Issue + "/comments", comment, true, true},
 		{"a question of the project", "/api/v2/going-requests", map[string]any{"words": "What of " + of.Key + "?", "project": of.Key}, true, false},
 		{"a question of every project", "/api/v2/going-requests", map[string]any{"words": "What of " + of.Key + " and the others?"}, false, false},
+		{"a question of the project at its own address", "/api/v2/assistant-runs", map[string]any{"kind": "question", "words": "What of " + of.Key + "?", "project": of.Key}, true, false},
+		{"a question of every project at its own address", "/api/v2/assistant-runs", map[string]any{"kind": "question", "words": "What of " + of.Key + " and the others?"}, false, false},
 	}
 }
 
@@ -655,7 +661,8 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 			t.Errorf("%s repeats %s: %d %s, want a refusal", other.name, write.name, again.Code, again.Body.String())
 		}
 	}
-	if want := []string{"an issue on v1", "an issue on v2", "a comment on v1", "a comment on v2", "a question of the project", "a question of every project"}; !slices.Equal(taken, want) {
+	if want := []string{"an issue on v1", "an issue on v2", "a comment on v1", "a comment on v2", "a question of the project", "a question of every project",
+		"a question of the project at its own address", "a question of every project at its own address"}; !slices.Equal(taken, want) {
 		t.Errorf("a named token of the project may send %q, want %q", taken, want)
 	}
 }
@@ -766,6 +773,7 @@ func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	statements := map[string]int{
 		"an issue on v1": 10, "an issue on v2": 10, "a comment on v1": 8, "a comment on v2": 8,
 		"a question of the project": 6, "a question of every project": 6,
+		"a question of the project at its own address": 6, "a question of every project at its own address": 6,
 	}
 	for _, write := range repeatedWrites(of) {
 		t.Run(write.name, func(t *testing.T) {

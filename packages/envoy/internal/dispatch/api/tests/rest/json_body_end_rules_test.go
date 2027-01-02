@@ -41,7 +41,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	issue := testserver.CreateTestIssue(t, handler, "CORE", "One JSON value")
 	ask := testserver.OpenAskAs(t, handler, issue, apitest.AgentSession, "Which one?")
-	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice"}
+	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice", "state": "stopped"}
 	contract := testserver.NewTourContract(t)
 	snapshot := func() string {
 		t.Helper()

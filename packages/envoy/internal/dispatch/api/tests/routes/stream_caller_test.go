@@ -22,7 +22,7 @@ func everyEventStreamIsAsked(t *testing.T, routes []core.ApiRouteForTest) {
 	if streams := eventStreamsOf(requestkit.MountRowForTest(onlyACase)); !slices.Equal(streams, []string{"/_test/asks/{id}/rewrites/stream"}) {
 		t.Errorf("an event stream that only a case serves is found as %q", streams)
 	}
-	asked := slices.Sorted(maps.Values(apitest.EventStreamsAsked))
+	asked := slices.Compact(slices.Sorted(maps.Values(apitest.EventStreamsAsked)))
 	if served := eventStreamsOf(routes); !slices.Equal(served, asked) {
 		t.Errorf("the routes declare the event streams %q, and TestAnEventStreamEndsOnceItsCallersSignInDoes has rows for %q", served, asked)
 	}

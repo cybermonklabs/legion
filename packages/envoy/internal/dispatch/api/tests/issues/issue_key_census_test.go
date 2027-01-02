@@ -300,13 +300,23 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 
 func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 	t.Helper()
-	reviewRow := issueKeyRow{
-		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
-		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
+	cases := []issueKeyCase{issueKeyReviewCase("/api/v2/going-runs/", "GOING_PLAN_REVIEW_INPUT"), issueKeyReviewCase("/api/v2/assistant-runs/", "INVALID_INPUT")}
+	for _, row := range issueKeyBodyRows() {
+		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+			issues.RunOnBase(t, row)
+		}})
 	}
-	cases := []issueKeyCase{{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+	return cases
+}
+
+func issueKeyReviewCase(address, refusedAs string) issueKeyCase {
+	reviewRow := issueKeyRow{
+		route: "PUT " + address + "{id}/plan-review", field: "rows[].values{}",
+		status: http.StatusBadRequest, code: refusedAs,
+	}
+	return issueKeyCase{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
-		w := testserver.NewCookieCommandWitness(t, tour.Database, false)
+		w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: tour.Database, Register: apptest.RegisterModules})
 		issue, blocker, replacement := tour.Issue(t), tour.Issue(t), tour.Issue(t)
 		path, _ := w.Propose(t, "Review an issue blocker", agentwire.PlanChange{
 			Tool: "dispatch_issue_blocker_add",
@@ -332,7 +342,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			t.Fatalf("the refused review changed the waiting plan: %+v", kept)
 		}
 		input.Rows[0].Values["blocked_by"] = apitest.CommandJSON(t, []string{replacement.Key})
-		accepted := apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/plan-review", input, "")
+		accepted := apitest.DispatchRequest(t, w.Alice, http.MethodPut, address+plan.Run+"/plan-review", input, "")
 		apitest.RequireCommandStatus(t, "review an existing replacement blocker", accepted, http.StatusOK)
 		reviewed := apitest.DecodeBody[goingplan.Plan](t, accepted)
 		var arguments struct {
@@ -342,13 +352,10 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
-	}}}
-	for _, row := range issueKeyBodyRows() {
-		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
-			issues.RunOnBase(t, row)
-		}})
-	}
-	return cases
+		// An approved run is queued, and the next case's witness claims the run that is queued first.
+		stopped := apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/assistant-runs/"+plan.Run, map[string]any{"state": "stopped"}, "")
+		apitest.RequireCommandStatus(t, "stop the approved run", stopped, http.StatusOK)
+	}}
 }
 
 type unbornIssues struct {
@@ -387,7 +394,7 @@ func (c *issueKeyTourCall) next(t *testing.T, deps core.Deps) (*api.ServerForTes
 	})
 	pid := issueKeyBackendPID(t, c.pool)
 	mux := http.NewServeMux()
-	c.served = api.RegisterForTest(mux, c.parent.Context(), deps)
+	c.served = apptest.RegisterModules(mux, c.parent.Context(), deps)
 	c.handler = mux
 	testcleanup.Add(c.parent, func() { testserver.WaitBackgroundOf(c.parent, c.served) })
 	return c.served, c.handler, pid

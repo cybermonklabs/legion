@@ -916,10 +916,15 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 			if rule.Anyone {
 				continue
 			}
-			authorities = append(authorities, authorityExtension{
+			extension := authorityExtension{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
-				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
-			})
+				Scopes: append([]string{}, rule.Scopes...), Alternative: rule.Alternative.String(),
+			}
+			if rule.Caller.Kind != routing.CallerUndeclared {
+				extension.Caller = requestkit.CallerKindName(rule.Caller.Kind)
+			}
+			extension.WriteScope = string(rule.Scope)
+			authorities = append(authorities, extension)
 		}
 		members["x-authorities"] = authorities
 	}
@@ -933,6 +938,8 @@ type authorityExtension struct {
 	Absent      bool     `json:"absent,omitempty"`
 	Scopes      []string `json:"scopes"`
 	Alternative string   `json:"alternative,omitempty"`
+	Caller      string   `json:"caller,omitempty"`
+	WriteScope  string   `json:"write_scope,omitempty"`
 }
 
 func CallerCodes() []apicode.Code {
@@ -1041,6 +1048,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 			if !requestkit.CallerNamesNoProject(p.Caller) {
 				codes = append(codes, apicode.ProjectScopeDeployment)
 			}
+		}
+		if slices.ContainsFunc(p.Authorities, func(rule routing.AuthorityRule) bool { return rule.Scope == routing.ScopeDeployment }) {
+			codes = append(codes, apicode.ProjectScopeDeployment)
 		}
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)

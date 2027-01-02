@@ -239,7 +239,7 @@ The handler declares another answer kind before header commitment:
   It has no total duration bound.
   An error, JSON or 304 answer on the same route remains whole.
 
-- Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget, which starts where the frame begins and covers its writes and its flush.
+- Each frame of an event stream (the streams of a question and of a run of the command bar, and the model-draft streams of a Rewrite and a Define) has one 10 s budget, which starts where the frame begins and covers its writes and its flush.
   The stream has no total duration bound, and a pause between its frames cuts nothing.
 
 - Each streamed listing (`GET /api/v1/issues` without a page, and `GET /api/v1/projects/{key}/artifacts`) ends every write at its own bound, counted from the listing's start.

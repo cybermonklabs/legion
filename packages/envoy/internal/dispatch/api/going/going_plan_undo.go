@@ -37,44 +37,48 @@ func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
-	id, reader, err := s.goingReplayReader(r)
-	if err != nil {
+	id, person, signIn, ok := s.signedGoingPerson(w, r)
+	if !ok {
+		return nil, false
+	}
+	if err := s.keptGoingReversal(r.Context(), id, person, signIn, body); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil, false
+	}
+	return body, true
+}
+
+func (s *Server) keptGoingReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, body []byte) error {
+	reader, err := s.goingReplayReader(ctx, id, person, signIn)
+	if err != nil {
+		return err
 	}
 	var held map[string]json.RawMessage
 	var heldRun string
 	var lines []struct{ Plan, Row int32 }
 	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
 		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
-		writeGoingRunNotFound(w, r)
-		return nil, false
+		return goingRunNotFound()
 	}
 	for key := range held {
 		switch key {
 		case "run", "lines", "write_recipients":
 		default:
-			writeGoingRunNotFound(w, r)
-			return nil, false
+			return goingRunNotFound()
 		}
 	}
 	if len(lines) == 0 {
-		return body, true
+		return nil
 	}
 	plans, rowNumbers := make([]int32, len(lines)), make([]int32, len(lines))
 	for i, line := range lines {
 		plans[i], rowNumbers[i] = line.Plan, line.Row
 	}
-	visible, err := storedGoingReversalVisible(r.Context(), reader, id, held["lines"], plans, rowNumbers)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
+	visible, err := storedGoingReversalVisible(ctx, reader, id, held["lines"], plans, rowNumbers)
+	if err == nil && !visible {
+		err = goingRunNotFound()
 	}
-	if !visible {
-		writeGoingRunNotFound(w, r)
-		return nil, false
-	}
-	return body, true
+	return err
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *PlanBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
@@ -179,8 +183,13 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.Body == nil || r.Body == http.NoBody {
 		return true
 	}
-	core.WriteError(w, r, apicode.GoingPlanReviewInput, "reversal does not take a request body")
+	refused := reversalTakesNoBody()
+	core.WriteError(w, r, refused.Code, refused.Message)
 	return false
+}
+
+func reversalTakesNoBody() *apicode.Refused {
+	return core.Errorf(apicode.GoingPlanReviewInput, "reversal does not take a request body")
 }
 
 const reversalMetAnother = "another write was in the way of this reversal; the same request goes on with the rest"
@@ -210,25 +219,33 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	if !requireAbsentReversalBody(w, r) {
 		return
 	}
-	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
-	var conflict *reversalConflict
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case errors.As(err, &conflict):
-		if conflict.ended != nil {
-			s.LogHandlerError(r, slog.LevelError, "dispatch: a reversal's row ended in a conflict", conflict.ended, "code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(conflict.ended))
-		}
-		if route, ok := core.MountedRoute(r.Context()); ok {
-			s.WriteConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		s.WriteHandlerError(w, r, conflict.refusal)
-	case err != nil:
+	undone, err := s.reverseGoingRunOf(r.Context(), w.Header(), id, person, signIn)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
-	default:
-		routing.WriteJSON(w, http.StatusOK, undone)
+		return
 	}
+	routing.WriteJSON(w, http.StatusOK, undone)
+}
+
+// reverseGoingRunOf undoes what run id changed. A conflict that stopped it after some of the rows is an answer that a
+// repeat changes, so it tells headers that no cache may keep it.
+func (s *Server) reverseGoingRunOf(ctx context.Context, headers http.Header, id string, person model.Actor, signIn core.GoingGrant) (goingplan.Undo, error) {
+	undone, err := s.undoGoingEffects(ctx, id, person, signIn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return goingplan.Undo{}, goingRunNotFound()
+	}
+	conflict, met := errors.AsType[*reversalConflict](err)
+	if !met {
+		return undone, err
+	}
+	if conflict.ended != nil {
+		s.LogHandlerError(new(http.Request).WithContext(ctx), slog.LevelError, "dispatch: a reversal's row ended in a conflict", conflict.ended, "code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(conflict.ended))
+	}
+	if route, ok := core.MountedRoute(ctx); ok {
+		s.WriteConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
+	}
+	headers.Set("Cache-Control", "no-store")
+	return goingplan.Undo{}, conflict.refusal
 }
 
 type goingReversal struct {

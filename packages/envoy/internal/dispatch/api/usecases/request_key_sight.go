@@ -103,7 +103,7 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
 	switch {
-	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
+	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held) && names != routing.KeptAssistantEnd:
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
 	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
@@ -145,6 +145,9 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		}
 		return nil
 	}
+	if names == routing.KeptAssistantStart || names == routing.KeptAssistantEnd {
+		return s.refuseKeptAssistant(w, r, names, held)
+	}
 	refused := held.Status != nil && !held.Succeeded()
 	if refused && names == routing.KeptBroadcast {
 		return s.refuseTitles(r)
@@ -155,7 +158,7 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		}
 		switch {
 		case names == routing.KeptRun && held.StoredSuccess() != nil:
-			return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
+			return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r.Context(), held.Response)
 		case names == routing.KeptAgent:
 			return s.refuseUnseenAgent(w, r)
 		}
@@ -210,6 +213,47 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+// refuseKeptAssistant judges the kept answer of a question or a run as the class of its own kind judges it. Where no
+// success is stored, there are no words to hold back, and either class asks for the writer alone.
+func (s *Server) refuseKeptAssistant(w http.ResponseWriter, r *http.Request, names routing.KeptAnswer, held core.HeldRequestKey) error {
+	stored, ends := held.StoredSuccess(), names == routing.KeptAssistantEnd
+	if stored == nil {
+		return s.refuseKept(w, r, routing.KeptRun, held)
+	}
+	var kept struct {
+		Question json.RawMessage `json:"question"`
+	}
+	if err := json.Unmarshal(stored, &kept); err != nil {
+		return errKeptUnjudged
+	}
+	switch isQuestion := len(kept.Question) > 0 && string(kept.Question) != "null"; {
+	case !isQuestion && ends:
+		return nil
+	case !isQuestion:
+		return s.refuseKept(w, r, routing.KeptRun, held)
+	case ends:
+		if err := s.RefuseOtherWriter(r, held); err != nil {
+			return err
+		}
+		caller, _, admitted := core.AdmittedCallerOf(r)
+		if !admitted {
+			return core.ErrNoAdmittedCaller
+		}
+		// The sight class of a route for the caller's own things reads no viewer, and KeptQuestion hides nothing without one.
+		r = core.RequestWithViewer(r, caller)
+		if _, err := s.RequestViewer(r.Context()); err != nil {
+			return err
+		}
+	}
+	held.Response = kept.Question
+	err := s.refuseKept(w, r, routing.KeptQuestion, held)
+	// A withdrawal stands also where its caller has lost the project since, and a 404 would say that it does not.
+	if refused := (*apicode.Refused)(nil); ends && errors.As(err, &refused) && refused.Code == apicode.ProjectNotFound {
+		return errKeptUnjudged
+	}
+	return err
 }
 
 func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error {

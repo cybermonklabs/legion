@@ -193,7 +193,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			read: latestVersionRead("version"), later: lengthenedSince,
 		},
 		{
-			at: []string{"PUT /going-runs/{id}/plan-review"},
+			at: []string{"PUT /going-runs/{id}/plan-review", "PUT /assistant-runs/{id}/plan-review"},
 			ready: func(t *testing.T, g *guarding) {
 				t.Helper()
 				g.record = g.mount.PathValues(g.built.Send.Target)["id"]
