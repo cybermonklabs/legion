@@ -2075,12 +2075,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  Before confirming a new placement on an assigned pull request, Dispatch requires a signed GitHub event for the current repository and pull identifiers, pull number, head, branch names and state.
+  This applies to an opening pull selected by the default plan and to an imported prepared placement on its first confirmation.
+  A repository rename preserves the verified identity, and a new repository using the former name cannot take that identity.
+  A GitHub read can advance the pull's update time while the signed facts still hold.
+  Confirmation can be retried when signed evidence is missing or a writer holds the pull lock.
   A seal closes a launch number that Dispatch never confirmed, and a sealed number counts as no launch: the launch after it is the first one, or the one right after the last confirmed launch, as if the number had not been used.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
   On an imported worktree the one exception is a merger that the import converted from the older workflow: it keeps its place there, but moves to an approved new head, as below.
   The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger or a generated retro.
-  For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
-  For a retro, it checks the repository name, the number and the head.
+  For each, Dispatch checks the assigned pull's signed facts as at a first launch.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A merger that the import converted from the older workflow takes no new place: the launch right after an ended one, also after a checkout mismatch, keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   It moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report.
@@ -2093,6 +2097,13 @@ The six share one module, which pins their dependency versions, and one image; t
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
+
+- Delivery intake can restore an assigned pull's missing or stale observation from a retained signed notification and its committed receipt.
+  A Dispatch sequence orders material changes to the pull facts and completed applications of signed notifications.
+  The intake can restore the mark when it applied a matching notification after the last material change, even if GitHub assigned the notification an earlier timestamp than a provider read.
+  During an upgrade, a pull whose current head is recorded as a former head in the same lifetime needs a new signed event when its available receipts predate this sequence.
+  Before the upgrade, provider reads could move a pull away from a signed head and back without recording a former head.
+  Without a former-head record or a retained conflicting signed event, that history leaves the same evidence as a pull that stayed at its signed head.
 
 - A merger that the import converted from the older workflow waits for the producer whose result binds its pull request.
   At each of its launches that producer's pass must stand, and no task whose result binds the pull request may be under way again or released with no result: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, a release can leave the producer's fix to the next take, and two writers must not work on one branch.

@@ -133,6 +133,7 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 				tasks = append(tasks, map[string]any{"id": "inspect", "role": "implementer", "merges": false})
 			}
 			rig.SetPlan(t, tasks...)
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, 73)
 			switch tc.name {
 			case "absent observation":
 				apitest.SeedExec(t, rig.Database, "remove the exact base observation", `
@@ -861,6 +862,7 @@ func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
 			{"id": "acceptance", "role": "acceptance", "needs": []string{"test", "review"}, "repository": repo, "pull_request": 73, "merges": true},
 		},
 	}), http.StatusOK)
+	observeSignedFixturePull(t, rig, repo, 73)
 	readCount, issueCount := calls.Load(), issueReads.Load()
 	selected := testserver.ReadOriginalPullWorkflow(t, rig)
 	if selected.Plan == nil || selected.Plan.ID != id || len(selected.PullRequests) != 1 || selected.OpeningPullRequest == nil {
@@ -888,9 +890,6 @@ func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
 		if p := result.Placement; p == nil || p.Repository != repo || p.PullRequest != 73 || p.Revision != apitest.TaskWorkflowHead ||
 			p.RepositoryID != repositoryID || p.PullID != pullID {
 			t.Fatalf("%s placement = %+v, want %s#73 at %s with ids %d/%d", role, p, repo, apitest.TaskWorkflowHead, repositoryID, pullID)
-		}
-		if role == "review" {
-			readCount++
 		}
 		if calls.Load() != readCount || issueReads.Load() != issueCount {
 			t.Fatalf("%s confirmation used %d issue reads and %d pull reads, want %d and %d",
@@ -974,18 +973,19 @@ func testOpeningPullDefaultRefusesAReplacement(t *testing.T, external string) {
 		update pull_request_heads set pull_repository_id = $1, pull_request_id = $2
 		where repo = $3 and number = $4`, repositoryID, pullID, repo, number)
 	unavailable := testserver.ServeOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
-	apitest.WantStatus(t, "refuse to bind while GitHub cannot verify the original opening pull",
-		rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusConflict)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, body),
+		http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	var launches int
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches
-		where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt).Scan(&launches); err != nil || launches != 0 || unavailable.Load() != 1 {
+		where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt).Scan(&launches); err != nil || launches != 0 || unavailable.Load() != 0 {
 		t.Fatalf("unproved opening launch: rows=%d, provider reads=%d, query error=%v", launches, unavailable.Load(), err)
 	}
 	restored := testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	observeSignedFixturePull(t, rig, repo, number)
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the restored opening pull",
 		rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
-	if p := confirmed.Placement; p == nil || p.PullID != pullID || p.RepositoryID != repositoryID || p.Revision != apitest.TaskWorkflowHead || restored.Load() != 1 {
-		t.Fatalf("restored launch placement = %+v, provider reads=%d, want original ids %d/%d at %s and one read",
+	if p := confirmed.Placement; p == nil || p.PullID != pullID || p.RepositoryID != repositoryID || p.Revision != apitest.TaskWorkflowHead || restored.Load() != 0 {
+		t.Fatalf("restored launch placement = %+v, provider reads=%d, want original ids %d/%d at %s and no provider reads",
 			p, restored.Load(), repositoryID, pullID, apitest.TaskWorkflowHead)
 	}
 	unavailable = testserver.ServeOriginalPull(t, rig, http.StatusServiceUnavailable, repo)
@@ -1102,6 +1102,7 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 				}
 			}
 			apitest.WantStatus(t, "select the plan of the open pull request", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, plan), http.StatusOK)
+			observeSignedFixturePull(t, rig, repo, 73)
 			read := func() workflowstore.TaskWorkflow {
 				t.Helper()
 				return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the task workflow",

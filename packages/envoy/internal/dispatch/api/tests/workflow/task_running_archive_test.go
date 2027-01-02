@@ -719,6 +719,7 @@ func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verifi
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	apitest.WriteHead(t, rig.Database, repo, pull, reported, "open", rig.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+	apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, pull)
 	doc := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
 		":::plan_task{#work role=\"implementer\"}\nComplete this open pull request.\n:::\n", "Retain the obsolete change.")
 	path := "/plans/" + uuid.NewString()

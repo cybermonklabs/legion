@@ -85,6 +85,10 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	}
 	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
 		func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+			if prior := write.review.assignedPlacement; prior != nil &&
+				(pull.Number != prior.PullRequest || !pull.MatchesIdentity(prior.RepositoryID, prior.PullID)) {
+				return workflowstore.TaskPullHead{}, conflictingReportPull(&pull, "the assigned pull identity changed during launch preparation")
+			}
 			return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
 		})
 	if err != nil {
@@ -115,7 +119,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, core.ErrReportStale
 		}
 		if identity.Known() {
-			current, err := readLockedTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
+			current, err := readLockedTaskPullHeadForPull(ctx, write.tx, report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest})
 			if err != nil {
 				return nil, err
 			}
@@ -217,31 +221,49 @@ func readLockedTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, n
 
 func readLockedTaskPullHeadForPull(ctx context.Context, tx pgx.Tx, pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 	if pull.RepositoryID == 0 && pull.PullID == 0 {
-		return readLockedTaskPullHead(ctx, tx, pull.Repository, pull.Number)
+		if err := lockTaskLaunchPullHead(ctx, tx, pull.Repository, pull.Number); err != nil {
+			return workflowstore.TaskPullHead{}, err
+		}
+		return workflowstore.ReadTaskPullHead(ctx, tx, pull.Repository, pull.Number)
 	}
 	found, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 	if err != nil || found.Repository == "" {
 		return found, err
 	}
-	if err := lockTaskPullHead(ctx, tx, found.Repository, pull.Number); err != nil {
+	if err := lockTaskLaunchPullHead(ctx, tx, found.Repository, pull.Number); err != nil {
 		return workflowstore.TaskPullHead{}, err
 	}
 	current, err := workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
-	if err == nil && !strings.EqualFold(current.Repository, found.Repository) {
-		return workflowstore.TaskPullHead{}, core.ErrReportStale
+	if err == nil && current.Repository != "" && !strings.EqualFold(current.Repository, found.Repository) {
+		return workflowstore.TaskPullHead{}, taskLaunchPullLockUnavailable()
 	}
 	return current, err
 }
 
 func lockTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) error {
+	locked, err := tryLockTaskPullHead(ctx, tx, repository, number)
+	if err == nil && !locked {
+		return core.ErrReportStale
+	}
+	return err
+}
+
+func lockTaskLaunchPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) error {
+	locked, err := tryLockTaskPullHead(ctx, tx, repository, number)
+	if err == nil && !locked {
+		return taskLaunchPullLockUnavailable()
+	}
+	return err
+}
+
+func taskLaunchPullLockUnavailable() error {
+	return core.Errorf(apicode.RunReportPullIdentityUnavailable,
+		"Dispatch could not lock the current pull request observation. Confirm the launch again.")
+}
+
+func tryLockTaskPullHead(ctx context.Context, tx pgx.Tx, repository string, number int) (bool, error) {
 	var locked bool
 	err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+store.PullRequestHeadLockKey+`)
 		from (values ($2::bigint)) pr(number)`, repository, number).Scan(&locked)
-	if err != nil {
-		return err
-	}
-	if !locked {
-		return core.ErrReportStale
-	}
-	return nil
+	return locked, err
 }

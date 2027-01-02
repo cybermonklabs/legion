@@ -53,19 +53,20 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool        *store.Pool
-	github      *githubapp.Client
-	events      *events.Broker
-	windowRepos []string
-	windowCI    CIRecords
-	cancels     []cancel.Entry
-	pushes      ArchitectureImports
-	settings    *SettingsCache
-	attributor  *Attributor
-	records     heldRecordWatch
-	openHeads   openHeadMarks
-	projections *ProjectionTimer
-	outcomes    *EventOutcomes
+	pool                 *store.Pool
+	github               *githubapp.Client
+	events               *events.Broker
+	windowRepos          []string
+	windowCI             CIRecords
+	cancels              []cancel.Entry
+	pushes               ArchitectureImports
+	settings             *SettingsCache
+	attributor           *Attributor
+	records              heldRecordWatch
+	openHeads            openHeadMarks
+	projections          *ProjectionTimer
+	outcomes             *EventOutcomes
+	signedLaunchRecovery signedLaunchCursor
 	heldDurable
 }
 
@@ -211,22 +212,38 @@ const pushSourceTimeout = 5 * time.Second
 // rather than ignored because it is the only live-update path for the fork case, which does reach
 // it.
 //
-// While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
-// take-over starts and which stops with the hold or with ctx, and the marking each take-over starts
-// (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
-// client nor the pool under them.
+// Each bind recovers launch observations from retained pull deliveries that intake already applied.
+// Run waits for the recovery, CI record watch and open-head marking before it returns.
 func (in *Intake) Run(ctx context.Context) {
-	in.tuning.runBeforeSettingsWait()
-	select {
-	case <-in.settings.Read():
-	case <-ctx.Done():
-		return
+	if in.settings != nil {
+		in.tuning.runBeforeSettingsWait()
+		select {
+		case <-in.settings.Read():
+		case <-ctx.Done():
+			return
+		}
 	}
+	var recovering sync.WaitGroup
 	in.bound = func() {
-		in.openHeads.start(ctx, in.hold)
-		in.records.start(ctx, in.hold)
+		if in.settings != nil {
+			in.openHeads.start(ctx, in.hold)
+			in.records.start(ctx, in.hold)
+		}
+		in.mu.Lock()
+		handling := in.delivering.handling
+		in.mu.Unlock()
+		recovering.Go(func() {
+			recovery, cancel := context.WithCancel(handling)
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			if err := in.recoverSignedLaunchObservations(recovery); err != nil && recovery.Err() == nil {
+				in.tuning.log.Warn("dispatch delivery: recover retained signed launch observations", "error", err)
+			}
+		})
 	}
 	in.run(ctx)
+	recovering.Wait()
 	in.openHeads.running.Wait()
 	in.records.running.Wait()
 }

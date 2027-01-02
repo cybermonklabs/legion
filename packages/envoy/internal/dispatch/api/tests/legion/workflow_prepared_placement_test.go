@@ -36,6 +36,7 @@ type preparedPlacementFixture struct {
 func newPreparedPlacementFixture(t *testing.T) preparedPlacementFixture {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
+	rig.ServeRepositoryRead(apitest.PreparedFixtureRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.PreparedFixtureRepo)
 	f := preparedPlacementFixture{
 		TaskWorkflowRig: rig, importID: uuid.NewString(), planID: uuid.NewString(), attempt: uuid.NewString(), team: uuid.NewString(),
@@ -136,6 +137,22 @@ func (f preparedPlacementFixture) observePullWithIDs(t *testing.T, repository, h
 		PullRepositoryID: repositoryID, PullRequestID: pullID,
 		BaseRef: "main", State: state, IssueKey: owner, AttributionComplete: attributed, AttributionSource: "branch",
 		VerifiedHeadRepository: repository, EventAt: &at, CheckedAt: &at, URL: "https://github.com/acme/widgets/pull/47",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f preparedPlacementFixture) observePullEvent(t *testing.T) {
+	t.Helper()
+	placement := f.want
+	placement.RepositoryID, placement.PullID = apitest.TestPullIDs(placement.Repository, placement.PullRequest)
+	at := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
+		Repo: placement.Repository, Number: placement.PullRequest, HeadSHA: placement.Revision, HeadRef: "legion/" + f.Issue.Key + ".d",
+		PullRepositoryID: placement.RepositoryID, PullRequestID: placement.PullID, BaseRef: "main", State: "open",
+		IssueKey: &f.Issue.Key, AttributionComplete: true, AttributionSource: "branch",
+		VerifiedHeadRepository: placement.Repository, EventAt: &at, FromEvent: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", placement.Repository, placement.PullRequest),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -383,6 +400,131 @@ func TestPreparedPlacementRefusesOutOfScopeImport(t *testing.T) {
 	}
 }
 
+func TestPreparedPlacementRequiresSignedObservationForFirstConfirmation(t *testing.T) {
+	t.Parallel()
+	f := newPreparedPlacementFixture(t)
+	f.body["plan"].(map[string]any)["tasks"].([]map[string]any)[1]["role"] = "tester"
+	f.Github.RejectRequests(t)
+	want := f.want
+	want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
+	f.queued["prepared_placement"] = want
+	f.importWorkflow(t, 1)
+	binding := f.binding(t)
+	path := "/runs/" + f.attempt + "/launches/1"
+	ask := func() *httptest.ResponseRecorder {
+		t.Helper()
+		binding.ReadinessRevision = f.LaunchRevision(t, f.attempt)
+		return f.Call(t, http.MethodPut, path, f.Daemon, binding)
+	}
+	checkPending := func() {
+		t.Helper()
+		apitest.RequireRefused(t, ask(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+		f.launchCount(t, 0)
+	}
+	checkPending()
+	f.observePull(t, want.Repository, want.Revision, "open", &f.Issue.Key, true)
+	checkPending()
+
+	f.observePullEvent(t)
+	checkConfirmed := func(step string) {
+		t.Helper()
+		answer := apitest.WantStatus(t, step, ask(), http.StatusOK)
+		if got := apitest.DecodeBody[report.Confirmation](t, answer); got.Placement == nil || *got.Placement != want {
+			t.Fatalf("%s returned placement %+v, want %+v", step, got.Placement, want)
+		}
+		f.launchCount(t, 1)
+	}
+	checkConfirmed("confirm on the signed observation")
+	apitest.SeedExec(t, f.Database, "remove signed evidence after saving the binding", `
+		update pull_request_heads set signed_launch_observation = null where repo = $1 and number = $2`,
+		want.Repository, want.PullRequest)
+	checkConfirmed("replay the saved confirmation")
+}
+
+func TestPreparedLaunchWithAReplacementRepositoryCannotAdoptIt(t *testing.T) {
+	t.Parallel()
+	f := newPreparedPlacementFixture(t)
+	f.importWorkflow(t, 1)
+	binding := f.binding(t)
+	repositoryID, pullID := apitest.TestPullIDs(f.want.Repository, f.want.PullRequest)
+	at := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
+		Repo: f.want.Repository, Number: f.want.PullRequest, HeadSHA: f.want.Revision, HeadRef: "legion/" + f.Issue.Key + ".d",
+		PullRepositoryID: repositoryID + 1, PullRequestID: pullID + 1, BaseRef: "main", State: "open",
+		IssueKey: &f.Issue.Key, AttributionComplete: true, AttributionSource: "branch",
+		VerifiedHeadRepository: f.want.Repository, EventAt: &at, FromEvent: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response := f.Call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding)
+	f.launchCount(t, 0)
+	apitest.RequireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+}
+
+func TestPreparedReviewerFirstConfirmationStoresBothProvedIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		identified, opening bool
+	}{
+		{name: "missing imported IDs"},
+		{name: "imported IDs", identified: true},
+		{name: "identified opening pull", identified: true, opening: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newPreparedPlacementFixture(t)
+			want := f.want
+			want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
+			if tc.identified {
+				f.queued["prepared_placement"] = want
+			}
+			if tc.opening {
+				plan := f.body["plan"].(map[string]any)
+				task := plan["tasks"].([]map[string]any)[1]
+				delete(task, "needs")
+				delete(f.queued, "inputs")
+				plan["tasks"] = []map[string]any{task}
+				f.body["attempts"] = []map[string]any{f.queued}
+				apitest.SeedExec(t, f.Database, "record the issue's original opening pull", `
+					update events set payload = jsonb_set(payload, '{opening_github_reference}',
+						jsonb_build_object('repository', $2::text, 'number', $3::int, 'kind', 'pull_request',
+							'repository_id', $4::bigint, 'pull_id', $5::bigint))
+					where issue_key = $1 and type = 'issue.created'`,
+					f.Issue.Key, want.Repository, want.PullRequest, want.RepositoryID, want.PullID)
+			}
+			f.importWorkflow(t, 1)
+			f.observePullEvent(t)
+			binding := f.binding(t)
+			path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
+			ask := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return f.Call(t, http.MethodPut, path, f.Daemon, binding)
+			}
+			check := func(description string) {
+				t.Helper()
+				confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, description, ask(), http.StatusOK))
+				if confirmed.Placement == nil || *confirmed.Placement != want {
+					t.Fatalf("placement = %+v, want %+v", confirmed.Placement, want)
+				}
+			}
+			before := f.Github.Requests()
+			check("confirm a prepared reviewer on the signed pull")
+			binding.Session = f.Worker(t, "prepared-review-with-signed-identity").Token
+			check("attach the reviewer to its exact binding")
+			if calls := f.Github.Requests() - before; calls != 0 {
+				t.Fatalf("confirming and attaching the prepared reviewer made %d GitHub requests, want zero", calls)
+			}
+			var saved report.Placement
+			if err := f.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+				where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, f.attempt).Scan(&saved); err != nil || saved != want {
+				t.Fatalf("stored placement = %+v, want %+v (%v)", saved, want, err)
+			}
+			f.launchCount(t, 1)
+		})
+	}
+}
+
 func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"absent", "matching", "moved", "closed", "foreign", "unattributed", "fork", "moved_under_another_spelling",
@@ -406,9 +548,9 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			}
 			switch name {
 			case "absent":
-				status = http.StatusOK
+				status = http.StatusServiceUnavailable
 			case "matching":
-				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
+				f.observePullEvent(t)
 				recordBase(observedBase)
 				wantBase = observedBase
 				status = http.StatusOK
@@ -436,15 +578,27 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			}
 			path := "/runs/" + f.attempt + "/launches/1"
 			res := apitest.WantStatus(t, "confirm the prepared task launch", f.Call(t, http.MethodPut, path, f.Daemon, binding), status)
+			if name == "absent" {
+				apitest.RequireRefused(t, res, status, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+				var heads, subjects int
+				if err := f.Database.Pool.QueryRow(t.Context(), `select
+					(select count(*) from pull_request_heads where lower(repo) = $1 and number = $2),
+					(select count(*) from workflow_task_pull_requests where issue_key = $3)`,
+					apitest.PreparedFixtureRepo, preparedPlacementNumber, issue).Scan(&heads, &subjects); err != nil || heads != 0 || subjects != 0 {
+					t.Fatalf("refusal left %d pull heads and %d subject bindings (error %v), want none", heads, subjects, err)
+				}
+			}
 			if status != http.StatusOK {
 				f.launchCount(t, 0)
 				return
 			}
+			want := f.want
+			want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
 			assertPlacement := func() {
 				t.Helper()
 				got := apitest.DecodeBody[report.Confirmation](t, res)
-				if got.Placement == nil || *got.Placement != f.want {
-					t.Fatalf("launch placement = %+v, want %+v", got.Placement, f.want)
+				if got.Placement == nil || *got.Placement != want {
+					t.Fatalf("launch placement = %+v, want %+v", got.Placement, want)
 				}
 				if got.ReviewBase != wantBase {
 					t.Fatalf("prepared launch review base = %q, want %q", got.ReviewBase, wantBase)
@@ -452,25 +606,7 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			}
 			assertPlacement()
 			f.launchCount(t, 1)
-			if name == "matching" {
-				recordBase(preparedMovedHead)
-				binding.Session = f.Worker(t, "session-prepared-launch").Token
-				res = apitest.WantStatus(t, "attach after the pull's observed base changes", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
-				assertPlacement()
-				f.launchCount(t, 1)
-			}
-			if name != "absent" {
-				return
-			}
-			var heads, subjects int
-			if err := f.Database.Pool.QueryRow(t.Context(), `select
-				(select count(*) from pull_request_heads where lower(repo) = $1 and number = $2),
-				(select count(*) from workflow_task_pull_requests where issue_key = $3)`,
-				apitest.PreparedFixtureRepo, preparedPlacementNumber, issue).Scan(&heads, &subjects); err != nil || heads != 0 || subjects != 0 {
-				t.Fatalf("confirmation produced %d pull heads and %d subject bindings (error %v), want none", heads, subjects, err)
-			}
-			f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
-			recordBase(observedBase)
+			recordBase(preparedMovedHead)
 			binding.Session = f.Worker(t, "session-prepared-launch").Token
 			wrong := binding
 			wrong.BindingID = uuid.NewString()
@@ -511,12 +647,17 @@ func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
 			}
 			f.observePullWithIDs(t, repository, head, "open", &f.Issue.Key, true, repoID, pullID)
 			if cause == "pull identity is incomplete" {
-				apitest.SeedExec(t, f.Database, "remove the observed original IDs while retaining the current head", `
-					update pull_request_heads set pull_repository_id = null, pull_request_id = null
+				apitest.SeedExec(t, f.Database, "retain the head without an identified and attributed observation", `
+					update pull_request_heads set pull_repository_id = null, pull_request_id = null,
+						issue_key = null, attribution_complete = false
 					where repo = $1 and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber)
 			}
 			refused := f.Call(t, http.MethodPut, path, f.Daemon, binding)
-			apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			status, code := http.StatusConflict, "RUN_REPORT_CONFLICT"
+			if cause == "pull identity is incomplete" {
+				status, code = http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE"
+			}
+			apitest.RequireRefused(t, refused, status, code)
 			_, reason := testserver.RefusalOf(t, refused)
 			pull := fmt.Sprintf("pull request #%d", preparedPlacementNumber)
 			if !strings.Contains(reason, pull) || !strings.Contains(reason, cause) {
@@ -527,12 +668,7 @@ func TestPreparedPlacementRefusalNamesThePullAndCause(t *testing.T) {
 				t.Fatal("refused confirmation changed the prepared import")
 			}
 
-			apitest.SeedExec(t, f.Database, "restore the current exact observation before repeating the request", `
-				update pull_request_heads set head_sha = $3, pull_repository_id = $4, pull_request_id = $5,
-					verified_head_repository = repo, verified_repository_head_sha = $3, verified_repository_event_at = event_at,
-					verified_repository_pull_repository_id = $4, verified_repository_pull_request_id = $5
-				where repo = $1 and number = $2`,
-				apitest.PreparedFixtureRepo, preparedPlacementNumber, preparedFixtureHead, prepared.RepositoryID, prepared.PullID)
+			f.observePullEvent(t)
 			binding.ReadinessRevision = f.LaunchRevision(t, f.attempt)
 			accepted := apitest.WantStatus(t, "confirm after Dispatch records the original pull",
 				f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
@@ -563,13 +699,14 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 		{name: "observation supplies a missing repository ID", imported: pullAlone, observed: whole, want: whole, recheck: true},
 		{name: "observation supplies both missing IDs", observed: whole, want: whole, recheck: true},
 		{name: "renamed observation supplies a missing repository ID", imported: pullAlone, observed: whole, want: whole, recheck: true, renamed: true},
+		{name: "renamed observation supplies a missing pull ID", imported: repositoryAlone, observed: whole, want: whole, renamed: true},
 		{name: "partial import without a repository ID waits", imported: pullAlone, refusal: pending},
 		{name: "observed repository conflicts with the import", imported: identity{repository: repositoryID + 1}, observed: whole, refusal: conflict},
 		{name: "observed pull conflicts with the import", imported: identity{pull: pullID + 1}, observed: whole, refusal: conflict},
 		{name: "import supplies both IDs, after a launch that Dispatch never got", imported: whole, want: whole, sealed: true},
 		{name: "observation supplies both missing IDs, after a launch that Dispatch never got", observed: whole, want: whole, recheck: true, sealed: true},
 		{name: "observed pull conflicts with the import, after a launch that Dispatch never got", imported: identity{pull: pullID + 1}, observed: whole, refusal: conflict, sealed: true},
-		{name: "a tester keeps its imported repository ID only", role: "tester", imported: repositoryAlone, observed: whole, want: repositoryAlone},
+		{name: "a tester supplies a missing pull ID", role: "tester", imported: repositoryAlone, observed: whole, want: whole},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -668,6 +805,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				f.launchCount(t, 0)
 				return
 			}
+			observe(whole, true)
 			confirm("confirm before the session starts", true)
 			if !tc.recheck {
 				return
@@ -791,13 +929,23 @@ func TestAnImportedTesterCanReportWithOnlyItsLaunchPullID(t *testing.T) {
 	prepared.PullID = pullID
 	f.queued["prepared_placement"] = prepared
 	f.importWorkflow(t, 1)
+	f.observePullEvent(t)
 	binding := f.binding(t)
 	worker := f.Worker(t, "session-prepared-tester")
 	binding.Session = worker.Token
-	response := apitest.WantStatus(t, "confirm the imported tester launch",
-		f.Call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding), http.StatusOK)
-	if got := apitest.DecodeBody[report.Confirmation](t, response); got.Placement == nil || *got.Placement != prepared {
-		t.Fatalf("tester launch placement = %+v, want %+v", got.Placement, prepared)
+	path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
+	result := f.Call(t, http.MethodPut, path, f.Daemon, binding)
+	want := prepared
+	want.RepositoryID = repositoryID
+	if got := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the imported tester launch", result, http.StatusOK)); got.Placement == nil || *got.Placement != want {
+		t.Fatalf("first tester launch placement = %+v, want %+v", got.Placement, want)
+	}
+	apitest.SeedExec(t, f.Database, "restore a confirmation saved by a server that kept the partial prepared identity", `
+		update workflow_run_launches set placement = placement - 'repository_id'
+		where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, f.attempt)
+	result = f.Call(t, http.MethodPut, path, f.Daemon, binding)
+	if got := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the partial historical confirmation", result, http.StatusOK)); got.Placement == nil || *got.Placement != prepared {
+		t.Fatalf("replayed tester launch placement = %+v, want %+v", got.Placement, prepared)
 	}
 
 	facts := report.Facts{Summary: "The checks passed", Verdict: "pass", Commit: prepared.Revision, Body: "{}"}
@@ -834,13 +982,13 @@ func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 	t.Parallel()
 	f := newPreparedPlacementFixture(t)
 	f.importWorkflow(t, 1)
+	f.observePullEvent(t)
 	binding := f.binding(t)
 	path := "/runs/" + f.attempt + "/launches/1"
-	apitest.WantStatus(t, "confirm before observing the pull or starting the session", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
+	apitest.WantStatus(t, "confirm on the signed observation before starting the session", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
 	f.launchCount(t, 1)
 
 	issue := f.Issue.Key
-	f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
 	result, err := f.Database.Pool.Exec(t.Context(), `update workflow_task_slots set readiness_revision = readiness_revision + 1
 		where issue_key = $1 and attempt = $2::uuid`, issue, f.attempt)
 	if err != nil || result.RowsAffected() != 1 {
@@ -853,8 +1001,10 @@ func TestPreparedPlacementAttachesAtCurrentReadiness(t *testing.T) {
 	binding.ReadinessRevision = f.LaunchRevision(t, f.attempt)
 	res := apitest.WantStatus(t, "attach the session to the original binding at current readiness", f.Call(t, http.MethodPut, path, f.Daemon, binding), http.StatusOK)
 	got := apitest.DecodeBody[report.Confirmation](t, res)
-	if got.Placement == nil || *got.Placement != f.want {
-		t.Fatalf("launch placement = %+v, want %+v", got.Placement, f.want)
+	want := f.want
+	want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
+	if got.Placement == nil || *got.Placement != want {
+		t.Fatalf("launch placement = %+v, want %+v", got.Placement, want)
 	}
 	var session string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select session from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`,
@@ -906,7 +1056,7 @@ func TestPreparedPlacementReplaysItsPreMigrationConfirmation(t *testing.T) {
 	want.RepositoryID, want.PullID = apitest.TestPullIDs(want.Repository, want.PullRequest)
 	f.queued["prepared_placement"] = want
 	f.importWorkflow(t, 1)
-	f.observePullWithIDs(t, want.Repository, want.Revision, "open", &f.Issue.Key, true, want.RepositoryID, want.PullID)
+	f.observePullEvent(t)
 	binding := f.binding(t)
 	binding.Session = f.Worker(t, "session-pre-migration-launch").Token
 	path := "/runs/" + f.attempt + "/launches/1" + apitest.DurableReportBind
@@ -919,7 +1069,8 @@ func TestPreparedPlacementReplaysItsPreMigrationConfirmation(t *testing.T) {
 	}
 	confirm("confirm the identified prepared launch")
 	apitest.SeedExec(t, f.Database, "restore only the pre-migration repository observation", `
-		update pull_request_heads set verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+		update pull_request_heads set verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null,
+			signed_launch_observation = null
 		where repo = $1 and number = $2`, want.Repository, want.PullRequest)
 	confirm("replay the exact confirmation with pre-migration proof")
 	apitest.SeedExec(t, f.Database, "leave the head repository unanswered", `

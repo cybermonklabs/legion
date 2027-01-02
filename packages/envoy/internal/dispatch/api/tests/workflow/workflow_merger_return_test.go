@@ -110,6 +110,7 @@ func checkedSettlement(t *testing.T, f testserver.TaskSettlementFixture, more ..
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	blocks := apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner.")
 	for _, check := range more {
 		blocks += "\n" + apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary+` ci_check="CI / `+check+`" branches="checked"`, "Check "+check+".")
@@ -175,14 +176,16 @@ func TestGeneratedMergerConfirmationRequiresTheOriginalPullIdentity(t *testing.T
 			}
 			if changed == "missing original observation identity" {
 				setIdentity(nil, nil)
+				apitest.RequireRefused(t, request(), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 			} else {
 				setIdentity(repositoryID+1, apitest.TestPullID(repositoryID+1, apitest.SettlementPull))
+				apitest.RequireRefused(t, request(), http.StatusConflict, "RUN_REPORT_CONFLICT")
 			}
-			apitest.WantStatus(t, "refuse a fresh merger without the original provider identity", request(), http.StatusConflict)
 			if launches := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).Launches; len(launches) != 0 {
 				t.Fatalf("unproved identity left a merger launch: %+v", launches)
 			}
 			setIdentity(repositoryID, pullID)
+			apitest.HoldFixtureSignedLaunchObservation(t, m.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the original pull", request(), http.StatusOK))
 			if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
 				t.Fatalf("the bound merger lost the original pull identity: %+v", p)
@@ -209,6 +212,7 @@ func (m boundMergerFixture) observeHead(t *testing.T, head string) {
 		update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`,
 		apitest.SettlementRepo, apitest.SettlementPull, head)
 	apitest.VerifyFixturePullRepository(t, m.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.HoldFixtureSignedLaunchObservation(t, m.Database, apitest.SettlementRepo, apitest.SettlementPull)
 }
 
 func (m boundMergerFixture) returnFacts(t *testing.T) report.Facts {
@@ -1379,6 +1383,7 @@ func testAMergerRelaunchedAtAMovedHead(t *testing.T, launch int) {
 		apitest.SeedExec(t, m.Database, "store the pull ID of the named pull request", `
 			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
 			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
+		apitest.HoldFixtureSignedLaunchObservation(t, m.Database, apitest.SettlementRepo, apitest.SettlementPull)
 		worker := m.Worker(t, "session-relaunched-merger")
 		return m.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", m.merger, launch)+apitest.DurableReportBind, m.Daemon, report.Binding{
 			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),

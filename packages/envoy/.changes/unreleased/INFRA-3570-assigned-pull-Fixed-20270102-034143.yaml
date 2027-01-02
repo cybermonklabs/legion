@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  Dispatch requires signed GitHub pull facts before saving a new placement for a task assigned a pull,
+  including an opening pull selected by the default plan or a first imported placement.
+  Repository renames preserve the pull identity. An exact assignment confirmation using a reused former name is refused.
+  Direct review reports must name the assigned pull when they include a pull request.
+  Launch confirmation can retry while a pull update is in progress.
+  A GitHub refresh preserves signed evidence when the pull facts still match.
+  Dispatch can recover signed evidence for open and merged pulls from retained webhook notifications during rollout.
+  If the matching notification has expired, update the pull on GitHub and retry after Dispatch receives the event.
+time: 2027-01-02T03:41:43Z

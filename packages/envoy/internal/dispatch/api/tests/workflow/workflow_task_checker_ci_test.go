@@ -280,6 +280,7 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, d.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, d.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	apitest.HoldFixtureSignedLaunchObservation(t, d.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	verification := testserver.CreateIssueDocument(t, d.Handler, d.Issue.Key, "verification.md",
 		apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner.")+"\n"+
 			apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="checked"`, "Exercise the delivered change."))

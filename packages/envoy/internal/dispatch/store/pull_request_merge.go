@@ -214,6 +214,17 @@ var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.ba
 const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc nulls last,
 	(p.base_ref <> '') desc, p.repo collate "C"`
 
+// PullRequestLaunchFacts is the tuple a signed event must confirm for a launch.
+const PullRequestLaunchFacts = `jsonb_build_array(h.number, h.pull_repository_id, h.pull_request_id,
+	h.head_sha, h.head_ref, h.base_ref, h.state)`
+
+// RecordedPullRequestLaunchFacts reads the facts in a saved observation without its repository spelling and signed event time.
+const RecordedPullRequestLaunchFacts = `(h.signed_launch_observation - 8 - 0)`
+
+// PullRequestLaunchObservation is the saved observation shape, including its repository spelling and event time.
+const PullRequestLaunchObservation = `jsonb_build_array(lower(h.repo)) || ` + PullRequestLaunchFacts +
+	` || jsonb_build_array(extract(epoch from h.event_at))`
+
 // PullRequestRepositoryProof describes whether the observation at h belongs
 // to its own repository. A false value records a negative observation, and
 // null means there is no current repository observation.

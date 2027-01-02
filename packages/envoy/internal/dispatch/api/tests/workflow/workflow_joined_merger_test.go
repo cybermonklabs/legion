@@ -321,6 +321,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			openPull(apiPull, "joined-gate-api", apiHead, base)
 			openPull(runnerPull, runnerBranch, runnerHead, runnerReviewBase)
 			openPull(joinPull, sinkBranch, joinHead, base)
+			apitest.HoldFixtureSignedLaunchObservation(t, f.Database, repo, joinPull)
 			t.Logf("%s %s#%d base=%s head=%s API=%s runner=%s", f.Issue.Key, repo, joinPull, base, joinHead, apiHead, runnerHead)
 
 			runnerCheckTask, runnerCheckRole := "runner-review", "reviewer"
@@ -1475,6 +1476,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				push(sinkBranch, next)
 				pushJoined(next)
 				apitest.VerifyFixturePullRepository(t, f.Database, repo, joinPull)
+				apitest.HoldFixtureSignedLaunchObservation(t, f.Database, repo, joinPull)
 				assertStanding("after observing the new sink head", next, currentWorkflow())
 				assertCarries("before verifying the new head", next, tc.wantCarries, nil)
 				t.Logf("observed %s#%d at %s with protected main %s and original sink reports on %s", repo, joinPull, next, currentBase, joinHead)

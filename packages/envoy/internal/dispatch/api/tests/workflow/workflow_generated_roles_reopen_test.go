@@ -89,6 +89,7 @@ func (r reopenRig) deliver(t *testing.T, m reopenMerge) string {
 	})
 	apitest.WriteKnownMergeOnBase(t, r.Database, apitest.SettlementRepo, m.number, m.head, r.Issue.Key, "main", m.landed)
 	apitest.VerifyFixturePullRepository(t, r.Database, apitest.SettlementRepo, m.number)
+	apitest.HoldFixtureSignedLaunchObservation(t, r.Database, apitest.SettlementRepo, m.number)
 	if !apitest.TaskAttemptIn(t, r.Workflow(t), attempt).Delivered {
 		t.Fatalf("the protected merge of %s did not deliver its attempt %s", m.task, attempt)
 	}
@@ -295,6 +296,7 @@ func TestAPlanEditKeepsItsInputCheckAndRetainedWork(t *testing.T) {
 			implementation := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "work"))
 			implementer := r.Worker(t, "session-reopen-work")
 			receipt := r.ReportFor(t, implementation, r.ConfirmAt(t, implementation, implementer, source.head), implementer, source.published("Published the work"))
+			observeSignedFixturePull(t, r.TaskWorkflowRig, apitest.SettlementRepo, source.pull)
 			checked := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "check"))
 			worker := r.Worker(t, "session-reopen-check")
 			binding := r.ConfirmAt(t, checked, worker, source.head)

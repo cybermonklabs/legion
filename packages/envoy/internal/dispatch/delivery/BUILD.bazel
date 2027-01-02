@@ -96,6 +96,7 @@ go_library(
         "reconcile_testhooks.go",
         "repository_branches.go",
         "settings_cache.go",
+        "signed_launch_recovery.go",
         "stale_heads.go",
         "store.go",
         "store_testhooks.go",

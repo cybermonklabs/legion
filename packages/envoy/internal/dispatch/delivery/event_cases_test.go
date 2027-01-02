@@ -186,18 +186,19 @@ var eventTables = []struct{ name, key string }{
 
 var (
 	ownOfEachRun = map[string]bool{
-		"check_state_pull_scope_owed.generation":  true,
-		"check_states_owed.id":                    true,
-		"events.id":                               true,
-		"issue_last_event.last_event_id":          true,
-		"merge_group_cancel_events.id":            true,
-		"merge_window_dispatch_changes.id":        true,
-		"merge_window_dispatch_changes.source_id": true,
-		"merge_window_events.id":                  true,
-		"pull_request_heads.read_inputs_digest":   true,
-		"pull_request_heads.unread_marks":         true,
-		"pull_request_window_checks.version":      true,
-		"pull_request_window_facts.queue_request": true,
+		"check_state_pull_scope_owed.generation":       true,
+		"check_states_owed.id":                         true,
+		"events.id":                                    true,
+		"issue_last_event.last_event_id":               true,
+		"merge_group_cancel_events.id":                 true,
+		"merge_window_dispatch_changes.id":             true,
+		"merge_window_dispatch_changes.source_id":      true,
+		"merge_window_events.id":                       true,
+		"pull_request_heads.read_inputs_digest":        true,
+		"pull_request_heads.signed_launch_facts_order": true,
+		"pull_request_heads.unread_marks":              true,
+		"pull_request_window_checks.version":           true,
+		"pull_request_window_facts.queue_request":      true,
 	}
 	marksOfAnIssue = map[string]bool{"check_state_pull_scope_owed": true, "check_states_owed": true}
 )
@@ -212,13 +213,30 @@ func databaseFacts(t *testing.T, pool *store.Pool, number int) map[string][]stri
 			t.Fatalf("read %s of #%d: %v", table.name, number, err)
 		}
 		stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-			values, err := row.Values()
-			if err != nil {
+			columns := row.FieldDescriptions()
+			targets := make([]any, len(columns))
+			for i, column := range columns {
+				switch column.DataTypeOID {
+				case pgtype.JSONOID, pgtype.JSONBOID:
+					targets[i] = new([]byte)
+				default:
+					targets[i] = new(any)
+				}
+			}
+			if err := row.Scan(targets...); err != nil {
 				return "", err
 			}
 			var shown []string
-			for i, column := range row.FieldDescriptions() {
-				value := values[i]
+			for i, column := range columns {
+				var value any
+				switch target := targets[i].(type) {
+				case *[]byte:
+					if *target != nil {
+						value = string(*target)
+					}
+				case *any:
+					value = *target
+				}
 				if value != nil && value != "" && (column.DataTypeOID == pgtype.TimestamptzOID || ownOfEachRun[table.name+"."+column.Name]) {
 					value = "set"
 				}

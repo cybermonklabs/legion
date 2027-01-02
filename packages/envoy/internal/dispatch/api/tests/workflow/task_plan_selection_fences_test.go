@@ -1564,6 +1564,7 @@ func TestReviewAnAssignedPullNeedsAReportedContribution(t *testing.T) {
 					Repository: apitest.SettlementRepo, PullRequest: target.pull, Revision: target.head, ReadinessRevision: f.LaunchRevision(t, attempt),
 				})
 			}
+			observeSignedFixturePull(t, f.TaskWorkflowRig, apitest.SettlementRepo, target.pull)
 			checkID, checkBinding := f.Take(t, "check", f.Team), uuid.NewString()
 			reviewer := f.Worker(t, "session-unbrought-check")
 			apitest.WantStatus(t, "place the check on its declared pull", confirm(checkID, checkBinding, reviewer, tc.roleType), http.StatusOK)
@@ -1616,6 +1617,7 @@ func TestAnUpgradeKeepsAlreadySelectedPullBindings(t *testing.T) {
 		f.HoldSettlementRepository(t)
 		openNextChangePulls(t, f, p)
 		apitest.WantStatus(t, "select the plan before it has the two results", f.Call(t, http.MethodPut, "/plans/"+planID, f.Daemon, body), http.StatusOK)
+		observeSignedFixturePull(t, f.TaskWorkflowRig, apitest.SettlementRepo, p.pull)
 		var binding string
 		var writer testserver.TourCaller
 		work, binding, writer = p.launch(t, f, "implementer", "session-kept-work")
@@ -1828,6 +1830,7 @@ func TestASelectedPlanKeepsAliasBindingsOnTextEdit(t *testing.T) {
 		}
 	}
 	refuseNewOwner()
+	observeSignedFixturePull(t, rig, renamed, number)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
 	work := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "one"))
 	worker := f.Worker(t, "session-alias-producer")

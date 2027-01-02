@@ -93,11 +93,10 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				githubPath = fmt.Sprintf("%s/pulls/%d", repoPath, pull)
 				githubBody = fmt.Sprintf(`{"id":%d,"number":%d,"base":{"sha":%q,"repo":%s},"head":{"sha":%q,"repo":%s}}`,
 					pullID, pull, pinnedHead, repository, revision, repository)
-				if tc.scopedContents {
-					apitest.SeedExec(t, f.Database, "record the current review base", `update pull_request_heads
-						set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
-						where repo = $1 and number = $2`, repo, pull, pinnedHead)
-				}
+				apitest.SeedExec(t, f.Database, "record the current review base", `update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, repo, pull, pinnedHead)
+				apitest.HoldFixtureSignedLaunchObservation(t, f.Database, repo, pull)
 			} else {
 				apitest.WriteHead(t, f.Database, repo, apitest.SettlementPull, pinnedHead, "open", "")
 			}
@@ -193,16 +192,24 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			launchGitHub.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 				githubtest.Unexpected(t, w, r)
 			})
-			if tc.scopedContents {
-				replacementID := wantRepositoryID + 1
-				githubPath, githubStatus = tokenPath, http.StatusCreated
-				githubBody = fmt.Sprintf(`{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`,
-					time.Now().Add(time.Hour).Format(time.RFC3339), replacementID, repo)
+			if tc.review {
+				contentsID := wantRepositoryID
+				if tc.scopedContents {
+					contentsID++
+					githubPath, githubStatus = tokenPath, http.StatusCreated
+				}
+				contents := fmt.Sprintf(`{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`,
+					time.Now().Add(time.Hour).Format(time.RFC3339), contentsID, repo)
+				if tc.scopedContents {
+					githubBody = contents
+				} else {
+					launchGitHub.HandleFunc("GET "+githubPath, heldGitHub)
+				}
 				launchGitHub.HandleFunc("GET "+repoPath+"/installation", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprintf(w, `{"id":%d,"app_slug":"dispatch-tour","permissions":{"contents":"read","pull_requests":"read","metadata":"read"}}`, apitest.TourInstallation)
 				})
 				launchGitHub.HandleFunc("GET "+repoPath, func(w http.ResponseWriter, _ *http.Request) {
-					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, replacementID, repo)
+					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, contentsID, repo)
 				})
 				launchGitHub.HandleFunc("POST "+tokenPath, func(w http.ResponseWriter, r *http.Request) {
 					var mint struct {
@@ -218,24 +225,30 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 						f.Github.Serve(w, r)
 						return
 					}
-					if len(mint.RepositoryIDs) != 1 || mint.RepositoryIDs[0] != replacementID ||
+					if len(mint.RepositoryIDs) != 1 || mint.RepositoryIDs[0] != contentsID ||
 						len(mint.Permissions) != 1 || mint.Permissions["contents"] != "read" {
 						t.Errorf("GitHub token request selected repositories %v with permissions %v, want only %d and Contents read",
-							mint.RepositoryIDs, mint.Permissions, replacementID)
+							mint.RepositoryIDs, mint.Permissions, contentsID)
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					heldGitHub(w, r)
+					if tc.scopedContents {
+						heldGitHub(w, r)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					_, _ = io.WriteString(w, contents)
 				})
 				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
-					t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
-					return nil, errors.New("unexpected conflict worker request")
+					if tc.scopedContents {
+						t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
+						return nil, errors.New("unexpected conflict worker request")
+					}
+					return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: http.NoBody}, nil
 				})})
 			} else {
 				launchGitHub.HandleFunc("GET "+repoPath+"/installation", f.Github.Serve)
-				if !tc.review {
-					launchGitHub.HandleFunc("GET "+repoPath, f.Github.Serve)
-				}
+				launchGitHub.HandleFunc("GET "+repoPath, f.Github.Serve)
 				launchGitHub.HandleFunc("POST "+tokenPath, f.Github.Serve)
 				launchGitHub.HandleFunc("GET "+githubPath, heldGitHub)
 			}

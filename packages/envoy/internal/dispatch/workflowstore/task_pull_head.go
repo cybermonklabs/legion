@@ -20,6 +20,7 @@ type TaskPullHead struct {
 	InRepository                            *bool
 	AttributionComplete, Ambiguous          bool
 	LegacyOwnRepositoryObservation          bool
+	SignedLaunchObservation                 bool
 	// RepositoryID and PullRequestID are GitHub's ids of the pull request, 0 where none is stored.
 	RepositoryID, PullRequestID int64
 }
@@ -180,7 +181,9 @@ const taskPullHeadFields = `
 
 var taskPullHeadIdentityFields = `,
 		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_repository_id, 0) end,
-		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_request_id, 0) end
+		       case when ` + commitReadMarked("h") + ` then 0 else coalesce(h.pull_request_id, 0) end,
+		       case when h.signed_launch_observation is null or h.base_sha_unordered then false
+		            else ` + store.RecordedPullRequestLaunchFacts + ` = ` + store.PullRequestLaunchFacts + ` end
 		from pull_request_heads h` + store.PullRequestRepositoryProofJoins
 
 func scanTaskPullHead(row pgx.Row) (TaskPullHead, error) {
@@ -188,7 +191,7 @@ func scanTaskPullHead(row pgx.Row) (TaskPullHead, error) {
 	err := row.Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
 		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete,
 		&current.LegacyOwnRepositoryObservation, &current.Ambiguous,
-		&current.RepositoryID, &current.PullRequestID)
+		&current.RepositoryID, &current.PullRequestID, &current.SignedLaunchObservation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

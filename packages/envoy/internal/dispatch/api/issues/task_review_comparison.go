@@ -50,6 +50,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	var comparison *report.ReviewComparison
 	var reviewPlacement *report.Placement
 	var identity *workflowstore.ReviewPullIdentity
+	var assigned bool
 	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var role, roleType, project string
 		err := tx.QueryRow(ctx, `select coalesce(task->>'role', ''), coalesce(task->>'type', ''), team_project
@@ -110,6 +111,14 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		comparison = workflow.ReviewComparisonSubject(a, placement)
 		if comparison != nil {
 			reviewPlacement = placement
+			assigned = taskLaunchAssignment(a, opening) != nil
+			if assigned {
+				if mayTakeNewTaskPlace(a, turn) && placement.RepositoryID > 0 && placement.PullID > 0 {
+					identity = &workflowstore.ReviewPullIdentity{Observed: workflowstore.ReportPullIdentity{
+						RepositoryID: placement.RepositoryID, PullID: placement.PullID}}
+				}
+				return nil
+			}
 			identity, err = workflow.ReviewLaunchPullIdentity(ctx, tx, a, placement, opening)
 			return err
 		}
@@ -125,10 +134,13 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if identity == nil {
 		return nil
 	}
-	asked := reviewLaunchQuestion{comparison: *comparison, placement: *reviewPlacement, identity: *identity}
+	asked := reviewLaunchQuestion{comparison: *comparison, placement: *reviewPlacement, identity: *identity, assigned: assigned}
 	write.review, err = core.FirstAnswer(ctx, asked, func() (reviewLaunchProof, error) {
 		return s.proveReviewLaunch(ctx, asked, write.review.comparisonSupported), nil
 	})
+	if assigned {
+		write.review.assignedPlacement = reviewPlacement
+	}
 	write.readGitHub = write.readGitHub || write.review.readGitHub
 	return err
 }
@@ -137,10 +149,12 @@ type reviewLaunchQuestion struct {
 	comparison report.ReviewComparison
 	placement  report.Placement
 	identity   workflowstore.ReviewPullIdentity
+	assigned   bool
 }
 
 type reviewLaunchProof struct {
 	pull                *report.Placement
+	assignedPlacement   *report.Placement
 	comparison          *report.ReviewComparison
 	comparisonPullID    int64
 	comparisonSupported bool
@@ -152,7 +166,8 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	comparison, identity := &asked.comparison, asked.identity
 	proof := reviewLaunchProof{comparison: comparison, comparisonSupported: supported}
 	compare := supported && comparison.Base != ""
-	if !compare && !identity.CanPost {
+	post := !asked.assigned && identity.CanPost
+	if !compare && !post {
 		return proof
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -174,7 +189,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 			token, repositoryID = fetchToken, contentsID
 		}
 	}
-	if repositoryID <= 0 {
+	if repositoryID <= 0 || (asked.assigned && token == "") {
 		return proof
 	}
 	proof.readGitHub = true
@@ -183,7 +198,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	if err != nil {
 		return proof
 	}
-	if identity.CanPost {
+	if post {
 		proved := asked.placement
 		proved.RepositoryID, proved.PullID = identity.Observed.RepositoryID, identity.Observed.PullID
 		proof.pull = &proved
@@ -225,6 +240,9 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 	if _, production := workflow.ProductionSource(attempt); production {
 		return placement, nil
 	}
+	if taskLaunchAssignment(attempt, opening) != nil && placement.RepositoryID > 0 && placement.PullID > 0 {
+		return placement, nil
+	}
 	next := *placement
 	next.RepositoryID, next.PullID = 0, 0
 	if proof := write.review.pull; proof != nil {
@@ -246,7 +264,7 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 		repositoryID, pullID = comparison.RepositoryID, write.review.comparisonPullID
 	}
 	if repositoryID > 0 {
-		current, err := readLockedTaskPullHead(ctx, write.tx, next.Repository, next.PullRequest)
+		current, err := readLockedTaskPullHeadForPull(ctx, write.tx, report.ResultPullRequest{Repository: next.Repository, Number: next.PullRequest})
 		if err != nil {
 			return nil, err
 		}

@@ -106,6 +106,7 @@ func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 				repo, number, rig.Issue.Key).Scan(&boundRepo, &boundPull); err != nil || boundRepo != originalID || boundPull != originalPull {
 				t.Fatalf("fixture premise: selected plan binds the original provider IDs: %d/%d, %v", boundRepo, boundPull, err)
 			}
+			apitest.HoldFixtureSignedLaunchObservation(t, rig.Database, repo, number)
 			team := uuid.NewString()
 			attempt := rig.Take(t, "test", team)
 			if tc.replace {

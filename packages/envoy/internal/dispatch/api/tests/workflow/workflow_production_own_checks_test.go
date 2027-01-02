@@ -414,6 +414,9 @@ func TestAMergingAttesterDeliversItsOutputThroughVerifiedClose(t *testing.T) {
 			if row.joins {
 				facts.PullRequest = &pull
 			}
+			if row.merges {
+				observeSignedFixturePull(t, f.TaskWorkflowRig, apitest.SettlementRepo, out.pull)
+			}
 			join, receipt := review("join", facts)
 			joined := apitest.TaskAttemptIn(t, f.Workflow(t), join)
 			if !joined.PassStands || joined.Delivered || joined.RoleType != "review" ||

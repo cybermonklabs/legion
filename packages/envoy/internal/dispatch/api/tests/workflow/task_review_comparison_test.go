@@ -29,7 +29,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 	for _, scenario := range []string{"exact", "wrong_identity", "wrong_pull_identity", "wrong_head", "provider_base_advanced",
 		"both_replace_original_pull", "legacy_assignment_without_original_ids", "pull_head_write_lock", "observation_advanced",
 		"legacy_assignment_provider_replaced_pull", "legacy_assignment_observation_replaced_pull",
-		"no_worker", "older_worker", "slow_worker", "exact_prior", "prior_receipt_advanced", "prior_from_other_pull"} {
+		"no_worker", "unavailable_contents", "older_worker", "slow_worker", "exact_prior", "prior_receipt_advanced", "prior_from_other_pull"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskWorkflowRig(t)
@@ -50,15 +50,20 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					http.Error(w, "invalid fixture request", http.StatusBadRequest)
 					return
 				}
-				w.WriteHeader(http.StatusCreated)
 				expires := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 				if len(requested.IDs) == 0 {
+					w.WriteHeader(http.StatusCreated)
 					fmt.Fprintf(w, `{"token":"ghs_review_installation","expires_at":%q}`, expires)
+					return
+				}
+				if scenario == "unavailable_contents" {
+					http.NotFound(w, r)
 					return
 				}
 				if len(requested.IDs) != 1 || requested.IDs[0] != repositoryID {
 					t.Errorf("scoped contents mint named %v, want only %d", requested.IDs, repositoryID)
 				}
+				w.WriteHeader(http.StatusCreated)
 				fmt.Fprintf(w, `{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`, expires, repositoryID, repo)
 			})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
@@ -196,6 +201,17 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
 			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: readiness,
 				Repository: repo, Revision: head, PullRequest: number}
+			apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			if githubReads.Load() != 0 || comparisons.Load() != 0 {
+				t.Fatal("a launch without signed proof queried the provider or the comparison worker")
+			}
+			observe := signedPullConsumer(t, f, false, base)
+			openedAt := time.Now().UTC().Truncate(time.Second).Add(time.Second)
+			observe(repo, number, repositoryID, mergewindowtest.PullRequestID(number), openedAt,
+				"opened", "Dispatch: "+f.Issue.Key, func(fields map[string]any) {
+					fields["sha"], fields["ref"] = head, "review-evidence"
+				})
+			input.ReadinessRevision = f.LaunchRevision(t, attempt)
 			apitest.WantStatus(t, "a person cannot ask for the launch comparison", f.Call(t, http.MethodPut, path, testserver.TourPerson("alice"), input), http.StatusForbidden)
 			wrong := input
 			wrong.PullRequest, wrong.Revision = number+1, unassigned
@@ -238,12 +254,25 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					where repo=$1 and number=$2`, repo, number, moved); err != nil {
 					t.Fatal(err)
 				}
-				apitest.WantStatus(t, "refuse while the exact pull head has an uncommitted update",
-					f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict)
+				apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, input),
+					http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 				var launches int
 				if err := f.Database.Pool.QueryRow(ctx, `select count(*) from workflow_run_launches
 					where issue_key=$1 and run_id=$2`, f.Issue.Key, attempt).Scan(&launches); err != nil || launches != 0 || githubReads.Load() != 1 {
 					t.Fatalf("locked reviewer launch: rows=%d, provider reads=%d, error=%v", launches, githubReads.Load(), err)
+				}
+				if err := writer.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				observe(repo, number, repositoryID, mergewindowtest.PullRequestID(number), openedAt.Add(time.Second),
+					"synchronize", "Dispatch: "+f.Issue.Key, func(fields map[string]any) {
+						fields["sha"], fields["ref"] = moved, "review-evidence"
+					})
+				input.ReadinessRevision = f.LaunchRevision(t, attempt)
+				apitest.RequireRefused(t, f.Call(t, http.MethodPut, path, f.Daemon, input), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_launches
+					where issue_key = $1 and run_id = $2`, f.Issue.Key, attempt); got != 0 {
+					t.Fatalf("the signed head change left %d launches for the stale request, want zero", got)
 				}
 				return
 			}
@@ -274,16 +303,15 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				t.Fatalf("first launch differs from the planned checkout: %+v", first)
 			}
 			wantRepositoryID, wantPullID := repositoryID, mergewindowtest.PullRequestID(number)
-			switch scenario {
-			case "wrong_identity", "wrong_pull_identity", "wrong_head",
-				"legacy_assignment_without_original_ids", "legacy_assignment_provider_replaced_pull":
-				wantRepositoryID, wantPullID = 0, 0
+			wantComparisonReads := int64(1)
+			if scenario == "no_worker" || scenario == "unavailable_contents" {
+				wantComparisonReads = 0
 			}
 			if p := first.Placement; p.RepositoryID != wantRepositoryID || p.PullID != wantPullID {
 				t.Fatalf("first reviewer placement identity = (%d, %d), want (%d, %d)", p.RepositoryID, p.PullID, wantRepositoryID, wantPullID)
 			}
-			if githubReads.Load() != 1 {
-				t.Fatalf("first launch read GitHub %d times, want one", githubReads.Load())
+			if githubReads.Load() != wantComparisonReads {
+				t.Fatalf("first launch made %d reads for comparison, want %d", githubReads.Load(), wantComparisonReads)
 			}
 			if time.Since(started) >= 9*time.Second {
 				t.Fatal("the comparison exhausted the launch confirmation window")
@@ -316,7 +344,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					t.Fatalf("comparison survived a change to the preceding receipt: %+v", c)
 				}
 			case "wrong_identity", "wrong_pull_identity", "wrong_head", "provider_base_advanced",
-				"legacy_assignment_provider_replaced_pull":
+				"legacy_assignment_provider_replaced_pull", "unavailable_contents":
 				if comparisons.Load() != 0 || c.State != "unavailable" || c.MergeBase != "" {
 					t.Fatalf("comparison used a different pull identity, head or base: %+v, worker reads=%d", c, comparisons.Load())
 				}
@@ -356,7 +384,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			if replay.Placement == nil || *replay.Placement != *first.Placement {
 				t.Fatalf("replay changed the original review placement from %+v to %+v", first.Placement, replay.Placement)
 			}
-			if !report.SameReviewComparison(replay.ReviewComparison, c) || replay.ReviewBase != first.ReviewBase || githubReads.Load() != 1 {
+			if !report.SameReviewComparison(replay.ReviewComparison, c) || replay.ReviewBase != first.ReviewBase || githubReads.Load() != wantComparisonReads {
 				t.Fatalf("retry did not replay the original comparison, got %+v; provider reads=%d", replay.ReviewComparison, githubReads.Load())
 			}
 			if first.PrecedingReview != nil && (replay.PrecedingReview == nil ||
@@ -366,7 +394,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			}
 			h.Exec(`update workflow_run_launches set review_comparison=null where issue_key=$1 and run_id=$2 and launch=1`, f.Issue.Key, attempt)
 			_, retained := confirm()
-			if retained.ReviewComparison != nil || retained.PrecedingReview != nil || retained.ReviewBase != first.ReviewBase || githubReads.Load() != 1 {
+			if retained.ReviewComparison != nil || retained.PrecedingReview != nil || retained.ReviewBase != first.ReviewBase || githubReads.Load() != wantComparisonReads {
 				t.Fatalf("previously bound launch changed after upgrade: %+v, provider reads=%d", retained, githubReads.Load())
 			}
 		})
@@ -376,7 +404,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 func TestReviewerLaunchNamesThePullFromItsExactProducerReport(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []string{"exact_producer", "released_producer_result", "missing_producer_launch",
-		"superseded_producer_launch", "wrong_pull", "moved_head", "replaced_pull_identity", "unattested_dependency"} {
+		"superseded_producer_launch", "wrong_pull", "moved_head", "replaced_pull_identity", "unattested_dependency", "pull_head_write_lock"} {
 		t.Run(scenario, func(t *testing.T) {
 			checkReviewerLaunchPullFromProducer(t, scenario)
 		})
@@ -390,6 +418,7 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 	apitest.SeedExec(t, f.Database, "confirm the issue owns the reported pull", `
 		update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	const otherPull = apitest.SettlementPull + 1
 	review := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}
 	tasks := []map[string]any{{"id": "work", "role": "implementer", "merges": true, "pull_request": apitest.SettlementPull}, review}
@@ -397,6 +426,7 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 		f.ServeTaskPullIdentity(apitest.SettlementRepo, otherPull)
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, otherPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, otherPull)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, otherPull)
 		tasks = append(tasks, map[string]any{"id": "other", "role": "implementer", "merges": true, "pull_request": otherPull})
 		review["needs"] = []string{"other"}
 	}
@@ -493,6 +523,24 @@ func checkReviewerLaunchPullFromProducer(t *testing.T, scenario string) {
 		apitest.SeedExec(t, f.Database, "record a recreated pull under the same name",
 			`update pull_request_heads set pull_repository_id = pull_repository_id + 1, pull_request_id = pull_request_id + 1
 				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	}
+	if scenario == "pull_head_write_lock" {
+		writer, err := f.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback(t.Context())
+		if _, err := writer.Exec(t.Context(), `select pg_advisory_xact_lock(`+store.PullRequestHeadLockKey+`)
+			from (values ($2::bigint)) pr(number)`, apitest.SettlementRepo, apitest.SettlementPull); err != nil {
+			t.Fatal(err)
+		}
+		refused := f.Call(t, http.MethodPut, path, f.Daemon, binding)
+		requireNoAssignedLaunch(t, f.TaskWorkflowRig, attempt)
+		apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+		if err := writer.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		reads.Store(0)
 	}
 	reply := f.Call(t, http.MethodPut, path, f.Daemon, binding)
 	switch scenario {
