@@ -55,7 +55,7 @@ func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, 
 	return func(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
 		issue, ofIssue := token.IssueKey()
 		slot, _ := token.Slot()
-		if !ofIssue || slot == claim.Agent(claim.RoleArchitect) {
+		if !ofIssue {
 			return nil
 		}
 		call := *end.Overdue
