@@ -172,7 +172,7 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
@@ -200,6 +200,7 @@ type IssueReadV2 struct {
 	CheckIn              json.RawMessage                  `json:"check_in,omitempty"`
 	CheckInReminders     *[]CheckInReminderView           `json:"check_in_reminders,omitempty"`
 	Timeline             *issueTimeline                   `json:"timeline,omitempty"`
+	Milestones           *[]MilestoneRead                 `json:"milestones,omitempty" nullable:"false"`
 }
 
 type IssueReachV2 struct {
@@ -216,6 +217,7 @@ type PatchIssueV2Input struct {
 	DryRun                *bool                   `json:"dry_run,omitempty"`
 	IncludeParent         *bool                   `json:"include_parent,omitempty"`
 	CheckIn               json.RawMessage         `json:"check_in,omitempty"`
+	Milestones            json.RawMessage         `json:"milestones,omitempty"`
 }
 
 func (body PatchIssueV2Input) IsStatusChange() bool {
@@ -491,15 +493,15 @@ func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.Han
 		if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		if raw, ok := checkInPartOf(r); ok {
-			s.patchCheckIn(w, r, raw)
+		if part, raw, ok := issuePartOf(r); ok {
+			part.write(s, w, r, raw)
 			return
 		}
 		pick(r).Handler(w, r)
 	}
 	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
-		if _, ok := checkInPartOf(r); ok {
-			return s.keyedCheckIn(), true
+		if part, _, ok := issuePartOf(r); ok {
+			return s.keyedIssuePart(part), true
 		}
 		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
 			return core.KeyedRoute{}, false

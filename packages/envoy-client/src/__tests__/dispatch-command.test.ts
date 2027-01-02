@@ -117,6 +117,28 @@ describe("the dispatch command surface", () => {
     expect(help).not.toContain("--project-file");
   });
 
+  test("milestone set help names the task flags accepted by the CLI", () => {
+    const help = commandHelp("dispatch_milestone");
+    const usage = help.split("\n").find((line) => line.includes("dispatch milestone set"));
+    expect(usage).toContain("[--task TASK ... | --clear-tasks]");
+    expect(commandFlags("dispatch_milestone")).toContain("--task");
+    expect(commandFlags("dispatch_milestone")).toContain("--clear-tasks");
+    expect(help).toContain("The list replaces the previous tasks.");
+  });
+
+  test("a split milestone name names the extra word and shows how to quote it", () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval", "--name"];
+    expect(parseCommand([...target, "First", "evaluation"], noFiles)).toEqual({
+      kind: "refused",
+      tool: "dispatch_milestone",
+      problems: ["unexpected argument 'evaluation': put a value with spaces in quotes"],
+    });
+    expect(parseCommand([...target, "First evaluation"], noFiles)).toMatchObject({
+      kind: "call",
+      args: { action: "set", name: "First evaluation" },
+    });
+  });
+
   // If this test fails because it is brittle, delete it.
   test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
@@ -428,6 +450,10 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  function commandWithClearFlag(tool: string): string {
+    return commandLine(tool, tool === "dispatch_milestone" ? { action: "set" } : {});
+  }
+
   // If this test fails because it is brittle, delete it.
   test("each clear flag sends a value its field's schema takes, and a field that takes neither null nor an empty list has none", () => {
     const kept: string[] = [];
@@ -435,7 +461,7 @@ describe("the dispatch command surface", () => {
     const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
     for (const spec of specs) {
       const fields = spec.arguments(zodSchemaApi(z)) as unknown as Record<string, z.ZodType>;
-      const words = commandName(spec.name).split(" ");
+      const words = shellWords(commandWithClearFlag(spec.name)).slice(1);
       const flags = commandFlags(spec.name);
       for (const [field, schema] of Object.entries(fields)) {
         const flag = `--clear-${flagName(field)}`;
@@ -484,10 +510,11 @@ describe("the dispatch command surface", () => {
         const flag = `--clear-${flagName(field)}`;
         if (!flags.includes(flag)) continue;
         const named = `${spec.name} ${flag}`;
-        const cleared = parseCommand([...commandName(spec.name).split(" "), flag], noFiles);
+        const prefix = commandWithClearFlag(spec.name);
+        const cleared = parseCommand([...shellWords(prefix).slice(1), flag], noFiles);
         if (cleared.kind !== "call") throw new Error(`${named} was not a call: ${cleared.kind}`);
         const line = commandLine(spec.name, cleared.args);
-        expect(line, named).toBe(`dispatch ${commandName(spec.name)} ${flag}`);
+        expect(line, named).toBe(`${prefix} ${flag}`);
         expect(parseCommand(shellWords(line).slice(1), noFiles), named).toEqual(cleared);
         checked.push(named);
       }
@@ -497,6 +524,7 @@ describe("the dispatch command surface", () => {
         "dispatch_issue_update --clear-priority",
         "dispatch_issue_update --clear-labels",
         "dispatch_ask --clear-options",
+        "dispatch_milestone --clear-tasks",
       ])
     );
   });

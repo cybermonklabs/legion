@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useState } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { isInputMethodKey } from "./layers";
 
 export interface UseListboxRowsOptions {
@@ -69,6 +69,7 @@ export function useListboxRows({
     { space = false, ...reach }: ListboxKeys = {}
   ): boolean => {
     if (isInputMethodKey(event.nativeEvent)) return true;
+    if (event.altKey || event.ctrlKey || event.metaKey) return false;
     const picks = event.key === "Enter" || (space && event.key === " ");
     if (picks && active !== undefined && onPick !== undefined) {
       if (!event.repeat) onPick(active);
@@ -87,7 +88,7 @@ export interface UseListboxOptions {
   readonly onMark?: (row: string) => void;
   readonly onPick: (row: string) => void;
   readonly options: readonly string[];
-  readonly startOn?: string | undefined;
+  readonly startOn?: string | null | undefined;
   readonly startQuery?: string | undefined;
 }
 
@@ -126,6 +127,12 @@ export function useListbox({
     startOn,
     waits: true,
   });
+  const typed = useRef(false);
+  useLayoutEffect(() => {
+    if (!typed.current) return;
+    typed.current = false;
+    if (list.active !== undefined) onMark?.(list.active);
+  });
   return {
     ...list,
     extra,
@@ -133,6 +140,7 @@ export function useListbox({
     query,
     rows,
     search: (text) => {
+      typed.current = true;
       setQuery(text);
       list.setActive(undefined);
     },

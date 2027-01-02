@@ -145,7 +145,7 @@ test("Roots only draws only the issues with no parent, and the address keeps it 
     await page.goto("/");
     await openBoard(page, board);
 
-    await pickIssueFlag(page, "Roots only");
+    await pickIssueFlag(page, "Roots");
     await expectRootsOnly(page, board);
 
     await page.reload();
@@ -175,7 +175,7 @@ test("a Shift+K move under Roots only lands between the shown roots and keeps th
     const board = await seedRootsBoard(sent);
     const page = await boardPage(context, sent);
     await openBoard(page, board);
-    await pickIssueFlag(page, "Roots only");
+    await pickIssueFlag(page, "Roots");
     await expectRootsOnly(page, board);
 
     let moveAnswered = false;
