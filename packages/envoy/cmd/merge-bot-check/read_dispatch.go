@@ -149,7 +149,6 @@ type dispatchBuildRun struct {
 	Held   *dispatchBuildHeld   `json:"held,omitempty"`
 }
 
-// A dispatchBuildHeld says that the build run holds part Jobs back for max_running_parts.
 type dispatchBuildHeld struct {
 	closedObject
 	At              time.Time `json:"at"`

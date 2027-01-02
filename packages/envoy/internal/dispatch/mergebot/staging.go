@@ -724,18 +724,12 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 	return stagingCAS(ended, err)
 }
 
-// retireBuild retires the build runs of a staging whose end this call committed: the one place
-// that deletes their Jobs that have not ended.
 func (b *Bot) retireBuild(ctx context.Context, s Staging, ended bool, err error) {
 	if ended && err == nil && s.Tester == TesterBuild && b.BuildTester != nil {
 		b.BuildTester.retire(ctx, s)
 	}
 }
 
-// forgetBuild drops the watch state of an ended staging's build runs when the step reads the
-// staging ended, also one that another writer ended. It deletes nothing: retireBuild deleted the
-// Jobs when the end committed, and a second pass would read the journal and the manager again and
-// refuse again each Job it refused.
 func (b *Bot) forgetBuild(ended Staging) {
 	if ended.Tester == TesterBuild && b.BuildTester != nil {
 		b.BuildTester.forgetStaging(ended)

@@ -137,11 +137,8 @@ type BuildEvent struct {
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
 
-	// PlanParts, on a part Job's intent, is the number of parts of the plan it belongs to.
-	PlanParts int             `json:"plan_parts,omitempty"`
-	Platforms *BuildPlatforms `json:"platforms,omitempty"`
-	// Running, MaxRunningParts and Waiting, on parts_held, are the tester's running part Jobs that
-	// the hold counted, the cap and the run's parts left to send.
+	PlanParts       int             `json:"plan_parts,omitempty"`
+	Platforms       *BuildPlatforms `json:"platforms,omitempty"`
 	Running         int             `json:"running,omitempty"`
 	MaxRunningParts int             `json:"max_running_parts,omitempty"`
 	Waiting         int             `json:"waiting,omitempty"`
@@ -202,9 +199,8 @@ type buildJobState struct {
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
-	// planParts is the number of parts of the plan a part Job belongs to, where its intent says.
-	planParts int
-	platforms *BuildPlatforms
+	planParts                        int
+	platforms                        *BuildPlatforms
 }
 
 func (j *buildJobState) submittedPlatforms(settings BuildSettings) BuildPlatforms {
@@ -220,19 +216,14 @@ type buildObservedPod struct {
 }
 
 type buildRunState struct {
-	jobs   map[string]*buildJobState
-	order  []string
-	lost   string
-	lostAt time.Time
-	// held says that the run's last parts_held event follows its last part Job's intent.
-	held bool
-	// planningRefusedAt is, for each planning Job's role, the time of the first refused read of the
-	// Job's objects since their last good read.
+	jobs              map[string]*buildJobState
+	order             []string
+	lost              string
+	lostAt            time.Time
+	held              bool
 	planningRefusedAt map[string]time.Time
 }
 
-// buildPartsLeft says whether the plan may have parts that the run's part Jobs leave out: where a
-// part's intent gives the plan's number of parts, whether the run holds fewer part Jobs.
 func buildPartsLeft(parts []*buildJobState) bool {
 	for _, j := range parts {
 		if j.planParts > 0 {

@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// buildPlanRead is the read result of the plan Job and the inventory Job. lost says why the result
-// of lostJob is not that Job's, and rejected says why the plan is refused.
 type buildPlanRead struct {
 	evidence          buildJobResult
 	inventoryEvidence buildJobResult
@@ -18,8 +16,6 @@ type buildPlanRead struct {
 	rejected          string
 }
 
-// readPlan reads, with read, the plan of the ended plan Job and the target inventory of the ended
-// inventory Job, and checks the plan against the inventory.
 func (t *BuildTester) readPlan(s Staging, plan, inventory *buildJobState, read func(*buildJobState, []string) (buildJobResult, string, error)) (buildPlanRead, error) {
 	var out buildPlanRead
 	var err error
@@ -57,8 +53,6 @@ func (t *BuildTester) readPlan(s Staging, plan, inventory *buildJobState, read f
 	return out, nil
 }
 
-// launchPlanning submits the run's plan Job where the journal holds none, and then its inventory
-// Job where the journal holds none, named after the plan Job's run key.
 func (t *BuildTester) launchPlanning(ctx context.Context, s Staging, push int, run buildRunState, now time.Time) error {
 	submit := func(req buildJobRequest) error {
 		job := preparedBuildJob{req: req}

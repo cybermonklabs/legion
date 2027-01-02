@@ -292,9 +292,8 @@ type buildJobRequest struct {
 }
 
 type preparedBuildJob struct {
-	req  buildJobRequest
-	body json.RawMessage
-	// planParts, for a part Job, is the number of parts of its plan, which its intent records.
+	req       buildJobRequest
+	body      json.RawMessage
 	planParts int
 }
 
