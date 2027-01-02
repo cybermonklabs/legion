@@ -207,7 +207,7 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 	o := rpOptions()
 	o.uploads = 1
 	a := onlyWrite(t, rpPlan(t, o, []string{line}, nil))
-	wantRoutes(t, a, []string{"GET /api/v2/artifacts/{id}?include=text [upload]"}, []string{"POST /api/v2/issues/{key}/artifacts [upload]"})
+	wantRoutes(t, a, []string{"GET /api/v2/artifacts/{id}?include=text [upload]"}, []string{"POST /api/v2/artifacts?issue={key} [upload]"})
 	if b := lastBody(a); b["content"] != want || b["name"] != "spec" || b["summary"] != "s" ||
 		b["precondition"].(map[string]any)["document"] != (replayDocToken{}) {
 		t.Fatalf("upload body: content matches %v, name %v, base %v", b["content"] == want, b["name"], b["precondition"])
@@ -457,7 +457,7 @@ func TestReplayDocCreated(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "artifact.created", "ACME-1", rpSession, time.Second,
 		map[string]any{"artifact": map[string]any{"id": "D5", "name": "notes", "kind": "doc", "versions": []any{map[string]any{"size": len(text)}}}})},
 		map[string]string{"created-docs/D5.md": text}))
-	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/artifacts [doc-create]"})
+	wantRoutes(t, a, []string{"POST /api/v2/artifacts?issue={key} [doc-create]"})
 	if b := lastBody(a); b["content"] != text || b["name"] != "notes" {
 		t.Fatal("the created document is not sent as its created-docs version 1")
 	}
@@ -481,8 +481,8 @@ func TestReplayFileWrites(t *testing.T) {
 	if len(p.Actions) != 2 {
 		t.Fatalf("%d actions", len(p.Actions))
 	}
-	wantRoutes(t, p.Actions[0], []string{"POST /api/v2/issues/{key}/artifacts [file-create]"})
-	wantRoutes(t, p.Actions[1], []string{"POST /api/v2/issues/{key}/artifacts [file-version]"})
+	wantRoutes(t, p.Actions[0], []string{"POST /api/v2/artifacts?issue={key} [file-create]"})
+	wantRoutes(t, p.Actions[1], []string{"GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 [file-version]"}, []string{"POST /api/v2/artifacts?issue={key} [file-version]"})
 	f := p.Actions[0].Stages[0][0].File
 	if f == nil || f.Size != 300 || f.MIME != mime {
 		t.Fatalf("file %+v", f)
@@ -491,8 +491,63 @@ func TestReplayFileWrites(t *testing.T) {
 	if err != nil || !strings.HasPrefix(ct, "multipart/form-data") || len(body) < 300 {
 		t.Fatalf("multipart %q %d bytes %v", ct, len(body), err)
 	}
-	if p.Actions[1].Stages[0][0].File.Size != 500 {
+	if p.Actions[1].Stages[1][0].File.Size != 500 {
 		t.Fatal("the file version's size is not the logged one")
+	}
+}
+
+// TestReplayFileVersionNamesTheVersionItReplaces: Dispatch stores an upload over a file only where the
+// upload names the token of the version that stands, so the replay reads it first. A version that
+// Dispatch gives no token for is named by nobody, and a file that the replay does not hold is made by
+// its first version.
+func TestReplayFileVersionNamesTheVersionItReplaces(t *testing.T) {
+	const newest = "/versions?sort=-number&limit=1"
+	version := func(id int64, file, name, mime string) string {
+		return rpEvent(id, "artifact.version", "ACME-2", rpSession, time.Duration(id)*time.Second, map[string]any{"artifact_id": file, "name": name,
+			"version": map[string]any{"number": 2, "named": true, "size": 500, "mime": mime}})
+	}
+	for _, tc := range []struct {
+		name   string
+		lines  []string
+		answer string
+		sent   []string
+	}{
+		{"a file", []string{version(1, "F2", "blob.bin", "application/octet-stream")}, `{"items":[{"number":1,"token":"sha256:one"}],"total":1}`,
+			[]string{"GET /api/v2/artifacts/local-F2" + newest, `POST /api/v2/artifacts?issue=ACME-2 {"document":"sha256:one"}`}},
+		{"a file with no token", []string{version(1, "F2", "blob.bin", "application/octet-stream")}, `{"items":[{"number":1}],"total":1}`,
+			[]string{"GET /api/v2/artifacts/local-F2" + newest, "POST /api/v2/artifacts?issue=ACME-2 "}},
+		{"a Markdown file", []string{version(1, "F2", "blob.md", "text/markdown; charset=utf-8")}, `{"id":"local-F2","token":"sha256:text"}`,
+			[]string{"GET /api/v2/artifacts/local-F2?include=text", `POST /api/v2/artifacts?issue=ACME-2 {"document":"sha256:text"}`}},
+		{"a file that the replay does not hold", []string{version(1, "F9", "late.bin", "image/png"), version(2, "F9", "late.bin", "image/png")},
+			`{"items":[{"number":1,"token":"sha256:late"}],"total":1}`,
+			[]string{"POST /api/v2/artifacts?issue=ACME-2 ", "GET /api/v2/artifacts/local-made" + newest, `POST /api/v2/artifacts?issue=ACME-2 {"document":"sha256:late"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					sent = append(sent, "GET "+r.URL.RequestURI())
+					_, _ = io.WriteString(w, tc.answer)
+					return
+				}
+				sent = append(sent, r.Method+" "+r.URL.RequestURI()+" "+r.FormValue("precondition"))
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"artifact":{"id":"local-made"}}`)
+			}))
+			defer srv.Close()
+			p := rpPlan(t, rpOptions(), tc.lines, nil)
+			made := &replayFuture{done: make(chan struct{})}
+			rr := &replayRun{setup: &replaySetup{plan: p, opt: rpOptions()}, futures: map[replayRef]*replayFuture{{idArtifact, "F9"}: made},
+				ids:    map[[2]string]string{{idIssue, "ACME-2"}: "ACME-2", {idArtifact, "F2"}: "local-F2"},
+				writes: map[string]*replayWriteCount{rkFileVersion: {}}, skipped: map[string]int{}}
+			recs := newCollector[reqRec](16)
+			for _, a := range p.Actions {
+				rr.do(t.Context(), srv.URL, "tok", a, time.Now(), recs)
+			}
+			if !slices.Equal(sent, tc.sent) || rr.writes[rkFileVersion].Failed != 0 {
+				t.Fatalf("the replay sent %q with %d failed writes, want %q", sent, rr.writes[rkFileVersion].Failed, tc.sent)
+			}
+		})
 	}
 }
 
@@ -516,9 +571,9 @@ func TestReplayFileUnderARoleName(t *testing.T) {
 		if len(p.Actions) != 2 {
 			t.Fatalf("%q: %d actions, want its create and its version", file.recorded, len(p.Actions))
 		}
-		wantRoutes(t, p.Actions[0], []string{"POST /api/v2/issues/{key}/artifacts [file-create]"})
-		wantRoutes(t, p.Actions[1], []string{"POST /api/v2/issues/{key}/artifacts [file-version]"})
-		create, version := p.Actions[0].Stages[0][0].File, p.Actions[1].Stages[0][0].File
+		wantRoutes(t, p.Actions[0], []string{"POST /api/v2/artifacts?issue={key} [file-create]"})
+		wantRoutes(t, p.Actions[1], []string{"GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 [file-version]"}, []string{"POST /api/v2/artifacts?issue={key} [file-version]"})
+		create, version := p.Actions[0].Stages[0][0].File, p.Actions[1].Stages[1][0].File
 		sent := create.Name
 		if file.role == "" && sent != file.recorded {
 			t.Errorf("%q names no role document and is sent as %q, want its recorded name", file.recorded, sent)

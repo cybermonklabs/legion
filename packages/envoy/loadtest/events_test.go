@@ -106,8 +106,8 @@ func TestLoopEventMixPreset(t *testing.T) {
 }
 
 type loopWriteCall struct {
-	method, path string
-	body         map[string]any
+	method, path, query string
+	body                map[string]any
 }
 
 type loopWriteStub struct {
@@ -134,7 +134,7 @@ func (s *loopWriteStub) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.n++
 	n, id := s.n, fmt.Sprintf("00000000-0000-4000-8000-%012d", s.n)
-	s.calls = append(s.calls, loopWriteCall{method: r.Method, path: r.URL.Path, body: body})
+	s.calls = append(s.calls, loopWriteCall{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, body: body})
 	s.mu.Unlock()
 	if s.refuse != nil {
 		if status, code := s.refuse(r.URL.Path, n); status != 0 {
@@ -545,8 +545,8 @@ func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("a refused requirement and the next one sent %d requests, want three: %+v", len(calls), calls)
 	}
-	if calls[1].path != "/api/v2/issues/LOOP-1/artifacts" {
-		t.Fatalf("the write after the refusal sent %s, want a new part document", calls[1].path)
+	if calls[1].path != "/api/v2/artifacts" || calls[1].query != "issue=LOOP-1" {
+		t.Fatalf("the write after the refusal sent %s?%s, want a new part document of LOOP-1", calls[1].path, calls[1].query)
 	}
 	name, _ := calls[1].body["name"].(string)
 	content, _ := calls[1].body["content"].(string)
@@ -589,7 +589,7 @@ func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
 		w.do(ctx, eventPlan{marker: int64(i + 1), kind: kindRequirement, issue: 1, body: 300})
 	}
 	calls := stub.sent()
-	if len(calls) != 3 || calls[1].path != "/api/v2/issues/LOOP-2/artifacts" {
+	if len(calls) != 3 || calls[1].path != "/api/v2/artifacts" || calls[1].query != "issue=LOOP-2" {
 		t.Fatalf("an exhausted inventory sent %d requests (%v), want the second write to open a part document",
 			len(calls), calls)
 	}

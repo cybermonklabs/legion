@@ -339,7 +339,7 @@ func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, la
 	var result seedAskOwnerResult
 	id, pop, ownerPath, ref := owner.key, "issue_asks", "/api/v2/issues/"+owner.key, "dispatch://"+owner.key
 	if owner.name != "" {
-		doc, err := s.upload(ctx, "/api/v2/projects/"+owner.project+"/artifacts", owner.name, "# A seeded project document\n")
+		doc, err := s.upload(ctx, "/api/v2/artifacts?project="+owner.project, owner.name, "# A seeded project document\n")
 		if err != nil {
 			return result, err
 		}

@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/dispatchwire"
 )
 
 const (
@@ -82,6 +84,29 @@ func wholeList[T any](read func(held int) (listPage[T], error)) ([]T, error) {
 		rows = append(rows, page...)
 	}
 	return rows, nil
+}
+
+// linkedList reads the list at address through read: next of a page is the address of the page after it.
+func linkedList[T any](address string, read func(address string) ([]byte, error)) ([]T, error) {
+	rows := []T{}
+	for {
+		body, err := read(address)
+		if err != nil {
+			return nil, err
+		}
+		var page dispatchwire.List[T]
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, err
+		}
+		if page.Items == nil {
+			return nil, errors.New("no items in " + trunc(body))
+		}
+		rows = append(rows, page.Items...)
+		if page.Next == nil {
+			return rows, nil
+		}
+		address = *page.Next
+	}
 }
 
 type listRefusal struct{ res callResult }
