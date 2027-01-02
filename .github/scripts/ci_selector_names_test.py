@@ -72,7 +72,8 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
     def select(self, base, head, macro):
         """The selected tests of pkg, or the refusal."""
         trees, changed = {'base': base, None: head}, set() if macro else {'pkg'}
-        inputs = (changed, changed, set(), set(), {}, {'pkg': '100644'}, {'pkg': '100644'}, [], False, False, (), set(), set())
+        inputs = (changed, changed, set(), set(), {}, {'pkg': '100644'}, {'pkg': '100644'},
+                  [], False, False, (), set(), set(), set())
         out = io.StringIO()
         with mock.patch.object(SELECTOR, 'query_rows', lambda query, cwd=None, **_: trees[cwd].rows(query)), \
                 mock.patch.object(SELECTOR, 'changed_inputs', return_value=inputs), \
@@ -90,6 +91,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
             'reads_dispatch_graph': False, 'macros_changed': macro, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
+            'added_graph_tests': set(),
         }
         tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}
         wrong = []
@@ -130,6 +132,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
 
     def test_a_test_that_the_selector_asks_for_by_one_name(self):
         for label in (SELECTOR.GAZELLE_TEST, SELECTOR.CHANGELOG_TEST, SELECTOR.NOTE_CHECK, SELECTOR.LEGIOND_TEST,
+                      '//dispatch/internal/architecture/notes:notes_front_matter_test',
                       SELECTOR.GO_MOD_TIDY, SELECTOR.GO_WORK_SUM, '//packages/envoy:go_vet_linux',
                       '//packages/envoy:edited_migrations', '//docs/site:build',
                       f'//{SELECTOR.DISPATCH_WEB}:route_budget_test'):
