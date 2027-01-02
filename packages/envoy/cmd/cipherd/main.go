@@ -517,6 +517,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
+	introspect := natsIntrospect(provider, natsMetrics)
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
@@ -542,6 +543,7 @@ func main() {
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
 		NATSEnds:     endRoutes(cfg.NATS, login),
+		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.readID},
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
@@ -626,7 +628,7 @@ func main() {
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
-			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+			Introspect: introspect, ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
 			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
@@ -1850,10 +1852,11 @@ func logIntrospectors(cfg config.Config) {
 	}
 }
 
-// natsIntrospect is the NATS auth service's read of a session's token: provider's introspection
-// as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
-// it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
-// listed caller its entry does not name. A token bound to none is read as before.
+// natsIntrospect is the read of a session's token for the login of the NATS hub, both the auth service
+// in this process and the login that runs outside it (api.NATSLogin): provider's introspection as the
+// reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds it to
+// accounts that leave nats out is answered not live, and refused at the hub, as it is to a listed
+// caller its entry does not name. A token bound to none is read as before.
 func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		reading := metrics.Reading(ctx, natscallout.ReadToken)
