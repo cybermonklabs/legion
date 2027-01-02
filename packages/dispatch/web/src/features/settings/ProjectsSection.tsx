@@ -12,6 +12,7 @@ import { replaceQueryData } from "../../api/query-client";
 import type { CreateProjectInput, ProjectDefaultAssignee, ProjectV2 } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { listFieldLabel } from "../../components/list-field-look";
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -34,7 +35,7 @@ import {
 import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
-import { NOT_OWNER_NAME, settingsFieldLabel } from "./classes";
+import { NOT_OWNER_NAME } from "./classes";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -189,7 +190,7 @@ export function ProjectsSection(): ReactNode {
                 value={projectName}
               />
             </Field>
-            <div className={settingsFieldLabel}>
+            <div className={listFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}
