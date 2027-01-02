@@ -3464,7 +3464,7 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	previous := maps.Clone(claimsReader)
 	candidate := map[string]string{
 		migration: "create table fence (claim_token text references claims (token));\n",
-		claims:    claimsReader[claims] + "\nconst candidate = 1\n",
+		claims:    "package store\n\nconst read = `select 1`\n",
 	}
 	for i := range 3 {
 		name := fmt.Sprintf("%s/store/changed%d.go", daemon, i)
@@ -3484,23 +3484,26 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	head := setup.Run(origin, "git", "rev-parse", "HEAD")
 	for _, tc := range []struct {
 		name   string
-		broken bool
+		broken int
 	}{
 		{name: "origin"},
-		{name: "a broken promisor remote before the origin", broken: true},
+		{name: "a broken promisor remote before the origin", broken: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := fixturegit.Isolated(t, t.TempDir())
 			clone := t.TempDir()
 			broken := filepath.Join(t.TempDir(), "absent")
-			run.Run(clone, "git", "init", "-q")
-			wantPromisors := "remote.origin.promisor true\n"
-			if tc.broken {
+			run.Run(clone, fixturegit.InitWorkTree("", "")...)
+			wantPromisors := ""
+			if tc.broken > 0 {
 				run.Run(clone, "git", "config", "remote.broken.url", testbin.FileURL(broken))
-				run.Run(clone, "git", "config", "remote.broken.promisor", "true")
-				wantPromisors = "remote.broken.promisor true\n" + wantPromisors
 			}
-			run.Run(clone, "git", "remote", "add", "origin", testbin.FileURL(origin))
+			for range tc.broken {
+				run.Run(clone, "git", "config", "--add", "remote.broken.promisor", "true")
+				wantPromisors += "remote.broken.promisor true\n"
+			}
+			wantPromisors += "remote.origin.promisor true\n"
+			run.Run(clone, "git", "remote", "add", "origin", testbin.FileURL(filepath.Join(origin, ".git")))
 			run.Run(clone, "git", "fetch", "-q", "--no-tags", "--filter=blob:none", "origin", head)
 			run.Run(clone, "git", "checkout", "-q", "--detach", head)
 			if listed := run.Out(clone, "git", "config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`); listed != wantPromisors {
@@ -3539,7 +3542,7 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 			if err := errors.Join(err, stderr.Close()); err != nil {
 				t.Fatal(err)
 			}
-			if tc.broken {
+			if tc.broken > 0 {
 				if want := "fatal: '" + broken + "' does not appear to be a git repository"; !strings.Contains(string(written), want) {
 					t.Errorf("check in the partial clone wrote %q to its stderr; want the broken remote's git error, %q", written, want)
 				}
@@ -3559,16 +3562,16 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 					continue
 				}
 				switch {
-				case strings.Contains(line, origin+"'"):
+				case strings.Contains(line, "/.git'"):
 					asked["origin"]++
-				case strings.Contains(line, broken+"'"):
+				case strings.Contains(line, "/absent'"):
 					asked["broken"]++
 				default:
 					asked[line]++
 				}
 			}
 			wantAsked := map[string]int{"origin": 1}
-			if tc.broken {
+			if tc.broken > 0 {
 				wantAsked["broken"] = 1
 			}
 			if !maps.Equal(asked, wantAsked) {
