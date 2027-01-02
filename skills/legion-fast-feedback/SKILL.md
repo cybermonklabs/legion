@@ -35,6 +35,7 @@ Compilers, linters, type checkers and code generators read directive comments su
    | The change touches | The small case |
    | --- | --- |
    | A Lean file | `lake build` of its own module first, then the modules that import it in one `lake build A B C`. |
+   | A Rocq file | The check of that file's own module on a warm checker that keeps its build, such as `buck/check.sh <file>` where the repository has it; its full `.vo` check once before the push. Not a new build Job or a full build for each check. |
    | A function, a module or a parser | Its unit test, or a new one, run by name. |
    | A command or an API | One call to the command or API on a local build or with a stubbed backend. |
    | A CI job or a workflow | That job alone on a small fixture, in the pod or a build Job. |
