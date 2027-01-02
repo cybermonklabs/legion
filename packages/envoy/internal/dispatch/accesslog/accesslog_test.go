@@ -2286,7 +2286,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	)
 	edited := append(slices.Clip(every),
 		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
-		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
+		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number}, member{"edit_commit_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
 		member{"edit_again_under_lock", text}, member{"edit_runs", number}, member{"edit_loaded_twice", truth},
@@ -2412,6 +2412,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			edit.FoundDocument(true)
 			edit.Load()()
 			edit.AskServers()()
+			edit.Commit()()
 			edit.WroteDocument(9)
 			edit.WorkedAgain(EditReplacedHistory)
 			edit.LoadsUnderLock()

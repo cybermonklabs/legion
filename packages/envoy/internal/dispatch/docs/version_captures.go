@@ -200,7 +200,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	if err := s.refuseLostWrite(ctx, room, write, actor); err != nil {
+	if err := s.refuseOthersChanges(ctx, tx, room, write, actor); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
 	s.serviceSeams.runAfterCaptureFork(room)

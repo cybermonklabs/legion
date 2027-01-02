@@ -1054,6 +1054,12 @@ func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
 	s.commitHooks.beforeWriteStep.Store(&hook)
 }
 
+// OnAwaitingBlockChangeForTest sets the hook that a write runs each time it starts to wait for the next change of a
+// block that somebody changed before (AwaitChange). Set it while no request runs.
+func (s *Service) OnAwaitingBlockChangeForTest(hook func(room string)) {
+	s.serviceSeams.awaitingBlockChange = hook
+}
+
 var documentRenders atomic.Pointer[renderRecord]
 
 type renderRecord struct {

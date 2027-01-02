@@ -52,6 +52,29 @@ func joinEditInFlight(t *testing.T, service *Service, artifactID string) *editIn
 	return &editInFlight{service: service, artifactID: artifactID, ctx: joined, tx: tx, ledger: ledger}
 }
 
+func (e *editInFlight) lostVersion(t *testing.T, version func(ctx context.Context) error) error {
+	t.Helper()
+	var met *ErrBlockChanging
+	if err := version(e.ctx); !errors.As(err, &met) {
+		t.Fatalf("version after a change of an edited block = %v, want the refusal of that block", err)
+	}
+	return e.judgeLoss()
+}
+
+func (e *editInFlight) judgeLoss() error {
+	write := joinedLiveWrite(e.ctx, e.artifactID)
+	answers, err := e.service.askWhoHolds(e.ctx, e.tx, write, e.service.roomAnswerWait())
+	if err != nil {
+		return err
+	}
+	return e.service.refuseLostWrite(e.artifactID, write, &lostEditAgent, answers)
+}
+
+func (e *editInFlight) snapshot(ctx context.Context) error {
+	_, err := e.service.SnapshotVersion(ctx, e.artifactID, lostEditAgent)
+	return err
+}
+
 func (e *editInFlight) browserWrites(t *testing.T, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	if err := browserStyleWrite(e.service, e.artifactID, edit, make(chan struct{})); err != nil {
@@ -155,7 +178,7 @@ func TestAnEditIsRefusedWhenAConcurrentChangeRemovesItsTextBeforeTheVersion(t *t
 			})
 			edit.browserWrites(t, test.edit)
 
-			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			err := edit.lostVersion(t, edit.snapshot)
 			var lost *ErrEditLost
 			if !errors.As(err, &lost) {
 				t.Fatalf("snapshot after the concurrent change = %v, want the edit refused as lost", err)
@@ -201,12 +224,8 @@ func TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess(t *testing.T) {
 		edit func(*pmdoc.Node) *pmdoc.Node
 	}{
 		{
-			name: "a keystroke in the same paragraph",
-			edit: rewritingTopLevelBlock("Alpha paragraph.", "Alpha paragraph.!"),
-		},
-		{
-			name: "text removed around the agent's insertion",
-			edit: rewritingTopLevelBlock("Alpha paragraph.", "Alpha."),
+			name: "a keystroke in another paragraph",
+			edit: rewritingTopLevelBlock("Bravo paragraph.", "Bravo paragraph.!"),
 		},
 		{
 			name: "a paragraph deleted elsewhere",
@@ -248,14 +267,13 @@ func TestADeletingOperationIsNeverReportedLost(t *testing.T) {
 	edit := startEditInFlight(t, service, artifactID, model.EditOp{
 		Op: "delete", Find: "Alpha paragraph.",
 	})
-	edit.browserWrites(t, withoutTopLevelBlock("Alpha paragraph."))
-
 	if _, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent); err != nil {
-		t.Fatalf("snapshot a deleting edit met by the same deletion: %v", err)
+		t.Fatalf("snapshot a deleting edit: %v", err)
 	}
 	if err := edit.ledger.writes.Commit(context.Background()); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
+	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
 	edit.ledger.publish()
 	if lost, known := edit.ledger.LostOps(artifactID); known && len(lost) > 0 {
 		t.Fatalf("published verdict = %v, want a removal never reported lost", lost)
@@ -357,7 +375,11 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 
 			if !test.lateEdit {
 				deleteTheParagraph()
-				_, err := service.NamedVersion(joined, artifactID, "Accepted suggestion", human)
+				accept := &editInFlight{service: service, artifactID: artifactID, ctx: joined, tx: tx}
+				err := accept.lostVersion(t, func(ctx context.Context) error {
+					_, err := service.NamedVersion(ctx, artifactID, "Accepted suggestion", human)
+					return err
+				})
 				var lost *ErrEditLost
 				if !errors.As(err, &lost) {
 					t.Fatalf("named version after the concurrent change = %v, want the accept refused", err)
@@ -429,10 +451,11 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 				t.Fatalf("browser write: %v", err)
 			}
 
-			_, err = service.SnapshotVersion(joined, artifactID, lostEditAgent)
+			reject := &editInFlight{service: service, artifactID: artifactID, ctx: joined, tx: tx}
+			err = reject.lostVersion(t, reject.snapshot)
 			if !test.refused {
 				if err != nil {
-					t.Fatalf("snapshot after the browser deleted %q = %v, want the reject's version taken: that block holds nothing the reject wrote", test.deletes, err)
+					t.Fatalf("the text lost after the browser deleted %q = %v, want none: that block holds nothing the reject wrote", test.deletes, err)
 				}
 				return
 			}
@@ -459,7 +482,7 @@ func TestABatchNamesOnlyTheOperationsWhoseTextWentMissing(t *testing.T) {
 	)
 	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
 
-	_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+	err := edit.lostVersion(t, edit.snapshot)
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) {
 		t.Fatalf("snapshot = %v, want the batch refused", err)
@@ -495,7 +518,7 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	}
 	edit.browserWrites(t, withoutTopLevelBlock("Bravo paragraph."))
 
-	_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+	err := edit.lostVersion(t, edit.snapshot)
 	var lost *ErrEditLost
 	if !errors.As(err, &lost) {
 		t.Fatalf("snapshot = %v, want the edit made after the rebuild refused as lost", err)
@@ -539,7 +562,7 @@ func TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing(t *testing.T) {
 			edit := startEditInFlight(t, service, artifactID, test.ops...)
 			edit.browserWrites(t, withoutTopLevelBlock(test.deletes))
 
-			_, err := service.SnapshotVersion(edit.ctx, artifactID, lostEditAgent)
+			err := edit.lostVersion(t, edit.snapshot)
 			var lost *ErrEditLost
 			if !errors.As(err, &lost) {
 				t.Fatalf("snapshot = %v, want the batch refused: its own update rewrote %q, and the browser's deletion took it", err, test.gone)

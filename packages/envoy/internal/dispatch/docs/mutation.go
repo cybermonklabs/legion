@@ -230,9 +230,13 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	op.settled = made.places
 	contentChanged, added := made.contentChanged, made.added
 	op.marksAlone = opts.marksAlone != nil && *opts.marksAlone
+	if err := s.refuseChangedBefore(ctx, op.tx, &op, made.written); err != nil {
+		return err
+	}
 	if err := s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering); err != nil {
 		return err
 	}
+	op.write.written = made.written
 	s.logDroppedImageLinks(artifactID, made.droppedLinks)
 	s.logExcusedBlocks(artifactID, made.excused)
 	if contentChanged && !isLifecycleWrite(ctx) {
@@ -278,6 +282,10 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		return writtenOperation{}, startErr
 	}
 	before := read.tree
+	recorded := write.written
+	if recorded == nil {
+		recorded = pmdoc.ReadBlocks(fork.GetXmlFragment(fragmentName), before.Node())
+	}
 	var readTree *pmdoc.Node
 	var places *settledPlaces
 	var stored *crdt.Snapshot
@@ -405,6 +413,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written, schema)
 	}
 	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
+	if made.written = recorded; opts.marksAlone == nil || !*opts.marksAlone {
+		made.written = recorded.With(fork.GetXmlFragment(fragmentName), before.Node(), written.tree)
+	}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -422,6 +433,7 @@ type writtenOperation struct {
 	rendering      publishedRendering
 	readTree       *pmdoc.Node
 	places         *settledPlaces
+	written        *pmdoc.WrittenBlocks
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {

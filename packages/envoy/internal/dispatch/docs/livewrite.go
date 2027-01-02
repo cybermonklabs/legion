@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,6 +49,10 @@ type liveWrite struct {
 	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
 	uploadVerdicts     map[anchorRowKey]markRecord
 	readTree           *pmdoc.Node
+	written            *pmdoc.WrittenBlocks
+	asRead             *crdt.Doc
+	owner              *roomowner.Standing
+	silent             []string
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
 	actor              *model.Actor
@@ -962,7 +967,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.releaseFork()
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
-	write.readTree = nil
+	write.readTree, write.written, write.asRead = nil, nil, nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

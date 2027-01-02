@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -27,18 +28,28 @@ type AnsweredConflict struct {
 }
 
 // AnswersConflict says that the handler of r's attempt answers r with err, and is whether err is a
-// conflict that the attempt itself met in Postgres. Such an answer may be no request's: the attempts of a
-// write (writeAttempts) log it, and run the handler again or answer 503 WRITE_CONFLICT.
+// conflict that the attempt itself met in Postgres, or one of ChangingBlock. Such an answer may be no request's: the
+// attempts of a write (writeAttempts) log it, and run the handler again, answer 503 WRITE_CONFLICT, or let the answer
+// of a ChangingBlock stand.
 func AnswersConflict(r *http.Request, err error) bool {
 	answered := answeredConflictOf(r)
 	if answered == nil {
 		return false
 	}
 	answered.Err = nil
-	if answered.Attempt.RefusedWith(err) {
+	if answered.Attempt.RefusedWith(err) || ChangingBlock(err) != nil {
 		answered.Err = err
 	}
 	return answered.Err != nil
+}
+
+// ChangingBlock is the conflict of err with a person or another agent who changed a block that the write changes too,
+// where the whole write can run again on the newest text. It is nil for any other error.
+func ChangingBlock(err error) *docs.ErrBlockChanging {
+	if met, ok := errors.AsType[*docs.ErrBlockChanging](err); ok && met.Again {
+		return met
+	}
+	return nil
 }
 
 // ConflictRefusal is the WRITE_CONFLICT of a write that had stored something before it met the conflict
