@@ -242,7 +242,7 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 				"handoff_id": handoff, "handoff_version": 1,
 			}
 			f.observePull(t, f.want.Repository, f.want.Revision, "open", &f.Issue.Key, true)
-			f.importWorkflow(t, 2)
+			f.importWorkflow(t, 3)
 			frozen := f.savedImport(t)
 			f.importWorkflow(t, 0)
 			got := f.readAttempt(t)
@@ -315,7 +315,7 @@ func TestImportedReportOfASupersededAttemptStaysHistory(t *testing.T) {
 		"report": map[string]any{"id": oldReport, "issue": f.Issue.Key, "run": superseded, "launch": 1,
 			"session": old.Token, "status": report.Applied, "summary": "Implemented an earlier version", "commit": apitest.PreparedFixtureI},
 	}}, f.body["attempts"].([]map[string]any)...)
-	f.importWorkflow(t, 2)
+	f.importWorkflow(t, 3)
 	f.importWorkflow(t, 0)
 	receipt := func(run, id string) (string, string) {
 		t.Helper()

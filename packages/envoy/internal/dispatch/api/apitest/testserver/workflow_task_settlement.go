@@ -93,7 +93,8 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	}
 	ctx := t.Context()
 	var before int
-	if err := f.Database.Pool.QueryRow(ctx, `select last_seq from issues where key = $1`, f.Issue.Key).Scan(&before); err != nil {
+	var newest int64
+	if err := f.Database.Pool.QueryRow(ctx, `select last_seq, (select coalesce(max(id), 0) from events) from issues where key = $1`, f.Issue.Key).Scan(&before, &newest); err != nil {
 		t.Fatal(err)
 	}
 	settled, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, *delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{
@@ -108,8 +109,9 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	rows, err := f.Database.Pool.Query(ctx, `
 		select id, issue_key, type from events
 		where issue_key = $1 and seq > $2 and actor->>'kind' = 'system'
-			and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'comment.created') or type = $4)
-		order by seq`, f.Issue.Key, before, model.CheckStatesActor.ID, model.StepRecorded.Type())
+				and (actor->>'id' = $3 or (actor->>'id' = 'dispatch-task-workflow' and type = 'comment.created'))
+			or id > $4 and type = $5 and payload->>'issue' = $1
+		order by id`, f.Issue.Key, before, model.CheckStatesActor.ID, newest, model.StepRecorded.Type())
 	if err != nil {
 		t.Fatal(err)
 	}

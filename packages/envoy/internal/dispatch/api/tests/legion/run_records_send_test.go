@@ -49,7 +49,7 @@ func TestTheSendOfRunRecordsSendsWhatARunStillLacks(t *testing.T) {
 		Started: began, Starts: []apitest.TaskRunStart{{Session: "builder", Ended: &ended}},
 		Report: &apitest.TaskRunReport{Launch: 1, Decision: report.TaskPass, Accepted: ended}})
 	stopped := apitest.SeedTaskRun(t, database, apitest.TaskRun{Issue: open, TaskKey: "default/check", Role: "tester", Type: "testing",
-		Started: began, Starts: []apitest.TaskRunStart{{Session: "tester", Ended: &ended}}})
+		Started: began, Starts: []apitest.TaskRunStart{{Session: "tester", Ended: &ended, Retired: true}}})
 	apitest.SeedTaskRun(t, database, apitest.TaskRun{Issue: open, TaskKey: "default/waits", Role: "reviewer", Type: "review",
 		Started: began, Starts: []apitest.TaskRunStart{{}}})
 	finished := apitest.SeedTaskRun(t, database, apitest.TaskRun{Issue: closed, TaskKey: "default/build", Role: "implementer", Type: "implementation",

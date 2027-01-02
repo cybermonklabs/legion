@@ -72,14 +72,13 @@ func SendRunRecords(ctx context.Context, deps core.Deps) error {
 }
 
 func (s *Server) sendRunRecordsOf(ctx context.Context, issue string) ([]model.Event, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(issue))
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {
-		return nil, err
-	}
 	records, err := legionkit.AppendRunRecords(ctx, tx, s.Deps.Events, issue, legionkit.LaunchExecutionActor)
 	if err != nil {
 		return nil, err
