@@ -37,6 +37,7 @@ go_test(
         "token_test.go",
     ],
     embed = [":envoy-follow_lib"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
