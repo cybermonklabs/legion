@@ -175,7 +175,8 @@ const (
 )
 
 // OKLine: the worker escapes control characters in the Oh My Pi path so the path stays on that one
-// line.
+// line. ompVersion is the version that ReadOmpVersion read; OKLine writes each run of whitespace in
+// it as _, and writes unread when it is empty because no version was read.
 func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string, marks ...string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
@@ -227,6 +228,16 @@ var resultFields = regexp.MustCompile(`^(probed|skipped)` +
 	`(?: omp-resume-in-cwd=` + flagState + `)?)?( vwsd=runnable)? daemon-api-version=([0-9]+)$`)
 
 var finalContract = regexp.MustCompile(` daemon-api-version=[0-9]+$`)
+
+var ansiEscape = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+
+var ompVersionField = regexp.MustCompile(` ` + ompVersionMark + `([^ ]+) ` + sessionIDFlagMark)
+
+// StripANSI removes each complete CSI sequence (ESC [ ... final byte), such as a colour, from s.
+// ParseResult removes them from the record's omp-version value alone before it checks the record,
+// so a record with a coloured omp-version passes, and it refuses a record that holds any other
+// control character, or an escape in any other field.
+func StripANSI(s string) string { return ansiEscape.ReplaceAllString(s, "") }
 
 const natsUserLabel = "probe-image: nats-nkey-user"
 const natsUserPrefix = natsUserLabel + "="
@@ -288,6 +299,14 @@ func ParseResult(output string) (Result, error) {
 func parseResultLine(record string) (Result, error) {
 	body, starts := strings.CutPrefix(record, OKPrefix+" (")
 	end := strings.LastIndex(body, resultPathEnd)
+	if starts && end > 0 {
+		marks := body[end+len(resultPathEnd):]
+		if at := ompVersionField.FindStringSubmatchIndex(marks); at != nil {
+			marks = marks[:at[2]] + StripANSI(marks[at[2]:at[3]]) + marks[at[3]:]
+		}
+		body = body[:end+len(resultPathEnd)] + marks
+		record = OKPrefix + " (" + body
+	}
 	if !finalContract.MatchString(record) {
 		return Result{}, ErrUnconfirmedContract
 	}
