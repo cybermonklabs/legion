@@ -1,0 +1,10 @@
+Fault: Let the prebuilt daemon test create broker scratch outside the directory the skew runner removes.
+Expect: FAIL: the prebuilt form: a test binary whose named test passes: removes temporary worktrees and scratch files
+diff --git a/scripts/e2e/daemon-dispatch-skew.sh b/scripts/e2e/daemon-dispatch-skew.sh
+--- a/scripts/e2e/daemon-dispatch-skew.sh
++++ b/scripts/e2e/daemon-dispatch-skew.sh
+@@ -481,3 +481,3 @@ run_tests() {
+     unset LEGION_TEST_BUILD_BAZEL
+-    TMPDIR=$work PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
++    PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
+       LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn \

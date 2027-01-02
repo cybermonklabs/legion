@@ -479,7 +479,7 @@ run_tests() {
   if [ "$form" = test-binary ]; then
     cd "$daemon_tree/packages/daemon/internal/daemon" || exit
     unset LEGION_TEST_BUILD_BAZEL
-    PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
+    TMPDIR=$work PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
       LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn \
       LEGION_TEST_OMP=$omp GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly SKEW_STATUS_FILE=$log_dir/test-binary.exit \
       "${convert[@]}" -t -p github.com/sjawhar/legion/daemon/internal/daemon \
@@ -488,7 +488,7 @@ run_tests() {
   else
     cd "$daemon_tree/packages/daemon" || exit
     unset LEGION_TEST_BUILD_BAZEL LEGION_E2E_PREBUILT_ENVOY
-    LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
+    TMPDIR=$work LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
       BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
       go test $(stamp_flags) ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
   fi

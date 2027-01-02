@@ -236,7 +236,11 @@ case $FIXTURE_MODE in
   binary-none)
     echo 'testing: warning: no tests to run'
     printf '%sPASS\n' "$mark" ;;
-  binary-pass | binary-exit7 | binary-sums)
+  binary-pass | binary-exit7 | binary-sums | binary-broker-scratch)
+    if [ "$FIXTURE_MODE" = binary-broker-scratch ]; then
+      broker_scratch=$(mktemp -d "${TMPDIR:?}/scratch-broker.XXXXXXXX")
+      : >"$broker_scratch/account-token"
+    fi
     printf '%s=== RUN   TestAlpha\n' "$mark"
     echo 'alpha output'
     printf '%s--- PASS: TestAlpha (0.00s)\n' "$mark"
@@ -738,7 +742,7 @@ mode=pass
 
 prebuilt=(--test-binary "$work/test-binary" --prebuilt-envoy "$work/envoy")
 tested=github.com/sjawhar/legion/daemon/internal/daemon
-mode=binary-pass
+mode=binary-broker-scratch
 case_name='the prebuilt form: a test binary whose named test passes'
 LEGION_TEST_BUILD_BAZEL=1 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}"
 expect_status 0
