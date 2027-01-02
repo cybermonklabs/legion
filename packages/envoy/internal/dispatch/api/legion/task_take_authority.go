@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool, team taskTeam) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
@@ -43,10 +43,10 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 		}
 		return authority, nil
 	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && team.architect == "" {
 		return authority, legionkit.ErrReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, teamAbsentWhenLocked)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, team.absentWhenLocked)
 	if err != nil {
 		return authority, err
 	}
@@ -66,7 +66,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 		}
 	}
 	if attempt == "" {
-		attempt, err = takeNativeTeamPlan(ctx, tx, writer, input)
+		attempt, err = takeNativeTeamPlan(ctx, tx, writer, team.architect, input)
 		if err != nil {
 			return authority, err
 		}
@@ -107,7 +107,7 @@ func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowsto
 	return attempt, err
 }
 
-func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, input workflowstore.TaskTake) (string, error) {
+func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, architect string, input workflowstore.TaskTake) (string, error) {
 	if err := core.RequireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
 		return "", err
 	}
@@ -116,7 +116,7 @@ func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
 		return "", err
 	}
 	slot, definition := team.MatchTask(workflowstore.PlanningTaskKey)
-	if !writer.ProvesProjectDaemon(team.Project) || slot == nil || definition == nil || !slot.Ready {
+	if architect == "" && !writer.ProvesProjectDaemon(team.Project) || slot == nil || definition == nil || !slot.Ready {
 		return "", core.Errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
 	}
 	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
