@@ -3660,7 +3660,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/reviews",
+          "path": "/api/v2/answers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3678,8 +3678,13 @@
                 "session_title": "Record the command surface"
               }
             },
-            "state": "approved",
-            "version": 2
+            "artifacts": [
+              {
+                "id": "<id>",
+                "version": 2
+              }
+            ],
+            "outcome": "approved"
           }
         }
       ],

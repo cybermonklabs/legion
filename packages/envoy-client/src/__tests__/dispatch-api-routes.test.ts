@@ -53,6 +53,7 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/approval-requests",
   "POST /api/v1/artifacts/{id}/plan-reviews",
   "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+  "POST /api/v2/artifacts/{id}/reviews",
   "POST /api/v1/issues/{key}/artifacts",
   "POST /api/v1/projects/{key}/artifacts",
   "DELETE /api/v1/artifacts/{id}",

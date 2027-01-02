@@ -133,15 +133,13 @@ async function approve(): Promise<void> {
   const { artifact, version } = state();
   const client = new DispatchClient(PUBLIC, credential, localFetch);
   try {
-    const review = (await client.reviewArtifact(artifact, version, {
-      state: "approved",
-    })) as unknown as Record<string, unknown>;
+    const review = await client.reviewArtifact(artifact, version, { state: "approved" });
     say({
       step: "approve",
-      recorded: true,
-      state: review["state"],
-      version: review["version"] ?? review["version_number"],
-      actor: review["actor"],
+      recorded: review.recorded,
+      outcome: review.outcome,
+      version: review.artifacts.find(({ id }) => id === artifact)?.version,
+      actor: review.actor,
     });
   } catch (error) {
     say({
@@ -155,8 +153,8 @@ async function approve(): Promise<void> {
 async function approveThenRevoked(): Promise<void> {
   const { artifact, version } = state();
   const route = await approveRoute();
-  const path = `/api/v2/artifacts/${artifact}/reviews`;
-  const review = { state: "approved", version };
+  const path = "/api/v2/answers";
+  const review = { outcome: "approved", artifacts: [{ id: artifact, version }] };
   const first = await described(await proxied(route, "POST", path, review));
   const revoke = setting("APPROVE_CHECK_REVOKE_COMMAND");
   const ran = Bun.spawnSync(["bash", "-c", revoke], { stdout: "pipe", stderr: "pipe" });

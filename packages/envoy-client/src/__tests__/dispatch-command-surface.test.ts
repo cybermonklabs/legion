@@ -388,7 +388,6 @@ function answerFor(
     if (rest === "comments" && method === "POST")
       return response({ ...commentBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
-    if (rest === "reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
       return response({ ...commentBody(), artifact_id: ARTIFACT_ID }, 201);
     }
@@ -414,6 +413,7 @@ function answerFor(
     );
   }
   if (segments[2] === "answers") {
+    if (JSON.parse(String(body)).outcome === "approved") return response(reviewBody(), 201);
     return response(
       {
         id: "1",
