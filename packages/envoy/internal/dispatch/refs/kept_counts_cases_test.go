@@ -67,7 +67,7 @@ func (w *keptWorld) tupleWritten(block, kind, toKind, toID, away string) {
 func TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'guarded', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'guarded', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.write(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, w.ids.private)
 	w.refused(
 		`delete from backlink_marks`,
@@ -109,7 +109,7 @@ func TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore(t *testi
 	if _, err := tx.Exec(w.ctx, `select 1`); err != nil {
 		t.Fatal(err)
 	}
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-truncate', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'before-the-truncate', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.asWorker(`truncate backlink_marks`)
 	if err := w.workers[0].count(w.ctx, tx, []string{w.ids.ask}); !errors.Is(err, errUnstored) {
 		t.Fatalf("a count whose snapshot is older than a TRUNCATE of the marks answered %v, want %v", err, errUnstored)
@@ -122,7 +122,7 @@ func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *te
 	t.Parallel()
 	w := newKeptWorld(t)
 	path := w.dump("--data-only", "--table=public.backlink_counts")
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'after-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
 	w.settle()
 	w.asWorker(`delete from backlink_counts`)
 	w.restore(path, "--data-only", "--disable-triggers")
@@ -186,15 +186,15 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.exec(lenient)
 			w.write(misnamed, w.ids.other, w.ids.ask)
 			w.settle()
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'cites-a-misnamed-part', 'ask_block', 'ask/' || $1 || '#bz', 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'cites-a-misnamed-part', 'ask_block', 'ask/' || $1 || '#bz', 'mentions')`, w.ids.ask)
 		}, false},
 		{"refs made unlogged", func(w *keptWorld) {
 			w.exec(`alter table refs set unlogged`)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
 		}, true},
 		{"backlink_marks made unlogged", func(w *keptWorld) {
 			w.exec(`alter table backlink_marks set unlogged`)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
 		}, true},
 	}
 	for _, c := range cases {
@@ -240,9 +240,9 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		}
 		return tx
 	}
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'first-writer', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'first-writer', 'ask', $1, 'mentions')`, ask)
 	tx := older()
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'second-writer', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'second-writer', 'ask', $1, 'mentions')`, ask)
 	if worked, err := w.workers[1].Pass(w.ctx); err != nil || !worked {
 		t.Fatalf("the second worker's unit: worked %v, %v", worked, err)
 	}
@@ -254,7 +254,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 	w.requireStored(ask, "after the older snapshot's count was refused")
 
 	tx = older()
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'third-writer', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'third-writer', 'ask', $1, 'mentions')`, ask)
 	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
 	count, keys, deltas, err := keptAskParts(w.ctx, tx, statement, ask)
 	if err != nil {
@@ -274,7 +274,7 @@ func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 	w := newKeptWorld(t)
 	ask := w.ids.ask
 	w.settle()
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-rewrite', 'ask', $1, 'mentions')`, ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'before-the-rewrite', 'ask', $1, 'mentions')`, ask)
 	tx, err := w.workers[0].begin(w.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -479,7 +479,7 @@ func TestAKeptCountListMixesStoredMarkedUnfilledAndOtherDefinitionAsks(t *testin
 		insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'unfilled-citer', 'ask', $1, 'mentions')`, unfilled)
 	w.asWorker(`delete from backlink_marks where target_id = $1;
 		update backlink_counts set definition = 'another build', count = count + 3 where target_id = $2`, unfilled, w.ids.other)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'marks-the-ask', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'marks-the-ask', 'ask', $1, 'mentions')`, w.ids.ask)
 	list := []string{w.ids.ask, w.ids.other, unfilled, w.ids.source}
 	for _, pool := range w.pools {
 		for _, who := range w.readers {
@@ -567,7 +567,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range keptCountedRelations {
+	for _, relation := range slices.Concat(keptCountedRelations, []string{"message_block_refs", "message_blocks"}) {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}
@@ -783,7 +783,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 			var rows []row
 			for _, kind := range slices.Concat(counted, AskBacklinkExclusions) {
 				rows = append(rows, row{"a refs row of kind " + kind,
-					keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'by-kind-' || $1, 'ask', $2, $1)`, kind, a),
+					keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'by-kind-' || $1, 'ask', $2, $1)`, kind, a),
 					keptSQL(`delete from refs where from_id = 'by-kind-' || $1`, kind), kind})
 			}
 			for _, kind := range tupleKinds {
@@ -812,7 +812,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		{"a row's kind updated into a kind the count leaves out and back", func(w *keptWorld) {
 			a, c := w.ids.ask, w.ids.comment
 			w.carried("k-moved", "paragraph", "mentions", "ask", a)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'kind-moved', 'ask', $1, 'invented_cites');
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', 'kind-moved', 'ask', $1, 'invented_cites');
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 					values ('block', 'KEPT/doc#k-moved', 'mentions', 'ask', $1, now(), '{}', 0, true);
 				insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)

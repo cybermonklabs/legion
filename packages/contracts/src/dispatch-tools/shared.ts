@@ -404,7 +404,7 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+  "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
 const COMMENT_UNDER_RULE =
   "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
 const COMMENT_UNDER_EXCLUDES = [
@@ -472,12 +472,23 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => askProblem(value) ?? ASK_RULE,
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
+const COMMENT_SESSION_RULE =
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
 const COMMENT_UNDER_MESSAGE_RULE =
-  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions: drop mentions, and reach another party with a comment on the issue.";
+  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions and no delivery: drop them, and reach another party with a comment on the issue.";
 const COMMENT_AFTER_MESSAGE_RULE =
   "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
+
+const COMMENT_SESSION_EXCLUDES = [
+  ...COMMENT_BARE_REPLY_EXCLUDES,
+  "reply_to_ask",
+  "turn",
+  "under",
+  "after",
+  "responds_to",
+] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -518,14 +529,22 @@ export function isBareCommentReply(input: Readonly<Record<string, unknown>>): bo
 
 function commentProblem(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
+    readonly session?: unknown;
     readonly turn?: unknown;
     readonly reply_to_ask?: unknown;
     readonly mentions?: unknown;
+    readonly delivery?: unknown;
     readonly under?: unknown;
     readonly after?: unknown;
     readonly responds_to?: unknown;
   };
   const mention = mentionProblem(input.mentions);
+  if (input.session !== undefined) {
+    return brokenParts([
+      [COMMENT_SESSION_EXCLUDES.every((name) => input[name] === undefined), COMMENT_SESSION_RULE],
+      [mention === undefined, mention ?? ""],
+    ]);
+  }
   return brokenParts([
     [isBareCommentReply(input) || commentOwner.check(value), COMMENT_OWNER_RULE],
     [
@@ -539,8 +558,8 @@ function commentProblem(value: unknown): string | undefined {
     [
       typeof input.under !== "string" ||
         underMessage(input.under) === undefined ||
-        !Array.isArray(input.mentions) ||
-        input.mentions.length === 0,
+        (input.delivery === undefined &&
+          (!Array.isArray(input.mentions) || input.mentions.length === 0)),
       COMMENT_UNDER_MESSAGE_RULE,
     ],
     [afterHasUnder(input), AFTER_RULE],
@@ -554,7 +573,7 @@ function commentProblem(value: unknown): string | undefined {
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -565,7 +584,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
+  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
@@ -1004,6 +1023,8 @@ const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWE
 const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
+
+const MESSAGE_IS_A_COMMENT = "Every message is stored as a comment with the same ID.";
 
 const ASK_BOUND_RULE =
   "The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document.";
@@ -1652,6 +1673,7 @@ export {
   issueUpdateProblem,
   lazyToolSpecs,
   MESSAGE_ARGUMENT,
+  MESSAGE_IS_A_COMMENT,
   mergeBotDayProblem,
   messageValidation,
   OWNER_REFERENCE,
