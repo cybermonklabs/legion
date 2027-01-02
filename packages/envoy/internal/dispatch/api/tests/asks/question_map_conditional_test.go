@@ -1453,6 +1453,7 @@ func TestAMapOfManyCopiesTakesATag(t *testing.T) {
 	}, "alice"); r.Code != http.StatusOK {
 		t.Fatalf("answer source ask #9: status=%d body=%s", r.Code, r.Body.String())
 	}
+	testserver.AwaitSettled(t, db, srcDocs[9], copyDoc)
 	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", copyDoc, tag, "17 copies after source ask #9 answered", http.StatusOK, want, nil, true)
 }
 

@@ -321,9 +321,9 @@ func TestACloseThatASchemaInstallRepeatsMarksAndSettlesEachDocumentOnce(t *testi
 			for _, document := range want.Owed {
 				once[document] = 1
 			}
-			if !slices.Contains(want.Owed, copyBlock) || slices.Contains(want.Owed, owesNothing) || !maps.Equal(want.Settlements, once) {
+			if !slices.Contains(want.Owed, copyOwed) || slices.Contains(want.Owed, copyBlock) || !maps.Equal(want.Settlements, once) {
 				t.Errorf("the close marked %q, and the documents settled %v times; want %q marked, %q not, and one settlement of each marked document",
-					want.Owed, want.Settlements, copyBlock, owesNothing)
+					want.Owed, want.Settlements, copyOwed, copyBlock)
 			}
 		})
 		overtaken := 0

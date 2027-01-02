@@ -474,7 +474,7 @@ func TestAWriteWhoseDocumentIsRemovedBeforeItsLockFindsNoVersion(t *testing.T) {
 	}
 }
 
-func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T) {
+func TestAnApprovalIsCarriedWhereTheGraphAloneHoldsTheAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	alice := apitest.OutsidePerson("alice")
@@ -499,8 +499,8 @@ func TestAnApprovalIsCarriedToTextThatShowsTheAnswerOfTheGraphAlone(t *testing.T
 			apitest.ReviseDocument(t, rig.handler, document.id, "A spec.", "Another spec.", before+1)
 			apitest.ReviseDocument(t, rig.handler, document.id, "Another spec.", "A spec.", before+2)
 
-			if text := testserver.VersionMarkdown(t, rig.handler, document.id, before+2); !strings.Contains(text, `answered_by="alice"`) {
-				t.Fatalf("version %d reads\n%s\nwant it to show alice's answer, which the graph alone still holds", before+2, text)
+			if state := apitest.ServedAskState(t, rig.handler, document.id, "way"); state != "answered" {
+				t.Fatalf("the document gives its question the state %q, want answered, which the graph alone still holds", state)
 			}
 			apitest.RequireCarriedTo(t, rig.handler, document.id, before, before+2, "with the approved text back")
 		})

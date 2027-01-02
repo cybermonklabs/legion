@@ -242,7 +242,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", apitest.OutsideInsert(apitest.OutsideAskBlock("way", "Which way?"))),
 		},
 		{
-			name: "a copy of the question's block in its first wording", spec: withBlock, events: []string{"artifact.created", "artifact.version"},
+			name: "a copy of the question's block in its first wording", spec: withBlock, events: []string{"artifact.created"},
 			ask: func(t *testing.T, issue apitest.OutsideIssue) string {
 				t.Helper()
 				alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",

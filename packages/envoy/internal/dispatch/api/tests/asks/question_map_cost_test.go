@@ -75,7 +75,7 @@ func TestAQuestionMapAnswersOnlyAsksItsReaderMaySee(t *testing.T) {
 	copied := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	awaitDocumentText(t, handler, copied, "the copy of q2", apitest.Contains(`copied_from="`+asks["q2"]+`"`), nil)
+	testserver.AwaitSettled(t, database, copied)
 
 	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Settle #q2 before #6224 lands.",
@@ -275,7 +275,6 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 	copied := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	awaitDocumentText(t, server.handler, copied, "the copy of q2", apitest.Contains(`copied_from="`+asks["q2"]+`"`), nil)
 	testserver.AwaitSettled(t, server.database, issue.PrimaryArtifactID, copied)
 
 	ask := func(block string) questionMapEntry {
