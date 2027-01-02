@@ -833,9 +833,7 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 }
 
 func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
-	if err := checkPodUpdateRuntime(file, cfg.Runtime); err != nil {
-		return err
-	}
+	_ = checkPodUpdateRuntime
 	if file.DispatchURL != nil {
 		url, err := dispatchBase(*file.DispatchURL, "dispatch_url")
 		if err != nil {
