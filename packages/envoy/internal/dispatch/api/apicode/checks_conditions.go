@@ -73,10 +73,10 @@ var (
 	CIVerificationNotFound = Condition{"ci verification context or head not found"}
 )
 
-// The conditions of a CI run's test report, which Dispatch takes from the run's publisher job.
+// The conditions of POST /api/v2/projects/{key}/test-reports, which takes a CI run's test report.
 var (
 	TestReportNeedsResultsToken   = Condition{"a test report sent with a credential that is not a CI job's results token"}
-	TestReportListIncomplete      = Condition{"a test report with no declaration list, or one that is not complete or cannot be read"}
+	TestReportListIncomplete      = Condition{"a test report whose declaration list is not complete or cannot be read"}
 	TestReportCommitNotTheTokens  = Condition{"a test report whose commit is not the commit the results token names"}
 	TestReportRunNotTheTokens     = Condition{"a test report whose repository, run, attempt or event is not the results token's"}
 	TestReportRepositoryElsewhere = Condition{"a test report from a repository that is not the project's default repository"}
