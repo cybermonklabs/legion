@@ -623,3 +623,49 @@ describe("searchAnswer: an answer whose keyword half left words out", () => {
     expect(details).not.toHaveProperty("words_left_out");
   });
 });
+
+describe("searchAnswer: an answer that holds no number of matches", () => {
+  const uncounted = { total: null, reachable: null, limit: 1, offset: 0, took_ms: 7 } as const;
+
+  test("a full page names its hits without a total and points at the next page", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], uncounted),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (7 ms)',
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+      "Next page: offset 1.",
+    ]);
+    expect(details["total"]).toBeNull();
+    expect(details["reachable"]).toBeNull();
+  });
+
+  test("a later page that is not full names where it stands and no next page", () => {
+    const { text } = searchAnswer(
+      fakeSearchResponse([hit], { ...uncounted, limit: 20, offset: 20 }),
+      "astrolabe",
+      20,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (showing 21-21, 7 ms)',
+      "LEGION-2 [triage] Astrolabe - comment: Comment about **astrolabe** -> http://dispatch.test/issues/LEGION-2/spec#comment-2",
+    ]);
+  });
+
+  test("a page past the last hit says so with its offset", () => {
+    const { text } = searchAnswer(
+      fakeSearchResponse([], { ...uncounted, limit: 20, offset: 20 }),
+      "astrolabe",
+      20,
+      undefined
+    );
+
+    expect(text).toBe('No results for "astrolabe" at offset 20.');
+  });
+});
