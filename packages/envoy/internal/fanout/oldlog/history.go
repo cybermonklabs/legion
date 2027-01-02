@@ -87,7 +87,8 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 
 // At implements History for a mark whose LogID is the log's present identity. A mark without a list asks
 // for the session's entry too. An entry whose own number is mark.LogSeq is left to the reading that starts
-// there, which compares it with the one before it. A mark's own list comes without a stored time, so that it
+// there, which compares it with the one before it. Where the list that counted at the mark is gone and the mark
+// counts from a later one, that one counts from the mark on without its topics. A mark's own list comes without a stored time, so that it
 // does not end while its session is owed older mail. A name without any entry is left out, and the names whose
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
@@ -137,6 +138,9 @@ func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehin
 			continue
 		}
 		entry, err := v.find(ctx)
+		if name == session && entry == nil {
+			entries = append(entries, v.byNameAlone(mark, err)...)
+		}
 		switch {
 		case errors.Is(err, ErrListAged), errors.Is(err, ErrListUnreadable):
 			unread.Names[name] = err
@@ -210,6 +214,17 @@ func (w *walk) find(ctx context.Context) (*route.ListEntry, error) {
 		}
 		w.above = before
 	}
+}
+
+func (w *walk) byNameAlone(mark native.FanoutBehind, err error) []route.ListEntry {
+	unknown := err == nil || errors.Is(err, ErrListAged) || errors.Is(err, ErrListUnreadable)
+	if !unknown || mark.ListCountFrom <= mark.LogSeq || !w.applies(mark.ListLogID, mark.ListLogSeq) ||
+		w.above == nil || w.above.Entry.Kind != route.EntryList || w.above.Entry.Change != mark.Change {
+		return nil
+	}
+	entry := inForce(*w.above, w.at)
+	entry.Topics = nil
+	return []route.ListEntry{*entry}
 }
 
 func (w *walk) readKnown(ctx context.Context) error {
