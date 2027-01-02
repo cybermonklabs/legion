@@ -1066,7 +1066,7 @@ for (const { folds: words, isRead, loads, opened, tree, view } of [
     await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
     const context = await asUser(browser, "alice", {
       hasTouch: true,
-      viewport: { height: 844, width: 390 },
+      viewport: { height: tree ? 2400 : 844, width: 390 },
     });
     try {
       const page = await context.newPage();
@@ -1085,6 +1085,7 @@ for (const { folds: words, isRead, loads, opened, tree, view } of [
       await first.tap();
       const route = await answer.held;
       await expect(loading).toBeVisible();
+      if (tree) await expect(planRows(page)).toBeInViewport({ ratio: 1 });
 
       const finger = await pressFinger(page, await centerOf(next));
       const place = await next.boundingBox();
