@@ -2924,6 +2924,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The live view of an agent reads two sets of NATS servers where `DISPATCH_NATIVE_NATS_URLS` names the second.
   `agentstream.Pair` joins one connection to each set, and nothing else in Dispatch connects to the second.
+  A view gets only messages of the stream's own protocol (`v`), because an agent that stores its own messages can aim the log's answer at another agent's frames, and that one would then look alive.
   Each question and each `watch` goes to both sets, because Dispatch does not know which set an agent is on, and an agent can move from one to the other while its page is open.
   A session's subscriptions on a set stand before that set gets an order, so the view misses no frame that follows a replay.
   "Nobody serves this session" is the answer only when both sets give it; when one gives it and the other cannot be asked, the answer is that it is not known.
@@ -5075,7 +5076,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A removal takes the topic out of that record too, also for a stopped session whose interest row stands, by the rule of the route's own removal (`reconcileRemoval`).
   It asks the bucket's leader for that record before it names a session unknown, where the route trusts its copy.
 
-- A session of `nativeclient` stores nothing in NATS: its heartbeat, its claims and its receipts are requests, and the services store what they say.
+- A session of `nativeclient` stores nothing in NATS but the messages that it sends itself: its heartbeat, its claims and its receipts are requests, and the services store what they say.
   Each role has one loop, which waits for no call, so a slow host or a stuck request of one role delays no other.
   A role's items go to the host in stored order, at most 16 at one time, and what the host's answers change stands behind one lock (`delivery.go`): the count of its "not now"s and the choice of the next item are one step, or the host could show a message past one that it put off.
   A receipt goes only once the host says that its own record of the item is durable, so a crash between the two brings the item again and loses nothing.
@@ -5091,6 +5092,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What the row holds goes to the host first, then the gap, and then what that read brings (`numbering` in `delivery.go`), since a number no longer says which of two messages is older.
   A second such page before a read has got to its end has the next read wait like a call without an answer.
   If the connection breaks before that read is answered, a gap that is not saved waits for its old place as always, so a host that had no room for it gets new messages first: no page tells a restore from a message that expired.
+
+- A session of `nativeclient` stores its own messages in the log only where the answer to its token says so (`envoy_sends: own`), and a host that may not gets `ErrNotOwnSends` and sends through the listener (`sends.go`).
+  It keeps each message in memory alone until the log has it or refuses it for good, and tries it again under the same id, which the log drops as a repeat for 72 hours.
+  So what a host may not lose it gives to `CloseSends` before its program ends, and that returns what is not stored.
+  A message to a role goes to the role service, which alone may write there.
+  A message whose project the session has lost goes on under none, but one that the log can hold already keeps its address: under another one the same message could stand in the log twice.
+
+- A goodbye spares a presence that was stored after it was heard (`presence.End`), since a program that starts again can keep its id, and its first heartbeat can overtake the old one's goodbye.
+  A presence that is spared wrongly costs only the wait until the session counts as gone.
 
 - A session of `nativeclient` whose program runs in several copies says through `NewerCopy` whether a newer one runs, and the host decides what it does with that.
   The library holds back no message for it: which messages a stood-back copy may still hand on depends on what it follows, which the host knows.

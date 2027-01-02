@@ -136,7 +136,7 @@ func (h *mailHub) attends() {
 
 func (h *mailHub) leaves(session string) {
 	h.t.Helper()
-	require.NoError(h.t, presence.End(testnats.Context(h.t), h.admin, session, "instance-"+session))
+	require.NoError(h.t, presence.End(testnats.Context(h.t), h.admin, session, "instance-"+session, testwait.Now()))
 	h.attends()
 }
 

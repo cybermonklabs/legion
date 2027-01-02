@@ -56,7 +56,7 @@ func TestASessionIsGoneOnlyByAPresenceThatCounts(t *testing.T) {
 	facts, heard := seen(benchSession)
 	require.Equal(t, mailrules.PresenceFacts{Live: true}, facts)
 	require.NotZero(t, heard)
-	require.NoError(t, presence.End(testnats.Context(t), b.conn, benchSession, "c1"))
+	require.NoError(t, presence.End(testnats.Context(t), b.conn, benchSession, "c1", testwait.Now()))
 	facts, last = seen(benchSession)
 	require.Equal(t, mailrules.PresenceFacts{}, facts, "a stopped process is gone at once")
 	require.True(t, last.After(heard), "its end is when it was last heard: %s after %s", last, heard)

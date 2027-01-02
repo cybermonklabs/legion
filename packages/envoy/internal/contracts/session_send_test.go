@@ -16,7 +16,7 @@ func TestASessionsOwnSendIsTheEnvelopeThatTheListenerBuilds(t *testing.T) {
 	expires := names.At + 60_000
 	sender := native.SessionSender{
 		Session: session, Machine: "devbox-1", Cwd: "/work", Title: "Implementer", Roles: []string{"reviewer"},
-		Rights: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:alex@example.com"},
+		Rights: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:alex@example.com", Member: native.TokenMemberFull},
 	}
 	for name, said := range map[string]native.SessionSendText{
 		"one line":      {Text: "hello"},

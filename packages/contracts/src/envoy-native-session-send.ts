@@ -135,6 +135,10 @@ export function oneLineSummary(text: string): string {
     : `${characters.slice(0, SUMMARY_MAX - 1).join("")}…`;
 }
 
+function payloadOf(text: string): string {
+  return text === oneLineSummary(text) ? "" : text;
+}
+
 function refused(reason: SessionSendRefusal, fault: string): never {
   throw new SessionSendRefused(reason, fault);
 }
@@ -147,6 +151,17 @@ function checkSender(sender: SessionSender): void {
     refused("sender", "the subagent is none of the session");
   }
   if (!roleScopeMaySend(sender.rights)) refused("not_allowed", "the token gives no right to send");
+}
+
+export function storesOwnSends(rights: CanonicalScope): boolean {
+  return roleScopeMaySend(rights) && rights.member === "full";
+}
+
+function checkOwnSender(sender: SessionSender): void {
+  checkSender(sender);
+  if (!storesOwnSends(sender.rights)) {
+    refused("not_allowed", "only the session of a full member stores its own messages");
+  }
 }
 
 function keyOf(names: SessionSendNames): string {
@@ -201,7 +216,7 @@ function envelopeText(
   dedupeKey: string,
   stamp: string
 ): string {
-  const summary = oneLineSummary(said.text);
+  const payload = payloadOf(said.text);
   const fields: [string, string][] = [
     ["event_id", quoted(names.id)],
     ["source", quoted("agent")],
@@ -214,8 +229,8 @@ function envelopeText(
   if (said.expires_at !== undefined) {
     fields.push(["expires_at", JSON.stringify(said.expires_at)]);
   }
-  fields.push(["payload_summary", wordsOf(summary)]);
-  if (said.text !== summary) fields.push(["payload", wordsOf(said.text)]);
+  fields.push(["payload_summary", wordsOf(oneLineSummary(said.text))]);
+  if (payload !== "") fields.push(["payload", wordsOf(payload)]);
   fields.push(["trace_id", quoted(names.id)], ["sender", stamp]);
   for (const name of ["in_reply_to", "supersedes"] as const) {
     const value = said[name];
@@ -234,16 +249,11 @@ function envelopeText(
   return text;
 }
 
-function checkDeliveryMode(text: string, withSubagent: boolean): void {
-  if (oneLineSummary(text) === text) return;
-  let mode = "";
+function deliveryModeOf(said: SessionSendText): string {
   try {
-    mode = frameDeliveryMode(text);
+    return frameDeliveryMode(payloadOf(said.text));
   } catch {
-    refused("message", "its delivery mode cannot be read");
-  }
-  if (mode !== "" && withSubagent) {
-    refused("message", "a message to or from a subagent asks for no delivery mode");
+    return refused("message", "its delivery mode cannot be read");
   }
 }
 
@@ -282,7 +292,7 @@ export function agentSend(
   said: SessionSendText,
   names: SessionSendNames
 ): SessionSend {
-  checkSender(sender);
+  checkOwnSender(sender);
   const key = keyOf(names);
   const project = projectOf(sender.rights, to.project);
   const target = to.session;
@@ -294,7 +304,9 @@ export function agentSend(
   ) {
     refused("target", "the target is no address of an agent");
   }
-  checkDeliveryMode(said.text, toSubagent || sender.subagent !== undefined);
+  if (deliveryModeOf(said) !== "" && (toSubagent || sender.subagent !== undefined)) {
+    refused("message", "a message to or from a subagent asks for no delivery mode");
+  }
   const subject = agentSubject(project, target);
   return storedSend(sender, said, names, project, subject, `agent.${target}.${key}`);
 }
@@ -307,21 +319,14 @@ export function isTeamTopic(topic: string): boolean {
   );
 }
 
-export function maySendToTeams(rights: CanonicalScope): boolean {
-  return roleScopeMaySend(rights) && rights.member === "full";
-}
-
 export function teamSend(
   sender: SessionSender,
   topic: string,
   said: SessionSendText,
   names: SessionSendNames
 ): SessionSend {
-  checkSender(sender);
+  checkOwnSender(sender);
   if (sender.subagent !== undefined) refused("sender", "a subagent sends to no team");
-  if (!maySendToTeams(sender.rights)) {
-    refused("not_allowed", "the token gives no right to send to a team's topic");
-  }
   const key = keyOf(names);
   if (!isTeamTopic(topic)) refused("target", "the topic is no team's");
   return storedSend(sender, said, names, NO_PROJECT, topic, `publish.${key}`);
@@ -345,6 +350,7 @@ export function roleSend(
   } catch {
     refused("target", "the project and the role name no mailbox of a role");
   }
+  deliveryModeOf(said);
   const topic = roleSubject(to.project, to.role);
   const stamp = objectText([["session_id", quoted(sender.session)]]);
   const request = {

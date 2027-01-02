@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/micro"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/connend"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsdial"
@@ -29,7 +31,7 @@ import (
 //
 // NoRoles says that the host takes no roles, as one whose sign-in has no right to them. The connections then do not
 // subscribe to the answers of the role service, and refuse a call to it. Such a host names no role in its Config and
-// never calls Claim: each try would fail, and the session would go on trying.
+// never calls Claim or SendToRole: each try would fail, and the session would go on trying.
 type NATSConfig struct {
 	Servers  []string
 	Session  string
@@ -66,7 +68,8 @@ func (d *NATSDrops) Frames() uint64 { return d.frames.Load() }
 // The two services answer below two prefixes, and nats.go's own requests know one for each connection.
 // So each answer has an address of its own, and only the first message there counts. A role call names
 // the address. The read service works it out from the session and the request's id, so that nobody can
-// have an answer sent elsewhere, and a request to it names none.
+// have an answer sent elsewhere, and a request to it names none. A message that the session stores in the log
+// names an address below the read service's prefix, where the log answers it.
 func NATS(c NATSConfig) Dial {
 	name := c.Name
 	if build := buildversion.ConnectionBuild(); build != "" {
@@ -143,8 +146,9 @@ type natsConnection struct {
 }
 
 type natsAnswer struct {
-	body []byte
-	err  error
+	body  []byte
+	err   error
+	fault *ServiceError
 }
 
 func (n *natsConnection) subscribe(ctx context.Context, live string) error {
@@ -189,6 +193,9 @@ func (n *natsConnection) answered(m *nats.Msg) {
 	if len(m.Data) == 0 && m.Header.Get("Status") == "503" {
 		answer.err = ErrNoAnswer
 	}
+	if code := m.Header.Get(micro.ErrorCodeHeader); code != "" {
+		answer.fault = &ServiceError{Code: code}
+	}
 	if !n.settle(m.Subject, answer) {
 		n.drops.answers.Add(1)
 	}
@@ -216,8 +223,11 @@ func (n *natsConnection) Send(subject string, header nats.Header, body []byte, i
 		m.Reply = address
 	case strings.HasPrefix(subject, native.CatchupPrefix):
 		address = n.catchup + id
+	case strings.HasPrefix(subject, contracts.AgentTopicPrefix), strings.HasPrefix(subject, native.TeamTopicPrefix):
+		address = n.catchup + id
+		m.Reply = address
 	default:
-		return nil, fmt.Errorf("nativeclient: %q is a subject of neither the role service nor the read service", subject)
+		return nil, fmt.Errorf("nativeclient: %q is a subject of neither the role service nor the read service, and no agent's or team's", subject)
 	}
 	answer := make(chan natsAnswer, 1)
 	r := &natsRequest{n: n, m: m, address: address, answer: answer}
@@ -294,7 +304,7 @@ func (r *natsRequest) Answer(ctx context.Context) ([]byte, error) {
 	var ended error
 	select {
 	case answer := <-r.answer:
-		return answer.body, answer.err
+		return r.reads(answer)
 	case <-ctx.Done():
 		ended = ErrNoAnswer
 	case <-r.n.over:
@@ -305,8 +315,15 @@ func (r *natsRequest) Answer(ctx context.Context) ([]byte, error) {
 	r.n.mu.Unlock()
 	select {
 	case answer := <-r.answer:
-		return answer.body, answer.err
+		return r.reads(answer)
 	default:
 		return nil, ended
 	}
+}
+
+func (r *natsRequest) reads(answer natsAnswer) ([]byte, error) {
+	if answer.fault != nil && strings.HasPrefix(r.m.Subject, native.RoleServicePrefix+native.RoleSendVerb+".") {
+		return nil, answer.fault
+	}
+	return answer.body, answer.err
 }

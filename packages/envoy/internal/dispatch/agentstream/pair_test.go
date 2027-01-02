@@ -328,7 +328,7 @@ func TestAPairsViewEndsAtTheLossOfTheSetItRestsOn(t *testing.T) {
 			view := rig.view(t, pairSession)
 			rig.awaitSubscribed(t)
 			for _, set := range []int{other, rests} {
-				if err := rig.sets[set].Session(t, pairSession).Publish(contracts.AgentStreamFramesSubject(pairSession), []byte(`{}`)); err != nil {
+				if err := rig.sets[set].Session(t, pairSession).Publish(contracts.AgentStreamFramesSubject(pairSession), []byte(`{"v":1}`)); err != nil {
 					t.Fatal(err)
 				}
 				testwait.Receive(t, "the agent's frame over "+setNames[set], view.frames)
@@ -354,7 +354,7 @@ func TestAPairsViewEndsWhenItsAgentSpeaksFromASetThatWasDown(t *testing.T) {
 	view.requireOpen(t, "the second set came up")
 	moved := rig.sets[onSecond].Session(t, pairSession)
 	testwait.Eventually(t, "the view to end at a frame from the second set", func() bool {
-		if err := moved.Publish(contracts.AgentStreamFramesSubject(pairSession), []byte(`{}`)); err != nil {
+		if err := moved.Publish(contracts.AgentStreamFramesSubject(pairSession), []byte(`{"v":1}`)); err != nil {
 			t.Fatal(err)
 		}
 		select {

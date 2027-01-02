@@ -262,30 +262,53 @@ func (d *drivers) words() map[string]int {
 type comebacks struct {
 	mail, receipts              []time.Duration
 	withoutMail, withoutReceipt []string
+	whole                       int
 }
 
 func (d *drivers) returned(since time.Time) (c comebacks) {
 	d.t.Helper()
+	began := map[string]int64{}
 	for _, line := range d.table(driver.ReturnsFile) {
 		asked := d.number(line[1])
-		if asked < since.UnixNano() {
+		switch {
+		case asked < since.UnixNano():
 			continue
-		}
-		if line[2] == "" {
+		case line[2] == "":
 			c.withoutMail = append(c.withoutMail, line[0])
 			continue
-		}
-		had := d.number(line[2])
-		c.mail = append(c.mail, time.Duration(had-asked))
-		if line[3] == "" {
+		case line[3] == "":
 			c.withoutReceipt = append(c.withoutReceipt, line[0])
-			continue
-		}
-		answered := d.number(line[3])
-		if had < asked || answered < had {
+		case d.number(line[2]) < asked || d.number(line[3]) < d.number(line[2]):
 			d.t.Fatalf("the return of %s goes back in time: %q", line[0], line)
 		}
-		c.receipts = append(c.receipts, time.Duration(answered-asked))
+		began[line[0]] = asked
+	}
+	waited := map[mail]bool{}
+	for _, line := range d.table(driver.SentFile) {
+		waited[mail{line[0], d.number(line[1])}] = d.number(line[2]) < began[line[0]]
+	}
+	lastMail, lastReceipt := map[string]int64{}, map[string]int64{}
+	for _, line := range d.table(driver.MessagesFile) {
+		session, got := line[0], d.number(line[2])
+		if !waited[mail{session, d.number(line[1])}] || got < began[session] {
+			continue
+		}
+		lastMail[session] = max(lastMail[session], got)
+		if line[3] != "" {
+			lastReceipt[session] = max(lastReceipt[session], d.number(line[3]))
+		}
+	}
+	for session, asked := range began {
+		if last := lastMail[session]; last != 0 {
+			c.mail = append(c.mail, time.Duration(last-asked))
+		}
+		if slices.Contains(c.withoutReceipt, session) {
+			continue
+		}
+		c.whole++
+		if last := lastReceipt[session]; last != 0 {
+			c.receipts = append(c.receipts, time.Duration(last-asked))
+		}
 	}
 	slices.Sort(c.mail)
 	slices.Sort(c.receipts)
@@ -487,8 +510,8 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	}
 	leaves()
 	back := d.returned(comesSlowly())
-	if len(back.receipts) != sessions-sets {
-		t.Fatalf("the record has %d whole returns, want %d", len(back.receipts), sessions-sets)
+	if back.whole != sessions-sets {
+		t.Fatalf("the record has %d whole returns, want %d", back.whole, sessions-sets)
 	}
 	t.Logf("back over a while: %s", back)
 

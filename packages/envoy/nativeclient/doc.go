@@ -19,6 +19,11 @@
 // takes each message from the text that comes live or from a page, and confirms with one number how far all is
 // handled. The host stores what the session has to know after a restart, and gives it back in Config.Mail.
 //
+// What the host sends goes out on the session's one loop, where Rights.OwnSends allows it: to an agent or a team
+// into the log, and to a role through the role service. A message stays in memory until the log has it, is the same
+// at each try, and ends in one of three ways that its caller hears: stored, refused for good, or given up as the
+// session closes. Nothing of it is on a disk, so a crash loses what was kept.
+//
 // The library shows nothing, stores nothing for its host, and does not choose between the listener's path
 // and the native one.
 //
@@ -65,6 +70,12 @@
 //     each such time. It asks for new rights once it hears WordRightsWanted, and puts off what it has not shown of a
 //     project once it hears WordProjectGone. It calls Stop where its program ends and the session goes on later, and
 //     End only where the session is over for good.
+//   - It sets Rights.OwnSends from the answer to each token's request, and sends a message that gets ErrNotOwnSends
+//     through the listener. It sends nothing there that the session has kept: both could be stored.
+//   - Where its program ends, it calls CloseSends before Stop, End or HandOver, and tells the agent of each message
+//     that this returns. Until then it also watches each message's own Ended, since one that is refused for good
+//     during the close is not returned. SendResult.MayBeStored says whether the agent can send it again without a
+//     second copy.
 //   - It names the native path for an agent only in a build whose library carries all of session mail, and role mail
 //     too where the agent holds a role. This package carries both.
 //
@@ -88,8 +99,8 @@
 // build that carries the commit it is made from (buildversion.commit), since operators find a program by
 // the build in its connection's name. The step that releases it reads the stamp of what it built, as
 // release.yaml does for the listener with go version -m, and the image's Dockerfile for the delivery probe.
-// Nobody releases the load driver of the fan-out harness, so no step reads its stamp: it says at its start
-// and in its record which commit it carries, or that it carries none.
+// The load driver of the fan-out harness is the one exception: nobody releases it, so no step reads its
+// stamp. It says at its start and in its record which commit it carries, or that it carries none.
 //
 // A program that can take role mail, because it names a role in its Config or calls Claim, enters only once
 // main refuses every source but "agent" or none from a session, a daemon and an operator. The library hands

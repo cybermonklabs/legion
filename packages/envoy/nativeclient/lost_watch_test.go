@@ -112,7 +112,8 @@ func (c lostConnection) Send(subject string, header nats.Header, body []byte, id
 		Role, Project string
 		Epoch         uint64 `json:"holder_epoch"`
 	}
-	if json.Unmarshal(body, &request) != nil || request.Role == "" {
+	isOwnSend := strings.HasPrefix(subject, native.RoleServicePrefix+native.RoleSendVerb+".")
+	if isOwnSend || json.Unmarshal(body, &request) != nil || request.Role == "" {
 		return c.Connection.Send(subject, header, body, id)
 	}
 	c.w.s.mu.Lock()

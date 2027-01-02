@@ -1396,7 +1396,14 @@ The servers' file has the way for it in every stack, and one for the topics of p
 With the right, an agent writes to the log with no listener between.
 So set neither value on a stack before all of this is true there:
 
-- The log stands on the new servers.
+- The log stands on the new servers, and they run with the file that has the way.
+  Servers that already ran with accounts before need a restart onto it.
+
+- Each broker that gives out tokens asks Dispatch about people (`BROKER_PROJECT_ACCESS_URL`), wherever Dispatch lets someone into only some projects.
+  Without that, such a person counts as a full member, and their agents get the right.
+
+- Every program that runs an agent is of a release that drops an answer of the log that it did not ask for.
+  Whoever stores a message names the address for the log's answer, and can name another agent's.
 
 - Every reader takes a source that only one program may state, such as Dispatch or GitHub, only from that program's own subjects.
   The read service does so with `ENVOY_CATCHUP_SOURCE_CHECK=true`, and each listener of the hub with `ENVOY_LISTENER_SOURCE_CHECK=true`.
@@ -1419,15 +1426,21 @@ Then:
 
 1. Set `allowed` in every program that answers the new servers.
 
-2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens.
+2. Ten minutes after the last of them has started, set `announced` in every copy of the broker that gives out tokens, but only once every session of the stack has moved to the new servers.
    By then each connection of a session has signed in again.
-   Every program that runs an agent first has to be of a release that drops an answer of the log that it did not ask for.
-   Whoever stores a message names the address for the log's answer, and can name another agent's.
+   The token says `envoy_sends=own` by the session's path alone, and today's servers refuse a message that a session stores itself.
 
-To go back, set `allowed` again, and empty the setting once each token given out before that has ended.
-A token lives for `BROKER_ACCESS_TOKEN_SECONDS`, 15 minutes by default and an hour at most.
-An agent whose token still says so sends by itself, and with an empty setting the servers refuse that.
-Turn a source check off only 72 hours after the setting is empty.
+To go back:
+
+1. Set `allowed` again.
+
+2. Empty the setting once each token given out before that has ended.
+   A token lives for `BROKER_ACCESS_TOKEN_SECONDS`, 15 minutes by default and an hour at most.
+   An agent whose token still says so sends by itself, and with an empty setting the servers refuse that.
+
+3. Turn a source check off only 72 hours and ten minutes after the setting is empty.
+   A connection that signed in just before keeps the right for up to ten minutes, and the log keeps its message for 72 hours after that.
+
 Only a full member's session gets the right, and only such a session is told of it.
 An invited person's session and one whose token may not send go on as without the setting.
 The session writes to agents under its own projects and under `_`, which stands for no project, and to the teams' topics but those under `notifications.team.program.`.

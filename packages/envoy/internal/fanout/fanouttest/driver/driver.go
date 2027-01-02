@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyform"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -308,7 +309,7 @@ func (d *Driver) Send(ctx context.Context, each int) error {
 	if d.isOver.Load() {
 		return errOver
 	}
-	options := []nats.Option{nats.Name("driver")}
+	options := []nats.Option{nats.Name(strings.TrimSpace("driver " + buildversion.ConnectionBuild()))}
 	switch {
 	case d.cfg.LogToken != "":
 		login, _ := natscred.Service(natscred.ServiceFile(d.cfg.LogToken, "-log-token"))

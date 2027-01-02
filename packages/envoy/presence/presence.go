@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -40,10 +41,16 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 	return revision, nil
 }
 
-// End removes the presence of one process of a session, on no condition: a process has a key of its own,
-// and its clientInstanceID never comes back. It refuses an empty one, since every process of the session
-// without an id has the same key.
-func End(ctx context.Context, conn *nats.Conn, sid, clientInstanceID string) error {
+// End removes the presence of one process of a session, whose goodbye was heard at heardAt. A program that starts
+// again can keep its clientInstanceID, so End spares a record that is not older than the goodbye, also one that comes
+// while it runs: that is the next process's. A nil says that no older record stands, whether End removed one or not.
+//
+// heardAt comes from the caller's clock and the record's time from the message server's. The caller takes heardAt as
+// early as it can, so that a difference rather spares a record wrongly: that costs only the wait until the process
+// counts as gone. Only a server's clock that is behind can still cost the next process its record, until it beats again.
+//
+// It refuses an empty clientInstanceID, since every process of the session without an id has the same key.
+func End(ctx context.Context, conn *nats.Conn, sid, clientInstanceID string, heardAt time.Time) error {
 	op := "end a presence of " + sid
 	if clientInstanceID == "" {
 		return &Refused{Op: op, Err: errors.New("the process has no client instance id, so its key is not its own")}
@@ -52,7 +59,23 @@ func End(ctx context.Context, conn *nats.Conn, sid, clientInstanceID string) err
 	if err != nil {
 		return &Refused{Op: op, Err: err}
 	}
-	if err := kvpublish.Remove(ctx, conn, subject); err != nil {
+	legacy, err := bus.JetStreamOn(conn)
+	if err != nil {
+		return failure(op, err, nil, nil)
+	}
+	before := conn.LastError()
+	messages, err := leaderMessages(ctx, legacy, []string{subject})
+	if err != nil {
+		return failure(op, err, conn, before, jetstream.DefaultAPIPrefix+"STREAM.MSG.GET."+presenceStream)
+	}
+	if messages[0] == nil {
+		return nil
+	}
+	entry, stands := entryOf(messages[0])
+	if !stands || !entry.StoredAt.Before(heardAt) {
+		return nil
+	}
+	if err := kvpublish.Delete(ctx, conn, subject, entry.Revision); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return writeFailure(op, err)
 	}
 	return nil

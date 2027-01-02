@@ -68,9 +68,9 @@ type SessionSendNames struct {
 	At  int64
 }
 
-// SessionSend is one message as it goes out, the same bytes at every try. The subject and the body of a
-// message to a role name the session's rights, so when those change, the program forms the message anew with
-// RoleSend, from the same text and the same names, and sends that.
+// SessionSend is one message as it goes out, the same bytes at every try while the session's rights stay as
+// they are. The subject and the body of a message to a role name those rights, so when they change, the
+// program forms the message anew with RoleSend, from the same text and the same names, and sends that.
 type SessionSend struct {
 	ID            string
 	PublicationID string
@@ -120,6 +120,21 @@ func OneLineSummary(s string) string {
 		return line
 	}
 	return string(runes[:summaryMaxRunes-1]) + "…"
+}
+
+func (t SessionSendText) payload() string {
+	if t.Text == OneLineSummary(t.Text) {
+		return ""
+	}
+	return t.Text
+}
+
+func (t SessionSendText) deliveryMode() (string, error) {
+	mode, err := DeliveryMode(t.payload())
+	if err != nil {
+		return "", refuseSend(SessionSendRefusalMessage, "its delivery mode cannot be read")
+	}
+	return mode, nil
 }
 
 func (s SessionSender) check() error {
@@ -180,7 +195,6 @@ func (s SessionSender) stamp(project string) []byte {
 }
 
 func (s SessionSender) envelope(said SessionSendText, names SessionSendNames, topic, dedupeKey string, stamp []byte) ([]byte, error) {
-	summary := OneLineSummary(said.Text)
 	source := s.Session
 	if s.Subagent != "" {
 		source = s.Subagent
@@ -196,9 +210,9 @@ func (s SessionSender) envelope(said SessionSendText, names SessionSendNames, to
 	if said.ExpiresAt != nil {
 		text.raw("expires_at", fmt.Append(nil, *said.ExpiresAt))
 	}
-	text.text("payload_summary", summary)
-	if said.Text != summary {
-		text.text("payload", said.Text)
+	text.text("payload_summary", OneLineSummary(said.Text))
+	if payload := said.payload(); payload != "" {
+		text.text("payload", payload)
 	}
 	text.text("trace_id", names.ID).raw("sender", stamp)
 	for _, field := range [][2]string{{"in_reply_to", said.InReplyTo}, {"supersedes", said.Supersedes}, {"urgency", said.Urgency}} {
@@ -248,10 +262,11 @@ func (s SessionSender) stored(said SessionSendText, names SessionSendNames, proj
 // It refuses a message whose reader could not be handed it whole: what counts is its text as the one JSON
 // string of a mailbox copy, at most CopyTextMaxBytes. It refuses a text with a delivery mode that DeliveryMode
 // cannot read, since the reader drops that message and tells nobody, and any mode to or from a subagent, as the
-// listener does. It cannot know whether the agent takes a mode that can be read. An agent that does not drops
-// the message too, and the sender hears nothing of it.
+// listener does. A text of one line with at most 160 characters goes out as a summary alone, in which no reader
+// looks for a mode, so it is taken whatever it says. AgentSend cannot know whether the agent takes a mode that
+// can be read. An agent that does not drops the message too, and the sender hears nothing of it.
 func AgentSend(sender SessionSender, to AgentSendTarget, said SessionSendText, names SessionSendNames) (SessionSend, error) {
-	if err := sender.check(); err != nil {
+	if err := sender.storesOwnSends(); err != nil {
 		return SessionSend{}, err
 	}
 	key, err := names.key()
@@ -267,14 +282,12 @@ func AgentSend(sender SessionSender, to AgentSendTarget, said SessionSendText, n
 	if !ValidSubjectToken(to.Session) || to.Session == takeoverTarget || toSubagent && !ValidSubjectToken(owner) {
 		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the target is no address of an agent")
 	}
-	if OneLineSummary(said.Text) != said.Text {
-		mode, err := DeliveryMode(said.Text)
-		if err != nil {
-			return SessionSend{}, refuseSend(SessionSendRefusalMessage, "its delivery mode cannot be read")
-		}
-		if mode != "" && (toSubagent || sender.Subagent != "") {
-			return SessionSend{}, refuseSend(SessionSendRefusalMessage, "a message to or from a subagent asks for no delivery mode")
-		}
+	mode, err := said.deliveryMode()
+	if err != nil {
+		return SessionSend{}, err
+	}
+	if mode != "" && (toSubagent || sender.Subagent != "") {
+		return SessionSend{}, refuseSend(SessionSendRefusalMessage, "a message to or from a subagent asks for no delivery mode")
 	}
 	return sender.stored(said, names, project, agentTopicPrefix+project+"."+to.Session, "agent."+to.Session+"."+key)
 }
@@ -287,24 +300,33 @@ func IsTeamTopic(topic string) bool {
 	return ok && !refused && !strings.HasPrefix(topic, ProgramTopicPrefix)
 }
 
-// MaySendToTeams reports whether the authority lets a session write to a team's topic: only whoever may
-// follow one.
-func (a TokenAnswer) MaySendToTeams() bool {
+// StoresOwnSends reports whether the authority lets a session store its messages to agents and to teams in the
+// log itself. Only a full member's session that may send does: the log's answer says more of other projects than
+// a limited member may know. The servers' right, the word in the token's answer and both forms of such a message
+// ask this. Every other session sends them through the listener, and a message to a role asks MaySend alone.
+func (a TokenAnswer) StoresOwnSends() bool {
 	return a.MaySend() && a.Member == TokenMemberFull
+}
+
+func (s SessionSender) storesOwnSends() error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	if !s.Rights.StoresOwnSends() {
+		return refuseSend(SessionSendRefusalNotAllowed, "only the session of a full member stores its own messages")
+	}
+	return nil
 }
 
 // TeamSend is a message to all who follow topic, which the session stores in the log itself. The topic is a
 // team's, notifications.team.<name> with more parts behind it where the team has them. A subagent sends to
 // none. AgentSendOutcome reads the answer, and the size is bound as in AgentSend.
 func TeamSend(sender SessionSender, topic string, said SessionSendText, names SessionSendNames) (SessionSend, error) {
-	if err := sender.check(); err != nil {
+	if err := sender.storesOwnSends(); err != nil {
 		return SessionSend{}, err
 	}
 	if sender.Subagent != "" {
 		return SessionSend{}, refuseSend(SessionSendRefusalSender, "a subagent sends to no team")
-	}
-	if !sender.Rights.MaySendToTeams() {
-		return SessionSend{}, refuseSend(SessionSendRefusalNotAllowed, "the token gives no right to send to a team's topic")
 	}
 	key, err := names.key()
 	if err != nil {
@@ -318,7 +340,8 @@ func TeamSend(sender SessionSender, topic string, said SessionSendText, names Se
 
 // RoleSend is a message to a role, which the session asks the role service to store. The service judges the
 // role's project by the session's rights, and writes the sender, the times and the ids of the message
-// itself.
+// itself. A text with a delivery mode that cannot be read is refused at once, as in AgentSend: the service
+// would store it where it does not know the holder, and the holder would refuse it later.
 func RoleSend(sender SessionSender, to RoleSendTarget, said SessionSendText, names SessionSendNames) (SessionSend, error) {
 	if err := sender.check(); err != nil {
 		return SessionSend{}, err
@@ -332,6 +355,9 @@ func RoleSend(sender SessionSender, to RoleSendTarget, said SessionSendText, nam
 	}
 	if _, err := RoleMailboxSubject(to.Project, to.Role); err != nil {
 		return SessionSend{}, refuseSend(SessionSendRefusalTarget, "the project and the role name no mailbox of a role")
+	}
+	if _, err := said.deliveryMode(); err != nil {
+		return SessionSend{}, err
 	}
 	publicationID := "publish." + key
 	stamp := newMarkObject().text("session_id", sender.Session).bytes()

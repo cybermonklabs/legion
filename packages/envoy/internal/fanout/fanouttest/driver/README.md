@@ -26,6 +26,8 @@ DRIVER_TEST_OUT=/data/run1 \
   go test -tags natslive -count=1 -v -timeout 100m -run TestTheRecordHoldsWhatWasSent ./internal/fanout/fanouttest/cmd/driver
 ```
 
+Each `build.txt` of this run says that the driver carries no commit, since `go test` stamps none. So note the commit beside the results.
+
 It does this in order:
 
 1. The sessions sign in for the first time, and get mail. Meanwhile the test plays a made day of one second, in which ten sessions named `ends-…` end and ten named `comes-…` come. So 21,690 are here from then on.
@@ -59,7 +61,7 @@ The driver can use any servers on which fan-out and the read service run already
 
 [`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this, and [`login_live_test.go`](../cmd/driver/login_live_test.go) the auth service.
 
-Nobody releases the driver, so build it yourself: in a clean checkout, from `packages/envoy`. It then carries its commit, which stands in each connection's name too, by which an operator finds the driver.
+Nobody releases the driver, so build it yourself: in a clean checkout, from `packages/envoy`. It then carries its commit, which stands in the name of each connection too, that of `send` among them, by which an operator finds the driver.
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -o driver ./internal/fanout/fanouttest/cmd/driver
@@ -228,7 +230,7 @@ Three files tell it for each session:
 
 1. The second column of its line in `returns.tsv` is when it started to come back.
 2. Its lines in `sent.tsv` with an earlier time are the messages sent to it before.
-3. `messages.tsv` has when it got the last of these. Where mail waited, the return took from the first time until then.
+3. `messages.tsv` has when it got the last of these. Where mail waited, the return took from the first time until then, and it has ended once the receipt for that message was answered, in the fourth column there.
 
 The third and fourth column of `returns.tsv` can be too early for this. While fan-out is behind, the read service does not know of all the mail yet. In one run with 21,700 sessions they were too early by up to 1 minute 46 seconds.
 

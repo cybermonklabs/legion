@@ -812,7 +812,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	if answer, err := native.DecodeRoleEndAnswer(mail.calls(t, session, native.RoleCallVerbRelease, release)); err != nil || answer.Result != native.RoleEndResultDone {
 		t.Fatalf("end the original architect's role: %+v, %v", answer, err)
 	}
-	if err := presence.End(ctx, mail.admin, session, "process-1"); err != nil {
+	if err := presence.End(ctx, mail.admin, session, "process-1", time.Now()); err != nil {
 		t.Fatalf("end the original architect's presence: %v", err)
 	}
 	sup, _ = newOutboxSupervisor(t, "legion", t.TempDir())

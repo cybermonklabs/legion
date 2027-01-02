@@ -9,7 +9,8 @@
         "approve_only": false,
         "projects": ["INFRA"],
         "binding_generation": 0,
-        "on_behalf_of": "person:alex@example.com"
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
       },
       "machine": "devbox-1",
       "cwd": "/work/legion",
@@ -24,7 +25,8 @@
         "approve_only": false,
         "projects": [],
         "binding_generation": 0,
-        "on_behalf_of": "person:alex@example.com"
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
       },
       "machine": "devbox-1",
       "cwd": "/work/legion",
@@ -39,7 +41,8 @@
         "approve_only": false,
         "projects": ["INFRA", "LEGION"],
         "binding_generation": 0,
-        "on_behalf_of": "person:alex@example.com"
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
       },
       "machine": "devbox-1",
       "cwd": "/work/legion",
@@ -54,7 +57,8 @@
         "approve_only": false,
         "projects": ["INFRA"],
         "binding_generation": 0,
-        "on_behalf_of": "person:alex@example.com"
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
       }
     },
     "a subagent": {
@@ -66,7 +70,8 @@
         "approve_only": false,
         "projects": ["INFRA"],
         "binding_generation": 0,
-        "on_behalf_of": "person:alex@example.com"
+        "on_behalf_of": "person:alex@example.com",
+        "member": "full"
       },
       "machine": "devbox-1",
       "cwd": "/work/legion",
@@ -116,6 +121,21 @@
         "binding_generation": 0,
         "on_behalf_of": "person:alex@example.com",
         "member": "full"
+      },
+      "machine": "devbox-1",
+      "cwd": "/work/legion",
+      "title": "Implementer",
+      "roles": ["legion-infra-infra-1-implementer"]
+    },
+    "with a token that does not say what the member sees": {
+      "session": "01a2d03e-f36e-7dfa-bd23-919d5f473ca2",
+      "rights": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "person:alex@example.com"
       },
       "machine": "devbox-1",
       "cwd": "/work/legion",
@@ -955,6 +975,36 @@
       "refused": "not_allowed"
     },
     {
+      "name": "to an agent, a member who sees only some projects",
+      "sender": "a limited member",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
+      "name": "to an agent, a token that does not say what the member sees",
+      "sender": "with a token that does not say what the member sees",
+      "to": {
+        "session": "01a2679b-a305-7a62-8f59-b85a66b41e18"
+      },
+      "said": {
+        "text": "hello"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "not_allowed"
+    },
+    {
       "name": "an id in capitals",
       "sender": "of one project, with an id alone",
       "to": {
@@ -1759,7 +1809,7 @@
     },
     {
       "name": "a token that does not say what the member sees",
-      "sender": "of one project",
+      "sender": "with a token that does not say what the member sees",
       "to": {
         "topic": "notifications.team.envoy.all"
       },
@@ -2002,7 +2052,7 @@
   "role": [
     {
       "name": "to a role of its project",
-      "sender": "of one project",
+      "sender": "with a token that does not say what the member sees",
       "to": {
         "project": "INFRA",
         "role": "reviewer"
@@ -2039,6 +2089,45 @@
       }
     },
     {
+      "name": "to a role, from a member who sees only some projects",
+      "sender": "a limited member",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "Please read it."
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "want": {
+        "publication_id": "publish.0123456789abcdef0123456789abcdef",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.bb4719297b65c418a4881c54b46c9ac8c92fc1af9385d94c33efe77c943738d3",
+        "headers": [],
+        "body": {
+          "publication_id": "publish.0123456789abcdef0123456789abcdef",
+          "role": "reviewer",
+          "project": "INFRA",
+          "projects": ["INFRA"],
+          "envelope": "{\"event_id\":\"0123456789abcdef0123456789abcdef\",\"source\":\"agent\",\"source_event_id\":\"0123456789abcdef0123456789abcdef\",\"source_session\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\",\"topic\":\"notifications.role.INFRA.reviewer\",\"dedupe_key\":\"publish.0123456789abcdef0123456789abcdef\",\"issued_at\":1767322800000,\"payload_summary\":\"Please read it.\",\"trace_id\":\"0123456789abcdef0123456789abcdef\",\"sender\":{\"session_id\":\"01a2d03e-f36e-7dfa-bd23-919d5f473ca2\"}}",
+          "delivery_mode": "ordinary",
+          "authority": {
+            "scope": {
+              "scope": "named",
+              "read_only": false,
+              "approve_only": false,
+              "projects": ["INFRA"],
+              "binding_generation": 0,
+              "on_behalf_of": "person:alex@example.com",
+              "member": "limited"
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "to a role outside every project",
       "sender": "of no project",
       "to": {
@@ -2054,7 +2143,7 @@
       },
       "want": {
         "publication_id": "publish.0123456789abcdef0123456789abcdef",
-        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.9cfe0b9b101120f931f95b6ae96da5139957ac28948844aac43f5aecd8571e73",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.cc34d6aaf578060216257419fe1372d12d014b83260bdcc279a4e22ea186a542",
         "headers": [],
         "body": {
           "publication_id": "publish.0123456789abcdef0123456789abcdef",
@@ -2070,7 +2159,8 @@
               "approve_only": false,
               "projects": [],
               "binding_generation": 0,
-              "on_behalf_of": "person:alex@example.com"
+              "on_behalf_of": "person:alex@example.com",
+              "member": "full"
             }
           }
         }
@@ -2078,7 +2168,7 @@
     },
     {
       "name": "to a role of another project, which the role service judges",
-      "sender": "of one project",
+      "sender": "with a token that does not say what the member sees",
       "to": {
         "project": "LEGION",
         "role": "reviewer"
@@ -2116,7 +2206,7 @@
     },
     {
       "name": "to a role whose holder has to be connected",
-      "sender": "of one project",
+      "sender": "with a token that does not say what the member sees",
       "to": {
         "project": "INFRA",
         "role": "reviewer",
@@ -2155,7 +2245,7 @@
     },
     {
       "name": "under a key of the sender's",
-      "sender": "of one project",
+      "sender": "with a token that does not say what the member sees",
       "to": {
         "project": "INFRA",
         "role": "reviewer"
@@ -2213,7 +2303,7 @@
       },
       "want": {
         "publication_id": "publish.0123456789abcdef0123456789abcdef",
-        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.adc66cf210be2e6ae556b192329368e3dbc25ff2e3dbc835a2f08490717bfc1a",
+        "subject": "envoy.roles.v1.send.session.01a2d03e-f36e-7dfa-bd23-919d5f473ca2.66a001ef38d0ce79cd69ae11f4567985ec612292d3fbc3081e09b6d88fdcbfd4",
         "headers": [],
         "body": {
           "publication_id": "publish.0123456789abcdef0123456789abcdef",
@@ -2229,7 +2319,8 @@
               "approve_only": false,
               "projects": ["INFRA", "LEGION"],
               "binding_generation": 0,
-              "on_behalf_of": "person:alex@example.com"
+              "on_behalf_of": "person:alex@example.com",
+              "member": "full"
             }
           }
         }
@@ -2363,6 +2454,22 @@
         "at": 1767322800000
       },
       "refused": "message"
+    },
+    {
+      "name": "a delivery that is a text",
+      "sender": "with a token that does not say what the member sees",
+      "to": {
+        "project": "INFRA",
+        "role": "reviewer"
+      },
+      "said": {
+        "text": "{\n \"delivery\": \"friday\",\n \"item\": \"report\"\n}"
+      },
+      "names": {
+        "id": "0123456789abcdef0123456789abcdef",
+        "at": 1767322800000
+      },
+      "refused": "message"
     }
   ],
   "sizes": [
@@ -2387,19 +2494,19 @@
     {
       "kind": "role",
       "unit": "a",
-      "most": 1047605,
+      "most": 1047589,
       "bytes": 1048576
     },
     {
       "kind": "role",
       "unit": "\"",
-      "most": 261782,
+      "most": 261778,
       "bytes": 1048576
     },
     {
       "kind": "role",
       "unit": "\u00e9",
-      "most": 523723,
+      "most": 523715,
       "bytes": 1048576
     }
   ],

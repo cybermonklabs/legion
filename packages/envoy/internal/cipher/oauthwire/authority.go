@@ -33,11 +33,20 @@ func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 	if claims.BindingGeneration < 0 {
 		return nil, fmt.Errorf("oauthwire: binding generation %d is negative", claims.BindingGeneration)
 	}
-	return native.EncodeTokenAnswer(StatedRights(claims, scopes))
+	return native.EncodeTokenAnswer(statedRights(claims, scopes))
 }
 
-// StatedRights is what Authority writes.
-func StatedRights(claims Claims, scopes []string) native.TokenAnswer {
+// StatedRights is what a reader takes from Authority's answer for the token. It refuses what Authority refuses:
+// a server that reads the token gives such a session no right.
+func StatedRights(claims Claims, scopes []string) (native.TokenAnswer, error) {
+	authority, err := Authority(claims, scopes)
+	if err != nil {
+		return native.TokenAnswer{}, err
+	}
+	return native.DecodeTokenAnswer(authority)
+}
+
+func statedRights(claims Claims, scopes []string) native.TokenAnswer {
 	owner := cmp.Or(claims.LegionOwner, claims.Owner)
 	if owner == "" && claims.PersonPod {
 		owner = personPodOwner

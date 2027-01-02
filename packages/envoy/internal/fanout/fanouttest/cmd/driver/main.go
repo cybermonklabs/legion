@@ -42,6 +42,16 @@ func main() {
 	os.Exit(code)
 }
 
+func addresses(list string) []string {
+	var named []string
+	for address := range strings.SplitSeq(list, ",") {
+		if address = strings.TrimSpace(address); address != "" {
+			named = append(named, address)
+		}
+	}
+	return named
+}
+
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("driver run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -84,16 +94,16 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if n, err := fmt.Sscanf(share, "%d/%d", &cfg.Share, &cfg.Shares); n != 2 || err != nil || cfg.Shares < 1 {
 		return refuse("-share is %q, want a share and how many there are, such as 0/1", share)
 	}
-	cfg.Servers = strings.Split(servers, ",")
 	if login.Auth != "" {
 		cfg.Login = &login
 	}
 	for _, list := range []struct {
-		text string
-		into *[]string
-	}{{logServers, &cfg.LogServers}, {clocks, &cfg.Clocks}} {
-		if list.text != "" {
-			*list.into = strings.Split(list.text, ",")
+		flag, text string
+		into       *[]string
+	}{{"-servers", servers, &cfg.Servers}, {"-log-servers", logServers, &cfg.LogServers}, {"-clocks", clocks, &cfg.Clocks}} {
+		*list.into = addresses(list.text)
+		if list.text != "" && len(*list.into) == 0 {
+			return refuse("%s is %q, which names no address", list.flag, list.text)
 		}
 	}
 	fail := func(err error) int {

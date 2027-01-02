@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -72,6 +73,7 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 		PathPlace   *int64    `json:"envoy_path_place"`
 		PathProblem string    `json:"envoy_path_problem"`
 		ListDiffers string    `json:"envoy_list_differs"`
+		Sends       any       `json:"envoy_sends"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil || !validFileAccessToken(file.AccessToken) || file.TokenType != "DPoP" || file.Expiry.IsZero() || !isPathPlace(file.PathPlace) {
 		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
@@ -85,6 +87,7 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 	return &Token{
 		AccessToken: file.AccessToken, TokenType: file.TokenType, Expiry: file.Expiry,
 		Path: file.Path, PathPlace: file.PathPlace, PathProblem: file.PathProblem, ListDiffers: file.ListDiffers,
+		OwnSends: file.Sends == oauthwire.SendsOwn,
 	}, nil
 }
 

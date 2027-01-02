@@ -6,7 +6,7 @@
 @@ -118,6 +118,9 @@
  }
  
- func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest) error {
+ func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest, heard time.Time) error {
 +	if !p.nativeStore.IsConnected() {
 +		return nats.ErrDisconnected
 +	}

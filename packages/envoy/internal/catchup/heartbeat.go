@@ -29,9 +29,10 @@ var errNoPlace = fmt.Errorf("%d other writes were under way for %s", writesAtOnc
 var heartbeatPrefix = strings.TrimSuffix(natsgrant.CatchupHeartbeats, "*.*")
 
 func (s *Service) take(p *logins, msg *nats.Msg) {
+	heard := time.Now()
 	s.inside <- struct{}{}
 	p.underWay.Go(func() {
-		outcome, answers := s.serve(p, msg)
+		outcome, answers := s.serve(p, msg, heard)
 		if answers == nil {
 			s.series.heartbeats.Inc(outcome)
 		}
@@ -42,7 +43,7 @@ func (s *Service) take(p *logins, msg *nats.Msg) {
 	})
 }
 
-func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, answers func() string) {
+func (s *Service) serve(p *logins, msg *nats.Msg, heard time.Time) (outcome string, answers func() string) {
 	sid, contextID, _ := strings.Cut(strings.TrimPrefix(msg.Subject, heartbeatPrefix), ".")
 	var request native.HeartbeatRequest
 	replies, err := native.SessionServiceReplyPrefix(sid, contextID)
@@ -75,7 +76,7 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string, answers func(
 	if request.Presence == nil {
 		answer.Presence = native.HeartbeatPresenceEnded
 	}
-	if err := s.write(p, sid, request); err != nil {
+	if err := s.write(p, sid, request, heard); err != nil {
 		s.failed(err)
 		return s.sendAway(p, msg, reply, request.RequestID), nil
 	}
@@ -124,13 +125,13 @@ func (s *Service) nextWave() <-chan struct{} {
 	return s.wave
 }
 
-func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest) error {
+func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest, heard time.Time) error {
 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), storeTimeout)
 	defer cancel()
 	began := time.Now()
 	defer func() { s.series.writes.Observe(time.Since(began).Seconds()) }()
 	if request.Presence == nil {
-		return presence.End(ctx, p.store.Conn, sid, request.End)
+		return presence.End(ctx, p.store.Conn, sid, request.End, heard)
 	}
 	asked := s.clock.Now()
 	if _, err := presence.Write(ctx, p.store.Conn, sid, *request.Presence); err != nil {

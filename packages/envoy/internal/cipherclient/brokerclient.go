@@ -66,6 +66,8 @@ const PathAskEvery = 30 * time.Second
 // PathPlace is how many times the path was changed until the broker read it, 0 for a session that
 // never moved, and nil where the broker did not say it.
 // ListDiffers is one or more of the words projects, access and identity, joined by one space.
+// OwnSends says that the session may store the messages that it sends by itself. Without it they go
+// through the listener.
 type Token struct {
 	AccessToken         string
 	TokenType           string
@@ -78,6 +80,7 @@ type Token struct {
 	PathPlace           *int64
 	PathProblem         string
 	ListDiffers         string
+	OwnSends            bool
 	authority           json.RawMessage
 	renewsAt            time.Time
 }
@@ -728,6 +731,7 @@ type tokenAnswer struct {
 	PathPlace        *int64          `json:"envoy_path_place"`
 	PathProblem      string          `json:"envoy_path_problem"`
 	ListDiffers      string          `json:"envoy_list_differs"`
+	Sends            any             `json:"envoy_sends"`
 	Authority        json.RawMessage `json:"authority"`
 	Error            string          `json:"error"`
 	ErrorDescription string          `json:"error_description"`
@@ -989,6 +993,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		PathPlace:    answer.PathPlace,
 		PathProblem:  answer.PathProblem,
 		ListDiffers:  answer.ListDiffers,
+		OwnSends:     answer.Sends == oauthwire.SendsOwn,
 		authority:    answer.Authority,
 	}
 	if answer.CredentialExpiresAt != "" {

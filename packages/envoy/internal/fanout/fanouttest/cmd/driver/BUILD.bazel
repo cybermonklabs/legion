@@ -9,6 +9,7 @@ go_test(
     srcs = [
         "driver_live_test.go",
         "login_live_test.go",
+        "main_test.go",
         "rig_live_test.go",
         "testmain_test.go",
     ],

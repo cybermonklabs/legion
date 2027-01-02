@@ -615,6 +615,7 @@ exports_files(
         "//packages/envoy/internal/copyrules:__pkg__",
         "//packages/envoy/internal/fanout/route:__pkg__",
         "//packages/envoy/listenerwire/native:__pkg__",
+        "//packages/envoy/nativeclient:__pkg__",
         "//packages/envoy/presence:__pkg__",
     ],
 )

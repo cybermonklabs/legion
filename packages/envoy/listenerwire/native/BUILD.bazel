@@ -110,6 +110,7 @@ go_test(
         "sizes_test.go",
         "stored_copy_test.go",
         "subjects_vectors_test.go",
+        "task_subagent_owner_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",

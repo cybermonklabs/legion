@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's live view of an agent shows only messages of the agent's own stream. Once agents
+  store their own messages, one of them could send the log's answer to another agent's view, and
+  Dispatch would then show that agent as alive.
+time: 2027-01-02T09:10:00Z
+custom:
+  Issue: INFRA-7055

@@ -83,17 +83,24 @@ func TestSessionMail_SU18_TheEndsGoOnAfterTheReturn(t *testing.T) {
 		after(3 * time.Second)
 		h.returns(2*time.Second, 2*time.Second+100*time.Millisecond)
 		after(time.Minute)
-		ends, byes := 0, 0
+		var ends, byes []time.Duration
 		for _, q := range r.svc.state().requests {
-			if since := q.At.Sub(began); since > 2*time.Second {
-				if q.list.End == "" && q.beat.End == "" {
-					t.Errorf("%s goes out %s after the host's word", q.Verb, since)
-				}
-				ends, byes = ends+map[bool]int{true: 1}[q.list.End != ""], byes+map[bool]int{true: 1}[q.beat.End != ""]
+			since := q.At.Sub(began)
+			switch {
+			case since <= 2*time.Second:
+			case q.list.End != "":
+				ends = append(ends, since)
+			case q.beat.End != "":
+				byes = append(byes, since)
+			default:
+				t.Errorf("%s goes out %s after the host's word", q.Verb, since)
 			}
 		}
-		if ends == 0 || ends > 4 || byes == 0 || byes > 4 {
-			t.Errorf("after the return the end of the list goes %d times and the goodbye %d times, want each until its answer, with pauses", ends, byes)
+		for what, went := range map[string][]time.Duration{"end of the list": ends, "goodbye": byes} {
+			answered := slices.IndexFunc(went, func(since time.Duration) bool { return since >= 10*time.Second })
+			if answered < 1 || answered != len(went)-1 || len(went) > 4 {
+				t.Errorf("after the return the %s goes at %v, want it with pauses until the first after ten seconds, which is answered", what, went)
+			}
 		}
 	})
 }
