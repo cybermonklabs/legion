@@ -126,6 +126,13 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	if err := checkCopyScratchGone(ctx, database.Pool); err != nil {
 		return fmt.Errorf("copy %q is not complete: %w", copyID, err)
 	}
+	paused, err := autovacuumPaused(ctx, database.Pool, copyID)
+	if err != nil {
+		return err
+	}
+	if len(paused) > 0 {
+		return fmt.Errorf("copy %q is not complete: autovacuum is off on %s, as the multiply turned it, so a run would not have production's", copyID, strings.Join(paused, ", "))
+	}
 	amiss, err := keyTriggersAmiss(ctx, database.Pool)
 	if err != nil {
 		return err
