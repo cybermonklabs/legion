@@ -35,23 +35,36 @@ export function fileNewIssue({
 
 export type FileNewIssue = typeof fileNewIssue;
 
+export type FilingWrite = Omit<NewIssueWrite, "key">;
+
 export interface Filing {
   readonly busy: boolean;
   readonly send: (
-    write: Omit<NewIssueWrite, "key">,
+    write: FilingWrite,
     key?: string
-  ) => Promise<{ readonly id: string }> | undefined;
+  ) => Promise<{ readonly id: string; readonly write: FilingWrite }> | undefined;
 }
 
 export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
-  const kept = useRef<{ readonly body: string; readonly key: string } | undefined>(undefined);
+  const kept = useRef<
+    { readonly key: string; readonly lost: boolean; readonly write: FilingWrite } | undefined
+  >(undefined);
   const flying = useRef(false);
   const [busy, setBusy] = useState(false);
-  const send = (write: Omit<NewIssueWrite, "key">, given?: string) => {
+  const send = (asked: FilingWrite, given?: string) => {
     if (flying.current) return undefined;
-    const body = JSON.stringify([write.context, write.login, write.mode, write.words]);
-    const key = given ?? (kept.current?.body === body ? kept.current.key : newSendKey());
-    kept.current = { body, key };
+    const before = kept.current;
+    const replay =
+      given === undefined &&
+      before?.lost === true &&
+      before.write.login === asked.login &&
+      before.write.words === asked.words
+        ? before
+        : undefined;
+    const write = replay?.write ?? asked;
+    const key = given ?? replay?.key ?? newSendKey();
+    const lost = replay !== undefined;
+    kept.current = { key, lost, write };
     flying.current = true;
     setBusy(true);
     const settle = () => {
@@ -62,10 +75,11 @@ export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
       (started) => {
         kept.current = undefined;
         settle();
-        return started;
+        return { ...started, write };
       },
       (error: unknown) => {
-        if (refusedOutright(error)) kept.current = undefined;
+        if (!refusedOutright(error)) kept.current = { key, lost: true, write };
+        else if (!lost) kept.current = undefined;
         settle();
         throw error;
       }
