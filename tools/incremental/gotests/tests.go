@@ -45,8 +45,9 @@ var errUnbuilt = errors.New("its program was not built")
 type unbuilt struct{ error }
 
 // build builds the program and says what it is made of. The two go side by side, because the go command needs nothing of what the analysis
-// finds, and each of them keeps a processor or more busy for a good part of a run.
-func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
+// finds, and each of them keeps a processor or more busy for a good part of a run. The analysis stays for behind only where the program's own
+// unit asked for the build: the plug-in keeps each built program while it lives, and the analysis of a large one takes hundreds of megabytes.
+func (p *plugin) build(ctx context.Context, of listed, behind bool) (*binary, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var b *binary
@@ -78,12 +79,17 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	if a.code, err = groups.Of(a.source, started, b.comes); err != nil {
 		return nil, err
 	}
+	// What counts of what the compiler made is in a.code now, and nothing reads the rest again.
+	b.comes, b.made = nil, nil
 	for _, one := range a.code.Unproven {
 		fmt.Fprintf(os.Stderr, "gotests: %s: counts as changed, because the program does not have it as the compiler left it: %s\n", of.Name, one)
 	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
 	b.doubt = changedSince(a.source, p.began)
+	if !behind {
+		a.source = nil
+	}
 	return b, nil
 }
 
@@ -200,7 +206,7 @@ func contentOf(ctx context.Context, dir, file string) (string, error) {
 
 // runTests runs the tests of a unit in one process and says what it used.
 func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
-	b, err := p.binary(ctx, w.of)
+	b, err := p.binary(ctx, w.of, false)
 	if err != nil {
 		return err
 	}
@@ -382,10 +388,8 @@ func (p *plugin) whatRan(b *binary, tests []string, dir string) (*groups.Record,
 	if said.Started != "" {
 		return nil, fmt.Errorf("it started %s, and nobody hears what that one used", said.Started)
 	}
-	for _, one := range b.source.Packages {
-		if one.Own && len(one.CgoFiles)+len(one.Others) > 0 {
-			return nil, fmt.Errorf("%s has C or assembly code, and nobody hears what of it ran", one.Path)
-		}
+	if b.foreign != "" {
+		return nil, fmt.Errorf("%s has C or assembly code, and nobody hears what of it ran", b.foreign)
 	}
 	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
 	return b.code.Record(tests, said)

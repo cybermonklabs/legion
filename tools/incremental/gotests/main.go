@@ -46,6 +46,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -176,10 +177,43 @@ func main() {
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(400)
 	}
+	// With that the heap may grow to five times what is in use. The plug-in shares the machine with the compiler and the linker, which build
+	// beside it, and with the processes of the tests and what they start. So it takes a quarter of the memory that it may have, and collects
+	// more often where its heap comes near that: on a machine of 16 GB that is 4 GB.
+	if limit := memoryOf(); limit > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(limit / 4)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests:", err)
 		os.Exit(1)
 	}
+}
+
+// memoryOf is the memory that this program may have: the limit of its control group, where that is less than the machine has, or else all of
+// the machine's. It is 0 where neither says.
+func memoryOf() int64 {
+	var all int64
+	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
+		for line := range strings.Lines(string(data)) {
+			if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
+				if kb, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64); err == nil {
+					all = kb << 10
+				}
+			}
+		}
+	}
+	// Version 2 of control groups, then version 1, which says a very large number where there is no limit.
+	for _, name := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		if limit, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil && limit > 0 && (all == 0 || limit < all) {
+			return limit
+		}
+		break
+	}
+	return all
 }
 
 func run() error {
@@ -516,14 +550,14 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	if w.of.broken != "" {
 		return errors.New(w.of.broken + "\n" + setupFailed)
 	}
-	p.mu.Lock()
-	delete(p.binaries, w.of.Name)
-	p.mu.Unlock()
-	b, err := p.binary(ctx, w.of)
+	b, err := p.binary(ctx, w.of, true)
 	if err != nil {
 		return err
 	}
 	a := b.program
+	// Only behind reads the analysis now.
+	source := a.source
+	a.source = nil
 	of := map[string][]string{}
 	p.mu.Lock()
 	for unit, other := range p.units {
@@ -533,7 +567,7 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	}
 	p.mu.Unlock()
 	p.behinds.Go(func() {
-		if err := p.behind(a, w.of.Name, of); err != nil {
+		if err := p.behind(a, source, w.of.Name, of); err != nil {
 			fmt.Fprintln(os.Stderr, "gotests:", err)
 		}
 	})
@@ -584,14 +618,16 @@ func waitPast(file string) error {
 	}
 }
 
-func (p *plugin) binary(ctx context.Context, of listed) (*binary, error) {
+// binary gives the built program of a package, and builds it where it is not there yet. anew builds it again, for the program's own unit, which
+// alone keeps the analysis for behind: the units of its tests that ask after that share this build.
+func (p *plugin) binary(ctx context.Context, of listed, anew bool) (*binary, error) {
 	p.mu.Lock()
 	get := p.binaries[of.Name]
-	if get == nil {
+	if get == nil || anew {
 		get = sync.OnceValues(func() (*binary, error) {
 			p.builds <- struct{}{}
 			defer func() { <-p.builds }()
-			return p.build(ctx, of)
+			return p.build(ctx, of, anew)
 		})
 		p.binaries[of.Name] = get
 	}
