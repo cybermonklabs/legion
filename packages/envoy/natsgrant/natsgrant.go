@@ -143,6 +143,10 @@ func Presence() []string {
 //
 // Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
 // Edge, not to the base shared by Host and Dispatch.
+//
+// Listeners also answer Dispatch's question about a session mailbox's floor on bus.HistoricalMailFloorSubject in
+// bus.HistoricalMailFloorQueue, under bus.HistoricalMailFloorReplyPrefix, since Dispatch holds no call of the session
+// consumers. Edge answers none.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -158,10 +162,12 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, topology.MarkedExpirySubject)
 	grant.Publish = append(grant.Publish, topology.ControllerFeedReceiptSubjects, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
 	grant.Publish = append(grant.Publish, bus.ControllerDeliveryServicePrefix+"*", bus.EdgeControllerClaimReplyPrefix+">", bus.ControllerFeedIntakeAnswerPrefix+">")
+	grant.Publish = append(grant.Publish, bus.HistoricalMailFloorReplyPrefix+"*")
 	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	grant.Subscribe = append(grant.Subscribe, bus.ControllerDeliveryReplyPrefix+"*", bus.EdgeControllerClaimPrefix+"*.* "+bus.EdgeControllerClaimQueue,
 		bus.ControllerFeedIntakePrefix+"*.* "+bus.ControllerFeedIntakeQueue)
+	grant.Subscribe = append(grant.Subscribe, bus.HistoricalMailFloorSubject+" "+bus.HistoricalMailFloorQueue)
 	return built(grant)
 }
 
@@ -418,7 +424,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 			entry == topology.MarkedExpirySubject, entry == topology.ControllerFeedReceiptSubjects,
 			entry == jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream,
 			entry == bus.ControllerDeliveryServicePrefix+"*", entry == bus.EdgeControllerClaimReplyPrefix+">",
-			entry == bus.ControllerFeedIntakeAnswerPrefix+">":
+			entry == bus.ControllerFeedIntakeAnswerPrefix+">", entry == bus.HistoricalMailFloorReplyPrefix+"*":
 		case entry == kvSubjects+consumernames.SessionBucket+".>":
 			publish = append(publish, kvSubjects+consumernames.SessionBucket+".*")
 		default:
@@ -647,6 +653,10 @@ func DispatchOutboxInbox(machineID string) string {
 // On the ACP relay Dispatch may publish what a viewer says to each session's agent, and subscribe to
 // what the agent says back (acprelay.Subject).
 //
+// Dispatch holds no call of the session consumers and no read of their selection bucket. To learn
+// where a session mailbox stands for historical mail, it asks the listeners on
+// bus.HistoricalMailFloorSubject and reads their answers under bus.HistoricalMailFloorReplyPrefix.
+//
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
@@ -666,7 +676,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
 	publish = append(publish, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerDeliveryReplyPrefix+"*", bus.ControllerProjectionReplyPrefix+"*")
-	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+".*", jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket)
+	publish = append(publish, bus.HistoricalMailFloorSubject)
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
 	publish = append(publish, topology.MarkedExpirySubject,
 		jsAPI+"CONSUMER.INFO."+markedConsumer,
@@ -724,6 +734,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.TransferReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
 	subscribe = append(subscribe, bus.ControllerDeliveryServicePrefix+"* "+bus.ControllerDeliveryServiceQueue, bus.ControllerDeliveryReplyPrefix+"*", bus.ControllerProjectionOperatorPrefix+"*")
+	subscribe = append(subscribe, bus.HistoricalMailFloorReplyPrefix+"*")
 	publish = append(publish, dispatchEndpointSubjects(machineID)...)
 	served := dispatchEndpointsServed(machineID)
 	publish = append(publish, served.Publish...)

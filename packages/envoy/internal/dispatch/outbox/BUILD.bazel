@@ -473,6 +473,7 @@ go_test(
         "role_expiry_bounds_test.go",
         "role_expiry_copy_test.go",
         "role_expiry_delivery_test.go",
+        "role_expiry_historical_test.go",
         "role_expiry_hold_test.go",
         "role_expiry_permit_test.go",
         "role_expiry_terminal_test.go",

@@ -357,3 +357,97 @@ func TestAnArchitectCopyIsReadOnEitherFormOfItsRecipientsCopy(t *testing.T) {
 		t.Errorf("control: ses_other's read of %s's copy at %d returned %+v", recipient, formSequence, read)
 	}
 }
+
+// TestTheControllerDeliveryStreamRepairReadsItsOwnStreamByName holds that the controller delivery
+// repair turns on allow_atomic, with its metadata stamp, on a notification stream that lacks them.
+// It also holds that the repair refuses stream information that names another stream, with an error
+// that names both streams, and sends no update for it, while the same information naming the
+// notification stream with allow_atomic and the stamp is accepted with no update.
+func TestTheControllerDeliveryStreamRepairReadsItsOwnStreamByName(t *testing.T) {
+	t.Parallel()
+	t.Run("a stream without allow_atomic is repaired", func(t *testing.T) {
+		t.Parallel()
+		_, url := testnats.Start(t)
+		ctx := testwait.Context(t)
+		conn := testnats.Connect(t, url)
+		js, err := jetstream.New(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
+			Name: Stream, Subjects: []string{"controller-repair.>"}, Metadata: map[string]string{StreamIDMetadataKey: "stream-f5"},
+		}); err != nil {
+			t.Fatalf("create the notification stream without allow_atomic: %v", err)
+		}
+		if before := controllerDeliveryStreamConfig(t, ctx, conn); string(before["allow_atomic"]) == "true" {
+			t.Fatalf("the stream reports allow_atomic before the repair: %s", before["allow_atomic"])
+		}
+		if err := (&Client{}).ensureControllerDeliveryStream(ctx, conn); err != nil {
+			t.Fatalf("repair the notification stream: %v", err)
+		}
+		after := controllerDeliveryStreamConfig(t, ctx, conn)
+		var metadata map[string]string
+		if err := json.Unmarshal(after["metadata"], &metadata); err != nil || string(after["allow_atomic"]) != "true" ||
+			metadata[controllerDeliveryAtomicMetadata] != "1" {
+			t.Fatalf("after the repair the stream reports allow_atomic %s and metadata %s (%v), want true and %s=1",
+				after["allow_atomic"], after["metadata"], err, controllerDeliveryAtomicMetadata)
+		}
+	})
+	for _, row := range []struct {
+		name, config string
+		refused      bool
+	}{
+		{"stream information naming another stream is refused", `{"name":"ANOTHER_STREAM","allow_atomic":false}`, true},
+		{"stream information naming the notification stream is accepted",
+			`{"name":"` + Stream + `","allow_atomic":true,"metadata":{"` + controllerDeliveryAtomicMetadata + `":"1"}}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server := testnats.NewPipeServer(func(subject string) (string, bool) {
+				if subject == "$JS.API.STREAM.INFO."+Stream {
+					return `{"config":` + row.config + `}`, true
+				}
+				return "", false
+			})
+			conn, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(server), nats.NoReconnect(),
+				nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+			if err != nil {
+				t.Fatalf("connect to the stand-in server: %v", err)
+			}
+			t.Cleanup(conn.Close)
+			err = (&Client{}).ensureControllerDeliveryStream(testwait.Context(t), conn)
+			switch {
+			case row.refused && (err == nil || !strings.Contains(err.Error(), "ANOTHER_STREAM") || !strings.Contains(err.Error(), Stream)):
+				t.Fatalf("the repair answered %v for information naming ANOTHER_STREAM, want an error naming it and %s", err, Stream)
+			case !row.refused && err != nil:
+				t.Fatalf("the repair refused information naming %s with allow_atomic and its stamp: %v", Stream, err)
+			}
+			sent := server.Sent()
+			var read bool
+			for _, line := range sent {
+				read = read || strings.HasSuffix(line, "$JS.API.STREAM.INFO."+Stream)
+				if strings.Contains(line, "STREAM.UPDATE") {
+					t.Fatalf("the repair sent %q; want no update: %q", line, sent)
+				}
+			}
+			if !read {
+				t.Fatalf("the stand-in server saw no stream information request: %q", sent)
+			}
+		})
+	}
+}
+
+func controllerDeliveryStreamConfig(t *testing.T, ctx context.Context, conn *nats.Conn) map[string]json.RawMessage {
+	t.Helper()
+	msg, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
+	if err != nil {
+		t.Fatalf("read the notification stream's information: %v", err)
+	}
+	var info struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal(msg.Data, &info); err != nil || info.Config == nil {
+		t.Fatalf("decode the notification stream's information %s: %v", msg.Data, err)
+	}
+	return info.Config
+}

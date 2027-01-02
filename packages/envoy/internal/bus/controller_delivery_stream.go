@@ -28,6 +28,10 @@ func (c *Client) ensureControllerDeliveryStream(ctx context.Context, conn *nats.
 		if err := json.Unmarshal(response.Config, &config); err != nil {
 			return nil, false, err
 		}
+		var name string
+		if err := json.Unmarshal(config["name"], &name); err != nil || name != Stream {
+			return nil, false, fmt.Errorf("the stream information names %s, not %s", config["name"], Stream)
+		}
 		return config, string(config["allow_atomic"]) == "true", nil
 	}
 	config, enabled, err := read()

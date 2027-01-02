@@ -141,7 +141,8 @@
       "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
       "envoy.dispatch.controller-delivery.*",
       "envoy.dispatch.edge-controller-claim-reply.>",
-      "envoy.controller-feed.intake-answers.>"
+      "envoy.controller-feed.intake-answers.>",
+      "envoy.dispatch.historical-mail-floor-reply.*"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -169,7 +170,8 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>",
       "envoy.dispatch.controller-delivery-reply.*",
       "envoy.dispatch.edge-controller-claim.*.* dispatch-edge-controller-claim",
-      "envoy.controller-feed.intake.*.* controller-feed-intake"
+      "envoy.controller-feed.intake.*.* controller-feed-intake",
+      "envoy.dispatch.historical-mail-floor.v1 envoy-historical-mail-floor"
     ],
     "deny": [
       "notifications.ci.>"

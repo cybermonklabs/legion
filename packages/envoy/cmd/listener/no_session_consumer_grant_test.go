@@ -266,17 +266,6 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			}
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
-			ownConsumers, err := bus.ConnectSessionConsumers([]string{adminURL}, 0, nil, heldClient(t, bus.WithName("grant-test-consumers"))...)
-			if err != nil {
-				t.Fatalf("connect the test's own view of the session consumers: %v", err)
-			}
-			t.Cleanup(ownConsumers.Close)
-			withConsumer := func(sessionID string, topics ...string) {
-				t.Helper()
-				if _, err := ownConsumers.Ensure(ctx, sessionID, sessionConsumerFilter(sessionID, topics), 0); err != nil {
-					t.Fatalf("create the consumer of %s: %v", sessionID, err)
-				}
-			}
 			if hasList := l.deps.privateProjects != nil; hasList == noGrant {
 				t.Errorf("with %s=%t the listener has a list of private projects: %t; want none under the static login alone, which may not read it", bus.NoSessionConsumerGrantEnvVar, noGrant, hasList)
 			}
@@ -333,8 +322,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				}},
 				{name: "a reap of a gone session", ask: func(string) {
 					calls++
-					reaped := fmt.Sprintf("%sreaped_%d", prefix, calls)
-					l.reap(t, reaped, func() { withConsumer(reaped) })
+					l.reap(t, fmt.Sprintf("%sreaped_%d", prefix, calls), func() {})
 				}},
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
 					l.relays.clearOwned(nil)
@@ -345,7 +333,6 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					calls++
 					sessionID := fmt.Sprintf("%sunsubscribed_%d", prefix, calls)
 					l.register(t, sessionID, unrelayedMachine)
-					withConsumer(sessionID, "notifications.team.beside-unsubscribed")
 					if _, err := l.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: unrelayedMachine}, nil); err != nil {
 						t.Fatalf("store the emptied interest row of %s: %v", sessionID, err)
 					}
@@ -516,13 +503,12 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				}
 				return
 			}
-			relayCall := "." + bus.Stream + ".s-" + claimed
-			testwait.Until(t, "the server to refuse a call of today's relay of "+claimed+" on its consumer", func() (string, bool) {
-				refused := violations(granted.Log()[logged:])
-				return strings.Join(refused, "\n"), slices.ContainsFunc(refused, func(line string) bool { return strings.Contains(line, relayCall) })
+			relayRead := "$JS.API.CONSUMER.INFO." + bus.Stream + ".s-" + claimed
+			testwait.Until(t, "today's relay of "+claimed+" to send the read of its consumer", func() (string, bool) {
+				return relayRead, strings.Contains(granted.Log()[logged:], relayRead)
 			})
 			refused := strings.Join(violations(granted.Log()[logged:]), "\n")
-			for _, call := range []string{consumerList, bus.SessionResumeSubject(prefix + "reaped_"), ".s-" + prefix + "unsubscribed_", relayCall, "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket} {
+			for _, call := range []string{consumerList, markerRead, ".s-" + prefix + "reaped_", ".s-" + prefix + "unsubscribed_", relayRead, "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket} {
 				if !strings.Contains(refused, call) {
 					t.Errorf("control: the server refused today's listener beside envoy-dispatch no call naming %s:\n%s", call, refused)
 				}

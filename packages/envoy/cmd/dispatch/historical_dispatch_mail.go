@@ -26,6 +26,7 @@ const deliverHistoricalMailUsage = `usage: envoy-dispatch deliver-historical-mai
 Run with the Dispatch worker's database and broker access. Check that the reference proves
 this copy was deliberate or records the owner's decision to deliver it. For an inventory-only
 copy, hold the old writers and original consumers at the cutover fence through this operation.
+A new bind first needs a listener of this release to answer the historical mailbox floor probe.
 Dispatch checks that the original is still pending before binding the permit and again before
 publishing. Direct copies go to the original mailbox or its named current controller successor.
 A kept role copy goes to the direct mailbox of the live session that holds its role, with that
@@ -35,6 +36,8 @@ The receipt is the recipient session's take of the released copy, which its list
 Dispatch once the session answered the copy; a consumer past the copy is no receipt, since a
 listener acknowledges a copy it drops as well. The command waits up to --receipt-wait (30s) for it.
 Repeat with the same parameters to reconcile the bound effect and read the receipt again.
+Exit 2 means denied, or the row was disposed by historical-mail-dispose (its permit is canceled) and
+is never delivered again.
 Exit 3 means UNKNOWN. Exit 4 means the broker holds the released copy and no session has taken it.
 `
 
@@ -56,7 +59,7 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 		return 0
 	} else if err != nil || flags.NArg() != 0 || in.Validate() != nil || *wait < 0 {
 		fmt.Fprint(errOut, deliverHistoricalMailUsage)
-		return 2
+		return 64
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second+*wait)
@@ -86,12 +89,15 @@ func deliverHistoricalMail(ctx context.Context, args []string, env settingValues
 	switch {
 	case errors.Is(err, store.ErrHistoricalDispatchMailAbsent):
 		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailAbsent)
+		return 4
+	case errors.Is(err, store.ErrHistoricalDispatchMailDisposed):
+		fmt.Fprintf(out, "REFUSED: %v\n", err)
 		return 2
 	case errors.Is(err, store.ErrHistoricalDispatchMailDenied):
 		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailDenied)
 		return 2
 	case errors.Is(err, store.ErrHistoricalDispatchMailUnknown):
-		fmt.Fprintln(errOut, store.ErrHistoricalDispatchMailUnknown)
+		fmt.Fprintln(errOut, err)
 		return 3
 	case err != nil:
 		fmt.Fprintln(errOut, "deliver-historical-mail could not read the copy or bind the authorization")
@@ -206,7 +212,7 @@ func openHistoricalMailServices(ctx context.Context, env settingValues, name str
 	databaseURL := strings.TrimSpace(env.get(store.DSNSetting))
 	if databaseURL == "" {
 		fmt.Fprintln(errOut, name, "requires DATABASE_URL")
-		return nil, nil, 2
+		return nil, nil, 64
 	}
 	cfg, err := config.Load(env.lookup, config.LoadOptions{})
 	if err != nil {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -223,30 +223,44 @@ func (c *Client) HistoricalMailQuarantine(ctx context.Context, req ControllerHis
 		cursor, err := c.ReadHistoricalKeptMailCursor(ctx, copy.Stream, copy.Stored)
 		return err == nil && cursor.Pending, err == nil && cursor.Settled
 	}
-	return c.historicalMailQuarantine(ctx, req, copy, false)
+	return c.historicalMailQuarantine(ctx, req, copy)
 }
 
 // HistoricalMailOperatorQuarantine reads proof that a retained original has not settled while the
-// operator holds ordinary writers and consumers at the cutover fence. It consumes no messages.
-func (c *Client) HistoricalMailOperatorQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (pending, settled bool) {
-	return c.historicalMailQuarantine(ctx, req, copy, true)
+// operator holds ordinary writers and consumers at the cutover fence. It consumes no messages. The
+// error says why the floor could not be read.
+func (c *Client) HistoricalMailOperatorQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (pending, settled bool, err error) {
+	floor, err := c.historicalMailCopyFloor(ctx, req, copy)
+	if err != nil {
+		return false, false, err
+	}
+	pending, settled = c.judgeHistoricalMailFloor(ctx, req, copy, floor, true)
+	return pending, settled, nil
 }
 
-func (c *Client) historicalMailQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy, operator bool) (pending, settled bool) {
-	stream, err := c.readHistoricalMailStreamInfo(ctx, []byte(`{}`))
-	if err != nil || stream.identity() != copy.Stream || req.Sequence < stream.State.First || req.Sequence > stream.State.Last {
-		return false, false
-	}
-	selection, fresh, err := c.historicalMailSelection(ctx, copy.Stream.ID)
+func (c *Client) historicalMailQuarantine(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (quarantined, settled bool) {
+	floor, err := c.historicalMailCopyFloor(ctx, req, copy)
 	if err != nil {
 		return false, false
 	}
-	floor, err := c.readHistoricalMailboxFloor(ctx, req.StreamID, req.SessionID, stream.State.Last, fresh)
-	if err != nil || !floor.Covers(copy.Stored.Subject, copy.Stored.Sequence) {
-		return false, false
+	return c.judgeHistoricalMailFloor(ctx, req, copy, floor, false)
+}
+
+func (c *Client) historicalMailCopyFloor(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy) (HistoricalMailboxFloor, error) {
+	stream, err := c.readHistoricalMailStreamInfo(ctx, []byte(`{}`))
+	if err != nil || stream.identity() != copy.Stream || req.StreamID != copy.Stream.ID || req.Sequence < stream.State.First || req.Sequence > stream.State.Last {
+		return HistoricalMailboxFloor{}, ErrHistoricalMailCoordinates
 	}
-	if after, afterFresh, err := c.historicalMailSelection(ctx, copy.Stream.ID); err != nil || fresh != afterFresh ||
-		!reflect.DeepEqual(selection, after) {
+	floor, err := c.RequestHistoricalMailboxFloor(ctx, HistoricalMailFloorRequest{StreamID: req.StreamID, SessionID: req.SessionID, Last: stream.State.Last})
+	if err != nil {
+		c.log().Warn("historical Dispatch mail custody could not read the mailbox floor", "session", req.SessionID, "sequence", req.Sequence, "error", err)
+		return HistoricalMailboxFloor{}, err
+	}
+	return floor, nil
+}
+
+func (c *Client) judgeHistoricalMailFloor(ctx context.Context, req ControllerHistoricalMailRequest, copy HistoricalMailCopy, floor HistoricalMailboxFloor, operator bool) (pending, settled bool) {
+	if !floor.Covers(copy.Stored.Subject, copy.Stored.Sequence) {
 		return false, false
 	}
 	if err := c.CheckHistoricalMailStream(ctx, copy.Stream); err != nil {
@@ -300,4 +314,23 @@ func (c *Client) CheckHistoricalMailStream(ctx context.Context, expected Histori
 		return errors.New("the broker generation changed during historical mail custody")
 	}
 	return nil
+}
+
+// HistoricalMailOriginalGone says whether the notification stream of generation stream no longer holds
+// sequence and never will again: the sequence is below the stream's first or in its deleted list.
+// A stored sequence is not gone.
+func (c *Client) HistoricalMailOriginalGone(ctx context.Context, stream HistoricalMailStream, sequence uint64) (bool, error) {
+	if _, err := c.StoredCopyAt(ctx, sequence); err == nil {
+		return false, nil
+	} else if !errors.Is(err, nats.ErrMsgNotFound) {
+		return false, err
+	}
+	generation, state, err := c.readHistoricalMailStream(ctx, true)
+	if err != nil {
+		return false, err
+	}
+	if generation != stream {
+		return false, ErrHistoricalMailCoordinates
+	}
+	return sequence <= state.Last && (sequence < state.First || slices.Contains(state.Deleted, sequence)), nil
 }

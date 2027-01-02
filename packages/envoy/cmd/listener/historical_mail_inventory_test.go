@@ -144,7 +144,8 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 	db := migratedDispatchDatabase(t)
 	gate := dispatchstore.NewControllerDeliveryGate(db.Pool)
 	dispatchClient := bustest.Client(t, server.URL(), answeredClient(t, bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))...)
-	serveKeptControllerDelivery(t, dispatchClient, gate)
+	serveControllerDeliveryAuthority(t, dispatchClient, gate)
+	bustest.ServeHistoricalMailFloor(t, server.URL(), answeredClient(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 	unclaimedRole := contracts.ControllerRoleToken("unclaimed")
 	keptSubjects := []string{
 		bus.KeptRoleSubject(unclaimedRole),

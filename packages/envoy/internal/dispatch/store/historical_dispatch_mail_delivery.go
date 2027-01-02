@@ -29,6 +29,11 @@ var (
 	ErrHistoricalDispatchMailDenied = errors.New("historical mail delivery authorization refused")
 	// ErrHistoricalDispatchMailUnknown means a bound delivery has no readable terminal proof.
 	ErrHistoricalDispatchMailUnknown = errors.New("UNKNOWN: the bound historical mail delivery has no confirmed outcome")
+	// ErrHistoricalMailNoListener says that no listener of this release answered the probe before the bind.
+	ErrHistoricalMailNoListener = errors.New("no listener of this release answered the historical mailbox floor probe; nothing was bound or published; the released owner delivers the original once and custody keeps its bytes")
+	// ErrHistoricalDispatchMailDisposed says that the row's bound permit is canceled, by
+	// DisposeHistoricalDispatchMail or a canceled attempt, so no delivery of the row may run again.
+	ErrHistoricalDispatchMailDisposed = errors.New("the bound permit of this historical Dispatch copy is canceled; it is never delivered again")
 )
 
 // HistoricalDispatchMailDelivery is the privileged operator's attestation for one saved copy.
@@ -98,6 +103,9 @@ func (g *ControllerDeliveryGate) DeliverHistoricalDispatchMail(ctx context.Conte
 	attempt, err := g.bindHistoricalMailAttempt(ctx, client, in)
 	if err != nil {
 		if attempt.created {
+			if errors.Is(err, ErrHistoricalDispatchMailUnknown) {
+				return HistoricalDispatchMailDeliveryResult{}, err
+			}
 			return HistoricalDispatchMailDeliveryResult{}, ErrHistoricalDispatchMailUnknown
 		}
 		return HistoricalDispatchMailDeliveryResult{}, err
@@ -116,7 +124,7 @@ func (g *ControllerDeliveryGate) DeliverHistoricalDispatchMail(ctx context.Conte
 		}
 		sequence, err = client.ReadCommittedHistoricalMail(ctx, attempt.stream, attempt.permit, attempt.effect)
 		if err != nil {
-			if errors.Is(sendErr, ErrHistoricalDispatchMailDenied) {
+			if errors.Is(sendErr, ErrHistoricalDispatchMailDenied) || errors.Is(sendErr, ErrHistoricalDispatchMailUnknown) {
 				return HistoricalDispatchMailDeliveryResult{}, sendErr
 			}
 			return HistoricalDispatchMailDeliveryResult{}, ErrHistoricalDispatchMailUnknown
@@ -196,10 +204,18 @@ func (g *ControllerDeliveryGate) bindHistoricalMailAttempt(ctx context.Context, 
 			return fmt.Errorf("%w: %v", ErrHistoricalDispatchMailDenied, err)
 		}
 		if attempt.permit.ID != "" {
+			broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
+			defer cancel()
+			if canceled, err := historicalMailPermitCanceled(broker, client, attempt.permit); err == nil && canceled != 0 {
+				return fmt.Errorf("%w: permit %s canceled at broker sequence %d", ErrHistoricalDispatchMailDisposed, attempt.permit.ID, canceled)
+			}
 			return nil
 		}
 		broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
 		defer cancel()
+		if err := client.ProbeHistoricalMailFloor(broker, in.StreamID); err != nil {
+			return fmt.Errorf("%w: %w: %w", ErrHistoricalDispatchMailUnknown, ErrHistoricalMailNoListener, err)
+		}
 		source := bus.HistoricalMailStream{ID: in.StreamID, Epoch: attempt.sourceEpoch}
 		switch {
 		case kept:
@@ -264,8 +280,10 @@ func verifyHistoricalOperatorOriginal(ctx context.Context, client *bus.Client, i
 		!bytes.Equal(copy.Stored.HeaderBlock, attempt.original.HeaderBlock) {
 		return ErrHistoricalDispatchMailUnknown
 	}
-	pending, settled := client.HistoricalMailOperatorQuarantine(ctx, req, copy)
+	pending, settled, err := client.HistoricalMailOperatorQuarantine(ctx, req, copy)
 	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrHistoricalDispatchMailUnknown, err)
 	case settled:
 		return ErrHistoricalDispatchMailDenied
 	case !pending:
@@ -361,18 +379,6 @@ func (g *ControllerDeliveryGate) sendBoundHistoricalMail(ctx context.Context, cl
 		}
 		broker, cancel := context.WithTimeout(ctx, bus.PublishBound)
 		defer cancel()
-		if _, kept := bus.HistoricalKeptDispatchRole(attempt.original.Subject); kept {
-			cursor, err := verifyHistoricalKeptOriginal(broker, client, attempt.stream, attempt.original, candidateQuarantine)
-			if err != nil {
-				return err
-			}
-			return client.CommitHistoricalKeptMail(broker, attempt.stream, attempt.permit, attempt.effect, cursor)
-		}
-		if operatorQuarantine {
-			if err := verifyHistoricalOperatorOriginal(broker, client, in, attempt); err != nil {
-				return err
-			}
-		}
 		if attempt.handoverRole != "" {
 			if _, err := controllerProjectionReady(tx.QueryRow(broker, controllerDeliveryInitialized+` for update`)); err != nil {
 				return err
@@ -380,6 +386,13 @@ func (g *ControllerDeliveryGate) sendBoundHistoricalMail(ctx context.Context, cl
 			if err := verifyHistoricalMailSuccessor(broker, tx, client, attempt); err != nil {
 				return err
 			}
+		}
+		if _, kept := bus.HistoricalKeptDispatchRole(attempt.original.Subject); kept {
+			cursor, err := client.ReadHistoricalKeptMailCursor(broker, attempt.stream, attempt.original)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrHistoricalDispatchMailUnknown, err)
+			}
+			return client.CommitHistoricalKeptMail(broker, attempt.stream, attempt.permit, attempt.effect, cursor)
 		}
 		return client.CommitHistoricalMail(broker, attempt.stream, attempt.permit, attempt.effect)
 	}

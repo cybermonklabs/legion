@@ -1254,6 +1254,11 @@ func main() {
 		}
 		defer subscription.Unsubscribe()
 	}
+	if floor, err := serveHistoricalMailFloor(starting, cfg, edge, client); err != nil {
+		fatalListener(fmt.Errorf("serve the historical mailbox floor: %w", err))
+	} else if floor != nil {
+		defer floor.Unsubscribe()
+	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),

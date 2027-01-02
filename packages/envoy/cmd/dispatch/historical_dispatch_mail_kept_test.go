@@ -285,3 +285,78 @@ func TestHistoricalDispatchKeptMailOperator(t *testing.T) {
 		})
 	}
 }
+
+// TestAKeptQuarantineMarkWithNoListenerOfThisReleaseIsNotWritten holds that Dispatch writes no
+// quarantine mark for a kept role copy while no listener of this release answers the floor probe,
+// although the kept cursor proves the original pending without any floor: the answer is recorded and
+// not quarantined, and quarantined_at stays null. Once a listener answers again, the same request
+// writes the mark.
+func TestAKeptQuarantineMarkWithNoListenerOfThisReleaseIsNotWritten(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	req := historicalKeptOriginal(t, rig)
+	req.Quarantined = true
+	rig.stopFloor(t)
+	held := func() bool {
+		t.Helper()
+		var held bool
+		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select quarantined_at is not null from historical_dispatch_mail where stream_sequence = $1`, req.Sequence).Scan(&held))
+		return held
+	}
+
+	unserved, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, req)
+	require.NoError(t, err)
+	require.True(t, unserved.Recorded)
+	require.False(t, unserved.Quarantined, "with no listener of this release, the mark must not be written")
+	require.False(t, held(), "with no listener of this release, quarantined_at must stay null")
+
+	serveHistoricalMailFloor(t, rig.url)
+	served, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, req)
+	require.NoError(t, err)
+	require.True(t, served.Quarantined, "with a listener of this release serving, the mark must be written")
+	require.True(t, held())
+}
+
+// TestAKeptCustodyCopyWithNoFloorResponderExitsThree holds that deliver-historical-mail, for a kept
+// role copy in custody that is inventory-only or held, exits 3 while no listener of this release
+// answers the floor probe. Its line names no listener and the unanswered probe, it publishes
+// nothing, and it binds no permit. Once a listener answers again, the same command delivers the copy.
+func TestAKeptCustodyCopyWithNoFloorResponderExitsThree(t *testing.T) {
+	t.Parallel()
+	for name, held := range map[string]bool{"inventory only": false, "held": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := setupHistoricalMailTest(t, false)
+			req := historicalKeptOriginal(t, rig)
+			req.Quarantined = held
+			answer, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, req)
+			require.NoError(t, err)
+			require.True(t, answer.Recorded)
+			require.Equal(t, held, answer.Quarantined)
+			rig.stopFloor(t)
+			before, err := rig.stream.Info(ctx)
+			require.NoError(t, err)
+			in := rig.delivery()
+			in.Sequence = req.Sequence
+
+			unanswered := rig.run(t, historicalMailDeliverArgs(in)...)
+			require.Equal(t, 3, unanswered.code, "stdout %q, stderr %q", unanswered.out, unanswered.stderr)
+			require.Contains(t, unanswered.stderr, store.ErrHistoricalMailNoListener.Error())
+			require.Contains(t, unanswered.stderr, bus.ErrHistoricalMailFloorUnanswered.Error())
+			require.Empty(t, unanswered.out)
+			after, err := rig.stream.Info(ctx)
+			require.NoError(t, err)
+			require.Equal(t, before.State.LastSeq, after.State.LastSeq, "an UNKNOWN delivery must publish nothing")
+			var bound bool
+			require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail`).Scan(&bound))
+			require.False(t, bound, "an UNKNOWN delivery must bind no permit")
+
+			serveHistoricalMailFloor(t, rig.url)
+			delivered := rig.run(t, historicalMailDeliverArgs(in)...)
+			require.Equal(t, 0, delivered.code, "stdout %q, stderr %q", delivered.out, delivered.stderr)
+			require.Contains(t, delivered.out, "delivered at broker sequence")
+		})
+	}
+}

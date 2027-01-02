@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -41,16 +42,17 @@ const historicalTestBody = `{
 }`
 
 type historicalMailTestRig struct {
-	client   *bus.Client
-	database *store.Store
-	gate     *store.ControllerDeliveryGate
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	consumer jetstream.Consumer
-	request  bus.ControllerHistoricalMailRequest
-	stored   bus.StoredMessage
-	proxy    *testnats.Proxy
-	url      string
+	client    *bus.Client
+	database  *store.Store
+	gate      *store.ControllerDeliveryGate
+	js        jetstream.JetStream
+	stream    jetstream.Stream
+	consumer  jetstream.Consumer
+	request   bus.ControllerHistoricalMailRequest
+	stored    bus.StoredMessage
+	proxy     *testnats.Proxy
+	url       string
+	stopFloor func(*testing.T)
 }
 
 func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig {
@@ -67,6 +69,7 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 		via = proxy.URL()
 	}
 	client := connectDispatchPublisher(t, url, via)
+	stopFloor := serveHistoricalMailFloor(t, url)
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	js, err := jetstream.New(admin)
@@ -98,7 +101,39 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	require.NoError(t, err)
 	require.NotEmpty(t, stored.HeaderBlock)
 	require.Equal(t, []byte(historicalTestBody), stored.Data)
-	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url}
+	return historicalMailTestRig{client: client, database: database, gate: gate, js: js, stream: stream, consumer: consumer, request: request, stored: stored, proxy: proxy, url: url, stopFloor: stopFloor}
+}
+
+func serveHistoricalMailFloor(t *testing.T, url string) func(*testing.T) {
+	t.Helper()
+	responder, err := envoybustest.Connect([]string{url})
+	require.NoError(t, err)
+	t.Cleanup(responder.Close)
+	sub, err := responder.ServeHistoricalMailFloor(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, responder.Connection().FlushWithContext(testwait.Context(t)))
+	return func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, sub.Unsubscribe())
+		require.NoError(t, responder.Connection().FlushWithContext(testwait.Context(t)))
+	}
+}
+
+func silentHistoricalMailFloor(t *testing.T, url string) func(*testing.T) {
+	t.Helper()
+	silent, err := envoybustest.Connect([]string{url})
+	require.NoError(t, err)
+	t.Cleanup(silent.Close)
+	sub, err := silent.Connection().Subscribe(bus.HistoricalMailFloorSubject, func(*nats.Msg) {})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, silent.Connection().FlushWithContext(testwait.Context(t)))
+	return func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, sub.Unsubscribe())
+		require.NoError(t, silent.Connection().FlushWithContext(testwait.Context(t)))
+	}
 }
 
 func (rig historicalMailTestRig) relayCustody(t *testing.T, req bus.ControllerHistoricalMailRequest, delivery *jetstream.MsgMetadata) bus.ControllerHistoricalMailRequest {
@@ -293,9 +328,50 @@ func TestHistoricalDispatchMailCustody(t *testing.T) {
 
 	command := []string{"deliver-historical-mail", "--stream-id", rig.request.StreamID, "--sequence", "1"}
 	var out, stderr bytes.Buffer
-	require.Equal(t, 2, runSubcommand(ctx, command, bootEnvironment(nil), &out, &stderr))
+	require.Equal(t, 64, runSubcommand(ctx, command, bootEnvironment(nil), &out, &stderr))
 	require.Contains(t, stderr.String(), "authorization")
 	require.Empty(t, out.String())
+}
+
+// TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder runs deliver-historical-mail for an
+// inventory-only copy while no listener of this release answers the floor probe, as on the way back
+// to released listeners. It exits 3 within the broker bound with the line that names no listener and
+// the unanswered probe, with the copy still retained, publishes nothing and binds no permit.
+func TestDeliverHistoricalMailExitsThreeAtOnceWithNoFloorResponder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := setupHistoricalMailTest(t, false)
+	answer, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
+	require.NoError(t, err)
+	require.Equal(t, bus.ControllerHistoricalMailAnswer{Recorded: true, Created: true}, answer)
+	rig.stopFloor(t)
+	before, err := rig.stream.Info(ctx)
+	require.NoError(t, err)
+	authorization := rig.delivery()
+	env := bootEnvironment(map[string]string{
+		"DATABASE_URL": rig.database.Pool.Config().ConnString(),
+		"NATS_URLS":    rig.url,
+	})
+	args := []string{"deliver-historical-mail", "--stream-id", authorization.StreamID,
+		"--sequence", strconv.FormatUint(authorization.Sequence, 10), "--operator", authorization.Operator,
+		"--authorization-kind", authorization.AuthorizationKind, "--authorization-ref", authorization.AuthorizationRef}
+	var out, stderr bytes.Buffer
+	started := time.Now()
+	code := runSubcommand(ctx, args, env, &out, &stderr)
+	took := time.Since(started)
+	require.Equal(t, 3, code, "stdout %q, stderr %q", out.String(), stderr.String())
+	require.Contains(t, stderr.String(), store.ErrHistoricalDispatchMailUnknown.Error())
+	require.Contains(t, stderr.String(), store.ErrHistoricalMailNoListener.Error(), "exit 3 must say that no listener of this release answered")
+	require.Contains(t, stderr.String(), bus.ErrHistoricalMailFloorUnanswered.Error(), "exit 3 must say that no listener answered the floor")
+	require.Empty(t, out.String())
+	require.Less(t, took, bus.PublishBound-time.Second, "with no floor responder the runner must end at once, not wait out the broker bound")
+	after, err := rig.stream.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, before.State.LastSeq, after.State.LastSeq, "an UNKNOWN delivery must publish nothing")
+	require.LessOrEqual(t, after.State.FirstSeq, rig.request.Sequence, "the copy must still be retained when the runner ends")
+	var bound bool
+	require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail`).Scan(&bound))
+	require.False(t, bound, "an UNKNOWN delivery must bind no permit")
 }
 
 // TestAWorkerWithTheGateOffRecordsHistoricalMail starts the worker's service with
@@ -507,7 +583,7 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select permit_id is not null or operator_quarantined_at is not null from historical_dispatch_mail`).Scan(&bound))
 		require.False(t, bound)
 	})
-	t.Run("operator rechecks the original after binding", func(t *testing.T) {
+	t.Run("a bound permit publishes once from custody after the original is acknowledged", func(t *testing.T) {
 		ctx := t.Context()
 		rig := setupHistoricalMailTest(t, true)
 		_, err := rig.gate.RecordHistoricalDispatchMail(ctx, rig.client, rig.request)
@@ -519,32 +595,41 @@ func TestHistoricalDispatchMailOperator(t *testing.T) {
 		require.Equal(t, rig.request.Sequence, delivery.Sequence.Stream)
 		bound := rig.proxy.WithholdPublishAck(bus.Stream, rig.request.Sequence+1)
 		defer bound.Drop()
-		result := make(chan error, 1)
+		type outcome struct {
+			result store.HistoricalDispatchMailDeliveryResult
+			err    error
+		}
+		done := make(chan outcome, 1)
 		go func() {
-			_, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
-			result <- err
+			result, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+			done <- outcome{result, err}
 		}()
 		select {
 		case <-bound.Held():
-		case err := <-result:
-			t.Fatalf("operator exited before the pending permit reached JetStream: %v", err)
+		case got := <-done:
+			t.Fatalf("operator exited before the pending permit reached JetStream: %v", got.err)
 		case <-time.After(bus.PublishBound):
 			t.Fatal("the pending permit never reached JetStream")
 		}
 		require.NoError(t, original.DoubleAck(ctx))
 		bound.Release()
+		var delivered store.HistoricalDispatchMailDeliveryResult
 		select {
-		case err := <-result:
-			require.ErrorIs(t, err, store.ErrHistoricalDispatchMailDenied)
+		case got := <-done:
+			require.NoError(t, got.err, "the send reads no original again, so the bound permit publishes from custody")
+			delivered = got.result
 		case <-time.After(bus.PublishBound * 2):
-			t.Fatal("operator did not decide the reread")
+			t.Fatal("operator did not publish the bound permit")
 		}
+		require.False(t, delivered.AlreadyDelivered)
+		rig.requireDelivery(t, ctx, delivered, historicalTestSession)
+		again, err := rig.gate.DeliverHistoricalDispatchMail(ctx, rig.client, rig.delivery())
+		require.NoError(t, err)
+		require.True(t, again.AlreadyDelivered)
+		require.Equal(t, delivered.Sequence, again.Sequence)
 		after, err := rig.stream.Info(ctx)
 		require.NoError(t, err)
-		require.Equal(t, rig.request.Sequence+1, after.State.LastSeq, "only the pre-existing pending permit may remain")
-		var terminal bool
-		require.NoError(t, rig.database.Pool.QueryRow(ctx, `select delivered_sequence is not null from historical_dispatch_mail`).Scan(&terminal))
-		require.False(t, terminal)
+		require.Equal(t, delivered.Sequence, after.State.LastSeq, "the bound permit publishes exactly one replacement")
 	})
 	t.Run("ordinary ACK after inventory cannot release a replacement", func(t *testing.T) {
 		ctx := t.Context()

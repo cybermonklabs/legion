@@ -41,6 +41,8 @@ var subcommands = []subcommand{
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},
 	{name: "deliver-historical-mail", writesLines: true, run: deliverHistoricalMail},
+	{name: "historical-mail-gate", writesLines: true, run: historicalMailGate},
+	{name: "historical-mail-dispose", writesLines: true, run: historicalMailDispose},
 	{name: "cutover-operator", run: cutoverOperatorCommand},
 	{name: "serve-historical-mail-custody", run: serveHistoricalMailCustody},
 	{name: "carry-side-questions", run: carrySideQuestions},

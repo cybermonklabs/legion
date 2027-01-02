@@ -11,6 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
+// HistoricalMailMarkFence is the advisory lock key that orders the quarantine marks against the
+// historical mail gate's read after the last stop. A mark holds the lock shared while it proves that
+// a listener of this release serves; the gate takes it alone, then proves that none serves.
+const HistoricalMailMarkFence int64 = 0x68697374666e6365
+
+var errHistoricalMailMarkUnserved = errors.New("no listener of this release answered the floor probe, so the quarantine mark was not written")
+
 // RecordHistoricalDispatchMail persists the leader's exact copy and confirms the saved evidence.
 func (g *ControllerDeliveryGate) RecordHistoricalDispatchMail(ctx context.Context, client *bus.Client, req bus.ControllerHistoricalMailRequest) (bus.ControllerHistoricalMailAnswer, error) {
 	copy, err := client.ReadHistoricalMailCopy(ctx, req)
@@ -75,12 +82,23 @@ func (g *ControllerDeliveryGate) RecordHistoricalDispatchMail(ctx context.Contex
 		if _, err := tx.Exec(ctx, `set local synchronous_commit = on`); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, HistoricalMailMarkFence); err != nil {
+			return err
+		}
+		served, cancel := context.WithTimeout(ctx, bus.PublishBound/2)
+		defer cancel()
+		if client.ProbeHistoricalMailFloor(served, req.StreamID) != nil {
+			return errHistoricalMailMarkUnserved
+		}
 		return tx.QueryRow(ctx, `
 			update public.historical_dispatch_mail set quarantined_at = coalesce(quarantined_at, now())
 			where stream_id = $1 and stream_sequence = $2 and stream_epoch = $3 and subject = $4 and data = $5 and header_block = $6
 			returning quarantined_at is not null`,
 			req.StreamID, req.Sequence, copy.Stream.Epoch, stored.Subject, data, header).Scan(&answer.Quarantined)
 	})
+	if errors.Is(err, errHistoricalMailMarkUnserved) {
+		return answer, nil
+	}
 	if err != nil {
 		return bus.ControllerHistoricalMailAnswer{}, err
 	}

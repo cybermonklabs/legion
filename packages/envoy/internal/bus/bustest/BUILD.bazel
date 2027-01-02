@@ -11,6 +11,7 @@ go_library(
         "fixture.go",
         "fixture_nohooks.go",
         "fixture_testhooks.go",
+        "historical_mail_floor.go",
         "legacy.go",
         "message_id.go",
         "narrow.go",
