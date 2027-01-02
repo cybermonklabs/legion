@@ -1,6 +1,7 @@
 package legionkit
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,9 +21,19 @@ import (
 const HandoffColumns = `id::text, issue_key, phase, version, author, created_at, check_states_serial, step_session`
 
 func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, query string, args ...any) {
+	read, err := s.ReadHandoff(r.Context(), texttrees.Wanted(r), missing, query, args...)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, read)
+}
+
+// ReadHandoff is the one handoff that query finds, with the trees of its text where trees asks for them.
+func (s *Server) ReadHandoff(ctx context.Context, trees bool, missing, query string, args ...any) (documentkit.HandoffRead, error) {
 	var read documentkit.HandoffRead
-	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -33,15 +44,13 @@ func (s *Server) WriteHandoff(w http.ResponseWriter, r *http.Request, missing, q
 		return core.ProjectHandoffIdentities(ctx, tx, read.IssueKey, []*model.HandoffSummary{&read.HandoffSummary})
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteError(w, r, apicode.HandoffNotFound, missing)
-		return
+		return read, core.Errorf(apicode.HandoffNotFound, "%s", missing)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return read, err
 	}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
-	routing.WriteJSON(w, http.StatusOK, read)
+	texttrees.ShapeBuilt(trees, read.Shape)
+	return read, nil
 }
 
 func ScanHandoff(row pgx.Row, extra ...any) (model.HandoffSummary, error) {

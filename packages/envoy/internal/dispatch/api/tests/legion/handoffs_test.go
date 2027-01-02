@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -142,6 +143,32 @@ func TestHandoffBodyReadsBackExactlyAsWritten(t *testing.T) {
 		}
 		if !sameHandoff(read.HandoffSummary, written) {
 			t.Fatalf("GET %s metadata = %#v, want %#v", path, read.HandoffSummary, written)
+		}
+	}
+}
+
+// TestAHandoffIsReadByEachFormOfItsID holds that an id in another form of a uuid is the same handoff, and that a
+// part of an id is none.
+func TestAHandoffIsReadByEachFormOfItsID(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Forms of an id", "spec")
+	id := apitest.RecordedHandoff(t, handler, issue.Key, "implement", `{"summary":"Done"}`).ID
+	read := func(form string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/handoffs/"+url.PathEscape(form), nil, "alice")
+	}
+	want := apitest.WantStatus(t, "the whole id", read(id), http.StatusOK).Body.String()
+	for name, form := range map[string]string{
+		"in upper case": strings.ToUpper(id), "without dashes": strings.ReplaceAll(id, "-", ""), "in braces": "{" + id + "}", "as a urn": "urn:uuid:" + id,
+	} {
+		if answer := read(form); answer.Code != http.StatusOK || answer.Body.String() != want {
+			t.Errorf("the id %s answers %d %s, want %s", name, answer.Code, answer.Body, want)
+		}
+	}
+	for _, part := range []string{id[:8], id[:len(id)-1]} {
+		if answer := read(part); answer.Code != http.StatusNotFound || apitest.ResponseCode(t, answer) != "HANDOFF_NOT_FOUND" {
+			t.Errorf("the part %s of an id answers %d %s, want 404 HANDOFF_NOT_FOUND", part, answer.Code, answer.Body)
 		}
 	}
 }
