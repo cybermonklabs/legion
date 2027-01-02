@@ -27,7 +27,7 @@
 
 **Not proven:** these live proofs did not run, because each needs a kind cluster, Docker, a model or a script that the repository does not have: `first-message-pod-kind`, `issue-create-production-kind`, `issue-create-scope`, `project-release-kind`, `broker-boot-recovery`, `approved-version-news`, `goal-check-live` with a model, and `TestV34LegacyHandoffWorksAgainstNewDispatchLive`. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
 
-These fail. No Dispatch call was refused in any of the five targets, and this change edits none of the tests that failed in them, except where the list says so:
+These fail. In the five targets, Dispatch refused no call, and this change edits no file that holds one of the tests that failed there:
 
 - The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, also when it runs alone. A planner's step still counts as running after 30 seconds, or the test's own 55 seconds run out. With this change on the older `main` `d61a40279a` it passed. It fails since #22009. `main` has the revert since `f31eeba27c`, which this branch does not hold yet.
 - `daemon_test_shard_19`: `TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost` fails on `main` `05d81a8b1c` too, in two of two runs (`20270102T061454Z-05d81a8b1ce1-0b3d` and `20270102T061454Z-05d81a8b1ce1-4504`).

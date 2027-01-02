@@ -10,7 +10,7 @@ shard19="- `daemon_test_shard_19`: `TestACIFailureReachesASuccessorAfterAnAccept
 sub('first.pre10.md','first.md',[
  ("At the head of this pull request, 182 of 183 targets pass.","At the head of this pull request, 178 of 183 targets pass."),
  ("One target and six live proofs fail for a cause that is not this change, and the list below names them.","The list below names the five targets and the six live proofs that fail, each with what I know of the cause."),
- ("These fail for a cause that is not this change:\n","These fail. No Dispatch call was refused in any of the five targets, and this change edits none of the tests that failed in them, except where the list says so:\n"),
+ ("These fail for a cause that is not this change:\n","These fail. In the five targets, Dispatch refused no call, and this change edits no file that holds one of the tests that failed there:\n"),
  ("`f31eeba27c`, which this branch does not hold yet.\n","`f31eeba27c`, which this branch does not hold yet.\n"+shard19+"\n@@SHARD28@@\n@@THREE@@\n"),
  ("@@HEAD10@@, this pull request | @@ALL@@ |","`5c1a12f0d4`, the head of this pull request | 178 of 183 pass, in run `20270102T061859Z-5c1a12f0d4c0-1822`. The list above names the other five. |\n@@CONTROLROWS@@"),
 ])
