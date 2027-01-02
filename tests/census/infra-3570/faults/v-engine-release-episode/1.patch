@@ -1,5 +1,5 @@
 Fault: The completion of any release episode ends the pause that a newer, still active release holds, so a start the newer release holds escapes it.
-Expect: release 1's finish ended release 2's pause|release 1's finish sent [0-9]+ tasks that release 2 holds
+Expect: release 1's finish ended release 2's pause
 diff --git a/packages/daemon/internal/daemon/projectrelease_mark.go b/packages/daemon/internal/daemon/projectrelease_mark.go
 index 31ed49ab713..21f7aaedd3a 100644
 --- a/packages/daemon/internal/daemon/projectrelease_mark.go

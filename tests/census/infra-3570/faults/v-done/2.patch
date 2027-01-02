@@ -1,0 +1,10 @@
+Fault: Dispatch leaves an open pull request of the issue out of the close basis, so the open next change no longer holds the close.
+Expect: want 409 CLOSE_PULL_REQUEST_OPEN, outcome refused, with a reason
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..92f0aceb689 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -179,3 +179,2 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 		case pull.State == "open":
+-			open = append(open, name)
+ 		case workflow.DeliveryMerge(&pull) != "":
