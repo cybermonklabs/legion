@@ -212,7 +212,6 @@ new.parties := k.key_parties;`
 			}},
 			{"from public.comments p where (p.id = t.comment_id)", projectOnly, []string{
 				"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions",
-				"comment_thread_follows",
 			}},
 			{"from public.events p where (p.id = t.event_id)", "(p.subject_project)::text, (p.owner)::text, (p.parties)::text[]", []string{"project_access_changes"}},
 		} {
