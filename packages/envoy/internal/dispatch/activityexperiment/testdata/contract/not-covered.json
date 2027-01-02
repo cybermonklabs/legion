@@ -1,0 +1,173 @@
+{
+  "request": "GET /api/v2/activity?project=EXP&from=2027-01-01T04:00:00Z&to=2027-01-01T06:00:00Z&by=experiment&label=experiment:alpha-01&include=numbers",
+  "answer": {
+    "items": [
+      {
+        "key": "experiment:alpha-01",
+        "title": "alpha-01",
+        "parent": null,
+        "experiment": {
+          "id": "alpha-01",
+          "label": "experiment:alpha-01",
+          "issues": 2,
+          "numbers": {
+            "coverage": "listed_sessions",
+            "sessions": null,
+            "sessions_unknown": {
+              "reason": "not_covered",
+              "detail": "The store lists no session of the experiment in the window."
+            },
+            "first_seen": null,
+            "last_seen": null,
+            "data_to": "2027-01-01T05:00:00Z",
+            "data_to_unknown": null,
+            "read_short": {
+              "reason": "read_short",
+              "detail": "The session records and the model calls are read only through 2027-01-01T05:00:00Z."
+            },
+            "delivered": {
+              "merged_pulls": null,
+              "merged_pulls_unknown": {
+                "reason": "not_read",
+                "detail": "The merge facts are never read."
+              },
+              "last_merged_at": null,
+              "points": null,
+              "points_unknown": {
+                "reason": "no_grader_data",
+                "detail": "the deployment sets no grade source"
+              },
+              "points_note": null,
+              "points_end": null,
+              "points_total": null,
+              "points_from": null,
+              "points_to": null,
+              "functions": null,
+              "functions_unknown": {
+                "reason": "no_grader_data",
+                "detail": "the deployment sets no grade source"
+              },
+              "functions_note": null,
+              "functions_end": null,
+              "functions_linked": null,
+              "functions_unmeasured": null,
+              "functions_total": null,
+              "functions_from": null,
+              "functions_to": null,
+              "record_read_at": null
+            },
+            "cost": {
+              "usd": null,
+              "usd_unknown": {
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              "model_calls": null,
+              "unpriced": null,
+              "calls_unknown": {
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              }
+            },
+            "open_ms": null,
+            "open_ms_unknown": {
+              "reason": "not_covered",
+              "detail": "The store lists no session of the experiment in the window."
+            },
+            "states": null,
+            "parts": {
+              "work": null,
+              "waiting": null,
+              "stalled": null,
+              "interrupted": null,
+              "outside_classifier": null,
+              "unknown": null,
+              "ci_wait": null,
+              "merge_queue_wait": null,
+              "person_wait": null
+            },
+            "parts_unknown": [
+              {
+                "part": "work",
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              {
+                "part": "waiting",
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              {
+                "part": "stalled",
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              {
+                "part": "interrupted",
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              {
+                "part": "outside_classifier",
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              {
+                "part": "unknown",
+                "reason": "not_covered",
+                "detail": "The store lists no session of the experiment in the window."
+              },
+              {
+                "part": "ci_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "merge_queue_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              },
+              {
+                "part": "person_wait",
+                "reason": "not_recorded",
+                "detail": "no record the reader may read gives this wait"
+              }
+            ],
+            "roles": [],
+            "tools": [],
+            "tools_unknown": {
+              "reason": "not_covered",
+              "detail": "The store lists no session of the experiment in the window."
+            },
+            "tools_work_unknown": {
+              "reason": "not_recorded",
+              "detail": "the session hours give no tool work by class"
+            },
+            "hours": [],
+            "grades": [],
+            "grades_unknown": {
+              "reason": "no_grader_data",
+              "detail": "the deployment sets no grade source"
+            }
+          }
+        }
+      }
+    ],
+    "total": 1,
+    "total_unknown": null,
+    "limit": 50,
+    "offset": 0,
+    "window": {
+      "from": "2027-01-01T04:00:00Z",
+      "to": "2027-01-01T06:00:00Z"
+    },
+    "telemetry": {
+      "state": "configured",
+      "note": null
+    },
+    "experiment": {
+      "cut": "2027-01-01T06:00:00Z",
+      "comparison": null
+    }
+  }
+}

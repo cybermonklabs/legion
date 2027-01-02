@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
@@ -133,6 +134,8 @@ type AppContextOptions struct {
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
 	Telemetry                *telemetry.Reader
+	ActivityExperiments      bool
+	ExperimentGrades         activity.GradeStore
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
 	ConversationTreeOff      bool
@@ -237,6 +240,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BuildCommit:              opts.BuildCommit,
 		DashboardAssets:          dashboardAssets,
 		Telemetry:                opts.Telemetry,
+		ActivityExperiments:      opts.ActivityExperiments,
+		ExperimentGrades:         opts.ExperimentGrades,
 
 		ChecksDepsInput:    opts.ChecksDepsInput,
 		IssuesDepsInput:    opts.IssuesDepsInput,

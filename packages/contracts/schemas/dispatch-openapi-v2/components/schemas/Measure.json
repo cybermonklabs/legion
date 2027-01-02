@@ -1,0 +1,74 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "baseline": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "baseline_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "compared": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "compared_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "difference": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "measure": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "spread": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "spread_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "verdict": {
+      "enum": [
+        "real",
+        "too_small_to_tell",
+        "not_verifiable"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "measure",
+    "baseline",
+    "baseline_reason",
+    "compared",
+    "compared_reason",
+    "difference",
+    "spread",
+    "spread_reason",
+    "verdict",
+    "reason"
+  ],
+  "type": "object"
+}

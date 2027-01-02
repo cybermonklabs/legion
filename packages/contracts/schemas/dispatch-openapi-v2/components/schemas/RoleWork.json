@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "role": {
+      "type": "string"
+    },
+    "work_ms": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "role",
+    "work_ms"
+  ],
+  "type": "object"
+}

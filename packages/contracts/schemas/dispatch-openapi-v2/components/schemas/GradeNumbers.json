@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "functions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_linked": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "functions_unmeasured": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "points": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "points_total": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "at",
+    "points",
+    "points_total",
+    "functions",
+    "functions_linked",
+    "functions_unmeasured",
+    "functions_total"
+  ],
+  "type": "object"
+}
