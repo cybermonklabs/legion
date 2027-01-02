@@ -1,11 +1,16 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Issue } from "@legion/contracts";
-import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListItemV2, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import {
+  milestoneWaitCases,
+  milestoneWithWaits,
+  renderedMilestoneWaits,
+} from "../../__tests__/milestone-wait-fixture";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -22,10 +27,10 @@ function issue(key: string): IssueListItemV2 {
   return { closed_at: null, key, status: "in_progress", title: `Work ${key}` } as IssueListItemV2;
 }
 
-function page(keys: readonly string[]) {
+function page(keys: readonly string[], reads: MilestoneRead[] = []) {
   const issues = keys.map(issue);
   const get = spyOn(api, "get").mockResolvedValue({ items: issues, total: issues.length } as never);
-  const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue([]);
+  const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue(reads);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
@@ -116,3 +121,21 @@ test("a refused move puts the order back and leaves the focus on the moved issue
   const handle = await handleOf("#1", "CORE-1");
   await waitFor(() => expect(document.activeElement).toBe(handle));
 });
+
+test.each(milestoneWaitCases)(
+  "Priorities shows wait labels for $name",
+  async ({ waits, labels, members }) => {
+    const user = userEvent.setup();
+    page(["CORE-1"], [milestoneWithWaits(waits, members)]);
+    await user.click(
+      await screen.findByRole("button", { name: "Show the milestones of #1 CORE-1 Work CORE-1" })
+    );
+    const row = await waitFor(() => {
+      const found = document.querySelector('[data-priority-issue-milestone="m1"]');
+      if (found === null) throw new Error("no milestone row");
+      return found;
+    });
+    expect(renderedMilestoneWaits(row)).toEqual(labels);
+    expect(row.textContent).toContain("No due day. No estimate.");
+  }
+);

@@ -5,19 +5,27 @@ import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits"
 import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
+import { fakeBrokerSessionHeaders } from "./acceptance/broker-session";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
+  baseUrl,
   createAgentMessage,
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
+  dashboardOrigin,
   getComment,
   getIssue,
   patchIssue,
   putArchitectureSource,
+  putClaimPlan,
+  putClaimStepState,
+  putIssueClaim,
   putIssueState,
   putProjectDefaultAssignee,
   syncArchitectureSource,
@@ -26,6 +34,9 @@ import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { putPlan } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
+import { planFixture } from "./plan-fixture";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
@@ -202,6 +213,291 @@ async function createIssues(
   }
   return issues;
 }
+
+// SLOW(>=2s): two real pages read ten milestone rows and their linked work.
+test("milestone forecast: the outline timeline and priority table agree without a plan document", async ({
+  browser,
+}) => {
+  await createProject({ key: "MNP", name: "Milestones without a plan" });
+  const owner = await createIssue({
+    project: "MNP",
+    title: "Deliver ten pieces",
+    labels: ["priority"],
+  });
+  const members = await createIssues(10, (index) => ({
+    project: "MNP",
+    title: `Milestone member ${index + 1}`,
+  }));
+  const [planned, unmeasured, claimed] = members;
+  if (planned === undefined || unmeasured === undefined || claimed === undefined)
+    throw new Error("The forecast fixture needs three member issues");
+  const plan = planFixture("plan-tasks-two-of-ten-hours-one-needing-the-other", planned.key);
+  const { artifact } = await createIssueArtifact(planned.key, {
+    name: "plan.md",
+    content: plan.markdown,
+  });
+  await putPlan(
+    planned.key,
+    plan.tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: ["implementer"] })),
+    artifact.id
+  );
+
+  await setLiveSessions([plannerSession]);
+  const claimHolder = {
+    actor: { id: plannerSession.session_id, kind: "session" as const },
+    as: "agent" as const,
+    agentHeaders: await fakeBrokerSessionHeaders(
+      plannerSession.session_id,
+      "alice",
+      claimed.project
+    ),
+  };
+  await putIssueClaim(claimed.key, claimHolder);
+  const completed = ["prepare", "build", "check"];
+  const claimPlanId = crypto.randomUUID();
+  await putClaimPlan(
+    claimed.key,
+    {
+      id: claimPlanId,
+      previous_version: 0,
+      tasks: [...completed, "deliver", "deferred"].map((id) => ({ id })),
+      version: 1,
+    },
+    { ...claimHolder, idempotencyKey: crypto.randomUUID() }
+  );
+  for (const task of completed) {
+    await putClaimStepState(claimed.key, task, { action: "start" }, claimHolder);
+    const done = await putClaimStepState(claimed.key, task, { action: "done" }, claimHolder);
+    expect(done.step.started_at).not.toBeNull();
+    expect(done.step.ended_at).not.toBeNull();
+  }
+  const dayMS = 24 * 60 * 60 * 1_000;
+  const now = new Date().setUTCHours(12, 0, 0, 0);
+  const due = new Date(now - dayMS).toISOString().slice(0, 10);
+  const finish = new Date(now);
+  const dateStyle: Intl.DateTimeFormatOptions = {
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  };
+  const milestones = {
+    ...Object.fromEntries(
+      members.map(({ key }, index) => [
+        `piece-${index + 1}`,
+        {
+          name: `Piece ${index + 1}`,
+          issues: [key],
+          ...(key === claimed.key ? { due_date: due } : {}),
+        },
+      ])
+    ),
+    empty: { name: "Piece without work" },
+  };
+  const alice = await asUser(browser, "alice", { locale: "en-US", timezoneId: "UTC" });
+  try {
+    await withIssuePage(alice, "alice");
+    const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
+      headers: { Origin: dashboardOrigin },
+      data: { milestones },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(200);
+    const page = await alice.newPage();
+    await page.clock.setFixedTime(now);
+    await page.goto(presetPath(owner.key, "plan"));
+    const timeline = page.locator("[data-timeline]");
+    await expect(timeline.locator("[data-timeline-milestone]")).toHaveCount(11);
+    for (const id of Object.keys(milestones)) {
+      await expect(timeline.locator(`[data-timeline-milestone="${id}"]`)).toBeVisible();
+    }
+    const emptyPlan = page.getByText("This issue has no plan tasks yet.", { exact: true });
+    await expect(emptyPlan).toHaveCount(0);
+    const noSpeed = "No forecast: 0 of 3 steps finished so far.";
+    const plannedOnTimeline = timeline.locator('[data-timeline-milestone="piece-1"]');
+    await expect(plannedOnTimeline).toContainText(noSpeed);
+    await expect(plannedOnTimeline.getByText(/^At the speed so far:/u)).toHaveCount(0);
+    const claimedOnTimeline = timeline.locator('[data-timeline-milestone="piece-3"]');
+    await expect(claimedOnTimeline.getByText(/^Late: due /u)).toBeVisible();
+    const date = claimedOnTimeline.getByText(/^At the speed so far:/u);
+    await expect(date).toHaveClass(/\btext-page-failed\b/u);
+    await expect(date).toHaveText(
+      `At the speed so far: ${finish.toLocaleDateString("en-US", dateStyle)}.`
+    );
+    const missingWords = `No forecast: ${unmeasured.key} has no steps yet`;
+    await expect(timeline.locator('[data-timeline-milestone="piece-2"]')).toContainText(
+      `${missingWords}.`
+    );
+    const emptyWords = `No forecast: ${owner.key}’s milestone ${milestones.empty.name} has no work listed`;
+    await expect(timeline.locator('[data-timeline-milestone="empty"]')).toContainText(
+      `${emptyWords}.`
+    );
+
+    await page.goto("/priority-issues");
+    const table = page.getByRole("region", { name: "Priority issues", exact: true });
+    const priorityRow = table.getByRole("row").filter({ hasText: owner.key });
+    await priorityRow.getByRole("button", { name: /^Show the milestones of /u }).click();
+    await expect(table.getByText("1 late", { exact: true })).toBeVisible();
+    const plannedInTable = table.locator(
+      '[data-priority-issue-milestone="piece-1"] [data-priority-issue-forecast] > span'
+    );
+    await expect(plannedInTable).toHaveText(noSpeed);
+    await expect(plannedInTable).toHaveClass(/\btext-ink-muted\b/u);
+    const datedForecast = table.locator(
+      '[data-priority-issue-milestone="piece-3"] [data-priority-issue-forecast] > span'
+    );
+    const priorityDay = finish
+      .toLocaleDateString("en-GB", { ...dateStyle, weekday: "short" })
+      .replace(",", "");
+    await expect(datedForecast).toHaveText(`At the speed so far: ${priorityDay}.`);
+    await expect(datedForecast).toHaveClass(/\btext-danger\b/u);
+    const missingForecast = table.locator(
+      '[data-priority-issue-milestone="piece-2"] [data-priority-issue-forecast] > span'
+    );
+    await expect(missingForecast).toHaveText(`${missingWords}.`);
+    await expect(missingForecast).toHaveClass(/\btext-ink-muted\b/u);
+    await expect(
+      table.locator('[data-priority-issue-milestone="empty"] [data-priority-issue-forecast] > span')
+    ).toHaveText(`${emptyWords}.`);
+
+    await patchIssue(claimed.key, { labels: ["priority"] });
+    const partial = await alice.request.patch(`${baseUrl}/api/v2/issues/${claimed.key}`, {
+      headers: { Origin: dashboardOrigin },
+      data: {
+        milestones: {
+          "partial-delivery": {
+            name: "Partial delivery",
+            due_date: finish.toISOString().slice(0, 10),
+            tasks: ["deliver", "deferred"],
+          },
+        },
+      },
+    });
+    expect(partial.status(), await partial.text()).toBe(200);
+    await putClaimPlan(
+      claimed.key,
+      {
+        id: claimPlanId,
+        previous_version: 1,
+        tasks: [...completed, "deliver"].map((id) => ({ id })),
+        version: 2,
+      },
+      { ...claimHolder, idempotencyKey: crypto.randomUUID() }
+    );
+
+    await page.goto(presetPath(claimed.key, "plan"));
+    const earliest = timeline.locator(
+      '[data-timeline-milestone="partial-delivery"] [data-timeline-milestone-facts]'
+    );
+    await expect(earliest).toContainText(
+      `Not before ${finish.toLocaleDateString("en-US", dateStyle)}. 1 task has no forecast.`
+    );
+    await expect(earliest.locator(".text-page-failed")).toHaveCount(0);
+
+    await page.goto("/priority-issues");
+    const claimRow = table.getByRole("row").filter({ hasText: claimed.key });
+    await claimRow.getByRole("button", { name: /^Show the milestones of /u }).click();
+    const earliestInTable = table.locator(
+      '[data-priority-issue-milestone="partial-delivery"] [data-priority-issue-forecast] > span'
+    );
+    await expect(earliestInTable).toHaveText(`Not before ${priorityDay}. 1 task has no forecast.`);
+    await expect(earliestInTable).not.toHaveClass(/\btext-danger\b/u);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): twelve live member reads and a write through the event feed.
+test("milestone forecast: twelve member timelines load four at a time and only the changed timeline rereads", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "MFC", name: "Milestone forecast budget" });
+  const owner = await createIssue({ project: "MFC", title: "Deliver twelve pieces" });
+  const plan = planFixture("plan-tasks-two-sized-apart", owner.key);
+  const { artifact: planDocument } = await createIssueArtifact(owner.key, {
+    name: "plan.md",
+    content: plan.markdown,
+  });
+  const members = await createIssues(12, (index) => ({
+    project: "MFC",
+    title: `Forecast member ${index + 1}`,
+  }));
+  const closed = await createIssue({ project: "MFC", title: "Work in a finished milestone" });
+  const alice = await asUser(browser, "alice");
+  const release = Promise.withResolvers<void>();
+  try {
+    await withIssuePage(alice, "alice");
+    const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
+      headers: { Origin: dashboardOrigin },
+      data: {
+        milestones: {
+          deliver: {
+            name: "Deliver",
+            issues: members.map(({ key }) => key),
+            due_date: new Date().toISOString().slice(0, 10),
+          },
+          finished: { name: "Finished", done: true, issues: [closed.key] },
+        },
+      },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(200);
+    await putPlan(
+      owner.key,
+      plan.tasks.map(({ id, needs }) => ({ id, needs: [...needs], steps: ["implementer"] })),
+      planDocument.id
+    );
+    const page = await alice.newPage();
+    const traffic = watchTraffic(page);
+    const keys = new Set([...members, closed].map(({ key }) => key));
+    function timelineKey(url: URL): string | undefined {
+      if (
+        url.searchParams.get("include") !== "timeline" ||
+        url.searchParams.get("exclude") !== "artifacts"
+      )
+        return undefined;
+      const key = /^\/api\/v2\/issues\/([^/]+)$/u.exec(url.pathname)?.[1];
+      return key !== undefined && keys.has(key) ? key : undefined;
+    }
+    const starts: string[] = [];
+    const inFlight = new Set<Request>();
+    let peak = 0;
+    page.on("request", (request) => {
+      const key = timelineKey(new URL(request.url()));
+      if (request.method() !== "GET" || key === undefined) return;
+      starts.push(key);
+      inFlight.add(request);
+      peak = Math.max(peak, inFlight.size);
+    });
+    page.on("requestfinished", (request) => inFlight.delete(request));
+    page.on("requestfailed", (request) => inFlight.delete(request));
+    await page.route("**/api/v2/issues/**", async (route) => {
+      if (timelineKey(new URL(route.request().url())) !== undefined) await release.promise;
+      await route.continue();
+    });
+    await page.goto(presetPath(owner.key, "plan"));
+    const deliver = page.locator('[data-timeline-milestone="deliver"]');
+    await expect(deliver).toBeVisible();
+    await expect.poll(() => [...inFlight].length).toBe(4);
+    release.resolve();
+    await expect(deliver.locator("[data-timeline-milestone-facts]")).toContainText(
+      `No forecast: ${members[0]?.key} has no steps yet.`
+    );
+    await settled(traffic);
+    expect(starts.toSorted()).toEqual(members.map(({ key }) => key).sort());
+    expect(peak).toBe(4);
+    const changed = members[5];
+    if (changed === undefined) throw new Error("The forecast fixture has no sixth member");
+    await patchIssue(changed.key, { title: "Changed forecast member" });
+    await expect.poll(() => starts.length).toBe(13);
+    await settled(traffic);
+    expect(starts.slice(12)).toEqual([changed.key]);
+    await testInfo.attach("forecast reads", {
+      body: JSON.stringify({ initial: starts.slice(0, 12), afterEvent: starts.slice(12), peak }),
+      contentType: "application/json",
+    });
+  } finally {
+    release.resolve();
+    await alice.close();
+  }
+});
 
 function readPastMark(key: string, seq: number): string {
   return `/api/v1/issues/${key}/events?after=${seq}&limit=1`;

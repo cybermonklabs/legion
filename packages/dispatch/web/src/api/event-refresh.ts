@@ -28,7 +28,7 @@ import type {
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient, type QueryState } from "@tanstack/react-query";
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { edgeCase } from "../features/refs/edge-names";
@@ -1429,14 +1429,39 @@ function movesChild(
   );
 }
 
-function timelinesListing(keys: readonly string[]): RefreshTarget {
+function mayBeAncestor(client: QueryClient, ancestor: string, child: string): boolean {
+  const seen = new Set<string>();
+  let issue: string | null = child;
+  while (issue !== null && !seen.has(issue)) {
+    if (issue === ancestor) return true;
+    seen.add(issue);
+    const held: QueryState<IssueDetails> | undefined = client.getQueryState(
+      heldIssueQuery(client, issue).queryKey
+    );
+    if (held?.data === undefined || held.isInvalidated || held.fetchStatus !== "idle") return true;
+    issue = held.data.parent;
+  }
+  return issue !== null;
+}
+
+function timelinesListing(keys: readonly string[], claimChild?: string): RefreshTarget {
   return {
     queryKey: ["issue"],
     matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
-    when: (data) =>
-      (data as IssueTimeline | undefined)?.child_issues.some((child) =>
-        keys.includes(child.key)
-      ) === true,
+    when: (data, query, client) => {
+      const timeline = data as IssueTimeline | undefined;
+      if (timeline?.child_issues.some((child) => keys.includes(child.key))) return true;
+      if (timeline === undefined || claimChild === undefined) return false;
+      if (timeline.tasks?.some((task) => task.issue_key === claimChild)) return true;
+      const issue = query?.queryKey[1];
+      return (
+        timeline.omitted_child_issues > 0 &&
+        typeof issue === "string" &&
+        issue !== claimChild &&
+        client !== undefined &&
+        mayBeAncestor(client, issue, claimChild)
+      );
+    },
   };
 }
 
@@ -1873,7 +1898,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
-  else if (changesListedTimeline(event) || written) targets.push(timelinesListing([key]));
+  else if (changesListedTimeline(event) || written) {
+    const claimChild =
+      event.type === "issue.claim_plan_changed" || event.type === "issue.claim_step_changed"
+        ? key
+        : undefined;
+    targets.push(timelinesListing([key], claimChild));
+  }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
