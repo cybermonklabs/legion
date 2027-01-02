@@ -239,8 +239,9 @@ func TestAPartThatNamesAFootnoteHasTheFootnotesOfTheDocument(t *testing.T) {
 func withBackslashes(t *testing.T, document *pmdoc.RenderedDocument, signs string) *pmdoc.RenderedDocument {
 	t.Helper()
 	moved := func(at int) int {
+		before := document.Markdown[:at]
 		for _, sign := range signs {
-			at += strings.Count(document.Markdown[:at], string(sign))
+			at += strings.Count(before, string(sign))
 		}
 		return at
 	}

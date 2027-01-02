@@ -48,11 +48,14 @@ func storedOf(markdown string) (*pmdoc.RenderedDocument, bool) {
 
 var needless int
 
-var listMarker = regexp.MustCompile(`(?m)^([> ]*(?:(?:[-*+]|[0-9]+[.)]) +)*)[*+](\s)`)
+var (
+	listMarker = regexp.MustCompile(`(?m)^([> ]*(?:\[\^[^\]\n]*\]: +)?(?:(?:[-*+]|[0-9]+[.)]) +)*)[*+](\s)`)
+	listNumber = regexp.MustCompile(`(?m)^([> ]*(?:\[\^[^\]\n]*\]: +)?(?:(?:[-*+]|[0-9]+[.)]) +)*[0-9]+)\)(\s)`)
+)
 
 func oneMarker(text string) string {
 	for {
-		next := listMarker.ReplaceAllString(text, "$1-$2")
+		next := listNumber.ReplaceAllString(listMarker.ReplaceAllString(text, "$1-$2"), "$1.$2")
 		if next == text {
 			return text
 		}
@@ -230,6 +233,9 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 		written, err := codec.Write(t.Context(), []doctext.Run{{Blocks: tree.Children, Place: doctext.Whole}})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(written[0].Offsets) != len(r.Written.Offsets) {
+			t.Logf("written alone, %d blocks have a place, and read and written %d: %q\n%+v\n%+v", len(written[0].Offsets), len(r.Written.Offsets), markdown, written[0].Offsets, r.Written.Offsets)
 		}
 		if !written[0].Same || strings.TrimRight(written[0].Markdown, "\n")+"\n" != markdown {
 			return nil, false

@@ -36,7 +36,7 @@ func answering(sums ...[]byte) func() ([][]byte, error) {
 func TestALongTextIsKnownByItsSum(t *testing.T) {
 	t.Parallel()
 	first, second := longText("A word."), longText("Another one.")
-	lines := strings.Repeat("A line of words\n", blockcut.Large/16) + "End."
+	lines := strings.Repeat("A line of words\\\n", blockcut.Large/16) + "End."
 	stored := documentOf(t, "Small.", first, "- a small item\n- "+second, lines)
 	if _, byEditor := blockcut.Sums(stored.Markdown, stored.Layout); len(byEditor) != 0 {
 		t.Errorf("%d parts of a text from elsewhere are known, want none", len(byEditor))
