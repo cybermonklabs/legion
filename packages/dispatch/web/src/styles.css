@@ -228,10 +228,6 @@ a {
   --color-ink-muted: var(--color-ink-muted-strong);
 }
 
-[data-list-row] .prose {
-  --tw-prose-counters: var(--color-ink-muted-strong);
-}
-
 [data-list-row] :is([role="listbox"], [role="menu"]) {
   --color-ink-muted: var(--app-ink-muted);
   --color-surface-hover: var(--app-surface-hover);
