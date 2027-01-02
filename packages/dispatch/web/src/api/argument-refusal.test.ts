@@ -45,7 +45,7 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.getArtifactVersion("", 3),
-    message: "/api/v1/artifacts/{id}/versions/{number} has no value for {id}",
+    message: "/api/v2/artifacts/{id} has no value for {id}",
     method: "getArtifactVersion",
   },
   {

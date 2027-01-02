@@ -21,6 +21,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
   A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
   A change in `packages/daemon/internal/core/agentsession` or a package below it also selects `step_agentsession_test` and `step_agentsession_fixed_seed_test` of `//packages/daemon/internal/core/agentsession/lean`, which compare the Go step with its Lean model.
+  A change in `tests/models`, or in `packages/daemon` or a package below it, also selects `//packages/daemon/internal/platform/pg/lockorder:lockorder_test`, which wants a place for each class of advisory lock in the order that the model `lock-order` states.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
   A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists.
@@ -346,6 +347,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
   The check prints each such name as left out, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
   It reports identical failures on both schemas as uncovered cases.
+  It ends its comparison with one line that counts and names those tests, subtests and package outputs, or counts 0, and on GitHub Actions a count above 0 is also a warning annotation of the run.
+  A parent test and each of its subtests that fails count one each.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
   For a test that fails on both schemas, the comparison keeps every line the test writes: its result lines, the `t.Log`, `t.Error`, `t.Fatal` and `T.Output` lines that start with four spaces, and all panic or timeout output from its first `panic: ` or `fatal error: ` line on.
   It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
