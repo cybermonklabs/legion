@@ -96,9 +96,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 		if err != nil {
 			return err
 		}
-		if err := a.enqueue(ctx, tx, root.Key, notice, now); err != nil {
-			return err
-		}
+		// c-quiet-tree control (2): the notice to the root's architect is left out; no tree-stalled notice is queued.
+		_ = notice
 		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: told the root's architect its tree has stopped", "issue", root.Key,
 				"quiet", measure.Quiet, "movedAt", measure.MovedAt)
