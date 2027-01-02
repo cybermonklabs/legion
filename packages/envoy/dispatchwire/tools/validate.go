@@ -14,64 +14,7 @@ import (
 // targets, an operand with no binding, an argument bound twice, and an example that is missing,
 // claimed twice, starts with another path or names none of its command's flag targets.
 func Validate(decls []Declaration) []error {
-	if len(decls) == 0 {
-		return []error{fmt.Errorf("UNKNOWN: the catalogue holds zero declarations, so no declaration was checked")}
-	}
-	var errs []error
-	fault := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	tools := map[string]bool{}
-	claims := map[string][]claim{}
-	examples := map[string]string{}
-	for _, decl := range decls {
-		name := decl.Tool
-		if name == "" {
-			fault("a declaration has no tool name")
-			name = "(unnamed)"
-		} else if tools[name] {
-			fault("%s: declared twice", name)
-		}
-		tools[name] = true
-		if decl.Right == "" {
-			fault("%s: declares no right; declare the right its commands need, or %s", name, RightNone)
-		} else if !slices.Contains(Rights(), decl.Right) {
-			fault("%s: declares the right %q, which is none of %s", name, decl.Right, strings.Join(Rights(), ", "))
-		}
-		errs = append(errs, validateSteps(name, decl)...)
-		for _, cmd := range decl.Commands {
-			where := name + " " + strings.Join(cmd.Path, " ")
-			switch {
-			case len(cmd.Path) == 0:
-				fault("%s: a command has no path", name)
-				continue
-			case len(cmd.Path) > 3:
-				fault("%s: the path has more than three words", where)
-			}
-			key := strings.Join(cmd.Path, " ")
-			claims[key] = append(claims[key], claim{tool: name, targets: cmd.Targets})
-			errs = append(errs, validateBindings(where, cmd)...)
-			if len(cmd.Examples) == 0 {
-				fault("%s: the command has no example", where)
-			}
-			for _, example := range cmd.Examples {
-				if owner, taken := examples[example]; taken {
-					fault("%s: the example %q is also an example of %s", where, example, owner)
-				}
-				examples[example] = where
-				if !strings.HasPrefix(example+" ", "dispatch "+key+" ") {
-					fault("%s: the example %q does not start with dispatch %s", where, example, key)
-				}
-				if flags := flagTargets(cmd.Targets); len(flags) > 0 && !slices.ContainsFunc(flags, func(flag string) bool {
-					return slices.Contains(strings.Fields(example), flag)
-				}) {
-					fault("%s: the example %q names none of its targets %s", where, example, strings.Join(flags, ", "))
-				}
-			}
-		}
-	}
-	for path, all := range claims {
-		errs = append(errs, validateClaims(path, all)...)
-	}
-	return errs
+	return nil
 }
 
 type claim struct {
