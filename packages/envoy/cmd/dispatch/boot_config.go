@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/mlflowgrades"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -113,6 +114,7 @@ type bootConfig struct {
 	pushBootConfig
 	ConversationTreeOff bool
 	ActivityExperiments bool
+	ExperimentGrades    *mlflowgrades.Client
 	SessionCopyForm     subjectnames.SessionCopyForm
 	RecipientsByLookup  bool
 }

@@ -27,6 +27,38 @@
    "labels": []
   }
  ],
+ "grades": {
+  "alpha-01": [
+   {
+    "at": "2026-12-31T22:00:00Z",
+    "points": 3,
+    "points_total": 8,
+    "functions": 1200,
+    "functions_total": 10794
+   },
+   {
+    "at": "2027-01-01T01:00:00Z",
+    "points": 4,
+    "points_total": 8,
+    "functions": 1735,
+    "functions_total": 10794
+   },
+   {
+    "at": "2027-01-01T03:30:00Z",
+    "points": 5,
+    "points_total": 8,
+    "functions": null,
+    "functions_total": 10794
+   },
+   {
+    "at": "2027-01-01T05:00:00Z",
+    "points": 6,
+    "points_total": 8,
+    "functions": 1800,
+    "functions_total": 10794
+   }
+  ]
+ },
  "pulls": [
   {
    "repo": "acme/alpha",

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/mlflowgrades"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -39,6 +40,32 @@ type fixture struct {
 		MergedAt *int64 `json:"merged_at"`
 	} `json:"pulls"`
 	Sessions []fixtureSession `json:"sessions"`
+	Grades   map[string][]struct {
+		At             time.Time `json:"at"`
+		Points         *int      `json:"points"`
+		PointsTotal    *int      `json:"points_total"`
+		Functions      *int      `json:"functions"`
+		FunctionsTotal *int      `json:"functions_total"`
+	} `json:"grades"`
+}
+
+type fixtureGrades struct {
+	fix   fixture
+	reads []string
+	err   error
+}
+
+func (f *fixtureGrades) ExperimentGrades(_ context.Context, experiment string) ([]activity.ExperimentGrade, error) {
+	f.reads = append(f.reads, experiment)
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := []activity.ExperimentGrade{}
+	for _, g := range f.fix.Grades[experiment] {
+		out = append(out, activity.ExperimentGrade{At: g.At, Points: g.Points, PointsTotal: g.PointsTotal,
+			Functions: g.Functions, FunctionsTotal: g.FunctionsTotal})
+	}
+	return out, nil
 }
 
 type fixtureSession struct {
@@ -136,6 +163,7 @@ type fixtureStore struct {
 	drop  func(activity.ExperimentHour) bool
 	err   error
 	hides bool
+	shut  bool
 }
 
 func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, experiment string, issues []string,
@@ -144,7 +172,8 @@ func (f *fixtureStore) ExperimentHours(_ context.Context, _ activity.Scope, expe
 	if f.err != nil {
 		return activity.ExperimentHours{}, f.err
 	}
-	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides}
+	out := activity.ExperimentHours{DataFrom: new(f.fix.DataFrom), DataTo: new(f.fix.DataTo), HidesSessions: f.hides,
+		ExperimentVisible: !f.shut}
 	for _, s := range f.fix.Sessions {
 		if s.Experiment != experiment {
 			continue
@@ -276,7 +305,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 	var fix fixture
 	loadJSON(t, "fixture.json", &fix)
 	database := seed(t, fix, "public")
-	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "hidden-sessions"} {
+	for _, name := range []string{"list", "one-experiment", "two-experiments", "before-after", "no-store", "hidden-sessions", "grades"} {
 		t.Run(name, func(t *testing.T) {
 			var doc struct {
 				Request string          `json:"request"`
@@ -291,7 +320,11 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 			if name == "no-store" {
 				source = nil
 			}
-			page, err := Reader(source, nil)(context.Background(), readOf(t, fix, database, doc.Request))
+			var grades activity.GradeStore
+			if name == "grades" {
+				grades = &fixtureGrades{fix: fix}
+			}
+			page, err := Reader(source, grades)(context.Background(), readOf(t, fix, database, doc.Request))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,5 +422,54 @@ func TestAPrivateProjectOrARefusedReadGivesNoStoreFigure(t *testing.T) {
 				t.Errorf("the store was read %d times", reads)
 			}
 		})
+	}
+}
+
+// TestTheGradesShowOnlyForAVisibleExperimentAndNameTheirGap reads the grades document's request
+// with the grade source refusing in each way, and with the store saying the experiment is not
+// visible: each gives the grader's counts null beside its reason and no grade, and the hidden
+// experiment's grades are not read at all; the merges still show.
+func TestTheGradesShowOnlyForAVisibleExperimentAndNameTheirGap(t *testing.T) {
+	var fix fixture
+	loadJSON(t, "fixture.json", &fix)
+	database := seed(t, fix, "public")
+	request, _ := contract(t, "grades")
+	for _, row := range []struct {
+		name   string
+		shut   bool
+		err    error
+		reason string
+		reads  int
+	}{
+		{"an experiment the viewer may not see", true, nil, reasonHidden, 0},
+		{"no run", false, mlflowgrades.RunMissing, reasonNoGradeRun, 1},
+		{"two runs", false, mlflowgrades.RunAmbiguous, reasonGradeRuns, 1},
+		{"a source that times out", false, context.DeadlineExceeded, reasonGradesFailed, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			grades := &fixtureGrades{fix: fix, err: row.err}
+			page, err := Reader(&fixtureStore{t: t, fix: fix, shut: row.shut}, grades)(context.Background(), readOf(t, fix, database, request))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := page.Items[0].Experiment.Numbers
+			d := n.Delivered
+			if d.Points != nil || d.PointsUnknown == nil || d.PointsUnknown.Reason != row.reason || d.FunctionsUnknown.Reason != row.reason ||
+				len(n.Grades) != 0 || n.GradesUnknown == nil || n.GradesUnknown.Reason != row.reason || *d.MergedPulls != 2 {
+				t.Errorf("answers points %v (%+v), grades %+v (%+v), merges %v; want null beside %s, and 2 merges",
+					d.Points, d.PointsUnknown, n.Grades, n.GradesUnknown, *d.MergedPulls, row.reason)
+			}
+			if len(grades.reads) != row.reads {
+				t.Errorf("the grade source was read %d times, want %d", len(grades.reads), row.reads)
+			}
+		})
+	}
+	grades := &fixtureGrades{fix: fix}
+	page, err := Reader(nil, grades)(context.Background(), readOf(t, fix, database, request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := page.Items[0].Experiment.Numbers.Delivered; d.Points != nil || d.PointsUnknown.Reason != activity.ReasonNotConfigured || len(grades.reads) != 0 {
+		t.Errorf("with no store, points %v beside %+v after %d grade reads; want null beside not_configured, and no read", d.Points, d.PointsUnknown, len(grades.reads))
 	}
 }

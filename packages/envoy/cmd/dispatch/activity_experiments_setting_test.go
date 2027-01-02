@@ -11,8 +11,28 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_ACTIVITY_EXPERIMENTS": activityExperimentsSettingReachesTheRoute,
+	"DISPATCH_ACTIVITY_EXPERIMENTS":    activityExperimentsSettingReachesTheRoute,
+	"DISPATCH_MLFLOW_URL":              mlflowSettingsMakeTheGradeClient,
+	"DISPATCH_MLFLOW_GRADE_EXPERIMENT": mlflowSettingsMakeTheGradeClient,
 })
+
+// mlflowSettingsMakeTheGradeClient gives the reader a grade client only when both settings are set
+// and valid, and refuses startup for one without the other or a URL or experiment it cannot use.
+func mlflowSettingsMakeTheGradeClient(t *testing.T) {
+	if boot := resolveWith(t, nil); boot.ExperimentGrades != nil {
+		t.Error("with neither setting the boot config has a grade client")
+	}
+	both := map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7"}
+	if boot := resolveWith(t, both); boot.ExperimentGrades == nil {
+		t.Error("with both settings the boot config has no grade client")
+	}
+	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000"}, "DISPATCH_MLFLOW_GRADE_EXPERIMENT is unset")
+	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7"}, "DISPATCH_MLFLOW_URL is unset")
+	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000/api", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "7"},
+		"is not an http or https URL with a host alone")
+	refusedWith(t, map[string]string{"DISPATCH_MLFLOW_URL": "http://mlflow.example:5000", "DISPATCH_MLFLOW_GRADE_EXPERIMENT": "grades"},
+		"is not an MLflow experiment ID")
+}
 
 // activityExperimentsSettingReachesTheRoute reads by=experiment for a project that does not exist:
 // with the reader off the route finds no reader and answers NOT_FOUND before it looks at the

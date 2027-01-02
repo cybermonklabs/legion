@@ -226,7 +226,10 @@ func readGrades(ctx context.Context, read activity.Read, grades activity.GradeSt
 	for i := range sources {
 		s := &sources[i]
 		switch {
-		case s.unknown != nil || grades == nil:
+		case grades == nil:
+			continue
+		case s.unknown != nil:
+			s.gradesUnknown = s.unknown
 			continue
 		case !s.hours.ExperimentVisible:
 			s.gradesUnknown = new(hiddenGrades)

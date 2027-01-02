@@ -26,15 +26,18 @@
        "merged_pulls_unknown": null,
        "last_merged_at": "2027-01-01T02:45:00Z",
        "open_pulls": 1,
+       "graded_at": null,
        "points": null,
+       "points_total": null,
        "points_unknown": {
         "reason": "no_grader_data",
-        "detail": "Dispatch reads no grader count of the experiment"
+        "detail": "the deployment sets no grade source"
        },
        "functions": null,
+       "functions_total": null,
        "functions_unknown": {
         "reason": "no_grader_data",
-        "detail": "Dispatch reads no grader count of the experiment"
+        "detail": "the deployment sets no grade source"
        }
       },
       "cost": {
@@ -232,7 +235,12 @@
         "merges": 0,
         "sessions": 1
        }
-      ]
+      ],
+      "grades": [],
+      "grades_unknown": {
+       "reason": "no_grader_data",
+       "detail": "the deployment sets no grade source"
+      }
      }
     }
    }

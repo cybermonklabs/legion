@@ -95,9 +95,6 @@ type source struct {
 }
 
 func (s source) gradeUnknown() *activity.Unknown {
-	if s.unknown != nil {
-		return s.unknown
-	}
 	if s.gradesUnknown != nil {
 		return s.gradesUnknown
 	}
