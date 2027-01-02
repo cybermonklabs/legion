@@ -318,7 +318,7 @@ describe("dispatch plan register", () => {
       const ran = await run(REGISTER_3);
       expect(ran).toMatchObject({ code: 1, out: "" });
       expect(ran.err).toContain("Task build needs one role.");
-      expect(ran.err).toContain("version 3 of the plan of ACME-1 is not registered");
+      expect(ran.err).toContain("Version 3 of the plan of ACME-1 is not registered");
       expect(ran.err).not.toContain("converted");
     });
   });
