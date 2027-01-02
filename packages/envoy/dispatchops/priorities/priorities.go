@@ -21,16 +21,20 @@ import (
 // Operations is the module's set.
 var Operations = routing.NewSet("priorities", routing.Policy{})
 
+// Missing is the refusal where no live priority has the id of the address.
+var Missing = apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound}
+
 var priority = resource.Kind{
 	Policy: routing.Policy{
 		Resource:     "priorities",
 		Caller:       routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:        routing.SightOpenOnly,
+		Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Scope:        routing.ScopeDeployment,
 		CrossProject: true,
 		IDs:          &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	},
-	Missing: apicode.Refusal{Condition: apicode.PriorityMissing, Code: apicode.PriorityNotFound},
+	Missing: Missing,
 }
 
 var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
@@ -126,6 +130,9 @@ type PriorityWorkParkedV2 struct {
 	Issues     *[]model.PriorityIssue `json:"issues,omitempty" doc:"The newest 50."`
 }
 
+// CreatePriorityInput is what a create writes. The title's bounds are those of the title without the space
+// around it. Huma would count that space, and refuse a title that is taken today, so the decoder goes on
+// reading this address and that of the edit (app.Module's Served).
 type CreatePriorityInput struct {
 	ID          string       `json:"id" maxLength:"200" doc:"A slug, which is words of a to z and 0 to 9 with a hyphen between them, but not none or any. Without one, the title written as a slug, cut at the end of a word; a title that gives no slug takes priority- and the first 12 hex digits of its SHA-256."`
 	Title       string       `json:"title" required:"true" minLength:"1" maxLength:"1000" doc:"Counted in UTF-16 units, as an issue's title is, without the space around it."`
