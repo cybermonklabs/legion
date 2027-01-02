@@ -70,13 +70,7 @@ func (s rigStores) Leads(_ context.Context, session string) ([]string, error) {
 }
 
 func (s rigStores) Marked(session string, mark native.FanoutBehind) (route.ListEntry, error) {
-	for _, list := range s.r.entriesNow() {
-		if entry := list.Entry; entry.Session == session && entry.WriteID == mark.ListWriteID {
-			entry.StoredAt = 0
-			return entry, nil
-		}
-	}
-	return route.ListEntry{}, errors.New("no such list")
+	return rigLists{}.DecodeList(native.SessionListPrefix+session, map[string][]string{fanouttest.FixtureListWriteHeader: {mark.ListWriteID}}, mark.List)
 }
 
 func (s rigStores) Entry(ctx context.Context, seq uint64) (oldlog.Listed, error) {

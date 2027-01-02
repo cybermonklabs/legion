@@ -63,10 +63,13 @@ Where the pass itself reads a handover to a name whose list it does not know, it
 It does the same where the handover leads to a session of the pass, since the names that the other one had replaced now lead there too.
 It does not ask for the successor again, whose record names every session that hands over to it next.
 A walk that ends at an entry which ended by its age, or which is not there, gives no list for that name.
-A mark does not say when its list was stored. Where neither the log nor the row tells it, that list counts up to the next one that names it, and without such a next one it has ended.
-A session that comes back after the first list of its move has ended can name the same start again, and its new list counts from its own number.
 The pass then hands over one `chain_not_readable` before the session's first copy, and copies nothing by that name's lists.
 A store that gives no answer ends no walk: the session waits, and the pass asks again.
+A mark does not say when its list was stored. Where neither the log nor the row tells it, that list counts up to the next one that names it, and without such a next one it has ended.
+A mark whose message has ended is moved up to the next one, and can then count from a list above itself.
+Where the list that counted in between has ended too, nobody can say which topics the session followed there.
+So that later list brings what goes to the session by its name from the mark on, and its topics from its own number on.
+A session that comes back after the first list of its move has ended can name the same start again, and its new list counts from its own number.
 
 ## The hand-over
 
