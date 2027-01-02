@@ -48,11 +48,21 @@ func TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike(t *testing.T) {
 	stores.requireOnePast(t)
 }
 
+func tupleReaderClock(t *testing.T, scope string) func(string) {
+	t.Helper()
+	if t.Name() != "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks" {
+		return func(string) {}
+	}
+	return twoBuildFixtureClock(t, scope)
+}
+
 // Each store answers the same where a reader loses a block, gets it back or loses the whole document, and where a
 // comment and a finding point at one.
 func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 	t.Parallel()
+	phase := tupleReaderClock(t, "reader visibility case")
 	stores := openTupleStores(t)
+	phase("open stores and seed projects")
 	stores.writeDocuments(t, uploadsHistory(t, holdingBlocks()+tupleSubject+tupleBack+tupleLeaver+tupleTyped))
 	stores.settledStep(t, "a block moves into another and two go", uploadsHistory(t, holdingBlocks(tupleSubject)+tupleTyped))
 	stores.settledStep(t, "one of them comes back to another place", uploadsHistory(t, holdingBlocks(tupleSubject, tupleBack)+tupleTyped))
@@ -63,8 +73,10 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 		held.process.call(t, http.MethodPost, "/api/v2/issues/"+held.issues[1]+"/lenses",
 			jsonBody(t, map[string]any{"on": target, "kind": "trade-off", "findings": []string{"One store halves the writes."}}), http.StatusCreated)
 	})
+	phase("document and graph writes")
 	stores[1].requireEachWriterIsHeldOrItsEvents(t)
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, stores[1].builds), "rows_without_a_node=0", "nodes_without_a_row=0")
+	phase("write oracle and graph census")
 
 	holderRow := func(held *tupleStore) string { return held.document(t, "history.md").refKey + "#holder" }
 	stores.step(t, "its author alone may see the block that holds others", func(held *tupleStore) {
@@ -79,7 +91,9 @@ func TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks(t *testing.T) {
 			update graph_nodes set project_key = $2
 			where kind = 'artifact' and id = $1 or kind = 'block' and split_part(id, '#', 1) = $1`, held.document(t, "history.md").refKey, held.closed)
 	})
+	phase("block and document visibility changes")
 	stores.requireOnePast(t)
+	phase("historical reads and comparison")
 }
 
 // The blocks of a document longer than one request indexes reach the store after their document's version, and are
@@ -152,19 +166,25 @@ type tupleStores [2]*tupleStore
 
 func openTupleStores(t *testing.T) tupleStores {
 	t.Helper()
+	phase := tupleReaderClock(t, "reader visibility setup")
 	build := openPreviousBuild(t)
 	current := twoBuildCurrentBeside(t, build)
+	phase("select binaries")
 	dispatchSlots.reserve(t, 2)
 	open, closed := uniqueProjectKey(t, "TUP"), uniqueProjectKey(t, "TUQ")
+	phase("reserve slots and select project names")
 	var stores tupleStores
 	for index, binary := range []twoBuildExecutable{build.executable(), current} {
 		builds := twoBuildsOn(t, build, binary, laneDatabaseAfter(t, build, current))
 		requireEarlierBuildFirst(t, builds.database, build.commit)
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
+		phase(fmt.Sprintf("open fixture %d", index))
 	}
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
 	stores[0].process = stores[0].builds.startPrevious(t, maps.Clone(settings))
+	phase("start previous build")
 	stores[1].process = stores[1].builds.startCurrent(t, maps.Clone(settings))
+	phase("start current build")
 	for _, held := range stores {
 		held.name = held.builds.buildName(held.process)
 		held.process.createProject(t, open, "Two stores' open project")
@@ -173,6 +193,7 @@ func openTupleStores(t *testing.T) tupleStores {
 			t.Fatalf("read the newest tuple that the store of the %s holds before the history: %v", held.name, err)
 		}
 		held.endStep(t)
+		phase("seed and take first cut through " + held.name)
 	}
 	return stores
 }
@@ -196,40 +217,52 @@ func (s tupleStores) writeDocuments(t *testing.T, more func(*tupleStore)) {
 
 func (s tupleStores) step(t *testing.T, what string, write func(*tupleStore)) {
 	t.Helper()
+	phase := tupleReaderClock(t, "reader visibility step: "+what)
 	for _, held := range s {
 		write(held)
+		phase("write through " + held.name)
 	}
 	s.compare(t, what)
+	phase("compare current and previous cuts")
 }
 
 func (s tupleStores) settledStep(t *testing.T, what string, write func(*tupleStore)) {
 	t.Helper()
+	phase := tupleReaderClock(t, "reader visibility step: "+what)
 	for _, held := range s {
 		write(held)
+		phase("write through " + held.name)
 	}
 	for _, held := range s {
 		held.settle(t)
+		phase("settle through " + held.name)
 	}
 	s.compare(t, what)
+	phase("compare current and previous cuts")
 }
 
 func (s tupleStores) compare(t *testing.T, what string) {
 	t.Helper()
+	phase := tupleReaderClock(t, "reader visibility comparison: "+what)
 	var answers [2][]string
 	for index, held := range s {
 		held.endStep(t)
+		phase("complete cut through " + held.name)
 		answers[index] = held.answers(t, len(held.cuts)-2)
+		phase("read both cuts through " + held.name)
 	}
 	requireTheSameLines(t, "after the step "+what, s, answers)
 }
 
 func (s tupleStores) requireOnePast(t *testing.T) {
 	t.Helper()
+	phase := tupleReaderClock(t, "reader visibility past")
 	var past [2][]string
 	for index, held := range s {
 		for cut := range held.cuts {
 			past[index] = append(past[index], held.served(t, held.labels(t), cut)...)
 		}
+		phase("read all cuts through " + held.name)
 	}
 	requireTheSameLines(t, "at the end of each step, read after the last", s, past)
 }
