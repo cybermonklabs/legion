@@ -627,7 +627,19 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
 			t.Run(state.name+"/without "+without, func(t *testing.T) {
 				t.Parallel()
+				phaseStart := time.Now()
+				var phases []string
+				phase := func(name string) {
+					now := time.Now()
+					phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+					phaseStart = now
+				}
+				t.Cleanup(func() {
+					phase("cleanup")
+					t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+				})
 				database := openMigratedTestStore(t, before)
+				phase("open_before")
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
@@ -635,17 +647,22 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				}
 				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)
+				phase("write_before")
 				migrateAbove(t, database, before, latestVersion)
+				phase("migrate_above")
 				var paused bool
 				if err := database.Pool.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil || paused != state.ended {
 					t.Errorf("the migration leaves the fill paused %t (%v), want %t", paused, err, state.ended)
 				}
 				changeRow(t, database, unpauseKeyFill)
 				copyMovedPostWriters(t, database, 0)
+				phase("copy_writers")
 				fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
+				phase("list_steps")
 				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
 					t.Fatal(err)
 				}
+				phase("fill")
 				for _, row := range namesDirectPost {
 					var held bool
 					if err := database.Pool.QueryRow(t.Context(), `select coalesce(to_jsonb(t) ->> 'subject_project', to_jsonb(t) ->> 'project_key', '') = 'DIRPRIV' or coalesce(to_jsonb(t) -> 'target_project_keys', '[]') ? 'DIRPRIV'
@@ -659,11 +676,14 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				if without != directPostsStep {
 					requireDirectPostsStep(t, database, "without "+without, without == "no step")
 				}
+				phase("check_keys")
 				if without == "no step" {
 					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
+					phase("check_registries")
 					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
 						t.Errorf("a second pass over every step writes %d rows, want none", written)
 					}
+					phase("repeat_fill")
 				}
 			})
 		}
