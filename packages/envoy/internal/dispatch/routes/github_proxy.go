@@ -19,7 +19,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		reader, err := api.ReadGitHubReader(req.Context(), database, login)
 		if err != nil {
-			refuseFailure(w, req, refuseWait, err, apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is",
+			refuseFailure(w, req, err, apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is",
 				"dispatch: the GitHub proxy could not read what its caller sees")
 			return
 		}

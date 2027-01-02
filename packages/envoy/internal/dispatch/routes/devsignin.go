@@ -77,10 +77,10 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := r.ctx.People.Record(req.Context(), email); err != nil {
-		refuseFailure(w, req, refuseWait, err, apicode.SigninRecordFailed, "record person", "dispatch: dev sign-in could not record the person", "email", email)
+		refuseFailure(w, req, err, apicode.SigninRecordFailed, "record person", "dispatch: dev sign-in could not record the person", "email", email)
 		return
 	}
-	if !r.issueSession(w, req, refuseWait, email, "", "") {
+	if !r.issueSession(w, req, email, "", "") {
 		return
 	}
 	slog.Warn("dispatch: dev sign-in minted a session cookie", "email", email, "remote_addr", req.RemoteAddr)

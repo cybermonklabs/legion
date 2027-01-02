@@ -28,7 +28,10 @@ var signInRefusalReasons = map[apicode.Code]string{
 	apicode.AuthStateInvalid:   "This sign-in is too old, or another browser started it.",
 	apicode.SigninFailed:       "Dispatch could not use the answer of the sign-in service.",
 	apicode.SigninSuperseded:   "Another Google account signed in with the same email address at the same time.",
+	apicode.DatabaseBusy:       "Dispatch is overloaded and could not finish your sign-in, so you are not signed in. Wait a few seconds, then sign in again.",
 }
+
+const githubLinkOverloaded = "Dispatch is overloaded and did not link your GitHub account. Wait a few seconds, then start again."
 
 var githubLinkRefusalReasons = map[apicode.Code]string{
 	apicode.GitHubLinkUnconfigured:  "GitHub links are not set up on this server. Ask the person who runs it.",
@@ -37,6 +40,8 @@ var githubLinkRefusalReasons = map[apicode.Code]string{
 	apicode.NoIdentity:              "You are not signed in to Dispatch.",
 	apicode.BrowserSignInRequired:   "Dispatch links a GitHub account only for a person who signed in in this browser.",
 	apicode.SigninUnavailable:       "Dispatch cannot check your sign-in at the moment. Wait a minute, then start again.",
+	apicode.Overloaded:              githubLinkOverloaded,
+	apicode.DatabaseBusy:            githubLinkOverloaded,
 }
 
 func signInRefusalPages(again func(*http.Request) string) refusalPages {

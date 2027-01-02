@@ -112,15 +112,14 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		writeSignInRefusedPage(w, req.Host, email, pending.Next, err)
 		return
 	}
-	refuse := signInBusyPage(pending.Next)
 	subject := r.ctx.SignInRule.Subject(session.Claims)
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		refuseFailure(w, req, refuse, err, apicode.SigninRecordFailed, "record sign-in", "dispatch: record sign-in failed", "email", email)
+		refuseFailure(w, req, err, apicode.SigninRecordFailed, "record sign-in", "dispatch: record sign-in failed", "email", email)
 		return
 	}
-	if !r.issueSession(w, req, refuse, email, subject, run) {
+	if !r.issueSession(w, req, email, subject, run) {
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -135,13 +134,13 @@ func (r *router) writeSignIn(ctx context.Context, email, subject string, session
 	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, principal)
 }
 
-func (r *router) issueSession(w http.ResponseWriter, req *http.Request, refuse waitRefuser, email, subject, run string) bool {
+func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, subject, run string) bool {
 	generation := int64(0)
 	if r.ctx.Sessions != nil {
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			refuseFailure(w, req, refuse, err, apicode.SessionFailed, "session generation", "dispatch: ensure session generation failed", "email", email)
+			refuseFailure(w, req, err, apicode.SessionFailed, "session generation", "dispatch: ensure session generation failed", "email", email)
 			return false
 		}
 	}
@@ -152,7 +151,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, refuse w
 				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			refuseFailure(w, req, refuse, err, apicode.SigninRecordFailed, "record sign-in", "dispatch: read the account the sign-in recorded failed", "email", email)
+			refuseFailure(w, req, err, apicode.SigninRecordFailed, "record sign-in", "dispatch: read the account the sign-in recorded failed", "email", email)
 			return false
 		}
 	}

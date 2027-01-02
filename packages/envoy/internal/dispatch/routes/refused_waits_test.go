@@ -154,70 +154,84 @@ func TestARefusedWaitForAConnectionIsAnsweredToTryAgain(t *testing.T) {
 		name    string
 		waits   int
 		answers int
-		page    bool
+		outside bool
 		shared  bool
+		again   string
 		open    refusable
 	}{
-		{"the callback records the sign-in", 2, http.StatusFound, true, false, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback records the sign-in", 2, http.StatusFound, true, false, "/auth/start?next=%2F", refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.People = peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
 		})},
-		{"the callback ensures the session", 1, http.StatusFound, true, false, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback ensures the session", 1, http.StatusFound, true, false, "/auth/start?next=%2F", refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.Sessions = peoplestore.NewPgSessionStore(pool)
 		})},
-		{"the callback reads the account it recorded", 1, http.StatusFound, true, false, refusableCallback(func(rig *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback reads the account it recorded", 1, http.StatusFound, true, false, "/auth/start?next=%2F", refusableCallback(func(rig *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.People = pooledMemberships{rig.people, pool}
 		})},
-		{"the dev sign-in records the person", 1, http.StatusFound, false, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
+		{"the dev sign-in records the person", 1, http.StatusFound, false, false, "", refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
 			return peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), &memorySessionStore{generations: map[string]int64{}}
 		})},
-		{"the dev sign-in ensures the session", 1, http.StatusFound, false, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
+		{"the dev sign-in ensures the session", 1, http.StatusFound, false, false, "", refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
 			return newMemoryPeople(), peoplestore.NewPgSessionStore(pool)
 		})},
-		{"logout", 2, http.StatusOK, false, false, refusableSignedIn(http.MethodPost, "/auth/logout")},
-		{"whoami", 3, http.StatusOK, false, false, refusableSignedIn(http.MethodGet, "/auth/whoami")},
-		{"the RUM forward", 2, http.StatusAccepted, false, false, refusableSignedIn(http.MethodPost, rumForwardPath+rumForwardTarget("/api/v2/rum"))},
-		{"the GitHub proxy", 2, http.StatusServiceUnavailable, false, false, refusableSignedIn(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")},
-		{"a GitHub link starts", 2, http.StatusOK, false, false, refusableLink(func(_ *testing.T, rig linkCompletionRig) *http.Request {
+		{"logout", 2, http.StatusOK, false, false, "", refusableSignedIn(http.MethodPost, "/auth/logout")},
+		{"whoami", 3, http.StatusOK, false, false, "", refusableSignedIn(http.MethodGet, "/auth/whoami")},
+		{"the RUM forward", 2, http.StatusAccepted, false, false, "", refusableSignedIn(http.MethodPost, rumForwardPath+rumForwardTarget("/api/v2/rum"))},
+		{"the GitHub proxy", 2, http.StatusServiceUnavailable, false, false, "", refusableSignedIn(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")},
+		{"a GitHub link starts", 2, http.StatusOK, false, false, githubLinkSettingsPage, refusableLink(func(_ *testing.T, rig linkCompletionRig) *http.Request {
 			return linkStartRequest(linkOrigin, rig.cookies)
 		})},
-		{"a GitHub link completes", 2, http.StatusOK, false, false, refusableLink(startedLinkCompletion)},
-		{"a retained asset", 1, http.StatusNotFound, false, true, refusableAsset},
+		{"a GitHub link completes", 2, http.StatusOK, false, false, "", refusableLink(startedLinkCompletion)},
+		{"a retained asset", 1, http.StatusNotFound, false, true, "", refusableAsset},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			handler, next := row.open(t)
-			logged := captureDebugLog(t)
-			for nth := 1; ; nth++ {
-				request := next()
-				ctx, refused := connwait.RefuseWait(request.Context(), nth)
-				mark := logged.Len()
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, request.WithContext(ctx))
-				written := logged.String()[mark:]
-				if faults := linesHolding(written, " level=ERROR "); len(faults) != 0 {
-					t.Errorf("wait %d refused: it wrote ERROR lines:\n%s", nth, strings.Join(faults, "\n"))
-				}
-				if !refused.Reached() {
-					if nth <= row.waits || response.Code != row.answers {
-						t.Fatalf("%d waits, then %d %s; want at least %d waits and %d", nth-1, response.Code, response.Body.String(), row.waits, row.answers)
-					}
-					return
-				}
-				want := apicode.DatabaseBusy
-				if (nth == 1 || row.shared) && !row.page {
-					want = apicode.Overloaded
-				}
-				requireTryAgain(t, fmt.Sprintf("wait %d refused", nth), response, want, row.page)
-				lines := accesslogtest.Lines(written)
-				if len(lines) != 1 {
-					t.Fatalf("wait %d refused: %d access-log lines, want one:\n%s", nth, len(lines), written)
-				}
-				carries(t, lines[0], "status="+strconv.Itoa(want.Status()), "code="+want.Name())
+		for _, accept := range []string{"", browserAccept} {
+			page := accept != ""
+			if page && row.again == "" {
+				continue
 			}
-		})
+			t.Run(fmt.Sprintf("%s, page %t", row.name, page), func(t *testing.T) {
+				handler, next := row.open(t)
+				logged := captureDebugLog(t)
+				for nth := 1; ; nth++ {
+					request := next()
+					request.Header.Set("Accept", accept)
+					ctx, refused := connwait.RefuseWait(request.Context(), nth)
+					mark := logged.Len()
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request.WithContext(ctx))
+					written := logged.String()[mark:]
+					if faults := linesHolding(written, " level=ERROR "); len(faults) != 0 {
+						t.Errorf("wait %d refused: it wrote ERROR lines:\n%s", nth, strings.Join(faults, "\n"))
+					}
+					if !refused.Reached() {
+						if nth <= row.waits || response.Code != row.answers {
+							t.Fatalf("%d waits, then %d %s; want at least %d waits and %d", nth-1, response.Code, response.Body.String(), row.waits, row.answers)
+						}
+						return
+					}
+					want := apicode.DatabaseBusy
+					if (nth == 1 || row.shared) && !row.outside {
+						want = apicode.Overloaded
+					}
+					what := fmt.Sprintf("wait %d refused", nth)
+					requireRetrySoon(t, what, response, want)
+					if page {
+						requireRefusalPage(t, request.Host, response, want.Name(), "Dispatch is overloaded", row.again)
+					} else {
+						requireRefusalCode(t, what, response, want)
+					}
+					lines := accesslogtest.Lines(written)
+					if len(lines) != 1 {
+						t.Fatalf("wait %d refused: %d access-log lines, want one:\n%s", nth, len(lines), written)
+					}
+					carries(t, lines[0], "status="+strconv.Itoa(want.Status()), "code="+want.Name())
+				}
+			})
+		}
 	}
 }
 
-func requireTryAgain(t *testing.T, what string, response *httptest.ResponseRecorder, want apicode.Code, page bool) {
+func requireRetrySoon(t *testing.T, what string, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
 	if response.Code != want.Status() {
 		t.Fatalf("%s: answered %d %s, want %d %s", what, response.Code, response.Body.String(), want.Status(), want.Name())
@@ -225,22 +239,15 @@ func requireTryAgain(t *testing.T, what string, response *httptest.ResponseRecor
 	if after := response.Header().Get("Retry-After"); !slices.Contains([]string{"1", "2", "3"}, after) {
 		t.Errorf("%s: Retry-After %q, want 1 to 3 s", what, after)
 	}
-	if !page {
-		if code := errorCodeOf(t, response); code != want.Name() {
-			t.Errorf("%s: code %s, want %s", what, code, want.Name())
-		}
-		return
-	}
-	requirePageHeaders(t, "the busy sign-in page", "dispatch.test", response, framedByNoSite)
-	if contentType := response.Header().Get("Content-Type"); contentType != "text/html; charset=utf-8" {
-		t.Errorf("%s: Content-Type %q, want HTML", what, contentType)
-	}
-	body := response.Body.String()
-	if !strings.Contains(body, `<a href="/auth/start?next=`) || strings.Contains(body, "http-equiv") || strings.Contains(body, "<script") {
-		t.Errorf("%s: the page %s, want a sign-in link that only a click follows", what, body)
-	}
 	if location := response.Header().Get("Location"); location != "" || sessionCookieOf(response) != nil {
 		t.Errorf("%s: Location %q and session cookie %v, want neither", what, location, sessionCookieOf(response))
+	}
+}
+
+func requireRefusalCode(t *testing.T, what string, response *httptest.ResponseRecorder, want apicode.Code) {
+	t.Helper()
+	if code := errorCodeOf(t, response); code != want.Name() {
+		t.Errorf("%s: code %s, want %s", what, code, want.Name())
 	}
 }
 
@@ -254,7 +261,10 @@ func TestWhoamiIsRefusedWhereOnlyThePoolOfTheSafeHorizonIsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := storetest.HoldConnections(t, horizon, 0)
-	requireTryAgain(t, "whoami with no connection to read the horizon", serveWhoami(testwait.Context(t), handler), apicode.DatabaseBusy, false)
+	const what = "whoami with no connection to read the horizon"
+	response := serveWhoami(testwait.Context(t), handler)
+	requireRetrySoon(t, what, response, apicode.DatabaseBusy)
+	requireRefusalCode(t, what, response, apicode.DatabaseBusy)
 	release()
 	askWhoami(t, handler)
 }
