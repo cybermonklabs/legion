@@ -3,6 +3,7 @@ package mergebotstore_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +138,121 @@ func TestBuildJournalClaimsEachPlanAndPartOnce(t *testing.T) {
 	}
 }
 
+// TestBuildJournalTakesEveryKindTheTesterWrites: the journal's check takes each kind of
+// mergebot.BuildEventKinds, the refusal of a Job placed outside the workers among them.
+func TestBuildJournalTakesEveryKindTheTesterWrites(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	staging := newID(t)
+	kinds := slices.Clone(mergebot.BuildEventKinds)
+	if !slices.Contains(kinds, mergebot.BuildJobRefused) {
+		t.Errorf("the journal's kinds %v leave out %s", kinds, mergebot.BuildJobRefused)
+		kinds = append(kinds, mergebot.BuildJobRefused)
+	}
+	for i, kind := range kinds {
+		e := mergebot.BuildEvent{Repo: "acme/widgets", Staging: staging, Push: 1, Kind: kind, Job: fmt.Sprintf("job-%d", i), Role: mergebot.BuildRolePlan}
+		if err := s.AppendBuildEvent(t.Context(), e); err != nil {
+			t.Errorf("the journal refused an event of kind %s: %v", kind, err)
+		}
+	}
+}
+
+// TestUnfinishedBuildIntentsListTheRunsANewProcessWatches: a new process watches the Jobs of each
+// run with no result whose staging is in flight or whose main build is recorded, and no others.
+func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	ctx := t.Context()
+	flight := pushedBuildStaging(t, s, "acme/widgets", false)
+	landed := confirmedBuildLanding(t, s, "acme/landed")
+	mainRun, found, err := s.NextMainBuild(ctx, landed.Repo)
+	if err != nil || !found {
+		t.Fatalf("control: NextMainBuild = %+v, %t, %v; want the landed staging's main build", mainRun, found, err)
+	}
+	if ok, err := s.FinishLanding(ctx, landed.Repo, landed.ID); !ok || err != nil {
+		t.Fatalf("FinishLanding = %t, %v", ok, err)
+	}
+	intent := func(g mergebot.Staging, push int, token string) mergebot.BuildEvent {
+		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: push, Kind: mergebot.BuildJobIntent, Job: token + "-plan", Token: token, Role: mergebot.BuildRolePlan}
+	}
+	appendAged(t, p, intent(flight, 1, "decided"), "1 hour")
+	appendAged(t, p, intent(landed, 2, "ended"), "1 hour")
+	for _, e := range []mergebot.BuildEvent{
+		{Repo: flight.Repo, Staging: flight.ID, Push: 1, Kind: mergebot.BuildResult, Result: "none"},
+		intent(flight, 2, "in-flight"),
+		intent(landed, mainRun.Push, "main"),
+	} {
+		if err := s.AppendBuildEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.UnfinishedBuildIntents(ctx)
+	tokens := make([]string, len(got))
+	for i, e := range got {
+		tokens[i] = e.Token
+	}
+	if err != nil || !slices.Equal(tokens, []string{"in-flight", "main"}) {
+		t.Fatalf("UnfinishedBuildIntents = %v (%+v), %v; want the in-flight staging's run with no result and the landed staging's main build", tokens, got, err)
+	}
+	if e := got[0]; e.Kind != mergebot.BuildJobIntent || e.Repo != flight.Repo || e.Staging != flight.ID || e.Push != 2 || e.Job != "in-flight-plan" {
+		t.Fatalf("the in-flight run's intent = %+v; want its repository, staging, push and Job", e)
+	}
+}
+
+// TestBuildJournalTakesANULInATerminationMessage: PostgreSQL's jsonb holds no U+0000, and a
+// container's termination message can carry one, since a Job with terminationMessagePolicy
+// FallbackToLogsOnError gets the end of its log there. The journal stores each NUL as U+FFFD,
+// keeps a backslash and "u0000" written in the text as they are, and the run's later appends and
+// reads still work.
+func TestBuildJournalTakesANULInATerminationMessage(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	staging := newID(t)
+	end := mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildPodEnd, Job: "mbb-1-part-1",
+		Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Failed",
+			Ended: []mergebot.BuildContainerEnd{{Name: "test", ExitCode: 1, Message: "log tail\x00 and \\u0000 as written\n"}}}}
+	if err := s.AppendBuildEvent(ctx, end); err != nil {
+		t.Fatalf("the journal refused a termination message with a NUL: %v", err)
+	}
+	lost := mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildJobLost, Job: "mbb-1-part-1", Reason: "after the NUL"}
+	if err := s.AppendBuildEvent(ctx, lost); err != nil {
+		t.Fatalf("the append after the NUL: %v", err)
+	}
+	run, err := s.BuildEvents(ctx, repo, staging, 1)
+	if err != nil || len(run) != 2 || run[0].Pod == nil || len(run[0].Pod.Ended) != 1 || run[1].Reason != lost.Reason {
+		t.Fatalf("run events %+v, %v", run, err)
+	}
+	if got, want := run[0].Pod.Ended[0].Message, "log tail\uFFFD and \\u0000 as written\n"; got != want {
+		t.Fatalf("journaled message %q, want %q", got, want)
+	}
+}
+
+// TestBuildCauseTakesANULInATestLog: a cause copies the text of a test's log, which can carry a
+// NUL. RecordBuildCause journals it with U+FFFD in its place and gives back that journaled cause,
+// the first time and to a later call that brings another cause.
+func TestBuildCauseTakesANULInATestLog(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	staging := newID(t)
+	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, log := range []string{"FAIL\x00 here", "a later cause's log"} {
+		cause := mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test", Log: log}}}
+		got, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Cause: &cause})
+		if err != nil {
+			t.Fatalf("record %d, with log %q: %v", i+1, log, err)
+		}
+		if len(got.Targets) != 1 || got.Targets[0].Log != "FAIL\uFFFD here" {
+			t.Fatalf("record %d gave back %+v, want the first cause's log with U+FFFD for the NUL", i+1, got)
+		}
+	}
+}
+
 func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string, stacked bool) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{
@@ -162,7 +278,7 @@ func pushBuildStagingFixture(t *testing.T, s *mergebotstore.Store, g mergebot.St
 	}
 	for i, reason := range []string{mergebot.PushFirst, mergebot.PushOutsideCancel} {
 		n := i + 1
-		push := mergebot.StagingPush{N: n, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", g.ID, n), Reason: reason}
+		push := mergebot.StagingPush{N: n, Ref: fmt.Sprintf("automation/merge-bot-build/%s/%d", g.ID, n), Reason: reason}
 		if ok, err := s.IntendPush(ctx, g.Repo, g.ID, i, 0, push); !ok || err != nil {
 			t.Fatalf("IntendPush %d = %t, %v", n, ok, err)
 		}
@@ -347,6 +463,118 @@ func TestConfirmMergeWaitsForAllPinnedMembers(t *testing.T) {
 	}
 }
 
+// TestALandingFinishesWithoutAMemberThatLeftItAlone: a member that left its landing alone needs no
+// merge. The landing finishes on the other member's merge, and the full run on main runs at that
+// merge. Where main then holds another tree than the tested tree, the group's own failures do not
+// go on main's record; where it holds the tested tree, they do, also where the other member merged
+// outside the landing. Where the landing fails after that merge, the departure stands and the full
+// run on main stays. A member that was not ready ends the landing, so it counts: nothing finishes
+// and nothing runs on main.
+func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
+	t.Parallel()
+	s, p := openStore(t)
+	for _, departed := range []int{1, 2} {
+		for _, end := range []string{"finished", "same-tree", "failed-after-merge", "merged-outside", "not-ready"} {
+			if end == "not-ready" && departed == 1 {
+				continue
+			}
+			name := fmt.Sprintf("member-%d-%s", departed, end)
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				g := pushedBuildStaging(t, s, "acme/"+name, false)
+				ref := mergebot.BuildRunRef{Staging: g.ID, Push: 2}
+				if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
+					t.Fatal(err)
+				}
+				cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test"}}}
+				if _, err := s.RecordBuildCause(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Cause: cause}); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := s.EndStaging(ctx, g.Repo, g.ID, ref.Push, 0, mergebot.StagingLands, nil, nil, mergebot.ModeLand); !ok || err != nil {
+					t.Fatalf("EndStaging = %t, %v", ok, err)
+				}
+				left, stays := g.Members[departed-1], g.Members[2-departed]
+				reason := "check_not_proven"
+				if end == "not-ready" {
+					reason = mergebot.LeftNotReady
+				}
+				if err := s.RecordLandingDeparture(ctx, mergebot.StagingLeft{Repo: g.Repo, Staging: g.ID, Number: left.Number, Head: left.Head,
+					Reason: reason, Test: "c-exact"}); err != nil {
+					t.Fatal(err)
+				}
+				id, err := s.IntendMerge(ctx, g.Repo, g.ID, []mergebot.Member{stays}, g.BaseSHA)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.PostedSuccess(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				tree := "untested-tree"
+				if end == "same-tree" {
+					tree = "tested-tree"
+				}
+				if end == "merged-outside" {
+					// The other member merged, with the tested tree, but not as the bot's merge lands it.
+					outside := []mergebot.MergeLayer{{Number: stays.Number, Head: stays.Head, Commit: "outside-landed", Parent: g.BaseSHA, Tree: "tested-tree"}}
+					if _, err := p.Exec(ctx, `update merge_bot_merges set action='failure_posted',refused_kind=$2,refused_reason='unconfirmed merge: no trailers',
+						refused_at=now(),failure_posted_at=now(),layers=$3::jsonb where id=$1`, id, mergebot.RefusedMergedOutside, outside); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := s.ConfirmMerge(ctx, id, []mergebot.MergeLayer{{Commit: "only-landed", Parent: g.BaseSHA, Tree: tree}}, false); err != nil {
+					t.Fatal(err)
+				}
+				if end == "failed-after-merge" || end == "merged-outside" {
+					reason := "main moved past the group's last merge"
+					if err := s.FailLanding(ctx, g.Repo, g.ID, reason); err != nil {
+						t.Fatal(err)
+					}
+					if ok, err := s.DiscardStaging(ctx, g.Repo, g.ID, reason); !ok || err != nil {
+						t.Fatalf("DiscardStaging = %t, %v", ok, err)
+					}
+				}
+				want := map[int]string{left.Number: left.Head}
+				if end == "not-ready" {
+					want = map[int]string{}
+				}
+				if got, err := s.LandingDepartures(ctx, g.Repo, g.ID); err != nil || !maps.Equal(got, want) {
+					t.Fatalf("LandingDepartures = %v, %v; want %v", got, err, want)
+				}
+				finished, err := s.FinishLanding(ctx, g.Repo, g.ID)
+				intents, intentsErr := s.MainBuildIntents(ctx, g.Repo, g.ID)
+				switch end {
+				case "not-ready", "merged-outside":
+					if finished || err != nil || len(intents) != 0 || intentsErr != nil {
+						t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want no finish and no full run on main with no confirmed merge", finished, err, intents, intentsErr)
+					}
+				default:
+					if finished == (end == "failed-after-merge") || err != nil || intentsErr != nil || len(intents) != 1 || intents[0].MainCommit != "only-landed" ||
+						intents[0].MainBase != g.BaseSHA || intents[0].MainTree != tree {
+						t.Fatalf("FinishLanding = %t, %v, MainBuildIntents = %+v, %v; want the full run on main at #%d's merge, and the landing finished only where it did not fail",
+							finished, err, intents, intentsErr, stays.Number)
+					}
+				}
+				if end == "failed-after-merge" {
+					if next, found, err := s.NextMainBuild(ctx, g.Repo); err != nil || !found || next.Staging != g.ID || next.MainCommit != "only-landed" {
+						t.Fatalf("NextMainBuild after the failed landing = %+v, %t, %v; want the full run on main at #%d's merge", next, found, err, stays.Number)
+					}
+				}
+				batches, err := s.PendingMainFailureRecords(ctx, g.Repo, 0, 5)
+				switch end {
+				case "same-tree", "merged-outside":
+					commit := map[string]string{"same-tree": "only-landed", "merged-outside": "outside-landed"}[end]
+					if err != nil || len(batches) != 1 || batches[0].Main || batches[0].Group != g.Group || batches[0].Commit != commit || batches[0].Tree != "tested-tree" {
+						t.Fatalf("PendingMainFailureRecords = %+v, %v; want one group failure batch at %s, which holds the tested tree", batches, err, commit)
+					}
+				default:
+					if err != nil || len(batches) != 0 {
+						t.Fatalf("PendingMainFailureRecords = %+v, %v; want no group failure on a main whose tree the group did not test", batches, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestMainBuildJournalRequiresExactPersistedConfirmations(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
@@ -379,6 +607,43 @@ func TestMainBuildJournalRequiresExactPersistedConfirmations(t *testing.T) {
 			}
 			if got, err := s.MainBuildRunsAt(ctx, g.Repo, "last-landed"); err != nil || len(got) != 0 {
 				t.Fatalf("MainBuildRunsAt with mismatched confirmation = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// TestRecordBuildCauseUsesTheFirstResult: the first result row of a push decides, whatever a later
+// one says, so a cause is recorded only where that first row failed.
+func TestRecordBuildCauseUsesTheFirstResult(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	for _, tc := range []struct {
+		first, later string
+		refused      bool
+	}{
+		{first: "passed", later: "failed", refused: true},
+		{first: "failed", later: "passed"},
+	} {
+		t.Run(tc.first+"_then_"+tc.later, func(t *testing.T) {
+			ctx := t.Context()
+			event := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: tc.first}
+			if err := s.AppendBuildEvent(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			event.Result = tc.later
+			if err := s.AppendBuildEvent(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			event.Cause = &mergebot.Cause{Unknown: "the cause"}
+			got, err := s.RecordBuildCause(ctx, event)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "a cause needs an accepted failed build result") {
+					t.Fatalf("RecordBuildCause after a first pass = %+v, %v; want the refusal for no failed result", got, err)
+				}
+				return
+			}
+			if err != nil || got.Unknown != event.Cause.Unknown {
+				t.Fatalf("RecordBuildCause after a first failure = %+v, %v; want %q", got, err, event.Cause.Unknown)
 			}
 		})
 	}
@@ -465,7 +730,7 @@ func TestConfirmMergeRequiresImmutableMainSubject(t *testing.T) {
 	}
 }
 
-func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
+func TestMainBuildRunsAtRequiresTheFirstTerminalResult(t *testing.T) {
 	t.Parallel()
 	s, p := openStore(t)
 	cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test"}}}
@@ -590,7 +855,7 @@ func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
 			}
 			if wantRed == 0 {
 				if err := s.AcknowledgeMainFailureRecord(ctx, g.Repo, ref); !errors.Is(err, pgx.ErrNoRows) {
-					t.Fatalf("acknowledge run without bound red result = %v", err)
+					t.Fatalf("acknowledge run without a red result = %v", err)
 				}
 				if tc.name == "missing-intent" {
 					if err := s.ConfirmMerge(ctx, id, buildLandingLayers(), true); err != nil {
@@ -606,8 +871,12 @@ func TestMainBuildRunsAtRequiresFirstBoundTerminalResult(t *testing.T) {
 				t.Fatalf("pending failure batch = %+v", batch)
 			}
 			events, err := s.BuildEvents(ctx, g.Repo, ref.Staging, ref.Push)
-			if err != nil || len(events) != 2 || events[1].Kind != mergebot.BuildResult || events[1].Result != "failed" ||
-				events[1].MainCommit != "last-landed" || events[1].MainBase != "first-landed" || events[1].MainTree != "tested-tree" {
+			if err != nil || len(events) != 2 {
+				t.Fatalf("BuildEvents = %+v, %v; want an intent and a result", events, err)
+			}
+			result := events[1]
+			if result.Kind != mergebot.BuildResult || result.Result != "failed" ||
+				result.MainCommit != "last-landed" || result.MainBase != "first-landed" || result.MainTree != "tested-tree" {
 				t.Fatalf("BuildEvents = %+v, %v", events, err)
 			}
 			for range 2 {
@@ -636,6 +905,7 @@ func TestMainFailureRecordsKeepGroupAndMainRunsSeparate(t *testing.T) {
 	}
 	cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test"}}}
 	for _, e := range []mergebot.BuildEvent{
+		{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildResult, Result: "failed"},
 		{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildEvidence, Cause: cause},
 		{Repo: g.Repo, Staging: g.ID, Push: 3, Kind: mergebot.BuildResult, Result: "failed",
 			MainCommit: "last-landed", MainBase: "first-landed", MainTree: "tested-tree", Cause: cause},
@@ -657,7 +927,7 @@ func TestMainFailureRecordsKeepGroupAndMainRunsSeparate(t *testing.T) {
 	}
 }
 
-// The first bound terminal result of a run decides its verdict (acceptedMainBuildResult orders by
+// The first terminal result of a run decides its verdict (acceptedMainBuildResult orders by
 // id and takes one row), so a second result for the SAME repository, staging and push cannot change
 // what was already accepted. The neighbouring table proves a run is not accepted when the result
 // names a different subject; this proves the other direction, which is the one an operator or a
@@ -839,106 +1109,5 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 				t.Fatalf("PendingMainFailureRecords = %+v; want one group failure batch at last-landed", batches)
 			}
 		})
-	}
-}
-
-func TestPredecessorBuildRunAtRequiresRecordedAhead(t *testing.T) {
-	t.Parallel()
-	s, p := openStore(t)
-	ctx := t.Context()
-	const repo, base = "acme/widgets", "predecessor-sha"
-	follower := mergebot.Staging{Repo: repo, ID: newID(t), BaseSHA: base}
-	linked, wrong := newID(t), newID(t)
-	insert := func(staging mergebot.Staging, sha string) {
-		t.Helper()
-		if _, err := p.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,tester)
-			values($1,$2,$3,$4,'[]',$5,'identical-tree','[]','build')`, repo, staging.ID, newID(t), staging.BaseSHA, sha); err != nil {
-			t.Fatal(err)
-		}
-	}
-	check := func(staging mergebot.Staging, want mergebot.BuildRunRef) {
-		t.Helper()
-		wantPredecessor := mergebot.BuildPredecessor{}
-		if want != (mergebot.BuildRunRef{}) {
-			wantPredecessor = mergebot.BuildPredecessor{Run: want, Commit: base}
-		}
-		if got, err := s.PredecessorBuildRunAt(ctx, staging); err != nil || got != wantPredecessor {
-			t.Fatalf("PredecessorBuildRunAt(%s %s) = %+v, %v; want %+v", staging.ID, staging.BaseSHA, got, err, wantPredecessor)
-		}
-	}
-	insert(follower, "follower-sha")
-	check(follower, mergebot.BuildRunRef{})
-	if _, err := p.Exec(ctx, `alter table merge_bot_stagings add column if not exists ahead uuid`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.Exec(ctx, `drop index if exists merge_bot_stagings_in_flight`); err != nil {
-		t.Fatal(err)
-	}
-	insert(mergebot.Staging{ID: linked, BaseSHA: "older-base"}, base)
-	insert(mergebot.Staging{ID: wrong, BaseSHA: "older-base"}, "wrong-sha")
-	file := &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true,
-		Targets: []mergebot.FailedTarget{{Label: "//pkg:red_test", Status: "FAILED"}}, BazelOptions: []string{"--test_output=errors"}}
-	for _, id := range []mergebot.BuildRunRef{{Staging: linked, Push: 2}, {Staging: wrong, Push: 2}} {
-		if _, err := p.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,sent_at)
-			select $1,$2::uuid,n,$2::uuid::text || '/' || n,'first',now() from generate_series(1,2) n`, repo, id.Staging); err != nil {
-			t.Fatal(err)
-		}
-		e := mergebot.BuildEvent{Repo: repo, Staging: id.Staging, Push: id.Push, Kind: mergebot.BuildResult, Result: "failed",
-			FailedParts: []mergebot.BuildFailedPart{{Job: "identical-job", File: file}}}
-		if err := s.AppendBuildEvent(ctx, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	check(follower, mergebot.BuildRunRef{})
-	if _, err := p.Exec(ctx, `update merge_bot_stagings set ahead=$3 where repo=$1 and id=$2`, repo, follower.ID, wrong); err != nil {
-		t.Fatal(err)
-	}
-	check(follower, mergebot.BuildRunRef{})
-	if _, err := p.Exec(ctx, `update merge_bot_stagings set ahead=$3 where repo=$1 and id=$2`, repo, follower.ID, linked); err != nil {
-		t.Fatal(err)
-	}
-	check(follower, mergebot.BuildRunRef{Staging: linked, Push: 2})
-	if _, err := p.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason)
-		values ($1,$2::uuid,3,$2::uuid::text || '/3','first')`, repo, linked); err != nil {
-		t.Fatal(err)
-	}
-	check(follower, mergebot.BuildRunRef{})
-	stale := follower
-	stale.BaseSHA = "other-base"
-	check(stale, mergebot.BuildRunRef{})
-	if _, err := p.Exec(ctx, `update merge_bot_stagings set discarded_at=now() where repo=$1 and id=$2`, repo, linked); err != nil {
-		t.Fatal(err)
-	}
-	check(follower, mergebot.BuildRunRef{})
-}
-
-// TestPredecessorBuildRunAtFindsNoneUnderTheProductionSchema: the production schema holds one
-// staging in flight per repository (merge_bot_stagings_in_flight), so no follower can start while
-// the staging whose commit is its base is in flight, and the predecessor lookup finds nothing.
-func TestPredecessorBuildRunAtFindsNoneUnderTheProductionSchema(t *testing.T) {
-	t.Parallel()
-	s, p := openStore(t)
-	ctx := t.Context()
-	const repo, base = "acme/widgets", "predecessor-sha"
-	ahead := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: "older-base",
-		Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeStage, Tester: mergebot.TesterBuild}
-	if ok, err := s.StartStaging(ctx, ahead, nil); !ok || err != nil {
-		t.Fatalf("StartStaging(ahead) = %v, %v; want started", ok, err)
-	}
-	if ok, err := s.RecordStagingBuild(ctx, repo, ahead.ID, base, "ahead-tree", []string{"ahead-commit"}); !ok || err != nil {
-		t.Fatalf("RecordStagingBuild(ahead) = %v, %v; want recorded", ok, err)
-	}
-	follower := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: base,
-		Members: []mergebot.Member{{Number: 2, Head: "head-2"}}, StartedMode: mergebot.ModeStage, Tester: mergebot.TesterBuild}
-	if ok, err := s.StartStaging(ctx, follower, nil); ok || err != nil {
-		t.Fatalf("StartStaging(follower) with the staging at its base in flight = %v, %v; want not started", ok, err)
-	}
-	_, err := p.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,tester)
-		values($1,$2,$3,$4,'[]','follower-sha','follower-tree','[]','build')`, repo, follower.ID, follower.Group, base)
-	if err == nil || !strings.Contains(err.Error(), "merge_bot_stagings_in_flight") {
-		t.Fatalf("a second in-flight staging inserted directly: %v; want the merge_bot_stagings_in_flight index to refuse it", err)
-	}
-	if got, err := s.PredecessorBuildRunAt(ctx, follower); err != nil || got != (mergebot.BuildPredecessor{}) {
-		t.Fatalf("PredecessorBuildRunAt(refused follower) = %+v, %v; want none, as the store holds no follower row", got, err)
 	}
 }

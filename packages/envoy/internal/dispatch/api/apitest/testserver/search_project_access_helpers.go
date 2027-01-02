@@ -32,9 +32,15 @@ func SeedMember(t testing.TB, database *store.Store, deps core.Deps, email, kind
 
 func MakeProjectPrivate(t testing.TB, database *store.Store, deps core.Deps, project string) {
 	t.Helper()
-	by := model.Actor{Kind: "user", ID: "alice"}
+	MakeProjectPrivateFor(t, database, deps, project, "alice")
+}
+
+// MakeProjectPrivateFor makes owner the owner of project and, as owner, makes project private.
+func MakeProjectPrivateFor(t testing.TB, database *store.Store, deps core.Deps, project, owner string) {
+	t.Helper()
+	by := model.Actor{Kind: "user", ID: owner}
 	apitest.AccessWrite(t, database, "make "+project+" private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(context.Background(), tx, deps.Events, project, "alice", by); err != nil {
+		if _, _, err := access.SetOwner(context.Background(), tx, deps.Events, project, owner, by); err != nil {
 			return err
 		}
 		_, _, err := access.SetVisibility(context.Background(), tx, deps.Events, project, model.ProjectPrivate, by)

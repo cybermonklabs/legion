@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -53,16 +55,13 @@ func (f *composedOutside) admitWithApprovedSpec(r *personHandoverRig, issue scra
 	review := r.approve(issue.PrimaryArtifactID)
 	composedCapture(f.t, f.name+"-approved-spec-"+issue.Key+".json", review)
 	r.addLabel(issue.Key, asPerson, "legion")
-	grant := r.admit(issue.Key)
+	r.admit(issue.Key)
 	r.ready(issue.Key)
 	if issue.Parent != nil {
 		return
 	}
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID, Version: review.Version, Step: "spec",
-	}, false)
-	if status != http.StatusOK {
-		f.t.Fatalf("register the original approved spec on the root %s: HTTP %d %s", issue.Key, status, answer)
+	if err := registerGateFact(f.t.Context(), r.apply, r.baseURL, r.scratch.token, issue.Key, record.DesignStepSpec, issue.PrimaryArtifactID, review.Version); err != nil {
+		f.t.Fatalf("register the original approved spec on the root %s: %v", issue.Key, err)
 	}
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", r.d.stateMeets(func(s api.State) bool {
 		gate := s.Issues[issue.Key].DesignGate
@@ -120,26 +119,60 @@ func (f *composedOutside) planTeam(r *personHandoverRig, issue string) composedT
 
 func (f *composedOutside) takeFor(label string, team composedTeam, issue, task, repository, role string, revision int64, want int) composedGrant {
 	f.t.Helper()
+	return f.submitTake(label, team, issue, task, team.takeOf(issue, repository, role, revision), want)
+}
+
+func (team composedTeam) takeOf(issue, repository, role string, revision int64) map[string]any {
 	body := map[string]any{"team_run": team.run, "request_id": uuid.NewString(), "readiness_revision": revision}
 	if team.issue != issue {
 		body["team_issue"] = team.issue
 		body["architect_session"] = team.architectSession
 		body["capability"] = map[string]string{"repository": repository, "role": role}
 	}
-	return f.submitTake(label, team, issue, task, body, want)
+	return body
+}
+
+func composedTakePath(issue, task string) string {
+	return "/api/v2/issues/" + issue + "/tasks/" + url.PathEscape(task) + "/take"
 }
 
 func (f *composedOutside) submitTake(label string, team composedTeam, issue, task string, body map[string]any, want int) composedGrant {
 	f.t.Helper()
-	answer := f.callWith(f.clients[team.rig], label, http.MethodPost,
-		"/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
+	answer := f.callWith(f.clients[team.rig], label, http.MethodPost, composedTakePath(issue, task), body, want)
+	if want != http.StatusOK {
+		return composedGrant{}
+	}
+	return f.grantOf(task, team, answer)
+}
+
+func (f *composedOutside) grantOf(task string, team composedTeam, answer []byte) composedGrant {
+	f.t.Helper()
 	var held composedGrant
-	if want == http.StatusOK {
-		if err := json.Unmarshal(answer, &held); err != nil || held.Attempt == "" || held.Task == "" || held.TeamRun != team.run {
-			f.t.Fatalf("Dispatch did not grant the current task %s for %s: %s (%v)", task, team.run, answer, err)
-		}
+	if err := json.Unmarshal(answer, &held); err != nil || held.Attempt == "" || held.Task == "" || held.TeamRun != team.run {
+		f.t.Fatalf("Dispatch did not grant the current task %s for %s: %s (%v)", task, team.run, answer, err)
 	}
 	return held
+}
+
+func (f *composedOutside) takeUnheld(label string, team composedTeam, issue string, seen composedOutsideSlot, repository, role string) composedGrant {
+	f.t.Helper()
+	take := team.takeOf(issue, repository, role, seen.ReadinessRevision)
+	answer := f.callWith(f.clients[team.rig], label, http.MethodPost, composedTakePath(issue, seen.Key), take, http.StatusOK, http.StatusConflict)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(answer, &refusal); err != nil {
+		f.t.Fatalf("Dispatch's answer to the take of %s: %s (%v)", seen.Key, answer, err)
+	}
+	if refusal.Code == "" {
+		return f.grantOf(seen.Key, team, answer)
+	}
+	now := f.workflow(label+"-read-again", issue).slot(f.t, seen.ID)
+	if why := seen.movedSince(now); refusal.Code != "RUN_REPORT_CONFLICT" || why != "" {
+		f.t.Fatalf("Dispatch refused the take of %s with %s, and no newer readiness explains it: %s", seen.Key, refusal.Code, why)
+	}
+	f.t.Logf("the readiness of %s moved from %d to %d between the read and the take", seen.Key, seen.ReadinessRevision, now.ReadinessRevision)
+	return f.takeFor(label+"-again", team, issue, now.Key, repository, role, now.ReadinessRevision, http.StatusOK)
 }
 
 func (f *composedOutside) selectAs(label string, actor composedTeam, issue, planID string, body map[string]any, want int) []byte {
@@ -277,6 +310,30 @@ func (f *composedOutside) finish(starts []composedWorkerStart, receipts []report
 	})
 }
 
+func (f *composedOutside) architectMessages() map[string]map[string]int {
+	f.t.Helper()
+	f.notices.mu.Lock()
+	defer f.notices.mu.Unlock()
+	sent := map[string]map[string]int{}
+	for _, message := range f.notices.accepted {
+		role, ok := strings.CutPrefix(message.Topic, notify.RoleTopicPrefix)
+		if !ok || !strings.HasSuffix(role, "-"+string(claim.RoleArchitect)) {
+			continue
+		}
+		var notice struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil || notice.Kind == "" {
+			notice.Kind = "role message"
+		}
+		if sent[role] == nil {
+			sent[role] = map[string]int{}
+		}
+		sent[role][notice.Kind]++
+	}
+	return sent
+}
+
 func (f *composedOutside) publishPlan(label string, team composedTeam, issue, markdown string) string {
 	f.t.Helper()
 	client, session := f.architectClient(team)
@@ -322,6 +379,12 @@ func composedPlanMarkdown(ids ...string) string {
 		text.WriteString(":::plan_task{#" + id + "}\nPerform " + id + ".\n:::\n\n")
 	}
 	return text.String()
+}
+
+func composedCheckMarkdown(issue, id, work string, needs ...string) string {
+	ref := composedOutsideRef(issue, work)
+	required := strings.Join(append([]string{ref}, needs...), " ")
+	return fmt.Sprintf(":::plan_task{#%s role=\"tester\" merges=\"false\" needs=%q attests=%q}\nCheck %s.\n:::\n\n", id, required, ref, work)
 }
 
 //nolint:paralleltest // The composed driver owns the NATS server and evidence directory.
@@ -393,11 +456,12 @@ func composedUnplannedTakeover(t *testing.T) {
 	}
 	f.noWorker(f.home, source.Key, "started an independent default pipeline before its owner selected a plan")
 	f.noWorker(f.other, source.Key, "started an independent default pipeline before its owner selected a plan")
-	const markdown = ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n"
+	markdown := ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n\n" +
+		composedCheckMarkdown(source.Key, "original-check", "original")
 	artifact := f.publishPlan("holder-publishes", winner, source.Key, markdown)
 	refusedPlanID := uuid.NewString()
 	plan := func() map[string]any {
-		return composedPlanBody("owner", artifact, 1, composedOutsideTask("original"))
+		return composedPlanBody("owner", artifact, 1, composedOutsideTask("original"), composedCheckingTask("original-check", "original"))
 	}
 	nonholder := contender
 	if winner.issue == contender.issue {
@@ -467,9 +531,12 @@ func composedHandoverManagementFence(t *testing.T) {
 	f.other.boot()
 	former := f.team(f.home, "Architect who plans the original work")
 	incoming := f.team(f.other, "Architect taking over the original plan")
-	doc := f.publishPlan("original-plan-published", former, former.issue, composedPlanMarkdown("work"))
+	markdown := composedPlanMarkdown("work") + composedCheckMarkdown(former.issue, "work-check", "work")
+	doc := f.publishPlan("original-plan-published", former, former.issue, markdown)
 	initial := uuid.NewString()
-	body := func() map[string]any { return composedPlanBody("owner", doc, 1, composedOutsideTask("work")) }
+	body := func() map[string]any {
+		return composedPlanBody("owner", doc, 1, composedOutsideTask("work"), composedCheckingTask("work-check", "work"))
+	}
 	f.selectAs("original-plan-selected", former, former.issue, initial, body(), http.StatusOK)
 	f.releasePlan("original-manager-release", former, former.issue)
 	released := f.workflow("released-plan", former.issue)
@@ -511,13 +578,13 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		workingTeam = f.team(f.other, "Already authorized worker from a different team")
 	}
 	source := f.home.issue(previous.issue)
-	ids := []string{"prior-check", "working", "unheld"}
-	tasks := []map[string]any{composedTaskAs("prior-check", "reviewer"), composedOutsideTask("working", "prior-check"), composedTaskAs("unheld", "tester", "working")}
+	markdown := composedPlanMarkdown("prior-check", "working") + composedCheckMarkdown(source.Key, "unheld", "working")
+	tasks := []map[string]any{composedTaskAs("prior-check", "reviewer"), composedOutsideTask("working", "prior-check"), composedCheckingTask("unheld", "working")}
 	if !separate {
-		ids = append(ids, "failed-launch")
+		markdown += composedPlanMarkdown("failed-launch")
 		tasks = append(tasks, composedTaskAs("failed-launch", "reviewer"))
 	}
-	artifact := f.publishPlan("initial-work-published", previous, source.Key, composedPlanMarkdown(ids...))
+	artifact := f.publishPlan("initial-work-published", previous, source.Key, markdown)
 	planID := uuid.NewString()
 	body := func() map[string]any {
 		return composedPlanBody("owner", artifact, 1, tasks...)
@@ -642,6 +709,7 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 		other := f.registerRole(f.home, "composed-handover-unbound-"+uuid.NewString(), 1)
 		input.OtherSession, input.OtherSubject, input.OtherKeyDir = other.session, other.subject, other.keyDir
 	}
+	beforeReport := f.workflow("remaining-work-before-report", source.Key).slot(t, "unheld")
 	r := f.submitWorkerReport(worker, input)
 	f.completed("retained-report", source.Key, worker, r)
 	current := f.home.issue(source.Key)
@@ -650,7 +718,8 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}
 	unheld := f.workflow("remaining-work", source.Key).slot(t, "unheld")
 	if unheld.Attempt == "" {
-		f.takeFor("remaining-task-grant", incoming, source.Key, unheld.Key, composedSourceRepo, "tester", unheld.ReadinessRevision, http.StatusOK)
+		f.takeFor("remaining-task-before-report", incoming, source.Key, unheld.Key, composedSourceRepo, "tester", beforeReport.ReadinessRevision, http.StatusConflict)
+		f.takeUnheld("remaining-task-grant", incoming, source.Key, unheld, composedSourceRepo, "tester")
 	}
 	next := f.worker(f.other, source.Key, claim.RoleTester)
 	f.assertStart(next, source.Key, f.workflow("remaining-work-started", source.Key).slot(t, "unheld"))
@@ -701,7 +770,8 @@ func composedSubset(t *testing.T) {
 		code     string
 	}{
 		{"source-app-denied", http.StatusForbidden, http.StatusConflict, "TASK_TAKE_REFUSED"},
-		{"source-app-unreadable", http.StatusNotFound, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
+		{"source-app-hidden", http.StatusNotFound, http.StatusConflict, "TASK_TAKE_REFUSED"},
+		{"source-app-unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
 	} {
 		observed := app.refusals.Load()
 		app.repositoryStatus.Store(int32(check.upstream))
@@ -728,7 +798,8 @@ func composedSubset(t *testing.T) {
 		return launch, found && launch.ProcessGeneration != 0 && launch.ProcessLocator != nil && launch.EndedAt == nil
 	})
 	consumerMarkdown := ":::plan_task{#independent role=\"tester\" merges=\"false\"}\nCheck independently.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#dependent role=\"joiner\" merges=\"false\" needs=%q}\nContinue after the original result.\n:::\n", composedOutsideRef(source.Key, "contribution"))
+		fmt.Sprintf(":::plan_task{#dependent role=\"joiner\" merges=\"false\" needs=%q}\nContinue after the original result.\n:::\n\n", composedOutsideRef(source.Key, "contribution")) +
+		composedCheckMarkdown(incoming.issue, "dependent-check", "dependent")
 	consumerDoc := f.publishPlan("consumer-published", incoming, incoming.issue, consumerMarkdown)
 	f.requireDaemonPlanSelection("consumer-selected", incoming, incoming.issue, consumerDoc)
 	independent := f.worker(f.other, incoming.issue, claim.RoleTester)

@@ -1,0 +1,14 @@
+# nats-native-verifier-store-makers: each account may make a store.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-login-makes-a-store
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -798,7 +798,7 @@
+ 	if j.onNewServers() {
+ 		for _, a := range j.l.Accounts {
+ 			for _, i := range a.ServiceImports {
+-				if a.Name != natslayout.TopologyAccount && (natsgrant.SubjectsOverlap(i.Subject, jsAPI+"STREAM.CREATE.*") || natsgrant.SubjectsOverlap(i.Subject, jsAPI+"STREAM.UPDATE.*")) {
++				if a.Name == "" && (natsgrant.SubjectsOverlap(i.Subject, jsAPI+"STREAM.CREATE.*") || natsgrant.SubjectsOverlap(i.Subject, jsAPI+"STREAM.UPDATE.*")) {
+ 					j.refuse(RuleStreamConfigCut, a.Name, i.Subject, "it imports from %s a create or an update of a store, which only %s does", i.From, natslayout.TopologyAccount)
+ 				}
+ 			}

@@ -7,11 +7,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -53,6 +55,33 @@ func checkVirtualWorkingCopy(ctx context.Context, run workspace.Runner, dir stri
 	return nil
 }
 
+func checkVwsd(ctx context.Context, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("--virtual-workspace: cannot inspect vwsd: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("--virtual-workspace: %s is not a regular file", path)
+	}
+
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, path, "git-credential", "--token-file=unused", "erase")
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else if stat, ok := info.Sys().(*syscall.Stat_t); ok && errors.Is(err, os.ErrPermission) {
+			return fmt.Errorf("--virtual-workspace: %s is not executable by the probe user (uid %d, mode %04o, owner %d:%d): %w",
+				path, os.Geteuid(), stat.Mode&0o7777, stat.Uid, stat.Gid, err)
+		}
+		return fmt.Errorf("--virtual-workspace: cannot run %s git-credential: %w", path, err)
+	}
+	return nil
+}
+
 func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	if mark == "" || mark == bootprobe.OmpFlagTaken {
 		return nil
@@ -60,14 +89,14 @@ func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
 }
 
-func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
+func newProbeImageCommand(stdout, stderr io.Writer, vwsdPath, agentPreload string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
 		Short:  "run the worker image's checks: the image build's launch probes, or the daemon's boot run (LEGION_IMAGE_PROBE_RUN=boot)",
 		Hidden: true,
 	}
 	flags := cmd.Flags()
-	f := &probeImageFlags{}
+	f := &probeImageFlags{vwsdPath: vwsdPath, agentPreload: agentPreload}
 	flags.StringVar(&f.omp, "omp", "", "the OMP executable to probe (default: $LEGION_OMP_PATH)")
 	flags.StringVar(&f.contract, "daemon-api-version", strconv.Itoa(api.DaemonAPIVersion()),
 		"the daemon API contract the image's pi-legion must declare (the daemon's probe Sandbox passes its own)")
@@ -83,7 +112,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&f.roleReferences, "role-references", "", "the task agents and skills the daemon's own role prompts name, resolved in place of the role prompts this binary embeds")
 	flags.StringVar(&f.roleNamespaces, "role-namespaces", "", "run one role generation's namespaces (legion launcher role-init) over a layout of its own in this directory, on a volume of its own, and refuse when it fails; its home is an empty directory there, not the image's (the probe Sandbox passes it)")
 	flags.StringVar(&f.testPostgres, "test-postgres", "", "prove the pod's own test database in this directory — the image's legion-testpg checked and started, a database made and dropped through LEGION_TEST_PG_DSN, and the server stopped — and refuse when it fails (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.test_postgres; the image build does not)")
-	flags.BoolVar(&f.virtualWorkspace, "virtual-workspace", false, "refuse an image whose jj takes no --working-copy on jj workspace add, the option every virtual workspace is registered with (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.sandbox.virtual; the image build does not)")
+	flags.BoolVar(&f.virtualWorkspace, "virtual-workspace", false, "require the virtual sidecar executable, jj's --working-copy option, and Oh My Pi's --session-id (the probe Sandbox passes this flag for deployments that set runtime.kubernetes.sandbox.virtual)")
 	flags.Var(&f.roleOverlays, strings.TrimPrefix(bootprobe.RoleConfigFilesFlag, "--"), "<role>=<file>[:<file>…]: one whole PI_CONFIG_FILES tail of a role (role_config_files, and the overlays of one arm of one declared experiment), read after the environment's PI_CONFIG_FILES as that role's Oh My Pi starts on it; repeatable, once per role per arm, and each occurrence is read on its own (the probe Sandbox passes it)")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int { return runProbeImage(ctx, f, args, stdout, stderr) })
 	return cmd
@@ -92,6 +121,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
 	roleReferences, roleNamespaces, testPostgres                                          string
+	vwsdPath, agentPreload                                                                string
 	podSafety, skipAgentModels, skipBrowser, virtualWorkspace                             bool
 	probeBudget                                                                           time.Duration
 	roleOverlays                                                                          roleConfigFilesFlag
@@ -137,7 +167,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if f.roleNamespaces != "" {
 		self, err := os.Executable()
 		if err == nil {
-			err = launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version")
+			err = errors.Join(launcher.CheckRoleNamespaces(f.roleNamespaces, self, "version"), launcher.CheckAgentPreload(f.agentPreload))
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
@@ -230,9 +260,14 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		} else {
 			err = checkVirtualWorkingCopy(ctx, jj.runner(workspace.CommandTimeout, tools), workDir)
 		}
+		if err == nil {
+			err = checkVwsd(ctx, f.vwsdPath)
+		}
 		switch {
 		case err != nil && ctx.Err() != nil:
 			noVerdict = append(noVerdict, "virtual workspace: "+err.Error())
+			_, _ = fmt.Fprintln(stderr, bootprobe.NoVerdictLine(noVerdict))
+			return bootprobe.NoVerdictExit
 		case err != nil:
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1
@@ -317,7 +352,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
 	}
-	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD))
+	var marks []string
+	if f.virtualWorkspace {
+		marks = append(marks, bootprobe.VwsdRunnableMark)
+	}
+	_, _ = fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD, marks...))
 	return 0
 }
 

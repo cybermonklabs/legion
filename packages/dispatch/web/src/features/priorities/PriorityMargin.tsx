@@ -1,7 +1,7 @@
+import type { PriorityAct } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode } from "react";
 import { priorityHistoryQuery } from "../../api/queries";
-import type { PriorityAct } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";

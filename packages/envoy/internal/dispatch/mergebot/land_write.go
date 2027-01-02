@@ -53,6 +53,9 @@ type LandReads interface {
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// ChecksAt reads, at the commit sha, the newest check run of each of names from each App, and
+	// the newest status of each context, for the GitHub tester's landing proof.
+	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error)
 }
 
 type HeadCheck struct {
@@ -77,7 +80,14 @@ const (
 	MergeDrained       = "drained"
 )
 
-var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
+// KnownMergeAction reports whether action is one that the merge journal writes.
+func KnownMergeAction(action string) bool {
+	switch action {
+	case MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained:
+		return true
+	}
+	return false
+}
 
 const (
 	RefusedByGitHub         = "github_refused"
@@ -196,10 +206,17 @@ type LandStore interface {
 	Drained(ctx context.Context, repo, drainID string) (bool, error)
 	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
-	FailLanding(context.Context, string, uuid.UUID, string) error
+	// FailLanding stops a landing and records the departures that end it in one durable write.
+	FailLanding(context.Context, string, uuid.UUID, string, ...StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
-	RecordLandingDeparture(context.Context, StagingLeft) error
+	PauseLanding(context.Context, string, uuid.UUID, string) error
+	// RecordLandingDeparture records each departure from a landing in one transaction, so a
+	// member and the stack layers above it leave together or not at all.
+	RecordLandingDeparture(context.Context, ...StagingLeft) error
+	// LandingDepartures is, by number, the head of each member that left staging's landing alone
+	// (proveGroupTargets), also after the landing fails.
+	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

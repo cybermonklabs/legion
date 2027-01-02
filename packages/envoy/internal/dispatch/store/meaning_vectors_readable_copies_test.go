@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -178,7 +177,7 @@ func TestADeletedDirectMessageDeletesFromNoPartition(t *testing.T) {
 			`insert into issues (key, project_key, number, title, created_by, rank)
 				values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009');
 			 insert into messages (id, issue_key, author, body) values ('` + message + `', 'LABL-9', '{"kind":"user","id":"alice"}', 'Message')`,
-			`delete from messages where id = '` + message + `'; delete from issues where key = 'LABL-9'`, true},
+			`delete from messages where id = '` + message + `'; delete from comments where id = '` + message + `'; delete from issues where key = 'LABL-9'`, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -360,7 +359,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 					t.Fatalf("the worker's vector write: %v", err)
 				}
 			} else {
-				workerPID := worker.Conn().PgConn().PID()
+				workerPID := BackendPID(worker)
 				testwait.Until(t, "the worker's vector write to wait on a lock the hide holds", func() (string, bool) {
 					var wait string
 					if err := db.Pool.QueryRow(ctx, `select coalesce(wait_event_type, '') from pg_stat_activity where pid = $1`, workerPID).Scan(&wait); err != nil {
@@ -378,8 +377,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 				workerErr = <-wrote
 			}
 			deadlocked := func(err error) bool {
-				var pgErr *pgconn.PgError
-				return errors.As(err, &pgErr) && pgErr.Code == "40P01"
+				return ReadSQLState(err).Is(pgerrcode.DeadlockDetected)
 			}
 			if control {
 				if !deadlocked(deleted) && !deadlocked(workerErr) {

@@ -1,8 +1,11 @@
-import type { RoleScopeKind, SessionListLacks } from "@legion/contracts/envoy-native";
+import type { SessionListLacks } from "@legion/contracts/envoy-native";
 import {
   decodeProjectRecord,
   encodeProjectRecord,
   fitted,
+  holds,
+  type OpenWord,
+  openWords,
   type ProjectLoss,
   type ProjectLosses,
   type ProjectRecord,
@@ -18,16 +21,26 @@ import type { HeardList, SessionUnder } from "./session-rights";
 
 const LOSS_KEPT_MS = 72 * 60 * 60_000;
 
-const HOLD_UNNAMED: readonly RoleScopeKind[] = ["all", "person", "public"];
-
 export interface SessionProjects {
   readonly record: ProjectLosses;
+  /** @internal The host gives the record back at a start. */
+  readonly isKept: boolean;
   readonly isUnsaved: boolean;
   readonly notices: readonly SessionWord[];
   readonly since: number;
+  /** @internal The projects of the last rights under which a list was stored, where those name them. */
+  readonly last?: readonly string[] | undefined;
+  /** @internal The host has heard that these are gone, and gets nothing of them. */
+  readonly blocked: ReadonlySet<string>;
+  /** @internal The words of dropped pages and copies. Each has blocked its project, and nothing of it is saved. */
+  readonly early: readonly OpenWord[];
+  /** @internal The open words that were saved before the sign-in that is out for them. */
+  readonly asked?: ReadonlySet<string> | undefined;
+  /** @internal The open words whose sign-in stands, until a list is stored under it. */
+  readonly signed: ReadonlySet<string>;
 }
 
-interface ListLosses extends NewsQueue {
+export interface ListLosses extends NewsQueue {
   readonly projects: SessionProjects;
 }
 
@@ -39,12 +52,34 @@ export function newProjects(
     projectRecord === undefined || projectRecord === "none" || projectRecord === "lost"
       ? projectRecord
       : decodeProjectRecord(projectRecord);
-  if (typeof known === "object") return { record: known, isUnsaved: false, notices: [], since };
+  const record = typeof known === "object" ? known : { losses: [] };
   return {
-    record: { losses: [] },
-    isUnsaved: known !== undefined,
+    record,
+    isKept: known !== undefined,
+    isUnsaved: known !== undefined && typeof known !== "object",
     notices: known === "lost" ? [{ kind: "mail-may-be-missing" }] : [],
     since,
+    last: record.projects,
+    blocked: new Set(
+      record.losses.flatMap(({ project, told, until }) =>
+        project !== undefined && told && until === undefined ? [project] : []
+      )
+    ),
+    early: [],
+    signed: new Set(openWords(record).map(({ id }) => id)),
+  };
+}
+
+/** @internal What is over for 72 hours leaves the record. */
+export function recent(record: ProjectLosses, now: number): ProjectLosses {
+  const isKept = (at: number | undefined): boolean => at === undefined || at + LOSS_KEPT_MS > now;
+  const { words } = record;
+  return {
+    ...record,
+    losses: record.losses.filter(({ until }) => isKept(until)),
+    ...(words === undefined
+      ? {}
+      : { words: words.filter((word) => isKept("closedAt" in word ? word.closedAt : undefined)) }),
   };
 }
 
@@ -72,6 +107,12 @@ export function takeOtherList<S extends ListLosses>(
   return context_id === own?.context_id ? projectsBack(next, own, heardAt) : next;
 }
 
+/** @internal The words whose sign-in is still to say how their project stands. */
+export const unsettled = ({ early, record }: SessionProjects): readonly OpenWord[] => [
+  ...openWords(record),
+  ...early,
+];
+
 export function projectsBack<S extends ListLosses>(
   state: S,
   own: SessionUnder | undefined,
@@ -79,22 +120,20 @@ export function projectsBack<S extends ListLosses>(
 ): S {
   const rights = own?.rights;
   const { record, notices } = state.projects;
+  const open = new Set(unsettled(state.projects).map(({ project }) => project));
   const isBack = ({ project, until }: ProjectLoss): boolean =>
     rights !== undefined &&
     until === undefined &&
-    (project === undefined ||
-      HOLD_UNNAMED.includes(rights.scope) ||
-      rights.projects.includes(project));
+    (project === undefined || (holds(rights, project) && !open.has(project)));
   const back = record.losses.filter(isBack);
   if (back.length === 0) return state;
-  const losses = record.losses
-    .filter(({ until }) => until === undefined || until + LOSS_KEPT_MS > now)
-    .map((loss) => (isBack(loss) ? { ...loss, until: now } : loss));
+  const kept = recent(record, now);
+  const losses = kept.losses.map((loss) => (isBack(loss) ? { ...loss, until: now } : loss));
   return {
     ...state,
     projects: {
       ...state.projects,
-      record: { ...record, losses },
+      record: { ...kept, losses },
       isUnsaved: true,
       notices: [
         ...notices,

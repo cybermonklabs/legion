@@ -2,6 +2,7 @@ import {
   isPendingPictureAddress,
   pendingPictureAddress,
 } from "@legion/contracts/dispatch-text-rules";
+import { uuidV4 } from "@legion/contracts/ids";
 import { Fragment, type Node, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
@@ -14,7 +15,6 @@ import {
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import { uuidV4 } from "./editor/schema/uuid";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
 
 export interface PendingPicture {
@@ -28,6 +28,7 @@ export interface FileInsertion {
 }
 
 export interface EditorInsertHost {
+  readonly menus: boolean;
   receiveFiles(insertions: readonly FileInsertion[]): void;
 }
 
@@ -42,6 +43,10 @@ const insertHosts = new WeakMap<EditorView, EditorInsertHost>();
 
 export function insertHostOf(view: EditorView): EditorInsertHost | undefined {
   return insertHosts.get(view);
+}
+
+export function insertMenusOf(view: EditorView): boolean {
+  return insertHosts.get(view)?.menus === true;
 }
 
 export function setEditorInsertHost(view: EditorView, host: EditorInsertHost | null): void {

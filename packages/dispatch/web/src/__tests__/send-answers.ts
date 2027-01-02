@@ -1,6 +1,31 @@
 import { type Mock, mock, spyOn } from "bun:test";
-import type { CommentBodyInput, CommentBodyV2, MarkV2 } from "@legion/contracts/dispatch-api-v2";
-
+import type {
+  AnswerAskInput,
+  ArtifactReview,
+  Ask,
+  Comment,
+  CommentWithTrees,
+  CreateCommentInput,
+  InboxDismissRequest,
+  InboxDismissResponse,
+  InboxReadRequest,
+  InboxReadResponse,
+  InboxTypedDismissRequest,
+  InboxTypedReadRequest,
+  Issue,
+  UpdateIssueInput,
+  UserAgentState,
+  UserAgentStateInput,
+  UserIssueState,
+} from "@legion/contracts";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  DirectPostInput,
+  MarkV2,
+  PatchPriorityInput,
+  Priority,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   ApiError,
   api,
@@ -11,28 +36,6 @@ import {
   type WriteRequest,
 } from "../api/client";
 import type { Body, Result } from "../api/paths";
-import type {
-  AnswerAskInput,
-  ArtifactReview,
-  Ask,
-  Comment,
-  CreateAgentMessageInput,
-  CreateCommentInput,
-  InboxDismissRequest,
-  InboxDismissResponse,
-  InboxReadRequest,
-  InboxReadResponse,
-  InboxTypedDismissRequest,
-  InboxTypedReadRequest,
-  Issue,
-  Message,
-  PatchPriorityInput,
-  Priority,
-  UpdateIssueInput,
-  UserAgentState,
-  UserAgentStateInput,
-  UserIssueState,
-} from "../api/types";
 
 export interface SendAnswers {
   readonly answer: <R extends WriteRequest>(
@@ -130,7 +133,7 @@ export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/
 export const answerPriorityPatches = () =>
   answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
     "PATCH",
-    "/api/v1/priorities/*"
+    "/api/v2/priorities/*"
   );
 
 export const PRIORITY_TITLE_CHANGED = new ApiError(409, {
@@ -200,10 +203,25 @@ export const answerAskDeclines = () =>
     "/api/v1/asks/*/decline"
   );
 
-export const answerArtifactReviews = () =>
+type ReviewBody = Omit<CreateArtifactReviewInput, "version">;
+
+export const answerVersionReviews = () =>
   answerRoute<
-    (id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) => Promise<ArtifactReview>
-  >("POST", "/api/v1/artifacts/*/reviews");
+    (id: string, version: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>
+  >("POST", "/api/v1/artifacts/*/versions/*/reviews");
+
+export const answerArtifactReviews = () => {
+  const answer = mock(
+    async (_id: string, _input: ReviewBody, _bounds: WriteBounds) => undefined as never
+  ) as Mock<(id: string, input: ReviewBody, bounds: WriteBounds) => Promise<ArtifactReview>>;
+  answerVersionReviews().mockImplementation((id, version, input, bounds) => {
+    if (!/^[1-9]\d*$/u.test(version)) {
+      return Promise.reject(new Error(`a review of ${id} names version ${version}`));
+    }
+    return answer(id, input, bounds);
+  });
+  return answer;
+};
 
 export type AskSnoozeMark = Pick<MarkV2, "snoozed_until">;
 
@@ -256,10 +274,10 @@ export const answerCommentBodies = () =>
     "/api/v2/comments/*/body"
   );
 
-export const answerAgentMessages = () =>
+export const answerDirectPosts = () =>
   answerRoute<
-    (session: string, input: CreateAgentMessageInput, bounds: WriteBounds) => Promise<Message>
-  >("POST", "/api/v1/agents/*/messages");
+    (session: string, input: DirectPostInput, bounds: WriteBounds) => Promise<CommentWithTrees>
+  >("POST", "/api/v2/agents/*/comments");
 
 export function resetRouteAnswers(): void {
   routes.length = 0;

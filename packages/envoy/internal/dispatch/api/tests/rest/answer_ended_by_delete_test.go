@@ -14,10 +14,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 )
 
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
@@ -49,7 +52,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 	rows := []struct {
 		route                      string
 		recovered, carries, afresh bool
-		upload                     bool
+		upload, advisedAnew        bool
 		write                      func(t *testing.T, letter, match, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func(first *httptest.ResponseRecorder))
 	}{
 		{route: "POST /api/v1/projects/{key}/related, a comment it finds", write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
@@ -65,13 +68,21 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			withdraw := commented(t, match, phrase)
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "TEST", "title": match + " calibration review"}), withdraw
 		}},
-		{route: "POST /api/v1/issues/{key}/asks", write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/issues/{key}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+asker+"/asks", map[string]any{"question": asked(match)}), withdraw
 		}},
-		{route: "POST /api/v1/artifacts/{id}/asks", write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/artifacts/{id}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
+		}},
+		{route: "POST /api/v2/issues/{key}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			withdraw := commented(t, match, phrase)
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/issues/"+asker+"/asks", map[string]any{"question": asked(match)}), withdraw
+		}},
+		{route: "POST /api/v2/artifacts/{id}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			withdraw := commented(t, match, phrase)
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
 		}},
 		{route: "POST /api/v1/artifacts/{id}/edits", write: func(t *testing.T, letter, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
@@ -177,8 +188,8 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				return
 			}
 			if row.upload {
-				landed := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, first)
-				repeat := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, again)
+				landed := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, first)
+				repeat := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, again)
 				if repeat.Artifact.ID != landed.Artifact.ID || repeat.Version.Number != landed.Version.Number {
 					t.Fatalf("the repeat answers artifact %q version %d, want %q version %d",
 						repeat.Artifact.ID, repeat.Version.Number, landed.Artifact.ID, landed.Version.Number)
@@ -191,6 +202,11 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				value, kept := firstMembers[name]
 				carried = carried || kept
 				switch still, present := againMembers[name]; {
+				case row.advisedAnew && name == "advice":
+					if !present || string(still) == string(value) {
+						t.Fatalf("the repeat answers the advice %s, want advice made without the answer the delete ended, not %s", still, value)
+					}
+					askedWithoutTheDeleted(t, first, again)
 				case row.afresh && kept && string(still) != string(value):
 					t.Fatalf("the repeat answers the first answer's %s as %s, want %s: the delete withdrew nothing of it", name, still, value)
 				case !row.afresh && present:
@@ -201,6 +217,44 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				t.Fatalf("the first answer carries a member of %v: %t, want %t: %s", core.ReplayKeptMembersForTest, carried, row.carries, first.Body.String())
 			}
 		})
+	}
+}
+
+type askAdvised struct {
+	Question string `json:"question"`
+	Advice   struct {
+		Suggestions *struct {
+			Outcome string          `json:"outcome"`
+			Related json.RawMessage `json:"related"`
+			Missing string          `json:"missing"`
+		} `json:"suggestions"`
+	} `json:"advice"`
+}
+
+func askedWithoutTheDeleted(t *testing.T, first, again *httptest.ResponseRecorder) {
+	t.Helper()
+	asked, repeat := apitest.DecodeBody[askAdvised](t, first), apitest.DecodeBody[askAdvised](t, again)
+	var listed []struct {
+		ID string `json:"id"`
+	}
+	if asked.Advice.Suggestions != nil {
+		_ = json.Unmarshal(asked.Advice.Suggestions.Related, &listed)
+	}
+	if asked.Question == "" || len(listed) == 0 || listed[0].ID == "" {
+		t.Fatalf("the first answer: %s, want its question and a related item, so this row can fail", first.Body.String())
+	}
+	if repeat.Question != asked.Question {
+		t.Fatalf("the repeat asks %q, want the question asked, %q", repeat.Question, asked.Question)
+	}
+	made := repeat.Advice.Suggestions
+	if made == nil || string(made.Related) != "[]" || made.Outcome != searchkit.RelatedNotMade || made.Missing != searchkit.ReplayedSuggestions().Missing {
+		t.Fatalf("the repeat's suggestions: %s, want no related item, %q, and why none was made: %q",
+			again.Body.String(), searchkit.RelatedNotMade, searchkit.ReplayedSuggestions().Missing)
+	}
+	for _, item := range listed {
+		if strings.Contains(again.Body.String(), item.ID) {
+			t.Fatalf("the repeat names %s, which its first answer listed as related and a delete ended: %s", item.ID, again.Body.String())
+		}
 	}
 }
 
@@ -232,7 +286,7 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			message := apitest.CreateIssueMessage(t, handler, holder.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 			return related(t, match), func() (string, string) {
 				apitest.DeleteIssueMessage(t, handler, message.ID, "alice")
-				return "messages", message.ID
+				return "comments", message.ID
 			}
 		}},
 		{"a version a delete renamed: a rename of the document an accept named a version of", func(t *testing.T, letter, phrase string) (func(string) *httptest.ResponseRecorder, func() (string, string)) {
@@ -650,15 +704,15 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 		{"no text", ``, nil, nil},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
-			holdings := api.AnswerHoldingsOfForTest([]byte(row.answer))
-			versions := make([]string, len(api.AnswerHoldingsVersionNumbersForTest(&holdings)))
-			for index, number := range api.AnswerHoldingsVersionNumbersForTest(&holdings) {
-				versions[index] = fmt.Sprintf("%s@%d", api.AnswerHoldingsVersionDocumentsForTest(&holdings)[index], number)
+			holdings := requestkit.AnswerHoldingsOfForTest([]byte(row.answer))
+			versions := make([]string, len(requestkit.AnswerHoldingsVersionNumbersForTest(&holdings)))
+			for index, number := range requestkit.AnswerHoldingsVersionNumbersForTest(&holdings) {
+				versions[index] = fmt.Sprintf("%s@%d", requestkit.AnswerHoldingsVersionDocumentsForTest(&holdings)[index], number)
 			}
-			slices.Sort(api.AnswerHoldingsIdsForTest(&holdings))
+			slices.Sort(requestkit.AnswerHoldingsIdsForTest(&holdings))
 			slices.Sort(versions)
-			if !slices.Equal(api.AnswerHoldingsIdsForTest(&holdings), row.ids) || !slices.Equal(versions, row.versions) {
-				t.Fatalf("%s holds ids %v and versions %v, want %v and %v", row.answer, api.AnswerHoldingsIdsForTest(&holdings), versions, row.ids, row.versions)
+			if !slices.Equal(requestkit.AnswerHoldingsIdsForTest(&holdings), row.ids) || !slices.Equal(versions, row.versions) {
+				t.Fatalf("%s holds ids %v and versions %v, want %v and %v", row.answer, requestkit.AnswerHoldingsIdsForTest(&holdings), versions, row.ids, row.versions)
 			}
 		})
 	}
@@ -674,9 +728,9 @@ func TestAKeptAnswerIsReadWithoutACopyOfItsNestedValues(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	holdings := api.AnswerHoldingsOfForTest(answer)
+	holdings := requestkit.AnswerHoldingsOfForTest(answer)
 	runtime.ReadMemStats(&after)
-	if ids := api.AnswerHoldingsIdsForTest(&holdings); !slices.Equal(ids, []string{comment}) {
+	if ids := requestkit.AnswerHoldingsIdsForTest(&holdings); !slices.Equal(ids, []string{comment}) {
 		t.Fatalf("the answer holds ids %v, want %s", ids, comment)
 	}
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= uint64(len(answer)) {

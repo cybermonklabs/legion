@@ -117,12 +117,17 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-208-reviewer",
+          "lastMovedAt": "2126-09-22T17:24:00Z",
           "phaseEntryRole": "reviewer",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -326,7 +331,7 @@
     "provider_keys": [],
     "worker_boot_timeout_seconds": 120,
     "worker_rpc_timeout_seconds": 5,
-    "worker_stop_timeout_seconds": 10,
+    "worker_stop_timeout_seconds": 20,
     "tree_stop_timeout_seconds": 60,
     "slow_command_timeout_seconds": 300,
     "probe_interval_seconds": 30,

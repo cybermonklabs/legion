@@ -1,18 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
-import { displayTree } from "../../__tests__/display-trees";
-import { realClock, settle } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
-import { answerIssueComments } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   Artifact,
   ArtifactText,
@@ -25,7 +11,20 @@ import type {
   IssueAskRow,
   IssueDecisions,
   ReferenceTarget,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { quietConsoleError } from "../../__tests__/act-warnings";
+import { displayTree } from "../../__tests__/display-trees";
+import { realClock, settle } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { lateEndings } from "../../__tests__/late-endings";
+import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { answerIssueComments } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -823,60 +822,72 @@ test("a refused read of the statements' names says so with a Retry, keeps every 
     names.mockRestore();
   }
 });
-test("a Keep the reader stopped says it may have been made, not a message's words", async () => {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
-  const keep = spyOn(api, "keepDecision").mockRejectedValue(
-    new NetworkError("/api/v1/decisions/keep", new TypeError("Failed to fetch"))
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    renderPanel(queryClient);
-    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    jest.useFakeTimers();
-    await userOnFakeClock().click(within(waiting).getByRole("button", { name: "Keep" }));
-    await stopTheLateWrite(queryClient);
-    expect(within(waiting).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
-        anew: "Pressing Keep again sends a new Keep.",
-      })
+test.each(lateEndings)(
+  "a Keep %s says it may have been made, not a message's words",
+  async (_ending, { end, stopped }) => {
+    const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
+    const keep = spyOn(api, "keepDecision").mockRejectedValue(
+      new NetworkError("/api/v1/decisions/keep", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    queryClient.clear();
-    read.mockRestore();
-    keep.mockRestore();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      renderPanel(queryClient);
+      const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+      jest.useFakeTimers();
+      await userOnFakeClock().click(within(waiting).getByRole("button", { name: "Keep" }));
+      await end(queryClient, keep);
+      expect(within(waiting).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
+          anew: "Pressing Keep again sends a new Keep.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      queryClient.clear();
+      read.mockRestore();
+      keep.mockRestore();
+    }
   }
-});
+);
 
-test("a change the reader stopped says it may have been posted, not a message's words", async () => {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
-  const comment = answerIssueComments().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
-  );
-  const text = spyDecisionsText();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    renderPanel(queryClient);
-    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    await user.click(within(waiting).getByRole("button", { name: "Change" }));
-    const composer = within(waiting).getByRole("form", { name: "Change Store notices in a table" });
-    await user.click(within(composer).getByLabelText("Your change"));
-    await user.paste("Use a queue instead.");
-    await user.click(within(composer).getByRole("button", { name: "Send change" }));
-    await stopTheLateWrite(queryClient);
-    expect(within(composer).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
+test.each(lateEndings)(
+  "a change %s says it may have been posted, not a message's words",
+  async (_ending, { end, stopped }) => {
+    const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
+    const comment = answerIssueComments().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1/comments", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    queryClient.clear();
-    read.mockRestore();
-    comment.mockRestore();
-    text.mockRestore();
+    const text = spyDecisionsText();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      renderPanel(queryClient);
+      const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await user.click(within(waiting).getByRole("button", { name: "Change" }));
+      const composer = within(waiting).getByRole("form", {
+        name: "Change Store notices in a table",
+      });
+      await user.click(within(composer).getByLabelText("Your change"));
+      await user.paste("Use a queue instead.");
+      await user.click(within(composer).getByRole("button", { name: "Send change" }));
+      await end(queryClient, comment);
+      expect(within(composer).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your change", "posted", {
+          anew: "Send posts it again as a new comment.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      queryClient.clear();
+      read.mockRestore();
+      comment.mockRestore();
+      text.mockRestore();
+    }
   }
-});
+);
 
 function waitingView(fields: Partial<DecisionEntry> & Pick<DecisionEntry, "text">): IssueDecisions {
   return {

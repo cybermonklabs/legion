@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `GET /agents/{session_id}/comments` and `GET /agents/{session_id}/messages` ask for the parties
+  of each direct post they list and count, as the read of one post by its id does. While a project
+  is private, a session whose conversation the caller may not read answers an empty list with a
+  count of 0. A post to a session that the caller may not see, or that Dispatch does not know,
+  then answers its attempt pending and names no recipient, and a repeat under its
+  `Idempotency-Key` answers the same after the attempt has settled. A repeat of a direct post
+  answers the block it replies to only where the caller may read the conversation.
+time: 2026-12-31T06:00:00Z
+custom:
+    Issue: INFRA-9373

@@ -411,8 +411,9 @@ func readKilledIssueState(t *testing.T, pair *dispatchPair, path, issue string, 
 		       k.status is null and k.headers is null and k.response is null,
 		       k.committed_at is not null, k.recovery, i.status, i.last_seq, i.closed_at,
 		       coalesce((select jsonb_agg(jsonb_build_object(
-		           'id', m.id, 'body', m.body, 'author', m.author, 'target', m.target, 'in_reply_to', m.in_reply_to)
-		           order by m.id) from messages m where m.issue_key = i.key), '[]'::jsonb),
+		           'id', c.id, 'body', c.body, 'author', c.author, 'reply_to', c.reply_to,
+		           'mentioned', (select count(*) from comment_mentions m where m.comment_id = c.id))
+		           order by c.id) from comments c where c.issue_key = i.key), '[]'::jsonb),
 		       coalesce((select jsonb_agg(jsonb_build_object(
 		           'id', e.id, 'seq', e.seq, 'type', e.type, 'payload', e.payload)
 		           order by e.seq) from events e where e.issue_key = i.key and e.seq > $3
@@ -430,22 +431,16 @@ func requireKilledIssueStateCommit(t *testing.T, state killedIssueState, issue s
 	var point struct {
 		Finished bool            `json:"finished"`
 		Answer   json.RawMessage `json:"answer"`
-		Sweeps   []struct {
-			Issue string      `json:"issue"`
-			Actor model.Actor `json:"actor"`
-		} `json:"sweeps"`
 	}
-	if err := json.Unmarshal(state.recovery, &point); err != nil || !point.Finished || len(point.Answer) == 0 ||
-		len(point.Sweeps) != 1 || point.Sweeps[0].Issue != issue || point.Sweeps[0].Actor.Kind != "user" ||
-		point.Sweeps[0].Actor.ID != dispatchTestLogin {
-		t.Fatalf("completed state recovery = %s (%v), want the original answer and this caller's close-sweep metadata", state.recovery, err)
+	if err := json.Unmarshal(state.recovery, &point); err != nil || !point.Finished || len(point.Answer) == 0 {
+		t.Fatalf("completed state recovery = %s (%v), want the original answer", state.recovery, err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(state.recovery, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, messageRecovery := fields["message_id"]; messageRecovery {
-		t.Fatalf("the reason bound a separate message recovery: %s", state.recovery)
+	if _, commentRecovery := fields["comment_id"]; commentRecovery {
+		t.Fatalf("the reason bound a separate comment recovery: %s", state.recovery)
 	}
 	var answer struct {
 		Issue   model.Issue `json:"issue"`
@@ -472,13 +467,13 @@ func requireKilledIssueStateCommit(t *testing.T, state killedIssueState, issue s
 	var notes []struct {
 		Body      string          `json:"body"`
 		Author    model.Actor     `json:"author"`
-		Target    json.RawMessage `json:"target"`
-		InReplyTo json.RawMessage `json:"in_reply_to"`
+		ReplyTo   json.RawMessage `json:"reply_to"`
+		Mentioned int             `json:"mentioned"`
 	}
 	if err := json.Unmarshal(state.notes, &notes); err != nil || len(notes) != 1 || notes[0].Body != reason ||
 		notes[0].Author.Kind != "user" || notes[0].Author.ID != dispatchTestLogin ||
-		string(notes[0].Target) != "null" || string(notes[0].InReplyTo) != "null" {
-		t.Fatalf("durable reason messages = %s (%v), want one ordinary untargeted caller-authored reason", state.notes, err)
+		string(notes[0].ReplyTo) != "null" || notes[0].Mentioned != 0 {
+		t.Fatalf("durable reason comments = %s (%v), want one ordinary caller-authored reason addressed to nobody", state.notes, err)
 	}
 	var events []struct {
 		ID      int64                      `json:"id"`

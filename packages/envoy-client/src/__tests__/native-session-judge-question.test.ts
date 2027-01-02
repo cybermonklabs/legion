@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Bench, list, start } from "../../test/native/session-judge/cases";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const missing = "follows: an owed sign-in waits for an unrelated save";
 

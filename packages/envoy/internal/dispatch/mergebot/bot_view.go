@@ -140,6 +140,12 @@ func (c *TakeCache) readAt(key takeKey, head string) []string {
 type ViewStore interface {
 	InFlightMembers(ctx context.Context, repo string) ([]mergewindow.HeadRef, error)
 	ExcludedHeads(ctx context.Context, repo string, candidates []Member) (map[int][]string, error)
+	StagingMemberCooldowns(ctx context.Context, repo string, members []Member) (map[int]StagingCooldown, error)
+	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
+	// design gate are computed from: its newest event, its newest design-gate change, the newest
+	// write of its plan, of a run of one of its acceptance steps or of a step that names a pull
+	// request, the open heads of repo the gate places for it by explicit claims, and the steps its
+	// project gates for it. An issue Dispatch holds no row of is left out.
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 }
 
@@ -178,9 +184,13 @@ func (v View) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.B
 	if err != nil {
 		return nil, fmt.Errorf("read the excluded heads: %w", err)
 	}
+	cooldowns, err := v.Store.StagingMemberCooldowns(ctx, s.Repo, candidates)
+	if err != nil {
+		return nil, fmt.Errorf("read the retry deadlines: %w", err)
+	}
 	var excluded []mergewindow.HeadRef
 	for _, c := range candidates {
-		if slices.Contains(excludedHeads[c.Number], c.Head) {
+		if slices.Contains(excludedHeads[c.Number], c.Head) || cooldowns[c.Number].Active {
 			excluded = append(excluded, mergewindow.HeadRef{Number: c.Number, Head: c.Head})
 		}
 	}
@@ -390,8 +400,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 
 func factWords(fact string) string {
 	switch fact {
-	case LeftOutFactRank:
-		return "delivery rank"
 	case LeftOutFactIssueResults:
 		return "Dispatch results of the issue"
 	case LeftOutFactDefaultBranch:

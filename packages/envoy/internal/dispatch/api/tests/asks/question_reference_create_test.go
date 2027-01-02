@@ -29,7 +29,7 @@ func TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new ask citing a question")
 
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Does #q1 settle this?", "actor": apitest.SessionActor(),
 	})
 	if created.Code != http.StatusCreated {
@@ -93,7 +93,7 @@ func TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec(t *testi
 	handler, database, issue, question := settledQuestionFixture(t, "A new message citing a question")
 
 	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Answered by #q1."}, "alice")
-	if edges := apitest.QuestionEdges(t, database, "message", message.ID, question); edges != 1 {
+	if edges := apitest.QuestionEdges(t, database, "comment", message.ID, question); edges != 1 {
 		t.Fatalf("the new message's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }

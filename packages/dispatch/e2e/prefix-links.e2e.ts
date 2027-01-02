@@ -8,7 +8,7 @@ import {
   getArtifactText,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
-import { sql } from "./psql";
+import { insertItems } from "./hand-written-rows";
 import {
   ANCHOR,
   conversationTurn,
@@ -30,9 +30,9 @@ function short(id: string): string {
 
 async function twinComment(id: string, body: string): Promise<string> {
   const twin = `${short(id)}-1111-4111-8111-111111111111`;
-  await sql(
+  await insertItems(
     `create temporary table twin_comment as select * from comments where id = '${id}'`,
-    `update twin_comment set id = '${twin}', body = '${body}', created_at = now()`,
+    `update twin_comment set id = '${twin}', body = '${body}', created_at = now(), node_kind = null, node_address = null`,
     "insert into comments select * from twin_comment",
     "drop table twin_comment"
   );
@@ -63,20 +63,25 @@ test("an item address that writes its id short opens the item and is replaced by
 }) => {
   const world = await seedReferenceWorld();
   const rows = [
-    { kind: "ask" as const, segment: "asks", shown: "Which cache backs the rollout?" },
-    { kind: "comment" as const, segment: "comments", shown: "The rollout waits on the cache." },
-    { kind: "message" as const, segment: "messages", shown: "The cache is warm now." },
-  ];
+    { kind: "ask", segment: "asks", shown: "Which cache backs the rollout?", turn: "ask" },
+    {
+      kind: "comment",
+      segment: "comments",
+      shown: "The rollout waits on the cache.",
+      turn: "comment",
+    },
+    { kind: "message", segment: "messages", shown: "The cache is warm now.", turn: "comment" },
+  ] as const;
 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    for (const { kind, segment, shown } of rows) {
+    for (const { kind, segment, shown, turn } of rows) {
       const whole = world.items[kind].id;
       const path = (id: string) => `/issues/${world.host.key}/${segment}/${id}`;
       await page.goto(path(short(whole)));
       await expect(page, kind).toHaveURL(path(whole));
-      await expect(conversationTurn(page, kind, whole), kind).toContainText(shown);
+      await expect(conversationTurn(page, turn, whole), kind).toContainText(shown);
     }
   } finally {
     await context.close();

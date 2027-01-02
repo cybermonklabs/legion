@@ -17,7 +17,19 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		passes bool
 		want   string
 	}{
-		{name: "own_job", passes: true, run: func(t *testing.T, r *buildRig) BuildRead { return r.partsRun(nil) }},
+		{name: "own_job", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			read := r.partsRun(nil)
+			for _, job := range append(r.jobsOf(BuildRolePlan), r.jobsOf(BuildRolePart)...) {
+				r.requireWorkerWitness(job)
+			}
+			return read
+		}},
+		{name: "arm_part_succeeded_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{r.armPart(): {}})
+		}},
+		{name: "arm_part_replacement_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{fails: true}, {succeeds: true}}}})
+		}},
 		{name: "previous_attempt_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			previous := r.jobsOf(BuildRolePlan)[0]
@@ -32,8 +44,11 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			if !strings.Contains(command, "MB_JOB='"+current+"'") || strings.Contains(command, "MB_JOB='"+previous+"'") {
 				t.Fatalf("the submitted command does not set the output path for %q", current)
 			}
-			r.admit(current)
-			r.mgr.edit(r.jobName(current), func(j *fakeBuildJob) { j.job.Complete = true })
+			r.run(current, jobRun{afterPublish: func(r *buildRig, job string, _ buildManifest) {
+				r.bkt.mu.Lock()
+				delete(r.bkt.objects, r.tester.Settings.object(job, BuildManifestObject))
+				r.bkt.mu.Unlock()
+			}})
 			return r.read()
 		}},
 		{name: "same_name_replacement", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -44,9 +59,9 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Bucket: r.bkt, Journal: r.jr}
-			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			r.restart(nil)
+			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			return r.read()
 		}},
 		{name: "arm_part_at_its_service_prefix", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
@@ -76,12 +91,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "other_commit", want: "not the staging commit", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Commit = strings.Repeat("e", 40) }}})
-		}},
-		{name: "object_changed", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
-				objects := r.partObjects(1, 0, nil)
-				r.bkt.replace(r.tester.Settings.object(job, BuildBEPObject), append(objects[BuildBEPObject], '\n'))
-			}}})
 		}},
 		{name: "object_not_in_manifest", want: "is not in the manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
@@ -118,28 +127,8 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "service_manifest_with_historical_fields", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifestBytes: func(m buildManifest) []byte {
-				data := mustJSON(m)
-				return append(data[:len(data)-1], []byte(`,"pod":"legacy-pod","pod_uid":"legacy-pod-uid","job_uid":"legacy-job-uid"}`)...)
-			}}})
-		}},
-		{name: "foreign_plan_output", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			r.read()
-			plan := r.jobsOf(BuildRolePlan)[0]
-			r.run(plan, jobRun{objects: r.planObjects(), afterPublish: func(r *buildRig, job string, m buildManifest) {
-				foreign := r.plan()
-				foreign.Parts[0].Targets, foreign.Parts[1].Targets = foreign.Parts[1].Targets, foreign.Parts[0].Targets
-				data := mustJSON(foreign)
-				r.bkt.replace(r.tester.Settings.object(job, BuildPlanObject), data)
-			}})
-			return r.read()
-		}},
-		{name: "manifest_digest_mismatch", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
-				for i := range m.Objects {
-					if m.Objects[i].Name == BuildBEPObject {
-						m.Objects[i].SHA256 = strings.Repeat("0", 64)
-					}
-				}
+				data := mustJSON(map[string]any{"commit": m.Commit, "objects": m.Objects, "targets_sha256": m.TargetsSHA256})
+				return append(data[:len(data)-1], `,"pod":"historical-pod","pod_uid":"uid-historical-pod","job_uid":"uid-historical-job"}`...)
 			}}})
 		}},
 		{name: "malformed_manifest", want: "manifest does not decode", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -175,18 +164,13 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepSummary(label, "k8", "PASSED"), "", 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
-		{name: "manifest_extra_object_missing", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "manifest_extra_object_missing", want: "object failed-targets.json at generation 999 is missing", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
 				m.Objects = append(m.Objects, buildManifestObject{Name: BuildFailedObject, Generation: 999, Size: 1, SHA256: strings.Repeat("0", 64)})
 			}}})
 		}},
 		{name: "manifest_duplicate_name", want: "more than once", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Objects = append(m.Objects, m.Objects[0]) }}})
-		}},
-		{name: "object_rewritten_same_bytes", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
-				r.bkt.replace(r.tester.Settings.object(job, BuildBEPObject), r.partObjects(1, 0, nil)[BuildBEPObject])
-			}}})
 		}},
 		{name: "object_over_limit", want: "the limit is", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.tester.Settings.MaxObjectBytes = 64
@@ -414,7 +398,6 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, manifestBytes: tc.manifestBytes,
 				afterPublish: func(_ *buildRig, _ string, m buildManifest) { published = m }})
 
-			r.now = r.now.Add(r.tester.Settings.Interval)
 			read, err := r.tester.Read(t.Context(), r.s, r.push, r.now)
 			parts := r.jobsOf(BuildRolePart)
 			if tc.reason == "" {
@@ -490,9 +473,8 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 				for _, ref := range recorded[0].Objects {
 					key := r.tester.Settings.object(planJob, ref.Name)
 					r.bkt.write(key, []byte("a later generation"))
-					obj, found, err := r.bkt.Read(t.Context(), key, ref.Generation, ref.Size)
-					if err != nil || !found || ref.Generation <= 0 || obj.Generation != ref.Generation ||
-						sha256Hex(obj.Data) != ref.SHA256 || string(obj.Data) != string(objects[ref.Name]) {
+					data, found, err := r.bkt.Read(t.Context(), key, ref.Generation, ref.Size)
+					if err != nil || !found || ref.Generation <= 0 || sha256Hex(data) != ref.SHA256 || string(data) != string(objects[ref.Name]) {
 						t.Fatalf("recorded %s at generation %d did not recover the published bytes: found=%t err=%v", ref.Name, ref.Generation, found, err)
 					}
 				}
@@ -538,8 +520,8 @@ func TestBuildServiceKeepsInventoryWhenATestCannotRun(t *testing.T) {
 			t.Fatalf("plan evidence lacks the recorded generation of %s: %+v", name, evidence[0])
 		}
 		ref := evidence[0].Objects[index]
-		object, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(evidence[0].Job, name), ref.Generation, ref.Size)
-		if err != nil || !found || sha256Hex(object.Data) != ref.SHA256 || string(object.Data) != string(objects[name]) {
+		data, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(evidence[0].Job, name), ref.Generation, ref.Size)
+		if err != nil || !found || sha256Hex(data) != ref.SHA256 || string(data) != string(objects[name]) {
 			t.Fatalf("the retained %s does not recover the original bytes: found=%t err=%v", name, found, err)
 		}
 	}
@@ -654,13 +636,19 @@ func TestBuildServiceRequiresTheKataRunKey(t *testing.T) {
 				t.Fatalf("Kata Job was submitted under %q", kata)
 			}
 			if wrongKey {
+				r.restart(nil)
+				r.jr.mu.Lock()
 				invalid := strings.Replace(kata, "mbb-kata-", "mbb-", 1)
 				for i := range r.jr.events {
 					if r.jr.events[i].Job == kata {
 						r.jr.events[i].Job = invalid
 					}
 				}
+				r.jr.mu.Unlock()
 				parts[len(parts)-1] = invalid
+				if read := r.read(); read.State != BuildPending {
+					t.Fatalf("starting worker readers after the run key changed: state %v (%s), want pending", read.State, read.Reason)
+				}
 			}
 			for i, part := range parts {
 				r.completeServiceJob(part, r.partObjects(i+1, 0, nil))

@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,13 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
@@ -40,19 +41,10 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 	_, artifactID := pair.b.createIssueIn(t, project, "Only the owner answers", "Initial paragraph.")
 	browserA := currentRoomProofBrowser(t, pair.a, artifactID, dispatchTestLogin)
 	aID, bID, cID := roleProcessID(t, pair.a), roleProcessID(t, pair.b), roleProcessID(t, c)
-	var fenced bool
-	if err := pair.database.Pool.QueryRow(testwait.Context(t), `select exists(select from pg_attribute where attrelid = 'doc_room_state'::regclass and attname = 'owner' and not attisdropped)`).Scan(&fenced); err != nil {
-		t.Fatal(err)
-	}
-	if fenced {
-		testwait.Until(t, "A to own the document before C opens it", func() (string, bool) {
-			var owner string
-			if err := pair.database.Pool.QueryRow(testwait.Context(t), `select coalesce(to_jsonb(state)->>'owner', '') from doc_room_state state where artifact_id = $1`, artifactID).Scan(&owner); err != nil {
-				t.Fatal(err)
-			}
-			return owner, owner == aID
-		})
-	}
+	testwait.Until(t, "A to own the document before C opens it", func() (string, bool) {
+		owner, _ := roomProofOwner(t, pair, artifactID)
+		return owner, owner == aID
+	})
 	browserC := currentRoomProofBrowser(t, c, artifactID, "bob")
 	browsers := []*roomProofBrowser{browserA, browserC}
 	var markers []string
@@ -70,21 +62,10 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 	}
 	pair.b.documentText(t, artifactID)
 
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/tap", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, auth.SingleSigningKey(multiprocessSigningKey).Derive("dispatch document rooms v1"))
-	if err != nil {
-		t.Fatalf("connect the room bus tap: %v", err)
-	}
+	rooms := connectRoomBus(t, pair.nats, "tap", auth.SingleSigningKey(multiprocessSigningKey))
 	defer rooms.Close()
-	testwait.Eventually(t, "the room bus tap to connect", rooms.Connected)
-	type question struct {
-		subject string
-		Sender  string `json:"s"`
-		Room    string `json:"r"`
-		Owner   string `json:"o"`
-		Kind    string `json:"k"`
-	}
 	var mu sync.Mutex
-	var questions []question
+	var questions []envoybus.RoomMessage
 	barrierSubject, err := envoybus.RoomSubject(artifactID, "observed")
 	if err != nil {
 		t.Fatal(err)
@@ -99,12 +80,8 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 			barrier <- struct{}{}
 		}
 		if strings.HasSuffix(message.Subject, ".query") || strings.HasSuffix(message.Subject, ".owner") {
-			asked := question{subject: message.Subject}
-			if err := json.Unmarshal(message.Data, &asked); err != nil {
-				t.Errorf("decode the room question on %s: %v", message.Subject, err)
-			}
 			mu.Lock()
-			questions = append(questions, asked)
+			questions = append(questions, message)
 			mu.Unlock()
 		}
 	}, nil)
@@ -112,15 +89,7 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 		t.Fatalf("subscribe the room bus tap: %v", err)
 	}
 	defer subscription.Close()
-	observer, err := pgx.Connect(testwait.Context(t), pair.databaseURL(t))
-	if err != nil {
-		t.Fatalf("connect the legacy query observer: %v", err)
-	}
-	defer observer.Close(context.Background())
-	if _, err := observer.Exec(testwait.Context(t), `listen dispatch_doc_query; listen dispatch_doc_answer; listen owner_write_barrier`); err != nil {
-		t.Fatalf("listen for legacy questions and answers: %v", err)
-	}
-	takeQuestions := func() []question {
+	takeQuestions := func() []envoybus.RoomMessage {
 		t.Helper()
 		if err := rooms.Publish(barrierSubject, []byte(`{}`)); err != nil {
 			t.Fatal(err)
@@ -132,49 +101,46 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 		questions = nil
 		return taken
 	}
-	ownerSubject, err := envoybus.RoomSubject(aID, "owner")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ownerSubject := roomSubject(t, aID, roombus.KindOwner)
 
 	c.signal(t, syscall.SIGSTOP)
 	defer func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) }()
 	waitFrozen(t, c, time.Second)
 	takeQuestions()
-	ctx := testwait.Context(t)
 	for _, marker := range []string{"owner-write-first-marker", "owner-write-second-marker"} {
 		body := fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, marker+"\n")
-		written := make(chan error, 1)
-		started := time.Now()
+		type timedAnswer struct {
+			answer  httpAnswer
+			err     error
+			elapsed time.Duration
+		}
+		answered := make(chan timedAnswer, 1)
+		path, header := editPath(artifactID), asUser(dispatchTestLogin)
 		go func() {
-			answer, err := pair.b.trySend(http.MethodPost, editPath(artifactID), body, asUser(dispatchTestLogin))
-			if err == nil && answer.status != http.StatusOK {
-				err = fmt.Errorf("the write answered %s, want 200", answer)
-			}
-			_, notifyErr := pair.database.Pool.Exec(ctx, `select pg_notify('owner_write_barrier', '')`)
-			written <- errors.Join(err, notifyErr)
+			started := time.Now()
+			answer, err := pair.b.trySend(http.MethodPost, path, body, header)
+			elapsed := time.Since(started)
+			answered <- timedAnswer{answer: answer, err: err, elapsed: elapsed}
 		}()
-		notification, err := observer.WaitForNotification(ctx)
-		if err != nil {
-			t.Fatalf("the HTTP write through B did not answer while non-owner C was stopped: %v", err)
+		sent := testwait.Receive(t, "the HTTP write through B while non-owner C is stopped", answered)
+		if sent.err != nil {
+			t.Fatalf("HTTP write through B while C is stopped: %v", sent.err)
 		}
-		if notification.Channel != "owner_write_barrier" {
-			t.Fatalf("the HTTP write through B sent a legacy room message on %s: %s", notification.Channel, notification.Payload)
+		answer, elapsed := sent.answer, sent.elapsed
+		if answer.status != http.StatusOK {
+			t.Fatalf("HTTP write through B while C is stopped: %v, want 200", answer)
 		}
-		if err := testwait.Receive(t, "the HTTP write's result", written); err != nil {
-			t.Fatalf("HTTP write through B while C is stopped: %v", err)
-		}
-		elapsed := time.Since(started)
 		waitFrozen(t, c, time.Second)
 		asked := 0
-		for _, query := range takeQuestions() {
+		for _, message := range takeQuestions() {
+			query := decodeRoomMessage[roombus.Query](t, message.Data)
 			if query.Room != artifactID || query.Kind == "probe" {
 				continue
 			}
-			if query.Owner != aID || strings.Contains(query.subject, "."+cID+".") {
-				t.Errorf("HTTP write asked %s with owner %s, want owner A (%s)", query.subject, query.Owner, aID)
+			if query.Owner != aID || strings.Contains(message.Subject, "."+cID+".") {
+				t.Errorf("HTTP write asked %s with owner %s, want owner A (%s)", message.Subject, query.Owner, aID)
 			}
-			if query.subject == ownerSubject && query.Sender == bID && query.Kind == "share" {
+			if message.Subject == ownerSubject && query.Sender == bID && query.Kind == roombus.QueryShare {
 				asked++
 			}
 		}
@@ -191,4 +157,207 @@ func TestAnHTTPWriteWaitsOnNoProcessButTheOwner(t *testing.T) {
 			t.Errorf("stored document contains %q %d times, want once: %s", marker, count, stored)
 		}
 	}
+}
+
+//nolint:paralleltest // it builds the same million-item history as the decode-cap upload proof.
+func TestAnHTTPUploadsRebuildRefusesTheOwnersRemoteBrowser(t *testing.T) {
+	dispatchSlots.reserve(t, 3)
+	pair := newPair(t)
+	options := dispatchOptions{
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour,
+		Env: map[string]string{
+			"DISPATCH_TEST_ROOM_REREAD":         "off",
+			"DISPATCH_TEST_ROOM_QUERY_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
+		},
+	}
+	pair.a = startTaggedRole(t, pair.database, "owner-upload-a", "api,rooms", options)
+	pair.b = startTaggedRole(t, pair.database, "owner-upload-b", "api", options)
+	c := startTaggedRole(t, pair.database, "owner-upload-c", "api,rooms", options)
+	for _, process := range []*dispatchProcess{pair.a, pair.b, c} {
+		process.waitHealthy(t)
+	}
+	project := uniqueProjectKey(t, "UPLD")
+	pair.b.createProject(t, project, "An upload asks the owner about a remote browser")
+	const lead = "Kept paragraph."
+	issue, artifactID := pair.b.createIssueIn(t, project, "Only C has a browser", lead)
+	roomProofHTTPAppend(t, pair.b, artifactID, "Stored before C opens the document.")
+	history := docstest.HistoryBelowDecodeCap(t, lead, uint64(docs.MaxUpdateItems()))
+	ctx := testwait.Context(t)
+	versioned := docs.NewPgVersioned(pair.database)
+	loaded, err := versioned.Load(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("load the small history for its snapshot: %v", err)
+	}
+	if _, err := versioned.CaptureSnapshot(ctx, artifactID, "before-owner-upload", loaded.Update); err != nil {
+		t.Fatalf("capture the snapshot the refused upload must keep: %v", err)
+	}
+	setProcessRoomFaults(t, pair.b, processRoomFaults{
+		DropReceived: []string{"awareness"}, DropLegacy: []string{"dispatch_doc_awareness"}, RereadOff: true,
+	})
+	setProcessRoomFaults(t, c, processRoomFaults{
+		DropReceived: []string{"query", "relay", "signal"}, RereadOff: true,
+	})
+	pause := "/api/v1/artifacts/" + artifactID + "/_test/compaction-pauses/after-fold"
+	pair.a.call(t, http.MethodPut, pause, "", http.StatusNoContent)
+	compacted := roomProofStartCompaction(t, pair.a, artifactID, 0, false)
+	defer func() { pair.a.call(t, http.MethodDelete, pause, "", http.StatusOK) }()
+	roomProofAwaitCompaction(t, pair.a, pause)
+	aID, bID := roleProcessID(t, pair.a), roleProcessID(t, pair.b)
+	owner, fence := roomProofOwner(t, pair, artifactID)
+	if owner != aID || fence < 1 {
+		t.Fatalf("the paused compaction left owner %s/%d, want A (%s) with a positive fence", owner, fence, aID)
+	}
+	browserC := currentRoomProofBrowser(t, c, artifactID, "bob")
+	announce := func(order uint64) error {
+		update := encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarUint(1)
+			e.WriteVarUint(731)
+			e.WriteVarUint(order)
+			e.WriteVarString(fmt.Sprintf(`{"name":"only-browser-on-C","renewal":%d}`, order))
+		})
+		_, err := browserC.send(roomMessageAwareness, encoding.EncodeBytes(func(e *encoding.Encoder) { e.WriteVarBytes(update) }))
+		return err
+	}
+	if err := announce(1); err != nil {
+		t.Fatalf("announce C's only browser: %v", err)
+	}
+	keepPresence, stopPresence := context.WithCancel(ctx)
+	defer stopPresence()
+	presenceEnded := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for order := uint64(2); ; order++ {
+			select {
+			case <-keepPresence.Done():
+				presenceEnded <- nil
+				return
+			case <-ticker.C:
+				if err := announce(order); err != nil {
+					presenceEnded <- err
+					return
+				}
+			}
+		}
+	}()
+	requireFixture := func(when string) {
+		t.Helper()
+		roomProofRequireCompactionPending(t, pair.a, compacted)
+		if after, nextFence := roomProofOwner(t, pair, artifactID); after != owner || nextFence != fence {
+			t.Fatalf("%s: ownership changed to %s/%d, want the paused owner %s/%d", when, after, nextFence, owner, fence)
+		}
+		select {
+		case err := <-presenceEnded:
+			t.Fatalf("%s: C's only browser stopped announcing presence: %v", when, err)
+		default:
+		}
+	}
+	rooms := connectRoomBus(t, pair.nats, "asker", auth.SingleSigningKey(multiprocessSigningKey))
+	defer rooms.Close()
+	asker := roombus.New(roombus.Over(rooms), "owner-upload-observer", roombus.Options{})
+	answerOf := func(process string) roombus.Answer {
+		t.Helper()
+		var got roombus.Answer
+		err := asker.Ask(ctx, process, roombus.Query{Room: artifactID, Kind: roombus.QueryHolds}, func(answer roombus.Answer) {
+			if answer.Process == process {
+				got = answer
+			}
+		})
+		if err != nil || got.Process != process {
+			t.Fatalf("ask process %s about its room and remote browser: answer=%+v error=%v", process, got, err)
+		}
+		return got
+	}
+	testwait.Until(t, "owner A to hear C without holding a room itself", func() (string, bool) {
+		answer := answerOf(aID)
+		return fmt.Sprintf("%+v", answer), !answer.Holds && answer.HearsRemote
+	})
+	if answer := answerOf(bID); answer.Holds || answer.HearsRemote {
+		t.Fatalf("B answered %+v, so the upload could refuse without A's remote-browser answer", answer)
+	}
+	if answer := answerOf(roleProcessID(t, c)); !answer.Holds || answer.HearsRemote {
+		t.Fatalf("C answered %+v, want the sole browser's room with no browser elsewhere", answer)
+	}
+	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
+		if process.holdsRoom(t, artifactID) {
+			t.Fatalf("%s holds a room before the upload, want only C's browser", name)
+		}
+	}
+	if !c.holdsRoom(t, artifactID) {
+		t.Fatal("C has no resident room for its only browser")
+	}
+	if _, err := versioned.AppendUpdate(ctx, artifactID, history); err != nil {
+		t.Fatalf("append the history just below the decode cap: %v", err)
+	}
+	if _, err := pair.database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("keep the cap fixture from opening a settlement room: %v", err)
+	}
+	beforeText, token := pair.b.textAndToken(t, artifactID)
+	if !strings.Contains(beforeText, lead) {
+		t.Fatalf("the upload's stored base lost %q", lead)
+	}
+	stored := func() string {
+		t.Helper()
+		var state string
+		if err := pair.database.Pool.QueryRow(ctx, `select jsonb_build_object(
+			'updates', (select jsonb_agg(to_jsonb(u) order by version) from doc_updates u where artifact_id = $1),
+			'snapshots', (select jsonb_agg(to_jsonb(s) order by name) from doc_snapshots s where artifact_id = $1),
+			'versions', (select jsonb_agg(to_jsonb(v) - 'search' order by number) from artifact_versions v where artifact_id = $1),
+			'checkpoints', (select to_jsonb(c) from doc_checkpoints c where artifact_id = $1),
+			'retired_clients', (select jsonb_agg(to_jsonb(r) order by client) from doc_retired_clients r where artifact_id = $1),
+			'room', (select to_jsonb(r) from doc_room_state r where artifact_id = $1)
+		)::text`, artifactID).Scan(&state); err != nil {
+			t.Fatalf("read the document's complete stored history: %v", err)
+		}
+		return state
+	}
+	before := stored()
+	var rows, snapshots, head, generation int64
+	if err := pair.database.Pool.QueryRow(ctx, `select
+		(select count(*) from doc_updates where artifact_id = $1),
+		(select count(*) from doc_snapshots where artifact_id = $1),
+		head, generation from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&rows, &snapshots, &head, &generation); err != nil {
+		t.Fatalf("read the upload fixture's history bounds: %v", err)
+	}
+	if rows < 3 || snapshots != 1 || head < 3 {
+		t.Fatalf("the upload fixture has rows=%d snapshots=%d head=%d, want at least three updates and one snapshot", rows, snapshots, head)
+	}
+	tap := tapRooms(t, pair)
+	next := lead + "\n\n" + strings.Repeat("z\n\n", 8191) + "z\n"
+	body := jsonBody(t, map[string]any{
+		"name": "spec.md", "content": next, "precondition": map[string]string{"document": token},
+	})
+	requireFixture("just before the HTTP upload")
+	answer := pair.b.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, asUser(dispatchTestLogin))
+	var refusal struct{ Code, Error string }
+	if err := json.Unmarshal(answer.body, &refusal); err != nil {
+		t.Errorf("decode the refused upload: %v: %s", err, answer.body)
+	}
+	t.Logf("HTTP upload result: status=%d code=%s history-unchanged=%t", answer.status, refusal.Code, stored() == before)
+	if answer.status != http.StatusRequestEntityTooLarge || refusal.Code != "CAP_EXCEEDED" ||
+		!strings.Contains(refusal.Error, fmt.Sprintf("past the %d items ygo decodes in one update", docs.MaxUpdateItems())) ||
+		!strings.Contains(refusal.Error, "is open in another Dispatch process") ||
+		!strings.Contains(refusal.Error, "Close it in every browser, then upload again after two minutes") {
+		t.Errorf("upload through B with only C's browser: %s, want 413 CAP_EXCEEDED naming the remote browser and the close-then-upload advice", answer)
+	}
+	if after := stored(); after != before {
+		t.Error("the refused HTTP upload changed stored updates, snapshots, versions, checkpoints, retired clients, or room head/generation/owner")
+	}
+	if after := pair.b.documentText(t, artifactID); after != beforeText {
+		t.Errorf("the refused HTTP upload changed the stored text from %d bytes to %d bytes", len(beforeText), len(after))
+	}
+	requireFixture("after checking the HTTP upload's result and stored history")
+	requireOwnerAsked(t, tap, roombus.Query{Sender: bID, Room: artifactID, Kind: roombus.QueryHolds, Owner: aID, Fence: fence})
+	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
+		if process.holdsRoom(t, artifactID) {
+			t.Errorf("%s opened a resident room during the cold upload", name)
+		}
+	}
+	roomProofRequireCompactionPending(t, pair.a, compacted)
+	stopPresence()
+	if err := testwait.Receive(t, "C's presence renewal to stop", presenceEnded); err != nil {
+		t.Fatalf("C's only browser stopped announcing presence: %v", err)
+	}
+	t.Logf("upload through B refused by owner A's remote browser: rows=%d snapshots=%d head=%d generation=%d stored history and text unchanged", rows, snapshots, head, generation)
 }

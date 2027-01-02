@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -150,16 +151,21 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 	}
 	assertSignal(2, "after the same-login idle transaction ends")
 
+	graphBuildsKey := func(tx pgx.Tx) (bool, error) {
+		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
+		return err == nil, err
+	}
 	for _, session := range []struct {
 		what, application string
 		lock              func(pgx.Tx) (bool, error)
 	}{
-		{"a meaning graph build", store.MaintenanceIndexBuildApplication, func(tx pgx.Tx) (bool, error) {
-			_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
-			return err == nil, err
-		}},
+		{"a meaning graph build", store.IndexBuildApplication, graphBuildsKey},
+		{"a meaning graph build of an earlier release", store.EarlierGraphBuildApplication, graphBuildsKey},
 		{"a step of the search index compaction", store.SearchIndexStepApplicationName, func(tx pgx.Tx) (bool, error) {
 			return duty.TryTransactionLease(ctx, tx, "search-index-compaction")
+		}},
+		{"a write-out of the search indexes", store.SearchIndexWriteOutApplicationName, func(tx pgx.Tx) (bool, error) {
+			return duty.TryTransactionLease(ctx, tx, "search-index-write-out")
 		}},
 	} {
 		tx := holdSignalTransaction(t, idle)
@@ -181,6 +187,52 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertSignal(2, "after the transaction with the lock of "+session.what+" ends")
+	}
+}
+
+func TestTheReadsOfOpenTransactionsReadTheLockListOnceForAllConnections(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	const open = 16
+	for range open {
+		conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		holdSignalTransaction(t, conn)
+	}
+	sent := &explaintest.RecordedTx{Tx: holdSignalTransaction(t, database.Pool)}
+	if _, _, err := ReadLoadSignal(ctx, sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.OpenWriters(ctx, sent, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.ComputeTextVersionsReach(ctx, sent, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	var reads []explaintest.Statement
+	for _, statement := range sent.Sent {
+		if strings.Contains(statement.SQL, "pg_stat_activity") {
+			reads = append(reads, statement)
+		}
+	}
+	names := []string{"the load signal", "search upkeep's read of the open writers", "the keyword table's reach"}
+	if len(reads) != len(names) {
+		t.Fatalf("%d statements read the sessions, want one for each of %q", len(reads), names)
+	}
+	for i, plan := range explaintest.ExplainEach(t, ctx, database.Pool, reads, "force_custom_plan") {
+		var scans float64
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.FunctionName == "pg_lock_status" {
+				scans += node.Loops
+			}
+		}
+		if scans == 0 || scans > open {
+			t.Errorf("beside %d open transactions %s reads the lock list %.0f times, want once, and once more for each session on the server that has the name of a build or a step:\n%s", open, names[i], scans, explaintest.Outline(t, plan))
+		}
 	}
 }
 

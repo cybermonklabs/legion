@@ -93,7 +93,7 @@ test("a read its caller stopped with a coded reason is not told Dispatch is unre
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
     signal: stop.signal,
   });
-  const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+  const error = await client.getIssue("DSP-1", []).catch((caught: unknown) => caught);
   expect(error).not.toBeInstanceOf(DispatchUnreachableError);
   expect(String((error as Error).message)).not.toContain("unreachable");
 });

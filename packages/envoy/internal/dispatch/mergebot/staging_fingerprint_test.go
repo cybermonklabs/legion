@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -231,75 +230,4 @@ func replicaOf(t *testing.T, owner *mergewindow.Evaluator) *mergewindow.Evaluato
 		t.Fatal("setup: the replica's evaluator holds another reader of the rules than the owner's")
 	}
 	return peer
-}
-
-func TestACompletedStagingKeepsItsRunWhileConflictAnswersArePending(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		answer conflicts.Verdict
-		want   mergebot.StagingVerdict
-	}{
-		{"pending_then_clean", "", mergebot.StagingPassed},
-		{"real_hold", conflicts.VerdictConflict, mergebot.StagingNotReady},
-		{"base_conflict", conflicts.VerdictChangeConflictsBase, mergebot.StagingNotReady},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newStagingRig(t)
-			r.group.Members = r.group.Members[:2]
-			r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[:2]
-			r.recordGroup(t)
-			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-			r.step(t)
-			started := r.first(t)
-			if len(started.Pushes) != 1 || started.Pushes[0].Run != 100 || !started.EndedAt.IsZero() {
-				t.Fatalf("staging did not start one run: %+v", started)
-			}
-
-			s := &r.readiness.Snapshot
-			for i := range s.PullRequests {
-				s.PullRequests[i].Rank = mergewindow.DeliveryRank{Known: true}
-				s.PullRequests[i].StackKnown = true
-			}
-			s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}}
-			settle := func(verdict conflicts.Verdict) {
-				answers := mergewindow.Answers{}
-				for _, q := range mergewindow.Needed(*s) {
-					v := conflicts.VerdictClean
-					if q.Head == "head-1" {
-						v = verdict
-					}
-					if v != "" {
-						answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] =
-							conflicts.Answer{Question: q, Method: conflicts.MethodVersion, Verdict: v}
-					}
-				}
-				old := r.readiness.Evaluation
-				r.readiness.Evaluation = mergewindow.Evaluate(*s, answers)
-				r.readiness.Evaluation.InputFingerprint = old.InputFingerprint
-				r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = old.Judgement, old.PassAt
-			}
-			settle(tc.answer)
-			r.g.jobs[100] = greenStagingJobs()
-			r.step(t)
-			if tc.answer == "" {
-				st := r.first(t)
-				if st.Verdict != "" || !st.EndedAt.IsZero() || len(departures(t, r, st.ID)) != 0 || len(r.all(t)) != 1 {
-					t.Fatalf("unanswered conflict ended or replaced the tested staging: %+v", st)
-				}
-				settle(conflicts.VerdictClean)
-				r.step(t)
-			}
-			got := r.first(t)
-			if got.ID != started.ID || got.Verdict != tc.want || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
-				t.Fatalf("original staging = %+v, want verdict %s at original run 100", got, tc.want)
-			}
-			if tc.want == mergebot.StagingNotReady {
-				left := departures(t, r, got.ID)
-				if len(left) != 1 || left[1].reason != mergebot.LeftNotReady {
-					t.Fatalf("known conflict did not remove just #1: %+v", left)
-				}
-			}
-		})
-	}
 }

@@ -5,8 +5,12 @@ package checks_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,53 +21,394 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+type openCalls struct {
+	atOnce      int32
+	asked, open atomic.Int32
+	together    chan struct{}
+	meet        func()
+}
+
+func newOpenCalls(atOnce int32) *openCalls {
+	together := make(chan struct{})
+	return &openCalls{atOnce: atOnce, together: together, meet: sync.OnceFunc(func() { close(together) })}
+}
+
+func (c *openCalls) hold() {
+	c.asked.Add(1)
+	defer c.open.Add(-1)
+	if c.open.Add(1) >= c.atOnce {
+		c.meet()
+	}
+	select {
+	case <-c.together:
+	case <-time.After(5 * time.Second):
+	}
+}
+
+func (c *openCalls) met() bool {
+	select {
+	case <-c.together:
+		return true
+	default:
+		return false
+	}
+}
+
+const (
+	linkedPullHead  = "b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8b8"
+	linkedPullMerge = "b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9"
+)
+
+func storeLinkedMerge(t *testing.T, stack *parityStack, issue string) {
+	t.Helper()
+	apitest.LinkPullRequests(t, stack.rig.Handler, issue, "https://github.com/"+parityLinkedRepo+"/pull/9")
+	apitest.WriteKnownMergeOnBase(t, stack.rig.Database, parityLinkedRepo, 9, linkedPullHead, "", "main", linkedPullMerge)
+}
+
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 	t.Parallel()
-	for _, branch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
+	branchChecks := apitest.ParityDefaultBranchCheck + "\n" +
+		strings.ReplaceAll(apitest.ParityDefaultBranchCheck, "#d1", "#d2") + "\n" +
+		strings.ReplaceAll(apitest.ParityDefaultBranchCheck, "#d1", "#d3")
+	for _, row := range []struct {
+		name, verification string
+		checks             [3][]string
+		route              string
+		linked             bool
+	}{
+		{"pull requests of commits", siblingChecks, [3][]string{{"k1", "k3"}, {"k1", "k3"}, {"k1", "k3"}}, parityPulls, false},
+		{"branch comparisons of one check", apitest.ParityDefaultBranchCheck, [3][]string{{"d1"}, {"d1"}, {"d1"}}, parityCompare, false},
+		{"branch comparisons of three checks", branchChecks, [3][]string{{"d1"}, {"d2"}, {"d3"}}, parityCompare, false},
+		{"branch comparisons in a linked repository", apitest.AfterMergeAndDefaultChecks, [3][]string{{"k4"}, {"k5"}, {"k4", "k5"}}, parityCompare, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pair := newParityPair(t, apitest.FixtureAppPEM(t))
-			verification, check := siblingChecks, "k1"
-			if branch {
-				verification, check = apitest.ParityDefaultBranchCheck, "d1"
+			issue := pair.Issue(t, "PFP", row.verification)
+			commits, counted := []string{behindHeadCommit, apitest.StrayCommit, apitest.IntegrationCommit}, row.route
+			if row.linked {
+				pair.github.linksTo(parityLinked{held: commits, states: map[int]string{9: "merged"}})
+				pair.each(func(stack *parityStack) { storeLinkedMerge(t, stack, issue) })
+				counted = parityLinkedCall(row.route)
 			}
-			issue := pair.Issue(t, "PFP", verification)
-			for _, sha := range []string{behindHeadCommit, apitest.StrayCommit, apitest.IntegrationCommit} {
-				pair.Record(t, issue, check, sha)
-				if !branch {
-					pair.Record(t, issue, "k3", sha)
+			for index, sha := range commits {
+				for _, check := range row.checks[index] {
+					pair.Record(t, issue, check, sha)
 				}
 			}
+			calls := map[*parityStack]*openCalls{}
 			pair.each(func(stack *parityStack) {
-				var mu sync.Mutex
-				seen := map[string]int{}
-				together := make(chan struct{})
-				arrive := func(sha string) {
-					mu.Lock()
-					seen[sha]++
-					if len(seen) == 3 && seen[sha] == 1 {
-						close(together)
+				held := newOpenCalls(3)
+				calls[stack] = held
+				stack.github.intercepts(func(_ http.ResponseWriter, _ *http.Request, route string) bool {
+					if route == row.route {
+						held.hold()
 					}
-					mu.Unlock()
-					select {
-					case <-together:
-					case <-t.Context().Done():
-					}
-				}
-				if branch {
-					stack.github.answersCompare(func(_, sha string) (int, string) { arrive(sha); return http.StatusOK, "diverged" })
-				} else {
-					stack.github.answersPulls(func(sha string) string { arrive(sha); return parityOpenPull(61, apitest.HeadCommit, issue) })
+					return false
+				})
+				if row.route == parityPulls {
+					stack.github.answersPulls(func(string) string { return parityOpenPull(61, apitest.HeadCommit, issue) })
 				}
 			})
 			read := pair.Read(t, issue, "three independent historical fetches")
-			if branch {
-				read.Calls(t, parityCompare, 3)
-			} else {
-				read.Calls(t, parityPulls, 3)
+			read.Calls(t, counted, 3)
+			for _, stack := range []*parityStack{pair.writer, pair.readOnly} {
+				if !calls[stack].met() {
+					t.Errorf("%s made its %d calls of %s one after another, want three at once", stack.who, calls[stack].asked.Load(), counted)
+				}
 			}
-			for _, result := range apitest.CheckOf(t, read.writer, check).Results {
-				apitest.StandsAt(t, read.writer, check, result.ID, "the historical result", model.CommitOtherCommit, false)
+			for _, checks := range row.checks {
+				for _, result := range apitest.CheckOf(t, read.writer, checks[0]).Results {
+					apitest.StandsAt(t, read.writer, checks[0], result.ID, "the historical result", model.CommitOtherCommit, false)
+				}
+			}
+		})
+	}
+}
+
+func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
+	t.Parallel()
+	const renamedAsGitHubSpellsIt = "Acme/Widgets-Renamed"
+	for _, row := range []struct {
+		name, mergedUnder, want    string
+		renamed, withoutID, linked bool
+		asked                      int32
+	}{
+		{name: "the repository has one name", mergedUnder: "acme/widgets", want: "yes", asked: 12},
+		{name: "the issue has the old name and its merge the new one", mergedUnder: crossedRenamed, want: "yes", renamed: true, asked: 12},
+		{name: "the results do not carry the id of the renamed repository", mergedUnder: crossedRenamed, want: "no", renamed: true, withoutID: true},
+		{name: "the issue links a pull request under the new name", mergedUnder: crossedRenamed, want: "yes", renamed: true, linked: true, asked: 12},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			if row.renamed {
+				rig.Github.Rename("acme/widgets", renamedAsGitHubSpellsIt)
+			}
+			issue := crossedIssue(t, rig, "acme/widgets", "Results at many commits")
+			merge := strings.Repeat("c1", 20)
+			commits := []string{merge}
+			for index := range 6 {
+				commits = append(commits, strings.Repeat(fmt.Sprintf("d%d", index), 20))
+			}
+			rig.Github.Carry("main", commits...)
+			rig.Github.Hold(merge, commits...)
+			for index, commit := range commits[1:] {
+				check := []string{"k5", "k6"}[index%2]
+				if row.linked {
+					apitest.SeedExec(t, rig.Database, "store an earlier result at the commit as one of the linked repository",
+						`update check_results set commit_repo = $2, commit_repository_id = null where id = $1::uuid`,
+						rig.Record(t, issue, check, "tester", "pass", commit), crossedRenamed)
+				}
+				pass := rig.Record(t, issue, check, "tester", "pass", commit)
+				if row.withoutID {
+					apitest.SeedExec(t, rig.Database, "store the result with no repository id, or with another repository's",
+						`update check_results set commit_repository_id = $2 where id = $1::uuid`,
+						pass, []any{nil, renameGuardTaker}[index/3])
+				}
+			}
+			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", merge)
+			apitest.SeedExec(t, rig.Database, "store the merge under the name of its row",
+				`update pull_request_heads set repo = $2 where number = $1`, 70, row.mergedUnder)
+			if row.linked {
+				apitest.LinkPullRequests(t, rig.Handler, issue, "https://github.com/"+crossedRenamed+"/pull/71")
+				apitest.WriteKnownMergeOnBase(t, rig.Database, crossedRenamed, 71, linkedPullHead, "", "main", merge)
+			}
+
+			calls := newOpenCalls(2)
+			rig.Github.BeforeCompare = calls.hold
+			read := rig.Read(t, issue)
+			for _, id := range []string{"k5", "k6"} {
+				if stands := read[id].PassStands; stands.Answer != row.want {
+					t.Errorf("%s answers %+v, want %s", id, stands, row.want)
+				}
+			}
+			if asked := calls.asked.Load(); asked != row.asked {
+				t.Errorf("GitHub was asked for %d comparisons, want %d", asked, row.asked)
+			}
+			if row.asked != 0 && !calls.met() {
+				t.Errorf("GitHub was asked for %d comparisons one after another, want those with the branch side by side", calls.asked.Load())
+			}
+		})
+	}
+}
+
+func TestALinkedRepositorysResultsAskGitHubOnlyForTheAnswersTheyUse(t *testing.T) {
+	t.Parallel()
+	const (
+		one, two, three  = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+		ownOne, ownTwo   = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1", "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+		ownHead, ownDone = "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8", "e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9"
+		scopedToOne      = apitest.CiCheckOrdinary + ` when="after_merge" ci_repo="`
+		linkedCompare    = parityCompare + " of " + parityLinkedRepo
+		linkedRepository = parityRepository + " of " + parityLinkedRepo
+		linkedPulls      = parityPulls + " of " + parityLinkedRepo
+		linkedInstalled  = "GET /repos/{owner}/{repo}/installation of " + parityLinkedRepo
+		linkedBranchHead = "GET /repos/{owner}/{repo}/git/ref/heads/{branch...} of " + parityLinkedRepo
+	)
+	type recorded struct{ check, commit, repo string }
+	ownMerge := func(t *testing.T, stack *parityStack, issue string) {
+		t.Helper()
+		apitest.WriteKnownMergeOnBase(t, stack.rig.Database, parityRepo, 70, ownHead, issue, "main", ownDone)
+	}
+	bothMerges := func(t *testing.T, stack *parityStack, issue string) {
+		t.Helper()
+		ownMerge(t, stack, issue)
+		storeLinkedMerge(t, stack, issue)
+	}
+	for _, row := range []struct {
+		name, checks  string
+		before, after func(t *testing.T, stack *parityStack, issue string)
+		results       []recorded
+		calls         map[string]int
+		stands        []string
+	}{
+		{
+			name:    "a superseding result is compared with the head of the branch",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			before:  storeLinkedMerge,
+			results: []recorded{{check: "k5", commit: two}, {check: "k5", commit: three}, {check: "k4", commit: two}},
+			after: func(t *testing.T, stack *parityStack, issue string) {
+				t.Helper()
+				for _, verdict := range []map[string]any{{"verdict": "fail", "failed": 1}, {"verdict": "pass"}} {
+					verdict["run_branch"] = "main"
+					stack.ids = append(stack.ids, apitest.RecordBranchResultAsPerson(t, stack.rig.Handler, issue, "bob",
+						apitest.ResultBody("k5", "", one, verdict)).ID)
+				}
+				annotateTestResult(t, stack.rig.Handler, stack.ids[4], stack.ids[3])
+			},
+			calls: map[string]int{parityRepository: 1, linkedRepository: 1, linkedCompare: 4, linkedBranchHead: 1},
+			stands: []string{
+				"k4 result 2 other_commit acme/tools",
+				"k5 result 0 other_commit acme/tools",
+				"k5 result 1 other_commit acme/tools",
+				"k5 result 3 at_basis branch main of acme/tools",
+				"k5 result 4 at_basis branch main of acme/tools",
+			},
+		},
+		{
+			name:    "GitHub no longer shows the linked repository",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			before:  storeLinkedMerge,
+			results: []recorded{{check: "k4", commit: one}, {check: "k4", commit: two}, {check: "k5", commit: one}, {check: "k5", commit: two}},
+			after: func(_ *testing.T, stack *parityStack, _ string) {
+				stack.github.mu.Lock()
+				defer stack.github.mu.Unlock()
+				stack.github.linked = nil
+			},
+			calls: map[string]int{parityRepository: 1, linkedRepository: 1},
+			stands: []string{
+				"k4 result 0 unknown repository_unreadable",
+				"k4 result 1 unknown repository_unreadable",
+				"k5 result 2 unknown acme/tools repository_unreadable",
+				"k5 result 3 unknown acme/tools repository_unreadable",
+			},
+		},
+		{
+			name:   "the pull request of the linked repository is not merged",
+			checks: apitest.AfterMergeAndDefaultChecks,
+			before: func(t *testing.T, stack *parityStack, issue string) {
+				t.Helper()
+				ownMerge(t, stack, issue)
+				apitest.LinkPullRequests(t, stack.rig.Handler, issue, "https://github.com/"+parityLinkedRepo+"/pull/10")
+			},
+			results: []recorded{{check: "k4", commit: one}, {check: "k4", commit: two}, {check: "k4", commit: ownOne}, {check: "k5", commit: one}, {check: "k5", commit: two}, {check: "k5", commit: ownTwo}},
+			calls:   map[string]int{parityRepository: 1, parityCompare: 2, linkedRepository: 1},
+			stands: []string{
+				"k4 result 0 other_commit acme/tools",
+				"k4 result 1 other_commit acme/tools",
+				"k4 result 2 other_commit",
+				"k5 result 3 other_commit acme/tools",
+				"k5 result 4 other_commit acme/tools",
+				"k5 result 5 other_commit",
+			},
+		},
+		{
+			name:   "no pull request of the issue is merged",
+			checks: apitest.AfterMergeAndDefaultChecks,
+			before: func(t *testing.T, stack *parityStack, issue string) {
+				t.Helper()
+				apitest.LinkPullRequests(t, stack.rig.Handler, issue, "https://github.com/"+parityLinkedRepo+"/pull/10")
+			},
+			results: []recorded{{check: "k4", commit: three}, {check: "k5", commit: one}, {check: "k5", commit: two}},
+			calls:   map[string]int{parityRepository: 1, linkedRepository: 1, linkedCompare: 2},
+			stands: []string{
+				"k4 result 0 other_commit",
+				"k5 result 1 at_basis branch main of acme/tools",
+				"k5 result 2 other_commit acme/tools",
+			},
+		},
+		{
+			name:    "a result names the issue's own repository",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			before:  bothMerges,
+			results: []recorded{{check: "k5", commit: ownOne}, {check: "k5", commit: ownOne, repo: "ACME/Widgets"}, {check: "k4", commit: ownTwo, repo: parityRepo}},
+			calls:   map[string]int{parityRepository: 1, parityCompare: 2, linkedRepository: 1, linkedInstalled: 1},
+			stands:  []string{"k4 result 2 other_commit", "k5 result 0 other_commit", "k5 result 1 other_commit"},
+		},
+		{
+			name:    "results name the linked repository in two spellings",
+			checks:  apitest.AfterMergeAndDefaultChecks,
+			before:  storeLinkedMerge,
+			results: []recorded{{check: "k5", commit: one}, {check: "k5", commit: one, repo: "ACME/Tools"}, {check: "k4", commit: two, repo: "Acme/Tools"}},
+			calls:   map[string]int{parityRepository: 1, linkedRepository: 1, linkedCompare: 3},
+			stands: []string{
+				"k4 result 2 other_commit Acme/Tools",
+				"k5 result 0 at_basis branch main of acme/tools",
+				"k5 result 1 at_basis branch main of acme/tools",
+			},
+		},
+		{
+			name:    "a before_merge check holds results of the linked repository",
+			checks:  parityChecksOfEachWhen,
+			before:  storeLinkedMerge,
+			results: []recorded{{check: "k1", commit: one}, {check: "k1", commit: two}, {check: "k4", commit: three}},
+			calls:   map[string]int{parityRepository: 1, linkedRepository: 1, linkedPulls: 2, linkedCompare: 1},
+			stands: []string{
+				"k1 result 0 other_commit acme/tools",
+				"k1 result 1 other_commit acme/tools",
+				"k4 result 2 other_commit acme/tools",
+			},
+		},
+		{
+			name:    "checks are scoped to one repository",
+			checks:  apitest.CiCheckBlock("s1", scopedToOne+parityLinkedRepo+`"`) + "\n" + apitest.CiCheckBlock("s2", scopedToOne+parityRepo+`"`),
+			before:  bothMerges,
+			results: []recorded{{check: "s1", commit: one}, {check: "s1", commit: two}, {check: "s1", commit: ownOne}, {check: "s2", commit: three}, {check: "s2", commit: ownTwo}},
+			calls:   map[string]int{parityRepository: 1, parityCompare: 1, linkedRepository: 1, linkedCompare: 3},
+			stands: []string{
+				"s1 result 0 at_basis branch main of acme/tools",
+				"s1 result 1 other_commit acme/tools",
+				"s1 result 2 other_commit",
+				"s2 result 3 other_commit",
+				"s2 result 4 other_commit",
+			},
+		},
+		{
+			name:   "the running build's commit is compared before the results",
+			checks: apitest.CiCheckBlock("live", `when="after_merge" subject="production" program="worker" ci_repo="`+parityLinkedRepo+`"`),
+			before: func(t *testing.T, stack *parityStack, issue string) {
+				t.Helper()
+				storeLinkedMerge(t, stack, issue)
+				apitest.PostDeploy(t, stack.rig.Handler, map[string]any{
+					"repo": parityLinkedRepo, "program": "worker", "commit": one, "deployed_at": "2026-11-20T12:00:00Z",
+				}, http.StatusCreated)
+			},
+			results: []recorded{{check: "live", commit: one}, {check: "live", commit: two}, {check: "live", commit: three}},
+			calls:   map[string]int{linkedRepository: 1, linkedCompare: 4},
+			stands: []string{
+				"live result 0 at_basis branch main of acme/tools",
+				"live result 1 other_commit acme/tools",
+				"live result 2 other_commit acme/tools",
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newParityPair(t, apitest.FixtureAppPEM(t))
+			issue := pair.Issue(t, "LNK", row.checks)
+			pair.github.linksTo(parityLinked{
+				held:     []string{one, two, three, linkedPullHead, linkedPullMerge},
+				states:   map[int]string{9: "merged", 10: "open"},
+				branches: map[string][]string{"main": {one, linkedPullMerge}, apitest.MergeCommit: {one}, one: {linkedPullMerge}},
+			})
+			learned := pair.clock.Now()
+			pair.each(func(stack *parityStack) {
+				row.before(t, stack, issue)
+				apitest.SeedExec(t, stack.rig.Database, "give both databases one time of the last read of each pull request",
+					`update pull_request_heads set event_at = $1, checked_at = $1`, learned)
+			})
+			for index, result := range row.results {
+				pair.Record(t, issue, result.check, result.commit)
+				if result.repo != "" {
+					pair.each(func(stack *parityStack) {
+						apitest.SeedExec(t, stack.rig.Database, "store the result under another spelling of its repository",
+							`update check_results set commit_repo = $2 where id = $1::uuid`, stack.ids[index], result.repo)
+					})
+				}
+			}
+			if row.after != nil {
+				pair.each(func(stack *parityStack) { row.after(t, stack, issue) })
+			}
+			pair.clock.advance(delivery.BranchCommitStaleAfter)
+			read := pair.Read(t, issue, row.name)
+			if calls := parityGitHubReads(read.writerCalls); !maps.Equal(calls, row.calls) {
+				t.Errorf("the read made the GitHub calls %v, want %v", calls, row.calls)
+			}
+			var stands []string
+			for _, check := range read.writer.Checks {
+				for _, result := range check.Results {
+					stood := result.CommitStands
+					answer := fmt.Sprintf("%s result %d %s", check.BlockID, slices.Index(pair.writer.ids, result.ID), stood.Answer)
+					if stood.Basis != nil {
+						answer += " " + parityBasisName(stood.Basis)
+					}
+					stands = append(stands, strings.Join(strings.Fields(answer+" "+stood.Repo+" "+stood.Reason), " "))
+				}
+			}
+			slices.Sort(stands)
+			if !slices.Equal(stands, row.stands) {
+				t.Errorf("the results stand\n%s\nwant\n%s", strings.Join(stands, "\n"), strings.Join(row.stands, "\n"))
 			}
 		})
 	}
@@ -139,7 +484,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	if fetched == nil {
 		t.Fatal("the cold default-branch comparison was not fetched")
 	}
-	answer := api.ServerBranchesForTest(served).ApplyCommitOnBranch(t.Context(), database.Pool, api.ServerDepsForTest(served).GitHub,
+	answer, _ := api.ServerBranchesForTest(served).ObserveCommitOnBranch(t.Context(), nil, database.Pool, api.ServerDepsForTest(served).GitHub,
 		delivery.HeadAnswers{}, &carry, parityRepo, "main", apitest.HeadCommit, now, fetched)
 	if answer != delivery.BranchDoesNotCarry {
 		t.Fatalf("read-only branch answer = %v, want no", answer)
@@ -167,7 +512,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	answer := api.ServerBranchesForTest(served).ApplyCommitOnBranch(ctx, database.Pool, api.ServerDepsForTest(served).GitHub,
+	answer, _ := api.ServerBranchesForTest(served).ObserveCommitOnBranch(ctx, nil, database.Pool, api.ServerDepsForTest(served).GitHub,
 		delivery.HeadAnswers{}, nil, parityRepo, "main", apitest.HeadCommit, now, fetched)
 	if answer != delivery.BranchUnknown {
 		t.Errorf("cancelled branch application = %v, want unknown", answer)

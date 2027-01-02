@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -31,7 +32,7 @@ func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeAccessError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) accessRecord(r *http.Request, viewer model.Viewer) (model.ProjectAccess, error) {
@@ -125,7 +126,7 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		answer = s.accessAfterWait(r, answer)
 		answer.Visibility = visibility
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
@@ -198,7 +199,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 		return answer, []model.Event{event}, nil
 	})
 	if ok {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
@@ -237,13 +238,17 @@ func (s *Server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 func (s *Server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) (model.ProjectAccess, bool) {
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.Begin(ctx)
+	var owner *string
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		owner = nil
+		owner, err = access.LockForAccessWrite(ctx, tx, key, "", removed)
+		return err
+	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.writeAccessError(w, r, err)
 		return model.ProjectAccess{}, false
 	}
 	defer tx.Rollback(ctx)
-	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
 	if !s.mayChangeAccess(w, r, by, owner, err) {
 		return model.ProjectAccess{}, false
 	}

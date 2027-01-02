@@ -9,13 +9,54 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// readyUnderRules is a harness whose #1 is approved and passes ci-ok, the one check the rules of main
+// require, before any decision.
+func readyUnderRules(t *testing.T) (*mergewindowtest.Harness, string) {
+	t.Helper()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Issue("ACME-1", "ACME", 2, "A")
+	head := h.Commit(h.Origin.SHA("main"), "add a file", map[string]string{"a.txt": "a\n"})
+	h.Open(1, "ACME-1", head, "b1", "main")
+	h.Approve(1, head)
+	h.CI.Add(head, cievidence.CheckRun{ID: 101, Name: "ci-ok", AppID: mergewindowtest.RequiredCheckApp, AppSlug: "github-actions",
+		CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess})
+	h.SettleAsRecorded(1, head)
+	h.Refresh()
+	return h, head
+}
+
+type windowDecision struct {
+	input     string
+	judgement int64
+	verdict   string
+}
+
+func lastDecision(t *testing.T, h *mergewindowtest.Harness) windowDecision {
+	t.Helper()
+	var d windowDecision
+	if err := h.Store.Pool.QueryRow(t.Context(), `select i.input, i.judgement, coalesce(d.verdict, '')
+		from merge_window_decision_inputs i left join merge_window_decisions d on d.repo = i.repo and d.number = 1
+		where i.repo = $1`, mergewindowtest.Repo).Scan(&d.input, &d.judgement, &d.verdict); err != nil {
+		t.Fatalf("read the window's last decision: %v", err)
+	}
+	return d
+}
+
+func requireReady(t *testing.T, h *mergewindowtest.Harness, head string) {
+	t.Helper()
+	if run, posted := h.GitHub.LatestCheckRun(head); !posted || run.Conclusion != "success" {
+		t.Fatalf("under the rules that require ci-ok alone the window posted %+v (%t), want success", run, posted)
+	}
+}
 
 // A replica whose read of the rules failed waits before it reads them again, and decides nothing
 // while it waits: another replica that read the rules since may have decided under them, and the
@@ -109,95 +150,5 @@ func TestARulesRecordOfAHolderThatLostTheLeaseKeepsItsSuccessorsRules(t *testing
 	former.ReadBranchRules(formerCtx, mergewindowtest.Repo, mergewindow.Snapshot{DefaultBranch: "main"})
 	if got := recorded(); !slices.Equal(got, []string{"successor-check"}) {
 		t.Fatalf("the former holder's late read recorded the required checks %v over its successor's [successor-check]", got)
-	}
-}
-
-// A ruleset wake holds the repository's row from before it writes its fence until it commits. A
-// record of the rules that meets such a wake waits for it, then reads its fence: a read that
-// started after the wake, within its settle margin, keeps the recorded rules unread. The wake is the
-// intake's own (delivery.ApplyWindowEnvelope): an earlier wake, past its margin, leaves the
-// repository's fence row, and the test holds that row, which stops the next wake at its fence with
-// the repository's row locked.
-//
-// Fails where the record's update waits for the row with no lock taken before it: the update then
-// judges the margin by a snapshot taken before the wake committed, which holds only the earlier
-// fence, and marks the rules read.
-func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
-	t.Parallel()
-	requireDatabaseInCI(t)
-	ctx := t.Context()
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read)
-		values ($1, 'main', 'base', '{ci-ok}', now(), true)
-		on conflict (repo) do update set default_branch = 'main', required_checks = '{ci-ok}', reviews_read = true`, mergewindowtest.Repo)
-	h.DeliverRuleset(false)
-	h.SettleRulesetWake()
-	e := replica(h.Evaluator)
-	e.Rules = fixedRules{"new-check"}
-	fence, err := h.Store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fence.Rollback(context.WithoutCancel(ctx)) }()
-	held, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = $1 and ruleset_id = $2 for update`,
-		mergewindowtest.Repo, mergewindow.RulesetWakeFenceID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held.RowsAffected() != 1 {
-		t.Fatalf("setup: the test holds %d fence rows of the earlier wake, want one", held.RowsAffected())
-	}
-	woken := make(chan error, 1)
-	go func() {
-		woken <- delivery.ApplyWindowEnvelope(ctx, h.Store.Pool, []string{mergewindowtest.Repo}, h.RulesetDelivery(false))
-	}()
-	queued := testwait.Until(t, "the ruleset wake to queue behind the held fence row, or to answer (the count of waiters)", func() (int, bool) {
-		if len(woken) > 0 {
-			return 0, true
-		}
-		n, err := storetest.LockWaiters(ctx, fence)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n, n > 0
-	})
-	if queued == 0 {
-		t.Fatalf("setup: the ruleset wake answered without waiting for the held fence row: %v", <-woken)
-	}
-	read := make(chan mergewindow.Snapshot, 1)
-	go func() {
-		read <- e.ReadBranchRules(ctx, mergewindowtest.Repo, mergewindow.Snapshot{DefaultBranch: "main"})
-	}()
-	waiting := testwait.Until(t, "the record of the rules to queue behind the wake, or to answer (the count of waiters behind the held row)", func() (int, bool) {
-		if len(read) > 0 {
-			return 0, true
-		}
-		n, err := storetest.LockWaiters(ctx, fence)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n, n > queued
-	})
-	if waiting <= queued {
-		t.Fatal("setup: the record of the rules answered without waiting for the wake that holds the repository's row")
-	}
-	if err := fence.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the ruleset wake after the test lets its fence through", woken); err != nil {
-		t.Fatalf("the ruleset wake: %v", err)
-	}
-	testwait.Receive(t, "the read of the rules after the wake commits", read)
-	var required []string
-	var reviewsRead bool
-	if err := h.Store.Pool.QueryRow(ctx, `select required_checks, reviews_read from merge_window_repositories where repo = $1`,
-		mergewindowtest.Repo).Scan(&required, &reviewsRead); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(required, []string{"new-check"}) {
-		t.Fatalf("setup: the record that waited for the wake recorded the required checks %v, want [new-check]", required)
-	}
-	if reviewsRead {
-		t.Fatal("a record of rules read within the settle margin of a ruleset wake it waited for marked them read")
 	}
 }

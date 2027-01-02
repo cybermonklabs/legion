@@ -1,0 +1,25 @@
+{
+  "id": "20270101171000-dispatch-issue-queries-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/issues/issue_queries.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/issues/issue_list.go",
+    "packages/envoy/internal/dispatch/api/issues/issue_list_rows.go",
+    "packages/envoy/internal/dispatch/api/issues/issue_read.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/issues/issue_queries.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/issues/issue_queries.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/issues/issue_queries.go",
+    "packages/envoy/internal/dispatch/api/issues/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/issues/issue_queries.go",
+    "packages/envoy/internal/dispatch/api/issues/issue_list.go",
+    "packages/envoy/internal/dispatch/api/issues/issue_list_rows.go",
+    "packages/envoy/internal/dispatch/api/issues/issue_read.go",
+    "packages/envoy/internal/dispatch/api/issues/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "19f2ea42caea1e417042d547a78684a70deeff43"
+}

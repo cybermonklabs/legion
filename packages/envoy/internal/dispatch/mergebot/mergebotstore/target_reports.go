@@ -24,7 +24,8 @@ join merge_bot_stagings s on s.repo=$1 and s.id=b.staging and s.sha=$2 and s.tes
 join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id and p.n=b.push and p.sent_at is not null
 join lateral (
 	select e.payload from merge_bot_build_journal e
-	where e.repo=s.repo and e.staging=s.id and e.push=b.push and e.kind='result' order by e.id limit 1
+	where e.repo=s.repo and e.staging=s.id and e.push=b.push and e.kind='result'
+	order by e.id limit 1
 ) accepted on accepted.payload->>'Result' in ('passed','failed') and accepted.payload->>'target_reports_digest'=b.digest
 join merge_bot_target_report_chunks c on c.repo=s.repo and c.commit_sha=s.sha and c.staging=s.id and c.push=b.push and c.digest=b.digest
 order by s.id, p.n, c.chunk_index`

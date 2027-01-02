@@ -1,5 +1,6 @@
 /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { expectPickerInPageColours, seedCompactPopover } from "./compact-popover";
 import { expectFieldRow } from "./design-audits";
 import { filterPicker, pickFilterOption } from "./filters";
 import { expect, type Locator, test } from "./test";
@@ -333,10 +334,10 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
     const title = page
       .getByTestId("issue-header")
       .getByRole("heading", { level: 1, name: "Long labels" });
-    for (const [width, height] of [
-      [1280, 900],
-      [390, 844],
-    ]) {
+    for (const [width, height, moreHeight] of [
+      [1280, 900, 28],
+      [390, 844, 44],
+    ] as const) {
       await page.setViewportSize({ height, width });
       await patchIssue(issue.key, { labels: [] });
       await page.goto(`/issues/${issue.key}`);
@@ -349,7 +350,7 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       await expect(page.getByText(labels[10] ?? "", { exact: true })).toHaveCount(0);
       const more = page.getByRole("button", { name: "+2, show all 12 labels" });
       await expect(more).toHaveText("+2");
-      expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(Math.round((await more.boundingBox())?.height ?? 0)).toBe(moreHeight);
 
       expect(await title.boundingBox()).toEqual(titleBefore);
       const tops = await page
@@ -389,4 +390,13 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): an issue with two labels, its new page loaded once in each theme, and its label picker opened.
+test("on the new issue page the label picker's head, rows and Clear have that page's colours in both themes", async ({
+  page,
+}) => {
+  const { long } = await seedCompactPopover();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expectPickerInPageColours(page, long);
 });

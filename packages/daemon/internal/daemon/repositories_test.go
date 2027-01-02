@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -140,8 +141,8 @@ func (d *repositoryDispatch) WebhookAppInstalled(_ context.Context, repo string)
 	d.webhookAsked = append(d.webhookAsked, repo)
 	return !d.webhookMissing[strings.ToLower(repo)], nil
 }
-func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *repositoryDispatch) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
@@ -384,10 +385,9 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 		d.installed = map[string]bool{}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		repo, read := strings.CutPrefix(r.URL.Path, "/api/v2/repositories/")
-		repo, check := strings.CutSuffix(repo, "/app-installation")
+		repo, read := strings.CutPrefix(r.URL.Path, "/api/internal/repositories/")
 		switch {
-		case r.Method == http.MethodGet && read && check:
+		case r.Method == http.MethodGet && read:
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			d.asked[repo]++
@@ -598,7 +598,7 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 	reads.attempt = 50 * time.Millisecond
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: client,
 		dispatchProject: "LEGION", repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), readBounds: &reads}
-	w.repositories.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), "")
+	w.repositories.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), "", false)
 	recorded := []record.Issue{{Key: "LEGION-1", Repo: "acme/widgets"}}
 	var want []string
 	for i := range repositoryReads + 2 {
@@ -704,10 +704,10 @@ func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) 
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("Acme/Widgets"), ghrepo.MustParse("zeta/tools"), ghrepo.MustParse("orbit/gadgets"))
 	failed := "the webhook App check failed: GITHUB_UNREADABLE: GitHub answered 500"
-	repos.keepWebhookAnswer(ghrepo.MustParse("zeta/tools"), notInstalledWebhookApp("zeta/tools"))
-	repos.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), failed)
-	repos.keepWebhookAnswer(ghrepo.MustParse("orbit/gadgets"), "")
-	repos.keepWebhookAnswer(ghrepo.MustParse("stranger/tools"), notInstalledWebhookApp("stranger/tools"))
+	repos.keepWebhookAnswer(ghrepo.MustParse("zeta/tools"), notInstalledWebhookApp("zeta/tools"), false)
+	repos.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), failed, true)
+	repos.keepWebhookAnswer(ghrepo.MustParse("orbit/gadgets"), "", false)
+	repos.keepWebhookAnswer(ghrepo.MustParse("stranger/tools"), notInstalledWebhookApp("stranger/tools"), false)
 	view := repos.view(liveOf(t, "zeta/tools", "Acme/Widgets", "orbit/gadgets"), nil)
 	want := []api.WebhookAppGapView{
 		{Repo: "Acme/Widgets", Reason: failed},
@@ -844,7 +844,7 @@ func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
 			installs := &installations{}
 			installs.setMissing(tc.missing, "implement acme/widgets")
 			w := &workflowRuntime{installs: installs, oneApp: tc.oneApp, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
-			apps, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"))
+			apps, _, unread := w.readInstallations(context.Background(), ghrepo.MustParse("acme/widgets"), false)
 			if apps != tc.want || unread != "" {
 				t.Errorf("readInstallations = %+v, %q; want %+v and every read answered", apps, unread, tc.want)
 			}

@@ -1,4 +1,10 @@
-import { type GraphEntry, GraphEntryError, parseGraphEntry, renderGraphEntry } from "./entry.ts";
+import {
+  type GraphEntry,
+  GraphEntryError,
+  parseGraphEntry,
+  recordedEntry,
+  renderGraphEntry,
+} from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import { type DispatchGet, Unreadable } from "./source.ts";
 
@@ -93,20 +99,46 @@ async function readRecordDocument(
     }
     if (answer.status === 200) return answer.body;
     const error = stringField(answer.body, "error");
-    if (error.startsWith("ARTIFACT_NOT_FOUND:")) return null;
     throw new Unreadable(
       `${name} cannot be read: ${path} answered ${answer.status}${error === "" ? "" : `: ${error}`}`
     );
   };
-  const metaPath = `/api/v1/projects/${project}/artifacts/${recordSlug(day)}`;
-  const meta = await ask(metaPath);
-  if (meta === null) return null;
+  const slug = recordSlug(day);
+  const query = new URLSearchParams({ issue: "none", slug, limit: "2" });
+  const metaPath = `/api/v2/projects/${encodeURIComponent(project)}/artifacts?${query}`;
+  const page = await ask(metaPath);
+  const items = field(page, "items");
+  const total = field(page, "total");
+  if (field(page, "offset") !== 0) {
+    throw new Unreadable(`${name} cannot be read: ${metaPath} answered an unexpected offset`);
+  }
+  if (total === 0 && (items === null || (Array.isArray(items) && items.length === 0))) return null;
+  if (
+    !Array.isArray(items) ||
+    items.length !== total ||
+    items.some((row) => stringField(row, "slug") === "")
+  ) {
+    throw new Unreadable(
+      `${name} cannot be read: ${metaPath} answered an incomplete artifact page`
+    );
+  }
+  const matches = items.filter((row) => field(row, "slug") === slug);
+  if (matches.length === 0) return null;
+  if (matches.length !== 1) {
+    throw new Unreadable(
+      `${name} cannot be read: ${metaPath} named multiple artifacts at that slug`
+    );
+  }
+  const meta = matches[0];
   const id = stringField(meta, "id");
   if (id === "" || field(meta, "kind") !== "doc") {
     throw new Unreadable(`${name} cannot be read: ${metaPath} answered no document`);
   }
-  const textPath = `/api/v1/artifacts/${id}/text?blocks=true`;
+  const textPath = `/api/v2/artifacts/${encodeURIComponent(id)}?include=text,blocks`;
   const text = await ask(textPath);
+  if (field(text, "id") !== id || field(text, "kind") !== "doc") {
+    throw new Unreadable(`${name} cannot be read: ${textPath} answered no matching document`);
+  }
   const markdown = field(text, "markdown");
   const token = field(text, "token");
   const blocks = field(text, "blocks");
@@ -201,7 +233,9 @@ function placement(doc: RecordDocument, rendered: string): { after: string; mark
 
 function held(doc: RecordDocument | null): Set<string> {
   return new Set(
-    doc === null ? [] : readRecordEntries(doc.markdown).entries.map((e) => JSON.stringify(e))
+    doc === null
+      ? []
+      : readRecordEntries(doc.markdown).entries.map((e) => JSON.stringify(recordedEntry(e)))
   );
 }
 
@@ -210,7 +244,7 @@ export async function appendRecordEntry(
   project: string,
   entry: GraphEntry
 ): Promise<RecordAppend> {
-  const canonical = parseGraphEntry(entry);
+  const canonical = parseGraphEntry(recordedEntry(entry));
   const wanted = JSON.stringify(canonical);
   const rendered = renderGraphEntry(canonical);
   const day = recordDay(entry.at);

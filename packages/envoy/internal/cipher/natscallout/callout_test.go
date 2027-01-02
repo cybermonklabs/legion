@@ -77,6 +77,10 @@ func replicaRefusingBound(n int) replicaOption {
 	return func(rs *replicaSettings) { rs.maxRefusing = n }
 }
 
+func replicaLines(letIn, refused int) replicaOption {
+	return func(rs *replicaSettings) { rs.maxLinesLetIn, rs.maxLinesRefused = letIn, refused }
+}
+
 func replicaLiveness(tick, bound time.Duration) replicaOption {
 	return func(rs *replicaSettings) { rs.tick, rs.bound = tick, bound }
 }
@@ -311,6 +315,17 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	awaitViolation(t, errs, "Subscription", bus.DeliverSubject(b.id))
 	if served, err := other.NextMsg(500 * time.Millisecond); err == nil {
 		t.Fatalf("ses_a received %q on session ses_b's channel", served.Data)
+	}
+
+	const wake = "private.PRIV.notifications.legion.wake"
+	for _, subject := range []string{wake, "private.*.notifications.legion.wake", "private.>"} {
+		_, err := nc.SubscribeSync(subject)
+		require.NoError(t, err)
+		awaitViolation(t, errs, "Subscription", subject)
+	}
+	for _, subject := range []string{wake, "$JS.API.CONSUMER.CREATE." + bus.Stream + ".ses_a." + wake} {
+		require.NoError(t, nc.Publish(subject, []byte("{}")))
+		awaitViolation(t, errs, "Publish", subject)
 	}
 }
 
@@ -590,6 +605,8 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"daemon", natscred.ServiceUser, long(daemonAccount), capped},
 		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
 		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},
+		{"fanout", natscred.FanoutUser, long(fanoutAccount), tenMinutes},
+		{"fanout-answer", natscred.FanoutAnswerUser, long(fanoutAccount), tenMinutes},
 		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
@@ -617,7 +634,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	require.NoError(t, err)
 	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)
-	settings.Services = append(settings.Services, catchupLogins(t)...)
+	settings.Services = slices.Concat(settings.Services, catchupLogins(t), fanoutLogins(t))
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now, LoginDraw: longestLoginDraw}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		clock.Advance(early)
 		decision, err := Decide(ctx, deps, services, req)

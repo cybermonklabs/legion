@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,19 +27,20 @@ func instructionsBlock(instructions string) string {
 
 // A Rewrite's instructions hold at most 2,000 characters, counted as code points once the white
 // space at both ends is trimmed: 2,001 are refused before any run starts, and 2,000 start one,
-// which keeps them trimmed. A Rewrite with no instructions, and an instructed one with no body,
-// with an empty body of unknown length (sent chunked), with `{}` and with white space alone, each
-// start a run with none.
+// which keeps them trimmed. A Rewrite with no body, with an empty body of unknown length (sent
+// chunked), with `{}` and with white space alone, each start a run with none.
 func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.KeptAgainst(t)}})
 	id := rig.Ask(apitest.RewriteQuestion)
 	over := " " + strings.Repeat("é", 1_000) + strings.Repeat("😀", 1_001) + "\n"
 	refused := rig.RewriteWith(id, map[string]any{"instructions": over})
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("2,001 characters: %d %s, want 400", refused.Code, refused.Body.String())
+	testserver.AssertCapExceeded(t, "a Rewrite's instructions", refused, "instructions", askroutes.MaxInstructions+1, askroutes.MaxInstructions, "")
+	replaced := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/asks/"+id+"/instructed-rewrites", map[string]any{"instructions": over}, "alice")
+	if replaced.Code != http.StatusBadRequest {
+		t.Fatalf("2,001 characters at the replaced route: %d %s, want 400", replaced.Code, replaced.Body.String())
 	}
-	apitest.WantCode(t, refused, "REWRITE_INSTRUCTIONS_TOO_LONG")
+	apitest.WantCode(t, replaced, "REWRITE_INSTRUCTIONS_TOO_LONG")
 	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
 		t.Fatalf("%d runs after the refused Rewrite, want none", runs)
 	}
@@ -62,9 +63,8 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 		name string
 		send func(id string) *httptest.ResponseRecorder
 	}{
-		{"a Rewrite with no instructions", rig.RewriteWithout},
-		{"an instructed Rewrite with no body", func(id string) *httptest.ResponseRecorder { return rig.RewriteWith(id, nil) }},
-		{"an instructed Rewrite with an empty body of unknown length", rig.RewriteUnsized},
+		{"no body", rig.RewriteWithout},
+		{"an empty body of unknown length", rig.RewriteUnsized},
 		{"`{}`", func(id string) *httptest.ResponseRecorder { return rig.RewriteWith(id, map[string]any{}) }},
 		{"white space alone", func(id string) *httptest.ResponseRecorder {
 			return rig.RewriteWith(id, map[string]any{"instructions": " \n\t "})
@@ -100,6 +100,7 @@ func TestInstructionsOverTheirBoundAreRefused(t *testing.T) {
 func TestARewriteTakesNoBody(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
+	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct {
 		name, body string
 		names      []string
@@ -116,7 +117,8 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := httptest.NewRecorder()
 		rig.Handler.ServeHTTP(refused, apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", row.body, "alice"))
-		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, refused)
+		contract.HoldStatusOrDefault(t, rewrites, refused)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, refused)
 		for _, name := range row.names {
 			if refused.Code != http.StatusBadRequest || refusal.Code != "INVALID_JSON" || !strings.Contains(refusal.Error, name) {
 				t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, refusal.Code, refusal.Error, name)
@@ -130,7 +132,6 @@ func TestARewriteTakesNoBody(t *testing.T) {
 		t.Fatalf("the refused Rewrites asked the model %d times, want none", asked)
 	}
 
-	contract, rewrites := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/asks/{id}/rewrites")
 	for _, row := range []struct{ name, body string }{{"an empty body", ""}, {"white space alone", " \n\t "}} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		started := httptest.NewRecorder()
@@ -146,8 +147,8 @@ func TestARewriteTakesNoBody(t *testing.T) {
 	}
 }
 
-// POST /asks/{id}/instructed-rewrites refuses a body whose instructions it cannot read, before the
-// ask is read: one that holds a member the route does not declare, named, such as a misspelled
+// PUT /asks/{id}/rewrite refuses a body whose instructions it cannot read, before the ask is read:
+// one that holds a member the route does not declare, named, such as a misspelled
 // "instruction", and instructions of null. Each would otherwise be a Rewrite with no instructions,
 // answered 202, of words no run read. No run starts and no model is asked.
 func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
@@ -155,17 +156,18 @@ func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
 	rig := testserver.NewRewriteRig(t, []string{"steer"})
 	for _, row := range []struct {
 		name  string
-		body  map[string]any
+		body  any
 		names string
 	}{
-		{"a misspelled member", map[string]any{"instruction": "Make it shorter."}, `"instruction"`},
+		{"a misspelled member", map[string]any{"instruction": "Make it shorter."}, `PUT /asks/{id}/rewrite takes instructions alone, and this body also holds "instruction"`},
 		{"a member beside the instructions", map[string]any{"instructions": "Make it shorter.", "tone": "warm"}, `"tone"`},
 		{"instructions of null", map[string]any{"instructions": nil}, "instructions are null"},
+		{"a body of null", json.RawMessage("null"), "the body is JSON null"},
 	} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := rig.RewriteWith(id, row.body)
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(text, row.names) {
-			t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, code, text, row.names)
+		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_INPUT" || !strings.Contains(text, row.names) {
+			t.Errorf("%s: answered %d %s %q, want 400 INVALID_INPUT naming %s", row.name, refused.Code, code, text, row.names)
 		}
 		if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
 			t.Errorf("%s: %d runs after the refused Rewrite, want none", row.name, runs)
@@ -177,7 +179,7 @@ func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
 }
 
 // A person who cannot read an ask's private project is answered of it exactly as of an ask that
-// does not exist (INFRA-6168), whatever body a Rewrite request sends: a body either route refuses
+// does not exist, whatever body a Rewrite request sends: a body a route refuses
 // gets one answer, status and body, for both, so the refusal tells no one the private ask is there,
 // and a body each route takes gets the 404 of an id no ask has. The project's owner then has the
 // ask rewritten, so the hidden ask is one that is there to be told apart from the missing one.
@@ -196,18 +198,22 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 		t.Fatalf("encode instructions over their bound: %v", err)
 	}
 	for _, row := range []struct {
-		name, route, body string
-		status            int
+		name, method, route, body string
+		status                    int
+		code                      string
 	}{
-		{"a plain Rewrite with a body", "rewrites", `{"foo":1}`, http.StatusBadRequest},
-		{"an instructed Rewrite with a member it does not declare", "instructed-rewrites", `{"instruction":"x"}`, http.StatusBadRequest},
-		{"an instructed Rewrite of instructions over their bound", "instructed-rewrites", string(over), http.StatusBadRequest},
-		{"a plain Rewrite", "rewrites", "", http.StatusNotFound},
-		{"an instructed Rewrite", "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound},
+		{"a Rewrite with a member it does not declare", http.MethodPut, "rewrite", `{"instruction":"x"}`, http.StatusBadRequest, "INVALID_INPUT"},
+		{"a Rewrite of instructions over their bound", http.MethodPut, "rewrite", string(over), http.StatusBadRequest, "CAP_EXCEEDED"},
+		{"a Rewrite with no body", http.MethodPut, "rewrite", "", http.StatusNotFound, "ASK_NOT_FOUND"},
+		{"a Rewrite with instructions", http.MethodPut, "rewrite", `{"instructions":"Make it shorter."}`, http.StatusNotFound, "ASK_NOT_FOUND"},
+		{"a plain Rewrite with a body", http.MethodPost, "rewrites", `{"foo":1}`, http.StatusBadRequest, "INVALID_JSON"},
+		{"a plain Rewrite", http.MethodPost, "rewrites", "", http.StatusNotFound, "NOT_FOUND"},
+		{"an instructed Rewrite with a member it does not declare", http.MethodPost, "instructed-rewrites", `{"instruction":"x"}`, http.StatusBadRequest, "INVALID_JSON"},
+		{"an instructed Rewrite", http.MethodPost, "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound, "NOT_FOUND"},
 	} {
 		answer := func(id string) *httptest.ResponseRecorder {
 			response := httptest.NewRecorder()
-			rig.Handler.ServeHTTP(response, apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/"+row.route, row.body, "bob"))
+			rig.Handler.ServeHTTP(response, apitest.RawDispatchRequest(row.method, "/api/v2/asks/"+id+"/"+row.route, row.body, "bob"))
 			return response
 		}
 		absent, private := answer(missing), answer(hidden)
@@ -216,6 +222,7 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 			t.Errorf("%s: an ask in a private project bob cannot read answers %d %s, and an ask that does not exist %d %s, want one answer, %d",
 				row.name, private.Code, private.Body.String(), absent.Code, absent.Body.String(), row.status)
 		}
+		apitest.WantCode(t, absent, row.code)
 	}
 	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, hidden); runs != 0 {
 		t.Fatalf("bob's requests left %d runs of the hidden ask, want none", runs)
@@ -227,9 +234,9 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 }
 
 // POST /asks/{id}/rewrites takes no body, so the document declares none for it, and a client
-// generated from it sends none; POST /asks/{id}/instructed-rewrites declares its body, which it
-// does not require, since no body is a Rewrite with no instructions.
-func TestTheDocumentDeclaresABodyForTheInstructedRewriteAlone(t *testing.T) {
+// generated from it sends none; PUT /asks/{id}/rewrite and POST /asks/{id}/instructed-rewrites
+// declare theirs, which they do not require, since no body is a Rewrite with no instructions.
+func TestTheDocumentDeclaresTheBodiesThatHoldInstructions(t *testing.T) {
 	t.Parallel()
 	var document struct {
 		Paths map[string]map[string]json.RawMessage `json:"paths"`
@@ -237,28 +244,51 @@ func TestTheDocumentDeclaresABodyForTheInstructedRewriteAlone(t *testing.T) {
 	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV2ForTest), &document); err != nil {
 		t.Fatalf("read the /api/v2 document: %v", err)
 	}
-	bodyOf := func(route string) (declared, required bool) {
+	bodyOf := func(method, route string) (declared, required bool) {
 		t.Helper()
-		post, ok := document.Paths["/api/v2"+route]["post"]
+		described, ok := document.Paths["/api/v2"+route][method]
 		if !ok {
-			t.Fatalf("the /api/v2 document describes no POST %s", route)
+			t.Fatalf("the /api/v2 document describes no %s %s", method, route)
 		}
 		var operation struct {
 			RequestBody *struct {
 				Required bool `json:"required"`
 			} `json:"requestBody"`
 		}
-		if err := json.Unmarshal(post, &operation); err != nil {
-			t.Fatalf("read POST %s: %v", route, err)
+		if err := json.Unmarshal(described, &operation); err != nil {
+			t.Fatalf("read %s %s: %v", method, route, err)
 		}
 		return operation.RequestBody != nil, operation.RequestBody != nil && operation.RequestBody.Required
 	}
-	if declared, _ := bodyOf("/asks/{id}/rewrites"); declared {
+	if declared, _ := bodyOf("post", "/asks/{id}/rewrites"); declared {
 		t.Error("the /api/v2 document declares a request body for POST /asks/{id}/rewrites, which takes none")
 	}
-	if declared, required := bodyOf("/asks/{id}/instructed-rewrites"); !declared || required {
-		t.Errorf("the /api/v2 document declares POST /asks/{id}/instructed-rewrites's body %v and required %v, want declared and not required",
-			declared, required)
+	for _, route := range []struct{ method, pattern string }{{"put", "/asks/{id}/rewrite"}, {"post", "/asks/{id}/instructed-rewrites"}} {
+		if declared, required := bodyOf(route.method, route.pattern); !declared || required {
+			t.Errorf("the /api/v2 document declares the body of %s %s %v and required %v, want declared and not required",
+				route.method, route.pattern, declared, required)
+		}
+	}
+}
+
+// The route reads its body itself, since a plain Rewrite takes none.
+func TestARewriteRefusesABodyPastItsLimitAsEveryRouteDoes(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, nil)
+	id := rig.Ask(apitest.RewriteQuestion)
+	for _, key := range []string{"", "rewrite-press-1"} {
+		request := apitest.RawDispatchRequest(http.MethodPost, "/api/v2/asks/"+id+"/rewrites", strings.Repeat(" ", int(core.MaxJSONRequestBytes)+1), "alice")
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		response := httptest.NewRecorder()
+		rig.Handler.ServeHTTP(response, request)
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
+			t.Errorf("under the key %q: %d %s, want 413 REQUEST_TOO_LARGE", key, response.Code, response.Body.String())
+		}
+	}
+	if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
+		t.Errorf("%d runs after the refused rewrites, want none", runs)
 	}
 }
 
@@ -292,7 +322,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	}
 	rig.WaitRewrite(id, model.RewriteRewritten)
 	rig.AnswerSideQuestion(rig.SideQuestionOf(id), apitest.AgentAnswer)
-	apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+	apitest.WaitUntil(t, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
 
 	requests := rig.RewriteRequests()
 	if len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>") {
@@ -312,7 +342,7 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if got := rig.InstructionsOf(id); got == nil || *got != instructions {
 		t.Fatalf("the run's row keeps instructions %v, want %q", got, instructions)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteRewritten ||
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); read == nil || read.State != model.RewriteRewritten ||
 		read.Instructions != instructions || read.Reason != "" {
 		t.Fatalf("the ask's read carries rewrite %+v, want rewritten with the instructions and no reason", read)
 	}
@@ -324,14 +354,14 @@ func TestARewriteCarriesItsInstructions(t *testing.T) {
 	if got := rig.InstructionsOf(id); got != nil {
 		t.Fatalf("the next run starts with the instructions %q of the run before, want none", *got)
 	}
-	apitest.PollUntil(t, 20*time.Second, "the next run's ask.edited", func() bool { return len(rig.Edits(id)) == 3 })
+	apitest.WaitUntil(t, "the next run's ask.edited", func() bool { return len(rig.Edits(id)) == 3 })
 	if edit := rig.Edits(id)[2]; edit.Rewrite == nil || edit.Rewrite.Reason != "" {
 		t.Fatalf("the next run's ask.edited rewrite is %+v, want no reason", edit.Rewrite)
 	}
 	if requests := rig.RewriteRequests(); len(requests) != 3 || strings.Contains(requests[2].Text, "<reader_instructions>") {
 		t.Fatalf("the stand-in got %d rewrite requests, want a third with no instructions block", len(requests))
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.Instructions != "" {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); read == nil || read.Instructions != "" {
 		t.Fatalf("the ask's read after the next run carries rewrite %+v, want no instructions", read)
 	}
 }
@@ -374,11 +404,11 @@ func TestAnInstructionToBreakWhatARewriteKeepsFailsWithThatRule(t *testing.T) {
 	if edits := rig.Edits(instructed); len(edits) != 0 {
 		t.Fatalf("the refused rewrite wrote %d ask.edited events, want none", len(edits))
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+instructed, "alice", instructed); read == nil ||
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+instructed, "alice", instructed); read == nil ||
 		read.State != model.RewriteFailed || read.Reason != told || read.Instructions != instructions {
 		t.Fatalf("the ask's read carries rewrite %+v, want failed with the rule's reason and the instructions", read)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+plain, "alice", plain); read == nil || read.Reason != today || read.Instructions != "" {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+plain, "alice", plain); read == nil || read.Reason != today || read.Instructions != "" {
 		t.Fatalf("the plain ask's read carries rewrite %+v, want today's reason and no instructions", read)
 	}
 }
@@ -401,7 +431,7 @@ func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
 	if edit := rig.RewriteEdit(instructed); edit.Rewrite == nil || !slices.Equal(edit.Rewrite.Kept, []string{"option_labels"}) {
 		t.Fatalf("the applied rewrite's ask.edited is %+v, want it to name option_labels alone", edit.Rewrite)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+instructed, "alice", instructed); read == nil || read.State != model.RewriteRewritten ||
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+instructed, "alice", instructed); read == nil || read.State != model.RewriteRewritten ||
 		read.Reason != reviewer.KeepOptionLabels.Sentence() || read.Instructions != instructions {
 		t.Fatalf("the ask's read carries rewrite %+v, want rewritten with the option_labels rule's sentence as its reason", read)
 	}
@@ -415,7 +445,7 @@ func TestARewriteThatKeptWhatAnInstructionAskedSaysWhichRule(t *testing.T) {
 	if edit := rig.RewriteEdit(plain); edit.Rewrite == nil || edit.Rewrite.Kept != nil {
 		t.Fatalf("the rewrite with no instructions has ask.edited %+v, want no rule named", edit.Rewrite)
 	}
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+plain, "alice", plain); read == nil || read.Reason != "" {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+plain, "alice", plain); read == nil || read.Reason != "" {
 		t.Fatalf("the plain ask's read carries rewrite %+v, want no reason", read)
 	}
 }

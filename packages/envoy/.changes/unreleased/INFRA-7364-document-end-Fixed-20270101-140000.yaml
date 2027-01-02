@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A document that grows at its end, such as a log, keeps the numbers of its blocks.
+
+  - Each new entry took a share of the numbers that were left behind the last block, so after a few hundred entries one edit numbered the whole document again, and wrote the row of every block. New blocks at the end now stand at most a fixed distance apart, and a document that is numbered as a whole leaves half of the numbers free for them.
+time: 2027-01-01T14:00:00Z
+custom:
+  Issue: INFRA-7364

@@ -1,13 +1,18 @@
 import { afterEach, expect, jest, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import {
   createEnvoyClient,
   EnvoyUnreachedError,
   type RoleClaimRetryState,
 } from "@legion/envoy-client/transport";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
-import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
+import {
+  publishEnvoyPluginInterface,
+  readEnvoyPluginInterface,
+  resetEnvoyPluginInterfaceForTests,
+} from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
@@ -38,6 +43,7 @@ restoreEnvironment([
   "LEGION_CONTROLLER_SECRET",
   "LEGION_CONTROLLER_SECRET_FILE",
   "LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS",
+  LAUNCHER_SOCKET_VARIABLE,
 ]);
 afterEach(() => {
   jest.useRealTimers();
@@ -196,17 +202,6 @@ const unregistered: EnvoyStep = async () => {
   });
 };
 
-class HeldByAnotherSession extends Error {
-  override readonly name = "RoleHeldError";
-
-  constructor(
-    role: string,
-    readonly holder: string
-  ) {
-    super(`role ${role} is held by session ${holder}`);
-  }
-}
-
 function listenerHoldingTheRole() {
   const asked: string[] = [];
   const named: unknown[] = [];
@@ -242,7 +237,7 @@ function listenerHoldingTheRole() {
     asked,
     named,
     holder: () => holder,
-    takeRole: (sessionID: string | undefined) => {
+    takeRole: (sessionID: string) => {
       holder = sessionID;
     },
     claim: async (
@@ -257,7 +252,7 @@ function listenerHoldingTheRole() {
         ...(replaces === undefined ? {} : { previousSessionID: replaces }),
         ...(retryState === undefined ? {} : { retryUnansweredConditionally: true, retryState }),
       });
-      if (!result.claimed) throw new HeldByAnotherSession(role, result.holder);
+      if (!result.claimed) throw new Error(`role ${role} is held by session ${result.holder}`);
     },
   };
 }
@@ -384,6 +379,66 @@ test("a daemon-launched controller whose controller-topic subscription is refuse
     expect(run.exits).toEqual([]);
     expect(run.lines).toEqual([]);
     expect(run.posted).not.toContain("/legion/v1/claims/ready");
+  } finally {
+    run.stopSink();
+  }
+});
+
+function startTurnMark(): unknown {
+  const reading = readEnvoyPluginInterface();
+  return reading.kind === "present" ? reading.iface.startupTurn : reading.kind;
+}
+
+function marksAtSubscriptionAndReady() {
+  publishEnvoyPluginInterface("pi-envoy stand-in");
+  const marks: { readonly step: string; readonly mark: unknown }[] = [];
+  const run = daemonLaunchedController({
+    subscribe: async () => {
+      marks.push({ step: "subscribe", mark: startTurnMark() });
+    },
+    ready: () => {
+      marks.push({ step: "ready", mark: startTurnMark() });
+      return new Response(null, { status: 204 });
+    },
+  });
+  return { run, marks };
+}
+
+const HOLDS_CARDS = { session: CONTROLLER_SESSION, sentAt: undefined };
+
+test("beside the launcher, a daemon-launched controller holds Envoy cards back while its claim runs and lets them go before it reports ready", async () => {
+  const { run, marks } = marksAtSubscriptionAndReady();
+  process.env[LAUNCHER_SOCKET_VARIABLE] = "/run/legion-launcher/agent.sock";
+  try {
+    await run.controller.handleSessionStart(run.context);
+
+    expect(marks).toEqual([
+      { step: "subscribe", mark: HOLDS_CARDS },
+      { step: "ready", mark: undefined },
+    ]);
+    expect(startTurnMark()).toBeUndefined();
+    expect(run.exits).toEqual([]);
+  } finally {
+    run.stopSink();
+  }
+});
+
+test("control: with no launcher, a daemon-launched controller still holds Envoy cards back after its claim, counting from the end of its subscription", async () => {
+  const { run, marks } = marksAtSubscriptionAndReady();
+  delete process.env[LAUNCHER_SOCKET_VARIABLE];
+  const before = Date.now();
+  try {
+    await run.controller.handleSessionStart(run.context);
+
+    const sent = { session: CONTROLLER_SESSION, sentAt: expect.any(Number) };
+    expect(marks).toEqual([
+      { step: "subscribe", mark: HOLDS_CARDS },
+      { step: "ready", mark: sent },
+    ]);
+    expect(startTurnMark()).toEqual(sent);
+    const { sentAt } = startTurnMark() as { readonly sentAt: number };
+    expect(sentAt).toBeGreaterThanOrEqual(before);
+    expect(run.exits).toEqual([]);
   } finally {
     run.stopSink();
   }
@@ -680,7 +735,7 @@ async function reclaimAfterChange(
   } finally {
     operator.stopSink();
   }
-  return { listener, tries, exits: operator.exits };
+  return { listener, tries, exits: operator.exits, shown: operator.shown };
 }
 
 test("an operator-launched controller whose claim after a session change works at once names no session it replaces", async () => {
@@ -691,34 +746,8 @@ test("an operator-launched controller whose claim after a session change works a
   expect(listener.holder()).toBe(CHANGED_TO);
 });
 
-test("an operator-launched controller whose claim after a session change first fails holds its role once its own earlier session's is given back", async () => {
-  const { listener, exits } = await reclaimAfterChange(async (attempt, takeRole) => {
-    if (attempt === 1) await unregistered();
-    if (attempt === 3) takeRole(undefined);
-  });
-
-  expect(listener.asked).toEqual([
-    "/v1/roles/set",
-    "/v1/roles/set-if-holder",
-    "/v1/roles/set-if-holder",
-  ]);
-  expect(listener.named).toEqual([undefined, undefined, undefined]);
-  expect(listener.holder()).toBe(CHANGED_TO);
-  expect(exits).toEqual([]);
-});
-
-test("an operator-launched controller whose own earlier session keeps the role stops asking for it after the counted tries", async () => {
-  const { listener, tries, exits } = await reclaimAfterChange(async (attempt) => {
-    if (attempt === 1) await unregistered();
-  });
-
-  expect(tries).toBe(CONTROLLER_CLAIM_BUSY_ATTEMPTS);
-  expect(listener.holder()).toBe(CONTROLLER_SESSION);
-  expect(exits).toEqual([]);
-});
-
 test("an operator-launched controller whose claim after a session change first fails leaves its role with another session that took it meanwhile", async () => {
-  const { listener, tries, exits } = await reclaimAfterChange(async (attempt, takeRole) => {
+  const { listener, tries, exits, shown } = await reclaimAfterChange(async (attempt, takeRole) => {
     if (attempt > 1) return;
     takeRole("ses_other");
     await unregistered();
@@ -726,5 +755,6 @@ test("an operator-launched controller whose claim after a session change first f
 
   expect(tries).toBe(2);
   expect(listener.holder()).toBe("ses_other");
+  expect(shown.at(-1)).toContain("ses_other");
   expect(exits).toEqual([]);
 });

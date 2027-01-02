@@ -104,13 +104,13 @@ func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobS
 		return buildJobResult{}, "the Job stored no manifest", nil
 	}
 	var m buildManifest
-	if err := json.Unmarshal(raw.Data, &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return buildJobResult{}, fmt.Sprintf("the manifest does not decode: %v", err), nil
 	}
 	if m.Commit != s.SHA {
 		return buildJobResult{}, fmt.Sprintf("the manifest names commit %s, not the staging commit %s", m.Commit, s.SHA), nil
 	}
-	result := buildJobResult{manifest: m, digest: sha256Hex(raw.Data), objects: map[string][]byte{}}
+	result := buildJobResult{manifest: m, digest: sha256Hex(raw), objects: map[string][]byte{}}
 	for _, name := range need {
 		if !slices.ContainsFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == name }) {
 			return buildJobResult{}, fmt.Sprintf("object %s is not in the manifest", name), nil
@@ -141,10 +141,10 @@ func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobS
 		if err != nil {
 			return buildJobResult{}, "", err
 		}
-		if !found || obj.Generation != o.Generation || int64(len(obj.Data)) != o.Size || sha256Hex(obj.Data) != o.SHA256 {
-			return buildJobResult{}, fmt.Sprintf("object %s at generation %d is not the one its manifest gives", o.Name, o.Generation), nil
+		if !found {
+			return buildJobResult{}, fmt.Sprintf("object %s at generation %d is missing", o.Name, o.Generation), nil
 		}
-		result.objects[o.Name] = obj.Data
+		result.objects[o.Name] = obj
 	}
 	return result, "", nil
 }

@@ -3,7 +3,7 @@
 # a call runs once under each epoch's Run (refutes NoSecondStart).
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -415,7 +415,6 @@
+@@ -446,7 +446,6 @@ module protocol {
      val writes = all {
        not(stale(cmd)),
        records.get(c) == "none",

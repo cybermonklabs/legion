@@ -64,13 +64,32 @@ type NATSHold struct {
 // ten minutes.
 const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
-func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
+func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
 	verified, err := s.verifyHoldOperator(r)
 	if err != nil {
 		s.refuseHoldCaller(w, "verify the operator's platform token", err)
 		return caller{}, false
 	}
-	return s.admitOperator(w, r, verified)
+	pool := s.deps.Enroll.Store.Pool
+	if route.Pattern == natsEndsRoute {
+		if pool, err = s.deps.Enroll.Store.Aside(); err != nil {
+			writeUnavailable(w, "DATABASE_UNAVAILABLE", readCallerEnd, err)
+			return caller{}, false
+		}
+	}
+	return s.admitOperator(w, r, pool, verified)
+}
+
+func (s *server) accountOrOperatorCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
+	operator, err := s.verifyHoldOperator(r)
+	switch {
+	case err == nil:
+		return s.admitOperator(w, r, s.deps.Enroll.Store.Pool, operator)
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the operator's platform token", err)
+		return caller{}, false
+	}
+	return s.accountWithPower(w, r, route)
 }
 
 func (h NATSHold) namesOperator(c identity.Caller) bool {

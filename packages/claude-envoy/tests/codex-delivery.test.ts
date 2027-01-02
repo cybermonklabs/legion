@@ -6,7 +6,9 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs"
@@ -17,30 +19,41 @@ import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import {
   digestOfWords,
   type HandledIdentity,
+  MAY_BE_A_REPEAT,
   type PersonIdentity,
 } from "@legion/envoy-client/host/identity"
+import type { StatusLine } from "@legion/envoy-client/host/records-outage"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
 import { CodexQueueUnansweredError } from "../src/codex/codex-cli"
-import { type CodexDelivery, isKeptHandoffOf } from "../src/codex/codex-delivery"
+import {
+  type CodexDelivery,
+  type CodexDeliveryOptions,
+  isKeptHandoffOf,
+} from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
+  asPossibleRepeat,
   type CodexInboxItem,
   codexInboxDirectory,
+  discardStatusLines,
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
+  inputDigest,
   putInbox,
   recordQueued,
   sentRuns,
+  shownContent,
   takeInbox,
   takenBy,
   waitingItems,
 } from "../src/codex/codex-inbox"
 import { RUN_ID_MAX_MS } from "../src/codex/codex-run-claims"
 import { codexCardNotifier } from "../src/codex/codex-server"
+import { decideEntry, decideMove, type SessionStanding } from "../src/codex/codex-take-rule"
 import { StartupDeferral } from "../src/startup-deferral"
 import { settled } from "./channel-session-harness"
 import {
@@ -156,6 +169,25 @@ describe("the Codex inbox", () => {
     expect(hook.map(({ item }) => item.content)).toEqual(cards)
   })
 
+  test("the next prompt receives a GitHub warning that was unreadable at startup", async () => {
+    const directory = inbox()
+    const name = await putInbox(directory, {
+      content: "Check GitHub",
+      status: true,
+      githubWithheld: true,
+    })
+    const path = join(directory, "waiting", name)
+    const backing = join(directory, "backing")
+    renameSync(path, `${backing}.saved`)
+    mkdirSync(backing)
+    symlinkSync(backing, path)
+    expect(await discardWaiting(directory)).toBe(0)
+    renameSync(backing, `${backing}.unavailable`)
+    renameSync(`${backing}.saved`, backing)
+    const shown = await takeInbox(directory, "prompt hook")
+    expect(shown.map(({ item }) => item.content)).toEqual(["Check GitHub"])
+  })
+
   test("a server that binds drops the lines an earlier one left, except those it waits on", async () => {
     const directory = inbox()
     const left = await putInbox(directory, { content: "left behind" })
@@ -198,6 +230,21 @@ describe("the Codex inbox", () => {
     const swept = (await takeInbox(directory, "server")).map(({ item }) => item)
     expect(deliveries.context(inboxContext(swept))).toBeUndefined()
     expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
+  })
+
+  test("a context that the hook of an earlier release handed Codex reads back as its items", () => {
+    const directory = inbox()
+    const items = [{ content: "two", eventId: "ev-2", mayBeRepeat: true as const }]
+    const context = inboxContext(items).replace(
+      MAY_BE_A_REPEAT,
+      "This may be a repeat: the session ended before it could tell whether you had this message.",
+    )
+    mkdirSync(join(directory, "contexts"), { recursive: true })
+    writeFileSync(
+      join(directory, "contexts", `${inputDigest(context)}.json`),
+      JSON.stringify({ items }),
+    )
+    expect(inboxDeliveries(directory).context(context)).toEqual(items)
   })
 
   // If this test fails because it is brittle, delete it.
@@ -740,8 +787,10 @@ describe("createCodexDelivery", () => {
   test("a line of an outage takes the place of the one before it that no hook has shown, and its end takes that one away", async () => {
     const directory = inbox()
     const { delivery } = harness(directory)
-    const tell = async (content: string, of: string, isOver = false): Promise<void> =>
-      await delivery.deliver({ content, status: true, line: { of, isOver } })
+    const tell = async (content: string, of: StatusLine["of"], isOver = false): Promise<void> => {
+      const line = { of, session: "session/1", outage: 1, isOver }
+      await delivery.deliver({ content, status: true, line })
+    }
     const contents = async (): Promise<readonly string[]> =>
       (await waitingItems(directory)).map(({ item }) => item.content)
 
@@ -758,6 +807,63 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("an unread GitHub warning survives leaving and restarting its thread without waking it", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    const cards = codexCardNotifier((item, key, session) => delivery.deliver(item, key, session))
+    const content = "Check GitHub for events this session may have missed"
+    await cards.notification({ content, session: "session/1", status: true, githubWithheld: true })
+    await delivery.deliver({ content: "transient status", status: true })
+    await discardStatusLines(directory)
+    expect((await waitingItems(directory)).map(({ item }) => item.content)).toEqual([content])
+    await discardWaiting(directory)
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "server")).toEqual([])
+    const shown = await takeInbox(directory, "prompt hook")
+    expect(shown.map(({ item }) => item.content)).toEqual([content])
+    expect(await takeInbox(directory, "prompt hook")).toEqual([])
+    await delivery.stop()
+  })
+
+  function outagesOf(directory: string) {
+    const { delivery } = harness(directory)
+    const tell = (outage: number, isOver = false): Promise<void> => {
+      const content = `outage ${outage} ${isOver ? "is over" : "began"}`
+      const line = { of: "places", session: "session/1", outage, isOver } as const
+      return delivery.deliver({ content, status: true, line })
+    }
+    const waiting = async (): Promise<readonly string[]> =>
+      (await waitingItems(directory)).map(({ item }) => item.content)
+    return { delivery, tell, waiting }
+  }
+
+  test("the end of an outage is told to a session that has read of it, although it has not read the newer line about it", async () => {
+    const directory = inbox()
+    const { delivery, tell, waiting } = outagesOf(directory)
+    await tell(1)
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    await tell(1)
+    expect(await waiting()).toEqual(["outage 1 began"])
+    await tell(1, true)
+    expect(await waiting()).toEqual(["outage 1 is over"])
+    await delivery.stop()
+  })
+
+  test("the end of an outage is not told to a session that lost the line about it unread, although it has read of an earlier outage", async () => {
+    const directory = inbox()
+    const { delivery, tell, waiting } = outagesOf(directory)
+    await tell(1)
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    await tell(1, true)
+    expect(await takeInbox(directory, "hook")).toHaveLength(1)
+    const next = Date.now()
+    await tell(next)
+    await discardStatusLines(directory)
+    await tell(next, true)
+    expect(await waiting()).toEqual([])
+    await delivery.stop()
+  })
+
   test("a line about one session waits in that session's inbox alone, and neither it nor its end takes away a line of another session", async () => {
     const inboxes = inbox()
     const inboxOf = (session: string): string => join(inboxes, session)
@@ -766,35 +872,170 @@ describe("createCodexDelivery", () => {
       sessionId: () => "left",
       queue: async () => undefined,
     })
-    const tell = async (session: string, content: string, isOver = false): Promise<void> => {
-      const line = { of: "records", isOver }
+    const tell = async (
+      session: string,
+      content: string,
+      outage: number,
+      isOver = false,
+    ): Promise<void> => {
+      const line = { of: "records", session, outage, isOver } as const
       await delivery.deliver({ content, status: true, line }, undefined, session)
     }
     const contents = async (session: string): Promise<readonly string[]> =>
       (await waitingItems(inboxOf(session))).map(({ item }) => item.content)
     const waiting = async () => ({ left: await contents("left"), back: await contents("back") })
 
-    await tell("left", "the file of the left session is damaged")
-    await tell("back", "the file of the other session is damaged")
+    await tell("left", "the file of the left session is damaged", 1)
+    await tell("back", "the file of the other session is damaged", 2)
     expect(await waiting()).toEqual({
       left: ["the file of the left session is damaged"],
       back: ["the file of the other session is damaged"],
     })
-    await tell("back", "the records of the other session answer", true)
+    await tell("back", "the records of the other session answer", 2, true)
     expect(await waiting()).toEqual({
       left: ["the file of the left session is damaged"],
       back: [],
     })
 
     expect(await takeInbox(inboxOf("left"), "hook")).toHaveLength(1)
-    await tell("back", "the file of the other session is damaged again")
-    await tell("left", "the records of the left session answer", true)
+    await tell("back", "the file of the other session is damaged again", 3)
+    await tell("left", "the records of the left session answer", 1, true)
     expect(await waiting()).toEqual({
       left: ["the records of the left session answer"],
       back: ["the file of the other session is damaged again"],
     })
     await delivery.stop()
   })
+
+  function conversations(
+    role: SessionStanding["role"],
+    options: Partial<CodexDeliveryOptions> = {},
+  ) {
+    const base = join(root, String(count++))
+    const inboxOf = (session: string): string => codexInboxDirectory(base, session)
+    const standing: SessionStanding = { isPod: false, role }
+    const queued: string[] = []
+    let running = "left"
+    const delivery = codexDelivery({
+      inboxDirectory: inboxOf,
+      sessionId: () => running,
+      entry: async (held, current) => {
+        const lane = (await takenBy(held.inbox, held.entry)) === "hook" ? "taken" : "waiting"
+        const thread = held.thread === current ? "current" : "older"
+        return decideEntry(
+          { kind: "in our inbox", lane, isSame: true, held },
+          { thread, ...standing },
+        )
+      },
+      move: () => decideMove(standing),
+      queue: async (item) => {
+        queued.push(`${running}: ${shownContent(item)}`)
+      },
+      pollMs: 60_000,
+      ...options,
+    })
+    return {
+      delivery,
+      queued,
+      inboxOf,
+      goTo: async (session: string): Promise<void> => {
+        running = session
+        await delivery.rebind()
+      },
+      waitingIn: async (session: string): Promise<readonly string[]> =>
+        (await waitingItems(inboxOf(session))).map(({ item }) => shownContent(item)),
+    }
+  }
+  const NOTICE = { content: "a notice" } as const
+  const endOf = (given: Promise<void>): Promise<string> =>
+    given.then(
+      () => "given",
+      (error: unknown) => (error instanceof StartupDeferral ? "tried again" : "failed"),
+    )
+
+  interface PlacedNotice {
+    readonly end: string
+    readonly left: readonly string[]
+    readonly queued: readonly string[]
+  }
+  const placedAfterAMove: readonly (readonly [string, SessionStanding["role"], PlacedNotice])[] = [
+    [
+      "waits in that session's inbox without a role",
+      "none",
+      { end: "given", left: ["a notice"], queued: [] },
+    ],
+    [
+      "goes to the next session with a role",
+      "held",
+      { end: "given", left: [], queued: ["next: a notice"] },
+    ],
+    [
+      "is tried again while the role is not known",
+      "not known",
+      { end: "tried again", left: [], queued: [] },
+    ],
+  ]
+  test.each(placedAfterAMove)(
+    "a notice about a session that a person has left before it is placed %s",
+    async (_, role, expected) => {
+      const { delivery, goTo, queued, waitingIn } = conversations(role)
+      await goTo("next")
+      const end = await endOf(delivery.deliver(NOTICE, undefined, "left"))
+      expect({ end, left: await waitingIn("left"), queued: [...queued] }).toEqual({
+        ...expected,
+        queued: [...expected.queued],
+      })
+      await goTo("left")
+      expect(queued).toEqual([
+        ...expected.queued,
+        ...expected.left.map((content) => `left: ${content}`),
+      ])
+      await delivery.stop()
+    },
+  )
+
+  test.each([
+    ["waits during a turn", false, "a notice"],
+    ["a killed hook had taken during a turn", true, shownContent(asPossibleRepeat(NOTICE))],
+  ] as const)(
+    "a notice that %s stays with its session when the person leaves, and is given there after the return",
+    async (_, isTaken, content) => {
+      const { delivery, goTo, inboxOf, queued, waitingIn } = conversations("none")
+      delivery.turnStarted()
+      const given = endOf(delivery.deliver(NOTICE, undefined, "left"))
+      await until("the notice to wait", () => waitingLines(inboxOf("left")) === 1)
+      if (isTaken) expect(await takeInbox(inboxOf("left"), "hook")).toHaveLength(1)
+      await goTo("next")
+      expect({ end: await given, left: await waitingIn("left"), queued: [...queued] }).toEqual({
+        end: "given",
+        left: [content],
+        queued: [],
+      })
+      await goTo("left")
+      expect(queued).toEqual([`left: ${content}`])
+      await delivery.stop()
+    },
+  )
+
+  test.each([
+    ["has ended", async (delivery: CodexDelivery) => delivery.sessionEnded(), {}],
+    [
+      "changes while its transcript is read",
+      async () => undefined,
+      { synchronize: async () => () => false },
+    ],
+  ] as const)(
+    "a notice that is placed as its session %s is tried again, and a message fails",
+    async (_, happens, options) => {
+      const { delivery } = conversations("none", options)
+      await happens(delivery)
+      expect({
+        notice: await endOf(delivery.deliver(NOTICE, undefined, "left")),
+        message: await endOf(delivery.deliver({ content: "a message" })),
+      }).toEqual({ notice: "tried again", message: "failed" })
+      await delivery.stop()
+    },
+  )
 
   test("a line about the session that a person goes back to goes in although the one that they left has ended", async () => {
     const inboxes = inbox()

@@ -1,37 +1,21 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func githubStack(first, n int) []mergewindow.PullRequest {
-	prs := make([]mergewindow.PullRequest, n)
-	for i := range prs {
-		p := readyPull(first+i, 1)
-		p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: first, Trunk: botBranch}, true
-		if i > 0 {
-			p.BaseRef = prs[i-1].HeadRef
-			setStagingGitHubInputs(&p, prs[i-1].Head)
-			p.GitHubReadiness.Rules.Ref = botBranch
-		}
-		prs[i] = p
-	}
-	return prs
-}
-
-func plainPulls(first, n int) []mergewindow.PullRequest {
-	prs := make([]mergewindow.PullRequest, n)
-	for i := range prs {
-		prs[i] = readyPull(first+i, 1)
-		prs[i].StackKnown = true
-	}
-	return prs
-}
 
 func numbers(first, last int) []int {
 	var out []int
@@ -220,6 +204,60 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 			requireGroup(t, mergebot.Build(in), real.members, want)
 		})
 	}
+}
+
+// A pull request that waits out its retry deadline takes no place: under size 8, #2 waits and #9
+// goes in. In a stack, the layer that waits is left out as cooling_down and every layer above it
+// as waits_for_layer behind the layer below it, as above a layer that is not ready, so the
+// recorded group's event names each in its waits; the layers below it go in. With no wait, all go
+// in. The bot reads each wait at the head the window judged
+// (TestStagingANewHeadEndsTheWaitOfItsPullRequest).
+func TestMergeBotAPullRequestThatWaitsTakesNoPlace(t *testing.T) {
+	t.Parallel()
+	prs := plainPulls(1, 10)
+	in := windowPass(t, prs)
+	in.CoolingDown = map[int]bool{2: true}
+	requireGroup(t, mergebot.Build(in), []int{1, 3, 4, 5, 6, 7, 8, 9},
+		slices.Concat(rows(prs, mergebot.LeftOutCoolingDown, 2), rows(prs, mergebot.LeftOutBeyondSize, 10)))
+
+	prs = append(githubStack(1, 5), plainPulls(6, 1)...)
+	in = windowPass(t, prs)
+	in.CoolingDown = map[int]bool{3: true}
+	stacked := mergebot.Build(in)
+	if got, want := recordedGroupWaits(t, stacked), []model.GroupRecordedWait{{Number: 4, Behind: 3}, {Number: 5, Behind: 4}}; !slices.Equal(got, want) {
+		t.Errorf("the recorded group's event waits %+v, want %+v: #4 behind the waiting #3, and #5 behind #4", got, want)
+	}
+	want := slices.Concat(rows(prs, mergebot.LeftOutCoolingDown, 3), rows(prs, mergebot.LeftOutWaitsForLayer, 4, 5))
+	want[1].Behind, want[2].Behind = 3, 4
+	requireGroup(t, stacked, []int{1, 2, 6}, want)
+
+	in.CoolingDown = nil
+	requireGroup(t, mergebot.Build(in), numbers(1, 6), nil)
+}
+
+func recordedGroupWaits(t *testing.T, g mergebot.Group) []model.GroupRecordedWait {
+	t.Helper()
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo) values ('INFRA', 'Infra', 'alice', $1)`, g.Repo); err != nil {
+		t.Fatal(err)
+	}
+	var now time.Time
+	if err := pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	g.ID, g.PassAt, g.Judgement = uuid.Must(uuid.NewV7()), now, storetest.Judgement(t, pool, now)
+	if recorded, err := mergebotstore.New(pool).RecordGroup(t.Context(), g); err != nil || !recorded {
+		t.Fatalf("record the group = %t, %v", recorded, err)
+	}
+	var raw string
+	if err := pool.QueryRow(t.Context(), `select payload::text from events where type = $1 order by id desc limit 1`, model.GroupRecordedEventType).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var payload model.GroupRecordedPayload
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload.Waits
 }
 
 func setKind(in *mergebot.Input, number int, kind mergewindow.VerdictKind) {

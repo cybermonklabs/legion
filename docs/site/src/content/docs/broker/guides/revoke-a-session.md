@@ -188,7 +188,7 @@ in one step, and the approver's Inbox drops them. A session ends in one of five 
   [configuration reference](/legion/broker/reference/config/) gives both settings' defaults.
 - **Its machine login is revoked.** Whoever may revoke the machine login that enrolled it — the
   person who approved a person's machine login, the person a person's pod acts for, for that pod's
-  login, or anyone signed in for a service's — revokes that login, which ends every session it
+  login, the broker's operator for either, or anyone signed in for a service's — revokes that login, which ends every session it
   enrolled ([end a machine's login](#end-a-machines-login)).
 - **Its machine login ends, for a machine's own session.** A session a machine enrolled under the
   login its Google identity token traded for renews only while that login is live, so it also ends
@@ -219,7 +219,7 @@ its Google identity traded for, is the exception above: it renews only while tha
 A login
 can be ended, with every session it enrolled,
 at any time: for a machine that is lost, compromised or no longer used, or a Legion daemon whose pods
-must lose their secrets now. Dispatch's machine-login page (`/credentials/machine`) lists **Machine
+must lose their secrets now. Dispatch's machine-login page (`/credentials/machine`) lists **Live
 logins**: every machine logged in as you, the login of each pod that acts for you (one whose account
 the broker's `BROKER_POD_OPERATORS` maps to you, or a person's pod of a role namespace whose owner
 label named you when it logged in), and every service's login, such as the Legion daemon's,
@@ -242,6 +242,7 @@ Only the person who approved a person's machine login may revoke it; the broker 
 `NOT_APPROVER`.
 For a person's pod login, only the person the pod acts for may revoke it: the person `BROKER_POD_OPERATORS` now maps the pod's account to, or, for a pod of a role namespace, the owner its label named when it logged in.
 The broker refuses anyone else `NOT_APPROVER` too.
+The broker's operator [may end both for the person](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), for when Dispatch is away.
 Any signed-in full member may revoke a service's login.
 A revoked login stays revoked: the machine runs `agent-secrets machine login`
 again and its person approves the new code, while the Legion daemon logs in again with its own
@@ -319,7 +320,7 @@ $ printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")"
 {"state":"revoked"}
 ```
 
-(Those are the calls Dispatch's server makes, as above.)
+(Those are the calls Dispatch's server makes, as above. The broker's operator may make them too, and then the list holds the person's own logins alone.)
 
 `STATE` is `expired` for a login past its expiry whose sessions still run. `--json` prints the
 broker's answer, the machine-login page's rows for your own machines and your pods. On the machine
@@ -393,8 +394,9 @@ with the code on which its client reopens it at once, and Dispatch asks the brok
 does. So the socket closes within about six seconds of a revoke when the broker answers at once,
 and at most about seven seconds after it. Your sign-ins on
 other machines, and the fleet's own machine login, are untouched — the machine goes on reading what
-its service owns. Nobody sees or revokes anyone else's sign-ins: Dispatch names the person from its
+its service owns. Nobody sees or revokes anyone else's sign-ins there: Dispatch names the person from its
 own session, so another person's id is an id the broker does not have.
+While Dispatch is away, [the broker's operator can end your sign-in](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away).
 
 What it ends is the box key, not your Google grant. `agent-secrets login` keeps Google's refresh
 token on the machine beside that key, and anyone who can read that machine's files can copy both

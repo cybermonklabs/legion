@@ -1,0 +1,15 @@
+# nats-exact-read-drops-the-body-under-a-deletions-header: an exact read takes a message with the header of a deleted key for one, so whoever reads that number gets no text.
+# package: ./internal/bus/
+# must fail: TestOnlyTheReadsOfAKeyDropTheBodyUnderADeletionsHeader
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -113,6 +113,9 @@
+ 	if value.Seq != seq {
+ 		return ExactReading{ReturnedSequence: value.Seq}, ErrWrongSequence
+ 	}
++	if value.Marker {
++		value.Data = nil
++	}
+ 	return ExactReading{Value: value, Header: header}, err
+ }
+ 

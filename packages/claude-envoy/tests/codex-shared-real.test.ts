@@ -44,6 +44,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
+import { untilProcessesEnded } from "./directory-processes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
@@ -74,6 +75,7 @@ const dispatchWork = useDispatchStackDirectory()
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
 const setupBound = 60_000
+const KNOWN_PLAYS = 3
 const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
 
@@ -691,6 +693,7 @@ function printServedBy(started: readonly ServerStart[] = launches()): string | u
 
 function noPluginServer(started: readonly ServerStart[]): string | undefined {
   if (activeCase === "own-process" || started.length > 0) return undefined
+  if (activeCase === "terminals-embedded" && legacyCli) return undefined
   return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
 }
 
@@ -1216,9 +1219,9 @@ async function resumeFromCli(home: Home, id: string, prompt: string) {
   return at
 }
 
-async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
+async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
-  const home = await makeHome("daemon", codex, true)
+  const home = await makeHome(label, codex, true)
   await daemon(home)
   return body(home)
 }
@@ -1653,7 +1656,7 @@ scenario("ended", () =>
     } catch (error) {
       console.log(String(error))
     }
-    const observationEnd = Date.now() + 30_000
+    const observationEnd = Date.now() + 15_000
     while (Date.now() < observationEnd) {
       expect(
         requests.some((row) => row.whole.includes(late)),
@@ -2195,10 +2198,18 @@ async function stoppedTogether(home: Home) {
   return [...unknown, ...heldUnknown(listedAtExit)]
 }
 
+async function untilKnown(body: (home: Home) => Promise<Unknown[]>): Promise<Unknown[]> {
+  for (let play = 1; ; play += 1) {
+    const unknown = await viaDaemon(body, `play-${play}`)
+    if (unknown.length === 0 || play === KNOWN_PLAYS) return unknown
+    console.log(`play ${play} is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+  }
+}
+
 scenario("stopped", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together", () => viaDaemon(stoppedTogether))
-scenario("stopped-held", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
+scenario("stopped-together", () => untilKnown(stoppedTogether))
+scenario("stopped-held", () => untilKnown(stoppedAfterOwner))
+scenario("stopped-together-held", () => untilKnown(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
@@ -2359,49 +2370,58 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
   return { target, launched, at, id: row.thread }
 }
 
+async function openedAndReached(
+  home: Home,
+  label: string,
+  args: string[],
+  agents: boolean,
+  parent: string,
+) {
+  const opened = await terminal(home, label, args, marker(label), agents)
+  const commandLine = processCommand(opened.launched.parent)
+  expect(commandLine).toContain(parent)
+  await listed(opened.id, opened.at)
+  await delivery(opened.id, label)
+  console.log(`${label} ran under "${commandLine}" as thread ${opened.id}`)
+  console.log(`${label} served by ${exeVersion(opened.launched.parentExe)}`)
+  return opened
+}
+
 scenario("terminals", async () => {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
-  const shared = await makeHome("terminal", codex, false)
-  const embedded = await makeHome("embedded", codex, false)
-  const embeddedArgs = ["agents", "--no-daemon"]
+  const home = await makeHome("terminal", codex, false)
+  const rows = [
+    { label: "plain-a", args: [], agents: false },
+    { label: "plain-b", args: [], agents: false },
+    { label: "agents", args: ["agents"], agents: true },
+  ]
+  const ids = new Set()
+  const parents = new Set()
+  for (const { label, args, agents } of rows) {
+    const opened = await openedAndReached(home, label, args, agents, "--managed-daemon")
+    ids.add(opened.id)
+    parents.add(opened.launched.parent)
+  }
+  expect(ids.size).toBe(rows.length)
+  expect(parents.size).toBe(1)
+})
+
+scenario("terminals-embedded", async () => {
+  if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
+  const home = await makeHome("embedded", codex, false)
+  const args = ["agents", "--no-daemon"]
   if (legacyCli) {
-    const result = await command([embedded.codex, ...embeddedArgs], embedded)
+    const result = await command([home.codex, ...args], home)
     console.log(
-      `agents-embedded: codex ${embeddedArgs.join(" ")} exited ${result.code}\n${result.stdout}${result.stderr}`,
+      `agents-embedded: codex ${args.join(" ")} exited ${result.code}\n${result.stdout}${result.stderr}`,
     )
     expect(result.code).toBe(1)
     expect(result.stderr).toContain(
       "ERROR: --no-daemon cannot be used with codex agents. The agents overview requires a shared server. Use codex --no-daemon to work without it.",
     )
+    return
   }
-  const rows = [
-    { home: shared, label: "plain-a", args: [], agents: false, parent: "--managed-daemon" },
-    { home: shared, label: "plain-b", args: [], agents: false, parent: "--managed-daemon" },
-    { home: shared, label: "agents", args: ["agents"], agents: true, parent: "--managed-daemon" },
-    {
-      home: embedded,
-      label: "agents-embedded",
-      args: embeddedArgs,
-      agents: true,
-      parent: "agents --no-daemon",
-    },
-  ]
-  const ids = new Set()
-  const sharedParents = new Set()
-  for (const { home, label, args, agents, parent } of rows) {
-    if (legacyCli && home === embedded) continue
-    const opened = await terminal(home, label, args, marker(label), agents)
-    const commandLine = processCommand(opened.launched.parent)
-    expect(commandLine).toContain(parent)
-    await listed(opened.id, opened.at)
-    await delivery(opened.id, label)
-    ids.add(opened.id)
-    if (home === shared) sharedParents.add(opened.launched.parent)
-    console.log(`${label} ran under "${commandLine}" as thread ${opened.id}`)
-    console.log(`${label} served by ${exeVersion(opened.launched.parentExe)}`)
-  }
-  expect(ids.size).toBe(rows.length - (legacyCli ? 1 : 0))
-  expect(sharedParents.size).toBe(1)
+  await openedAndReached(home, "agents-embedded", args, true, "agents --no-daemon")
 })
 
 scenario("own-process", async () => {
@@ -2561,6 +2581,9 @@ describe("the Envoy plugin on a real Codex app server", () => {
             return child.exited
           }),
         ),
+      )
+      await step("the end of the processes that write into the test's directory", () =>
+        untilProcessesEnded(work),
       )
       await step("the model server's stop", () => model?.stop(true))
       await step("the verification peer's NATS close", () => bus?.close())

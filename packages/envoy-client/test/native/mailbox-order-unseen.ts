@@ -7,6 +7,8 @@ export interface Word {
   readonly moment: number;
   readonly isSure: boolean;
   readonly isAway: boolean;
+  /** @internal A gap that only a dropped page has named: it holds its number, and no read has to go for it. */
+  readonly isOfPage?: boolean;
   readonly isRead: boolean;
   readonly isFree: boolean;
 }
@@ -58,7 +60,8 @@ export class UnseenWords {
 
   ahead(store: string, isUnseen: (word: Word) => boolean): Duty {
     const ahead = this.#words.filter(
-      (word) => word.store === store && word.isAway && !word.isRead && !word.isFree
+      (word) =>
+        word.store === store && word.isAway && !word.isOfPage && !word.isRead && !word.isFree
     );
     if (ahead.some(isUnseen)) return "must";
     return ahead.length > 0 ? "may" : "must not";
@@ -71,7 +74,7 @@ export class UnseenWords {
 
   missed(store: string, number: bigint, isUnseen: (word: Word) => boolean): bigint {
     return this.#words
-      .filter((word) => word.store === store && !word.isAway && isUnseen(word))
+      .filter((word) => word.store === store && !word.isAway && !word.isOfPage && isUnseen(word))
       .reduce((highest, { seq }) => (seq > highest && seq <= number ? seq : highest), 0n);
   }
 }

@@ -1,18 +1,15 @@
 import { DEAD_LETTER_FORMS } from "../src/envoy-native-dead-letter";
 import {
   ENVOY_CAPABILITY_PATTERN,
-  ENVOY_LEGACY_POSITION_TOKEN,
   ENVOY_LISTED_TOPICS_MAX_BYTES,
-  ENVOY_NATIVE_POSITION_KEY_TOKEN,
-  ENVOY_POSITION_KEY_TAG,
-  ENVOY_POSITION_OUTCOMES,
-  ENVOY_POSITION_PROTOCOL,
-  ENVOY_PREDECESSOR_PROGRESS_KEY_TAG,
-  ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN,
+  ENVOY_MAILBOX_ID_PATTERN,
   ENVOY_PRESENCE_LIMITS,
+  ENVOY_PRESENCE_MAX_BYTES,
   ENVOY_PRESENCE_MISSING_INSTANCE,
   ENVOY_PRESENCE_PROTOCOL,
+  ENVOY_TRANSFER_BACK_VERSION,
   ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS,
+  ENVOY_TRANSFER_LOST_MAX_BYTES,
   ENVOY_TRANSFER_MAX_BYTES,
   ENVOY_TRANSFER_SIDES,
   ENVOY_TRANSFER_START_SOURCES,
@@ -22,6 +19,11 @@ import {
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
 import { ROLE_PUSH_PROTOCOL } from "../src/envoy-native-role-push";
+import {
+  ENVOY_TRANSFER_LEFT_MAX_BYTES,
+  ENVOY_TRANSFER_LEFT_NAME_MAX_BYTES,
+  ENVOY_TRANSFER_LEFT_NAMES,
+} from "../src/envoy-native-transfer-back";
 import { goRegexp, goWordList } from "./gen-go-words";
 
 const PRESENCE_LIMIT_NAMES = {
@@ -38,6 +40,9 @@ const PRESENCE_LIMIT_NAMES = {
   tmux_name: "PresenceTmuxNameMaxBytes",
   tmux_layout: "PresenceTmuxLayoutMaxBytes",
   tmux_index: "PresenceTmuxIndexMax",
+  mailboxes: "PresenceMailboxesMax",
+  mail_session: "PresenceMailSessionMaxBytes",
+  mail_identity: "PresenceMailIdentityMaxBytes",
 } as const satisfies Record<keyof typeof ENVOY_PRESENCE_LIMITS, string>;
 
 function limits(names: Record<string, string>, values: Record<string, number>): string {
@@ -69,7 +74,7 @@ type DeadLetter struct {
 	*DeadLetterHolder
 	MailboxStreamID string \`json:"mailbox_stream_id"\`
 	Reason DeadLetterReason \`json:"reason"\`
-	SenderRouting DeadLetterSenderRouting \`json:"sender_routing"\`
+	SenderRouting DeadLetterSenderRouting \`json:"sender_routing,omitzero"\`
 }
 
 // DeadLetterHolder is the holder of the role lease at the refusal that a role-form record records,
@@ -93,51 +98,36 @@ type DeadLetterRecipient struct {
 	Role string \`json:"role,omitempty"\`
 }
 
+// DeadLetterReason is why a recipient refuses a message for good. Kind, and Case beside
+// AgentInputRefused, can each be a word of a later release (KnownRefusalCase).
 type DeadLetterReason struct {
 	Kind string \`json:"kind"\`
 	Case string \`json:"case,omitempty"\`
 }
 
+// DeadLetterSenderRouting is the session that sent the message and the subject on which it is told.
+// It is empty, and no field, where no session has sent the message.
 type DeadLetterSenderRouting struct {
 	SessionID string \`json:"session_id"\`
 	Subject string \`json:"subject"\`
 }
 
-// The protocol version a presence, a position and a role push carry, and the version a transfer
-// record carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence and a role push carry, and the version a transfer record carries in
+// v where no part of it needs TransferBackVersion. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = ${ENVOY_PRESENCE_PROTOCOL}
-	PositionProtocol = ${ENVOY_POSITION_PROTOCOL}
 	RolePushProtocol = ${ROLE_PUSH_PROTOCOL}
 	TransferVersion = ${ENVOY_TRANSFER_VERSION}
 )
 
+// TransferBackVersion is the version of a transfer record that holds a part of a way back to the old
+// side; Transfer.Version names those parts. Generated from ENVOY_TRANSFER_BACK_VERSION.
+const TransferBackVersion = ${ENVOY_TRANSFER_BACK_VERSION}
+
 // PresenceMissingInstance is the presence key's instance token for a client that sent no instance
-// id, and LegacyPositionToken the position key's token for a session's legacy path. Generated
-// from ENVOY_PRESENCE_MISSING_INSTANCE and ENVOY_LEGACY_POSITION_TOKEN.
-const (
-	PresenceMissingInstance = ${JSON.stringify(ENVOY_PRESENCE_MISSING_INSTANCE)}
-	LegacyPositionToken = ${JSON.stringify(ENVOY_LEGACY_POSITION_TOKEN)}
-)
-
-// NativePositionKeyToken opens a native context's position key, n.<pkey>, and
-// PredecessorProgressKeyToken a predecessor-progress key, p.<pred>, each before a digest whose
-// domain tag is PositionKeyTag or PredecessorProgressKeyTag. Generated from
-// ENVOY_NATIVE_POSITION_KEY_TOKEN, ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN, ENVOY_POSITION_KEY_TAG and
-// ENVOY_PREDECESSOR_PROGRESS_KEY_TAG.
-const (
-	NativePositionKeyToken = ${JSON.stringify(ENVOY_NATIVE_POSITION_KEY_TOKEN)}
-	PredecessorProgressKeyToken = ${JSON.stringify(ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN)}
-	PositionKeyTag = ${JSON.stringify(ENVOY_POSITION_KEY_TAG)}
-	PredecessorProgressKeyTag = ${JSON.stringify(ENVOY_PREDECESSOR_PROGRESS_KEY_TAG)}
-)
-
-// PositionOutcome is why the last write of a native position advanced it. Generated from
-// ENVOY_POSITION_OUTCOMES.
-type PositionOutcome string
-
-${goWordList("Outcome", "positionOutcomes", "outcome", "ENVOY_POSITION_OUTCOMES", ENVOY_POSITION_OUTCOMES, "PositionOutcome")}
+// id. Generated from ENVOY_PRESENCE_MISSING_INSTANCE.
+const PresenceMissingInstance = ${JSON.stringify(ENVOY_PRESENCE_MISSING_INSTANCE)}
 
 // TransferState is the state of a session's transfer record. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string
@@ -156,23 +146,22 @@ type TransferStep string
 ${goWordList("TransferStep", "transferSteps", "step", "ENVOY_TRANSFER_STEPS", ENVOY_TRANSFER_STEPS, "TransferStep")}
 
 // StartSource is where a start place was read: the server's consumer, the end of the log since
-// nothing waited, the listener's note of the deleted consumer, or nowhere, so that the place is the
-// number before the first message that the log still keeps. Generated from
+// nothing waited, the listener's note of the deleted consumer, the stores of the new side, the end of a
+// replaced session's list, or nowhere, so that the reason says what the place is. Generated from
 // ENVOY_TRANSFER_START_SOURCES.
 type StartSource string
 
 ${goWordList("StartSource", "startSources", "source", "ENVOY_TRANSFER_START_SOURCES", ENVOY_TRANSFER_START_SOURCES, "StartSource")}
 
-// FloorUnknownReason is why no read gives the legacy consumer's acknowledgement floor, so that a
+// FloorUnknownReason is why no read gives the number that the side which is left had settled, so that a
 // start place comes from StartSourceNone. Generated from ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.
 type FloorUnknownReason string
 
 ${goWordList("FloorUnknown", "floorUnknownReasons", "reason", "ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS", ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, "FloorUnknownReason")}
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII an
-// identity without blanks. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = ${goRegexp(ENVOY_CAPABILITY_PATTERN)}
+	mailboxIDPattern = ${goRegexp(ENVOY_MAILBOX_ID_PATTERN)}
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
 )
 
@@ -181,11 +170,25 @@ const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )
 
-// The encoded maximum of a transfer record, and the most bytes of the topics it lists, which
-// ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
+// PresenceMaxBytes is the encoded maximum of a presence. Generated from ENVOY_PRESENCE_MAX_BYTES.
+const PresenceMaxBytes = ${ENVOY_PRESENCE_MAX_BYTES}
+
+// The encoded maximum of a transfer record, and the most bytes of the JSON text of the topics it lists,
+// which ListedTopicsSize counts. Generated from ENVOY_TRANSFER_MAX_BYTES and ENVOY_LISTED_TOPICS_MAX_BYTES.
 const (
 	TransferMaxBytes = ${ENVOY_TRANSFER_MAX_BYTES}
 	ListedTopicsMaxBytes = ${ENVOY_LISTED_TOPICS_MAX_BYTES}
+)
+
+// The most bytes of the losses of one start, which LostSize counts, and of the mail left behind, with the
+// most names in each of its lists and the most bytes of a name. Generated from
+// ENVOY_TRANSFER_LOST_MAX_BYTES, ENVOY_TRANSFER_LEFT_MAX_BYTES, ENVOY_TRANSFER_LEFT_NAMES and
+// ENVOY_TRANSFER_LEFT_NAME_MAX_BYTES.
+const (
+	LostMaxBytes = ${ENVOY_TRANSFER_LOST_MAX_BYTES}
+	LeftMaxBytes = ${ENVOY_TRANSFER_LEFT_MAX_BYTES}
+	LeftNamesMax = ${ENVOY_TRANSFER_LEFT_NAMES}
+	LeftNameMaxBytes = ${ENVOY_TRANSFER_LEFT_NAME_MAX_BYTES}
 )
 `;
 }

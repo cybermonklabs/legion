@@ -143,9 +143,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 	r.admit(issue.Key)
 	r.ready(issue.Key)
 	r.dispatchRowsDone(issue.Key)
-	dispatchCallAs(t, r.baseURL, http.MethodPatch, "/api/v2/issues/"+issue.Key,
-		map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID, "holds": true}}},
-		nil, asPerson)
+	f.holdIssueSpec(r, issue)
 	if review := r.approve(verification); review.Version != 1 {
 		t.Fatalf("independent Verification approval = %+v, want v1", review)
 	}
@@ -312,9 +310,7 @@ func frozenSpecLaunchLive(t *testing.T, requestV3 bool) {
 	r.ready(issue.Key)
 	r.dispatchRowsDone(issue.Key)
 
-	dispatchCallAs(t, r.baseURL, http.MethodPatch, "/api/v2/issues/"+issue.Key,
-		map[string]any{"design_gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID, "holds": true}}},
-		nil, asPerson)
+	f.holdIssueSpec(r, issue)
 	requireSpecHold := func() {
 		t.Helper()
 		var listed struct {
@@ -393,4 +389,14 @@ func frozenRequireNoImplementer(t *testing.T, f *composedOutside, issue, marker,
 		t.Fatalf("%s-readiness: Dispatch released %s before approval (%s): %+v", marker, issue, reason, slot)
 	}
 	t.Logf("%s: no implementer launch for %s; no ready slot or persisted attempt", marker, issue)
+}
+
+func readReportProxyBody(r *http.Request, into any) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return json.Unmarshal(body, into)
 }

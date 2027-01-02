@@ -5,12 +5,16 @@ package asks_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +31,7 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask read identity", "A spec")
-	openResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	openResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Keep open?",
 		"options":  []map[string]string{{"label": "Yes"}},
 		"actor":    apitest.SessionActor(),
@@ -36,7 +40,7 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 		t.Fatalf("create open ask: status=%d body=%s", openResponse.Code, openResponse.Body.String())
 	}
 	openAsk := apitest.DecodeBody[askIdentity](t, openResponse)
-	legacyResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	legacyResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Answer for fallback?",
 		"options":  []map[string]string{{"label": "Yes"}},
 		"actor":    apitest.SessionActor(),
@@ -45,8 +49,8 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 		t.Fatalf("create fallback ask: status=%d body=%s", legacyResponse.Code, legacyResponse.Body.String())
 	}
 	legacyAsk := apitest.DecodeBody[askIdentity](t, legacyResponse)
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+legacyAsk.ID+"/answer", map[string]any{
-		"selected": []string{"Yes"},
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+legacyAsk.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Yes"},
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer fallback ask: status=%d body=%s", answered.Code, answered.Body.String())
@@ -82,23 +86,21 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 		t.Fatalf("delete legacy opened event: %v", err)
 	}
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+legacyAsk.ID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+legacyAsk.ID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("get ask: status=%d body=%s", read.Code, read.Body.String())
 	}
-	readAsk := apitest.DecodeBody[struct {
-		Ask askIdentity `json:"ask"`
-	}](t, read).Ask
+	readAsk := apitest.DecodeBody[askIdentity](t, read)
 	if readAsk.OpenedEventID != answeredEvent {
 		t.Fatalf("get ask opened_event_id=%d, want legacy fallback %d", readAsk.OpenedEventID, answeredEvent)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?state=all&limit=200", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list asks: status=%d body=%s", listed.Code, listed.Body.String())
 	}
 	listedLegacy := false
-	for _, ask := range apitest.DecodeBody[[]askIdentity](t, listed) {
+	for _, ask := range apitest.DecodeBody[core.PageForTest[askIdentity]](t, listed).Items {
 		if ask.ID == legacyAsk.ID {
 			listedLegacy = true
 			if ask.OpenedEventID != answeredEvent {
@@ -129,12 +131,8 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 		t.Fatal("open ask missing from issue detail")
 	}
 
-	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-	if inbox.Code != http.StatusOK {
-		t.Fatalf("list inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
-	}
 	inboxOpen := false
-	for _, ask := range apitest.DecodeBody[[]askIdentity](t, inbox) {
+	for _, ask := range inboxAsks[askIdentity](t, handler, "alice") {
 		if ask.ID == openAsk.ID {
 			inboxOpen = true
 			if ask.OpenedEventID != openAsk.OpenedEventID {
@@ -147,13 +145,26 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 	}
 }
 
+func listOpenAsks(t *testing.T, handler http.Handler, query string) askroutes.AskListV2 {
+	t.Helper()
+	response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/asks?include=thread&"+query, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("list open asks %q: status=%d body=%s", query, response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[askroutes.AskListV2](t, response)
+}
+
+func humanReplied(ask displaymodel.AskV2) bool {
+	return slices.ContainsFunc(ask.Thread.Replies, func(reply displaymodel.ShapedComment) bool { return reply.Author.Kind == "user" })
+}
+
 func TestListOpenAsksForSession(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Open-ask owner", "A spec")
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
 	const ownerSession = "session-open-asks"
-	baseline := time.Now().UTC().Format(time.RFC3339Nano)
+	baseline := time.Now()
 
 	createAsk := func(target, question, sessionID string) model.Ask {
 		t.Helper()
@@ -167,11 +178,11 @@ func TestListOpenAsksForSession(t *testing.T) {
 		return apitest.DecodeBody[model.Ask](t, response)
 	}
 
-	if empty := apitest.ListOpenAsks(t, handler, "session-with-no-asks", ""); empty.Count != 0 || len(empty.Asks) != 0 {
+	if empty := listOpenAsks(t, handler, "author_session=session-with-no-asks"); empty.Count != 0 || len(empty.Items) != 0 {
 		t.Fatalf("empty open asks = %#v, want no asks", empty)
 	}
 
-	issueAsk := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Issue question", ownerSession)
+	issueAsk := createAsk("/api/v2/issues/"+issue.Key+"/asks", "Issue question", ownerSession)
 	priorityIssueResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "TEST", "title": "Priority owner", "priority": 0,
 	}, "alice")
@@ -179,18 +190,18 @@ func TestListOpenAsksForSession(t *testing.T) {
 		t.Fatalf("create priority issue: status=%d body=%s", priorityIssueResponse.Code, priorityIssueResponse.Body.String())
 	}
 	priorityIssue := apitest.DecodeBody[model.Issue](t, priorityIssueResponse)
-	priorityAsk := createAsk("/api/v1/issues/"+priorityIssue.Key+"/asks", "Priority question", ownerSession)
-	documentAsk := createAsk("/api/v1/artifacts/"+document.ID+"/asks", "Document question", ownerSession)
-	otherSessionAsk := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Other session", "session-other")
-	answered := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Answered question", ownerSession)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+answered.ID+"/answer", map[string]any{
-		"text": "Done",
+	priorityAsk := createAsk("/api/v2/issues/"+priorityIssue.Key+"/asks", "Priority question", ownerSession)
+	documentAsk := createAsk("/api/v2/artifacts/"+document.ID+"/asks", "Document question", ownerSession)
+	otherSessionAsk := createAsk("/api/v2/issues/"+issue.Key+"/asks", "Other session", "session-other")
+	answered := createAsk("/api/v2/issues/"+issue.Key+"/asks", "Answered question", ownerSession)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+answered.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "text": "Done",
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", response.Code, response.Body.String())
 	}
-	retracted := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Retracted question", ownerSession)
-	if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+retracted.ID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "No longer needed",
+	retracted := createAsk("/api/v2/issues/"+issue.Key+"/asks", "Retracted question", ownerSession)
+	if response := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+retracted.ID+"/state", map[string]any{
+		"state": "retracted", "reason": "No longer needed",
 		"actor": map[string]any{"kind": "session", "id": ownerSession},
 	}); response.Code != http.StatusOK {
 		t.Fatalf("retract ask: status=%d body=%s", response.Code, response.Body.String())
@@ -216,38 +227,40 @@ func TestListOpenAsksForSession(t *testing.T) {
 		t.Fatalf("document human reply: status=%d body=%s", documentReply.Code, documentReply.Body.String())
 	}
 
-	first := apitest.ListOpenAsks(t, handler, ownerSession, baseline)
-	if first.SessionID != ownerSession || first.AsOf == "" || !first.OpenedSince {
-		t.Fatalf("open asks metadata = %#v, want session/as_of/opened_since", first)
+	first := listOpenAsks(t, handler, "author_session="+ownerSession)
+	if first.AsOf == "" || slices.ContainsFunc(first.Items, func(ask displaymodel.AskV2) bool {
+		return ask.Author.ID != ownerSession || ask.CreatedAt.Before(baseline)
+	}) {
+		t.Fatalf("open asks = %#v, want as_of and asks that %s opened since %s", first, ownerSession, baseline)
 	}
-	if first.Count != 3 || first.WaitingOnHuman != 2 || first.WaitingOnAgent != 1 || len(first.Asks) != 3 {
+	if first.Count != 3 || first.WaitingOnHuman != 2 || first.WaitingOnAgent != 1 || len(first.Items) != 3 {
 		t.Fatalf("open ask counts = %#v, want three split between human and agent", first)
 	}
-	if first.Asks[0].ID != priorityAsk.ID || first.Asks[0].Priority == nil || *first.Asks[0].Priority != 0 {
-		t.Fatalf("open asks first row = %#v, want the later P0 ask", first.Asks[0])
+	if first.Items[0].ID != priorityAsk.ID || first.Items[0].Priority == nil || *first.Items[0].Priority != 0 {
+		t.Fatalf("open asks first row = %#v, want the later P0 ask", first.Items[0])
 	}
 	var gotIssue, gotDocument, gotPriority bool
-	for _, ask := range first.Asks {
+	for _, ask := range first.Items {
 		switch ask.ID {
 		case issueAsk.ID:
 			gotIssue = ask.Question == "Issue question" &&
-				ask.Owner.Issue != nil && ask.Owner.Issue.Key == issue.Key && ask.Owner.Issue.Title == "Open-ask owner" &&
-				ask.Owner.Document == nil && ask.HumanReplied && ask.WaitingOn == "human" &&
+				ask.Issue != nil && ask.Issue.Key == issue.Key && ask.Issue.Title == "Open-ask owner" &&
+				ask.Document == nil && humanReplied(ask) && ask.WaitingOn == "human" &&
 				ask.LastReply != nil && ask.LastReply.Author.Kind == "session" && ask.LastReply.Author.ID == ownerSession &&
-				ask.Ref == "/issues/"+issue.Key+"/asks/"+issueAsk.ID
+				ask.Ref == "dispatch://"+issue.Key+"/ask/"+issueAsk.ID
 		case documentAsk.ID:
-			gotDocument = ask.Question == "Document question" && ask.Owner.Issue == nil &&
-				ask.Owner.Document != nil && ask.Owner.Document.Project == "TEST" && ask.Owner.Document.Slug == "runbook" &&
-				ask.Owner.Document.Name == "Runbook" && ask.HumanReplied && ask.WaitingOn == "agent" &&
+			gotDocument = ask.Question == "Document question" && ask.Issue == nil &&
+				ask.Document != nil && ask.Document.Project == "TEST" && ask.Document.Slug == "runbook" &&
+				ask.Document.Name == "Runbook" && humanReplied(ask) && ask.WaitingOn == "agent" &&
 				ask.LastReply != nil && ask.LastReply.Author.Kind == "user" && ask.LastReply.Author.ID == "alice" &&
-				ask.Ref == "/projects/TEST/documents/runbook?ask="+documentAsk.ID
+				ask.Ref == "dispatch://TEST/artifact/runbook/ask/"+documentAsk.ID
 		case priorityAsk.ID:
 			gotPriority = ask.Question == "Priority question" && ask.Priority != nil && *ask.Priority == 0 &&
-				ask.Owner.Issue != nil && ask.Owner.Issue.Key == priorityIssue.Key && ask.WaitingOn == "human"
+				ask.Issue != nil && ask.Issue.Key == priorityIssue.Key && ask.WaitingOn == "human"
 		}
 	}
 	if !gotIssue || !gotDocument || !gotPriority {
-		t.Fatalf("open ask ownership/replies = %#v", first.Asks)
+		t.Fatalf("open ask ownership/replies = %#v", first.Items)
 	}
 
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
@@ -255,8 +268,8 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	closed := apitest.ListOpenAsks(t, handler, ownerSession, "")
-	if closed.Count != 2 || len(closed.Asks) != 2 || closed.Asks[0].ID != priorityAsk.ID || closed.Asks[1].ID != documentAsk.ID {
+	closed := listOpenAsks(t, handler, "author_session="+ownerSession)
+	if closed.Count != 2 || len(closed.Items) != 2 || closed.Items[0].ID != priorityAsk.ID || closed.Items[1].ID != documentAsk.ID {
 		t.Fatalf("closed issue open asks = %#v, want priority and document asks", closed)
 	}
 	for _, id := range []string{issueAsk.ID, otherSessionAsk.ID} {
@@ -273,9 +286,9 @@ func TestListOpenAsksForSession(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	reopened := apitest.ListOpenAsks(t, handler, ownerSession, "")
+	reopened := listOpenAsks(t, handler, "author_session="+ownerSession)
 	restored := false
-	for _, ask := range reopened.Asks {
+	for _, ask := range reopened.Items {
 		restored = restored || ask.ID == issueAsk.ID
 	}
 	if reopened.Count != 3 || !restored {
@@ -315,26 +328,26 @@ func TestListOpenAsksForProject(t *testing.T) {
 		return apitest.DecodeBody[model.Ask](t, response)
 	}
 
-	issueAsk := createAsk("/api/v1/issues/"+issue.Key+"/asks", "Issue question", "session-a")
-	documentAsk := createAsk("/api/v1/artifacts/"+document.ID+"/asks", "Document question", "session-b")
-	createAsk("/api/v1/issues/"+otherIssue.Key+"/asks", "Other project question", "session-a")
+	issueAsk := createAsk("/api/v2/issues/"+issue.Key+"/asks", "Issue question", "session-a")
+	documentAsk := createAsk("/api/v2/artifacts/"+document.ID+"/asks", "Document question", "session-b")
+	createAsk("/api/v2/issues/"+otherIssue.Key+"/asks", "Other project question", "session-a")
 
-	listed := apitest.ListProjectOpenAsks(t, handler, "TEST")
-	if listed.Count != 2 || len(listed.Asks) != 2 {
+	listed := listOpenAsks(t, handler, "project=TEST&sort=created_at")
+	if listed.Count != 2 || len(listed.Items) != 2 {
 		t.Fatalf("project open asks = %#v, want the issue ask and the document ask", listed)
 	}
-	if listed.Asks[0].ID != issueAsk.ID || listed.Asks[1].ID != documentAsk.ID {
-		t.Fatalf("project open ask order = %#v, want the issue ask then the document ask", listed.Asks)
+	if listed.Items[0].ID != issueAsk.ID || listed.Items[1].ID != documentAsk.ID {
+		t.Fatalf("project open ask order = %#v, want the issue ask then the document ask", listed.Items)
 	}
-	if listed.Asks[0].Owner.Issue == nil || listed.Asks[0].Owner.Issue.Key != issue.Key {
-		t.Fatalf("issue-owned row = %#v, want issue %s", listed.Asks[0], issue.Key)
+	if listed.Items[0].Issue == nil || listed.Items[0].Issue.Key != issue.Key {
+		t.Fatalf("issue-owned row = %#v, want issue %s", listed.Items[0], issue.Key)
 	}
-	if listed.Asks[0].WaitingOn != "human" || listed.Asks[1].WaitingOn != "human" {
-		t.Fatalf("project open asks waiting_on = %#v, want human on both", listed.Asks)
+	if listed.Items[0].WaitingOn != "human" || listed.Items[1].WaitingOn != "human" {
+		t.Fatalf("project open asks waiting_on = %#v, want human on both", listed.Items)
 	}
-	document1 := listed.Asks[1].Owner.Document
+	document1 := listed.Items[1].Document
 	if document1 == nil || document1.Project != "TEST" || document1.Slug != "runbook" {
-		t.Fatalf("document-owned row = %#v, want the TEST runbook document", listed.Asks[1])
+		t.Fatalf("document-owned row = %#v, want the TEST runbook document", listed.Items[1])
 	}
 
 	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
@@ -342,8 +355,8 @@ func TestListOpenAsksForProject(t *testing.T) {
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	closed := apitest.ListProjectOpenAsks(t, handler, "TEST")
-	if closed.Count != 1 || len(closed.Asks) != 1 || closed.Asks[0].ID != documentAsk.ID {
+	closed := listOpenAsks(t, handler, "project=TEST&sort=created_at")
+	if closed.Count != 1 || len(closed.Items) != 1 || closed.Items[0].ID != documentAsk.ID {
 		t.Fatalf("project open asks after close = %#v, want only the document ask", closed)
 	}
 	testserver.RequireWithdrawn(t, handler, issue.Key, issueAsk.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
@@ -414,9 +427,9 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 		target string
 		want   int
 	}{
-		{target: "/api/v1/asks/urn:uuid:" + askID, want: http.StatusOK},
+		{target: "/api/v2/asks/urn:uuid:" + askID, want: http.StatusOK},
 		{target: "/api/v1/messages/urn:uuid:" + message.ID, want: http.StatusOK},
-		{target: "/api/v1/asks/urn:uuid:" + unknown, want: http.StatusNotFound},
+		{target: "/api/v2/asks/urn:uuid:" + unknown, want: http.StatusNotFound},
 		{target: "/api/v1/comments/urn:uuid:" + unknown, want: http.StatusNotFound},
 	} {
 		response := apitest.SessionRequest(t, handler, http.MethodGet, test.target, nil)
@@ -426,29 +439,16 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	}
 }
 
-// The same spelling on a route the prefix layer does not wrap. canonicalizeUUIDPath runs only
-// for the 48 routes whose ID names a kind to resolve, so a handoff's, a broadcast's and a Delivery
-// session group's id still reaches Postgres as written and answers 500 where the canonical
-// spelling answers that route's own refusal. Each pair below is measured over live HTTP: the
-// canonical id's answer first, which is what the URN spelling must give too.
 func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	const unknown = "00000000-0000-4000-8000-000000000000"
-	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/handoffs/urn:uuid:"+unknown, nil); response.Code != http.StatusNotFound {
-		t.Errorf("handoff by urn:uuid: status=%d body=%s, want 404 as the canonical id answers", response.Code, response.Body.String())
+	if response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/handoffs/urn:uuid:"+unknown, nil); response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "handoff "+unknown+" not found") {
+		t.Errorf("handoff by urn:uuid: status=%d body=%s, want 404 naming handoff %s, as the canonical id answers", response.Code, response.Body.String(), unknown)
 	}
-	for _, test := range []struct {
-		method string
-		target string
-		body   any
-	}{
-		{method: http.MethodGet, target: "/api/v1/broadcasts/urn:uuid:" + unknown},
-	} {
-		response := apitest.DispatchRequest(t, handler, test.method, test.target, test.body, "alice")
-		if response.Code != http.StatusNotFound {
-			t.Errorf("%s %s: status=%d body=%s, want 404 as the canonical id answers", test.method, test.target, response.Code, response.Body.String())
-		}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts/urn:uuid:"+unknown, nil, "alice")
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"BROADCAST_NOT_FOUND"`) {
+		t.Errorf("broadcast by urn:uuid: status=%d body=%s, want 404 BROADCAST_NOT_FOUND as the canonical id answers", response.Code, response.Body.String())
 	}
 }
 

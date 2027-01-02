@@ -21,16 +21,14 @@ const (
 	DefaultBuildAdmitLimit = 60 * time.Minute
 	DefaultBuildEndGrace   = 15 * time.Minute
 	DefaultBuildDeadline   = 10800 * time.Second
-	DefaultBuildInterval   = 30 * time.Second
 	// DefaultBuildMaxObject bounds each object of a run that Dispatch reads into memory.
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
-	// DefaultBuildNativePlatform is the platform used to query and run native parts.
-	DefaultBuildNativePlatform = "@rules_go//go/platform:linux_amd64"
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
-	// the native platform cannot run.
-	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
+	// the native platform cannot run, and on which the Arm part tests: rules_go's linux_arm64
+	// platform. Its go/platform labels are config settings, which Bazel refuses as a platform.
+	DefaultBuildArmPlatform = "@rules_go//go/toolchain:linux_arm64"
 	maxBuildManifestBytes   = 4 << 20
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
@@ -61,7 +59,6 @@ type BuildSettings struct {
 	AdmitLimit                 time.Duration
 	EndGrace                   time.Duration
 	Deadline                   time.Duration
-	Interval                   time.Duration
 	MaxObjectBytes             int64
 	MaxRunBytes                int64
 	NativePlatform             string
@@ -72,7 +69,9 @@ type BuildSettings struct {
 	WriterPin                  map[string]WriterPin
 }
 
-// WithDefaults fills each unset limit with the spec's value.
+// WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
+// the native parts test, and the plan queries them, on Bazel's default platform, the one main's
+// full suite tests on.
 func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Parts == 0 {
 		s.Parts = DefaultBuildParts
@@ -86,17 +85,11 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Deadline == 0 {
 		s.Deadline = DefaultBuildDeadline
 	}
-	if s.Interval == 0 {
-		s.Interval = DefaultBuildInterval
-	}
 	if s.MaxObjectBytes == 0 {
 		s.MaxObjectBytes = DefaultBuildMaxObject
 	}
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
-	}
-	if s.NativePlatform == "" {
-		s.NativePlatform = DefaultBuildNativePlatform
 	}
 	if s.ArmPlatform == "" {
 		s.ArmPlatform = DefaultBuildArmPlatform
@@ -273,13 +266,7 @@ func (s BuildSettings) PartCommand(job, arch string, part, parts int, commit, ba
 }
 
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
-	template, runner := s.NativeJob, "native"
-	switch req.Arch {
-	case BuildArchArm:
-		template, runner = s.ArmJob, "Arm"
-	case BuildArchKata:
-		template, runner = s.KataJob, "Kata"
-	}
+	template, runner := s.jobTemplate(req.Arch)
 	if len(template) == 0 {
 		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
@@ -314,12 +301,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	delete(meta, "resourceVersion")
 	meta["generateName"] = req.Name + "-"
 	meta["namespace"] = s.Namespace
-	labels, _ := meta["labels"].(map[string]any)
-	if labels == nil {
-		labels = map[string]any{}
-	}
-	labels[s.TokenLabel] = req.Token
-	meta["labels"] = labels
+	setBuildLabel(job, s.TokenLabel, req.Token)
 	spec, _ := job["spec"].(map[string]any)
 	if spec == nil {
 		return nil, errors.New("build-service tester: the Job template has no spec")
@@ -331,6 +313,7 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if podSpec == nil {
 		return nil, errors.New("build-service tester: the Job template has no pod spec")
 	}
+	setBuildLabel(podTemplate, s.TokenLabel, req.Token)
 	if current, ok := podSpec["activeDeadlineSeconds"].(float64); !ok || int64(current) > deadline {
 		podSpec["activeDeadlineSeconds"] = deadline
 	}
@@ -378,6 +361,31 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	}
 	test["env"] = kept
 	return json.Marshal(job)
+}
+
+func (s BuildSettings) jobTemplate(arch string) (json.RawMessage, string) {
+	switch arch {
+	case BuildArchArm:
+		return s.ArmJob, "Arm"
+	case BuildArchKata:
+		return s.KataJob, "Kata"
+	default:
+		return s.NativeJob, "native"
+	}
+}
+
+func setBuildLabel(object map[string]any, key, value string) {
+	meta, _ := object["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		object["metadata"] = meta
+	}
+	labels, _ := meta["labels"].(map[string]any)
+	if labels == nil {
+		labels = map[string]any{}
+		meta["labels"] = labels
+	}
+	labels[key] = value
 }
 
 func testContainer(job map[string]any) (map[string]any, error) {

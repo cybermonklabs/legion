@@ -33,6 +33,8 @@ type reading struct {
 	files    map[string]string
 	found    []difference
 	unread   map[accountOn]bool
+	looked   bool
+	stored   error
 }
 
 type standing struct {
@@ -46,8 +48,12 @@ func standingAfter(readings []reading) standing {
 		times int
 	}
 	files, seen := map[string]string{}, map[place]sight{}
+	var stored error
 	for _, r := range readings {
 		maps.Copy(files, r.files)
+		if r.looked {
+			stored = r.stored
+		}
 		if !r.complete {
 			continue
 		}
@@ -86,7 +92,7 @@ func standingAfter(readings []reading) standing {
 	if len(counted) > 0 {
 		differing = append(differing, byServer(counted))
 	}
-	return standing{settled: last.complete && len(once) == 0, err: refusal(strings.Join(differing, "; "), uncompared)}
+	return standing{settled: last.complete && len(once) == 0 && (last.looked || len(counted) > 0), err: refusal(strings.Join(differing, "; "), stored, uncompared)}
 }
 
 func beside(first, second error) error {
@@ -108,23 +114,47 @@ func byServer(found []difference) string {
 	return strings.Join(texts, "; ")
 }
 
-func refusal(differing string, uncompared error) error {
-	if differing == "" {
-		if uncompared == nil {
-			return nil
-		}
+func refusal(differing string, stored, uncompared error) (refused error) {
+	if differing != "" {
+		refused = fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)
+	}
+	if stored != nil {
+		refused = beside(refused, fmt.Errorf("%w. `envoy-infra census readers` names each reader", stored))
+	}
+	switch {
+	case uncompared == nil:
+		return refused
+	case refused == nil:
 		return fmt.Errorf("natsproof: could not compare: %w", uncompared)
 	}
-	differs := fmt.Errorf("%w, as nats-server %s reads it: %s", ErrDiffers, natsserver.VERSION, differing)
-	if uncompared == nil {
-		return differs
+	return fmt.Errorf("%w; and could not compare: %w", refused, uncompared)
+}
+
+func (r *reading) look(servers []string, read []natscensus.ServerAccounts, stores []natscensus.Store, answers []natscensus.JSZ, failure error) {
+	uncounted := func(why error) { r.cause = beside(r.cause, fmt.Errorf("look for readers that a store takes: %w", why)) }
+	if failure != nil {
+		uncounted(failure)
+		return
 	}
-	return fmt.Errorf("%w; and could not compare: %w", differs, uncompared)
+	found, err := natscensus.FindStoredReadersOnRunning(servers, answers, stores)
+	if err != nil && !errors.Is(err, natscensus.ErrStoredReader) {
+		uncounted(err)
+		return
+	}
+	for _, server := range found.Servers {
+		if slices.ContainsFunc(read, func(accounts natscensus.ServerAccounts) bool {
+			return accounts.Name == server.Name && accounts.After.ID != "" && accounts.After.ID != server.ID
+		}) {
+			uncounted(fmt.Errorf("%q started anew after it had answered about its accounts", server.Name))
+			return
+		}
+	}
+	r.looked, r.stored = true, err
 }
 
 func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, failure error) reading {
 	r := reading{complete: true, files: map[string]string{}, unread: map[accountOn]bool{}}
-	var causes []string
+	var causes, undeclared []string
 	missing := func(server, why string) {
 		r.complete = false
 		causes = append(causes, strconv.Quote(server)+" "+why)
@@ -136,7 +166,8 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, f
 			missing(server.Name, "answered twice")
 		}
 		if !slices.Contains(servers, server.Name) {
-			missing(server.Name, "answered and is no server of the hub")
+			r.complete = false
+			undeclared = append(undeclared, strconv.Quote(server.Name)+" answered and is no server of the hub")
 		}
 		answered[server.Name] = server
 	}
@@ -167,8 +198,13 @@ func (d declaration) judge(servers []string, read []natscensus.ServerAccounts, f
 		}
 	}
 	if failure != nil {
-		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
+		cause := fmt.Errorf("read the servers' accounts: %w", failure)
+		if len(undeclared) > 0 {
+			cause = beside(cause, errors.New(strings.Join(undeclared, "; ")))
+		}
+		return reading{files: r.files, cause: cause}
 	}
+	causes = append(undeclared, causes...)
 	if r.complete {
 		for _, name := range servers {
 			causes = append(causes, r.compare(answered[name], d.accounts)...)

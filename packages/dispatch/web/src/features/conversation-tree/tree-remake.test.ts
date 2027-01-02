@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Comment } from "../../api/types";
+import type { Comment } from "@legion/contracts";
 import { IDS, KEY, sampleAsks } from "./tree-fixtures";
 import { askAgain, commentAgain } from "./tree-remake";
 

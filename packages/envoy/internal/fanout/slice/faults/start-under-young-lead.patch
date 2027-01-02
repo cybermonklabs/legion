@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -185,7 +185,7 @@
+ 				c.stretchRead(*found.second)
+ 			}
+ 			c.led = found.found.Lead.Leadership == c.goodLead
+-			if !found.found.Lead.Young {
++			if found.found.Lead.Server != "" {
+ 				c.led, c.goodLead, c.lookedAt = true, found.found.Lead.Leadership, found.began
+ 				c.stretch.raise(ownStart(p, at, found.read))
+ 			}

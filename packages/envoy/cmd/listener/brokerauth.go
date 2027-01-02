@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,8 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -130,6 +133,9 @@ type brokerTokens struct {
 	verifier atomic.Pointer[ciphertoken.Verifier]
 	logger   *slog.Logger
 
+	untold     *metrics.Counter
+	saidUntold sync.Once
+
 	proofs   *spentProofs
 	replicas int
 	options  []spentProofOption
@@ -199,6 +205,9 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Replay:              proofs,
 		ServesDelegation:    true,
 		AsksCurrentProjects: true,
+		AsksStoredPath:      true,
+		ServesSession:       servesSession,
+		ServesUntold:        b.servesUntold,
 		Address:             listenerSourceAddress,
 		HTTP:                httpClient,
 		WaitArm:             arm,
@@ -269,6 +278,33 @@ func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStr
 	})
 }
 
+var (
+	servingMethods = map[string]string{subscribeRoute: http.MethodPost, relaySocketPattern: http.MethodGet}
+
+	servingRoutes = func() *http.ServeMux {
+		routes := http.NewServeMux()
+		for pattern := range servingMethods {
+			routes.Handle(pattern, http.NotFoundHandler())
+		}
+		return routes
+	}()
+)
+
+func servesSession(r *http.Request) bool {
+	_, pattern := servingRoutes.Handler(r)
+	method, serves := servingMethods[pattern]
+	return serves && r.Method == method
+}
+
+const servesUntoldMetric = "envoy_listener_serves_untold_total"
+
+func (b *brokerTokens) servesUntold() {
+	b.untold.Inc()
+	b.saidUntold.Do(func() {
+		cmp.Or(b.logger, slog.Default()).Warn("listener: the auth service does not let this listener's account say which sessions it is about to serve, so a session without a mail path keeps none while this listener serves it; it is logged once and counted on " + servesUntoldMetric)
+	})
+}
+
 func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	verifier := b.verifier.Load()
 	if verifier == nil {
@@ -277,10 +313,51 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	return verifier.VerifyHeld(r.Context(), r)
 }
 
-func (b *brokerTokens) registerGauges(met *metrics.Registry) {
+var errCheckWaitCredentialRefused = errors.New("the broker credential no longer authorizes this wait")
+
+func (b *brokerTokens) recheckWaitCredential(ctx context.Context, r *http.Request, admitted ciphertoken.Caller) error {
+	verifier := b.verifier.Load()
+	if verifier == nil {
+		return errBrokerTokensStarting
+	}
+	current, err := verifier.RecheckCurrent(ctx, r, admitted.KeyThumbprint)
+	if err != nil {
+		if errors.Is(err, ciphertoken.ErrNotActive) || errors.Is(err, ciphertoken.ErrNotASession) ||
+			errors.Is(err, ciphertoken.ErrKeyMismatch) || errors.Is(err, ciphertoken.ErrNotPresented) {
+			return fmt.Errorf("%w: %w", errCheckWaitCredentialRefused, err)
+		}
+		return err
+	}
+	if current.Held {
+		return fmt.Errorf("%w: membership is held", errCheckWaitCredentialRefused)
+	}
+	if !sameCheckWaitBrokerCaller(current, admitted) {
+		return fmt.Errorf("%w: caller or rights changed", errCheckWaitCredentialRefused)
+	}
+	return nil
+}
+
+func sameCheckWaitBrokerCaller(current, admitted ciphertoken.Caller) bool {
+	if !slices.Equal(current.Projects, admitted.Projects) || !slices.Equal(current.Consented, admitted.Consented) {
+		return false
+	}
+	current.Projects, admitted.Projects = nil, nil
+	current.Consented, admitted.Consented = nil, nil
+	for _, caller := range []*ciphertoken.Caller{&current, &admitted} {
+		caller.NotHeldUntil, caller.ProjectsCheckedAt = time.Time{}, 0
+		caller.StoredPath, caller.StoredPathPlace, caller.OnlyPath = "", nil, ""
+		caller.PathProblem, caller.PathInstall, caller.ListDiffers = "", "", ""
+	}
+	return reflect.DeepEqual(current, admitted)
+}
+
+func (b *brokerTokens) registerMetrics(met *metrics.Registry) {
 	if b == nil {
 		return
 	}
+	b.untold = met.NewCounter(servesUntoldMetric,
+		"Registrations and relay sockets that this listener could not tell the auth service of before it served them, since its account lacks the right, counted once for each question to the auth service")
+	b.untold.Declare()
 	ciphertoken.RegisterGauges(met, "envoy_listener", "this listener", b.verifier.Load)
 }
 
@@ -401,7 +478,7 @@ func (w *proofReleasingWriter) WriteHeader(status int) {
 		if status == http.StatusServiceUnavailable {
 			if err := w.spend.release(w.r.Context()); err != nil {
 				w.logger.Warn("listener: a 503 could not give its request's DPoP proof back; the load balancer's retry of it is refused as a replay",
-					slog.String("path", w.r.URL.Path),
+					requestPath(w.r),
 					slog.String("error", err.Error()))
 			}
 		}
@@ -432,15 +509,12 @@ func brokerCaller(r *http.Request) (ciphertoken.Caller, bool) {
 	return caller, ok
 }
 
-type brokerTokenExpiresKey struct{}
-
 func withBrokerTokenExpires(ctx context.Context, expires time.Time) context.Context {
-	return context.WithValue(ctx, brokerTokenExpiresKey{}, expires)
+	return withVerifiedCredentialExpires(ctx, expires)
 }
 
 func brokerTokenExpires(r *http.Request) (time.Time, bool) {
-	expires, ok := r.Context().Value(brokerTokenExpiresKey{}).(time.Time)
-	return expires, ok
+	return verifiedCredentialExpires(r)
 }
 
 func daemonCaller(r *http.Request) bool {
@@ -472,7 +546,7 @@ func sessionNotBound(r *http.Request, logger *logging.Logger, session string) st
 	logger.Warn("listener: broker token acts as another session",
 		slog.String("token_session", caller.Session),
 		slog.String("request_session", session),
-		slog.String("path", r.URL.Path))
+		requestPath(r))
 	return fmt.Sprintf("this access token acts as session %s, so it may not act as %s", caller.Session, session)
 }
 
@@ -483,7 +557,7 @@ func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.
 			return "", ""
 		}
 		logger.Warn("listener: a caller without a broker token writes the Legion agent registry",
-			slog.String("path", r.URL.Path))
+			requestPath(r))
 		return legionRegistryRefusal, ""
 	}
 	if daemonCaller(r) {
@@ -492,11 +566,11 @@ func registryWriteRule(r *http.Request, policy legionKeyPolicy, logger *logging.
 		}
 		logger.Warn("listener: broker token of a Legion daemon of no Legion project writes the Legion agent registry",
 			slog.String("token_session", caller.Session),
-			slog.String("path", r.URL.Path))
+			requestPath(r))
 		return fmt.Sprintf("this access token is the Legion daemon of project %s, which has no Legion project token, so it may not write the Legion agent registry", caller.Projects[0]), ""
 	}
 	logger.Warn("listener: broker token of a session writes the Legion agent registry",
 		slog.String("token_session", caller.Session),
-		slog.String("path", r.URL.Path))
+		requestPath(r))
 	return fmt.Sprintf("this access token acts as session %s, and a secrets-broker access token may not write the Legion agent registry", caller.Session), ""
 }

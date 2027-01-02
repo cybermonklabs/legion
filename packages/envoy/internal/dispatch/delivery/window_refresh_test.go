@@ -303,7 +303,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
-	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
+	setWaiting(t, r, func(at time.Time, _ bool) { run.waits.Add(at) })
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -331,7 +331,7 @@ func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time
 	testwait.Receive(t, "the hub's wake once its LISTEN succeeded", wake)
 	run := startWindowRun(t, r, wake)
 	readAt := func() (time.Time, bool) {
-		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+		read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}

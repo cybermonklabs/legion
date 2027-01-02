@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -29,12 +30,25 @@ type Answer struct {
 	ApproveOnly bool
 }
 
+// Decline is a person's decline of an ask, with their trimmed note. Read is the version of the ask that
+// they read, or nil where they name none: a decline that names none declines the version the ask holds.
+type Decline struct {
+	Note string
+	Read *Version
+}
+
+// Version names a version of an ask's words: EditedAt is when they were edited, or nil for words never
+// edited.
+type Version struct {
+	EditedAt *string
+}
+
 // Named are the sessions, the roles and the people that the text of the answer names. The answer of an
 // approve-only credential names nobody.
 func (answer Answer) Named(origins text.Origins) threads.Parties {
 	var named threads.Parties
 	if answer.Text != nil && !answer.ApproveOnly {
-		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*answer.Text, origins))
+		threads.ReadParties(&named, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(*answer.Text, origins))
 	}
 	return named
 }
@@ -50,9 +64,10 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var appended []*model.Event
+	var dismissed Dismissal
 	named := answer.Named(a.Origins)
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -73,7 +88,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if current.Ask.State == asks.StateAnswered {
 			ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
 		}
-		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, func(ask asks.Ask) error {
+		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, &dismissed, func(ask asks.Ask) error {
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 				ID: ask.ID, At: given.At, Author: who,
@@ -89,15 +104,20 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who)
 		appended = append(appended, reviews...)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	dismissed.Note(ctx)
+	written.Events, written.CommittedAt = stored(appended), committed
 	return written, nil
 }
 
-// AnswerRequest answers an open approval request in the transaction of a review of its document.
-func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor) (asks.Ask, *model.Event, error) {
+// AnswerRequest answers an open approval request in the transaction of a review of its document. Its
+// caller notes dismissed once it has committed.
+func (a *Asks) AnswerRequest(
+	ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor, dismissed *Dismissal,
+) (asks.Ask, *model.Event, error) {
 	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
 	if err != nil {
 		return asks.Ask{}, nil, err
@@ -116,7 +136,7 @@ func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledg
 	if err != nil {
 		return asks.Ask{}, nil, err
 	}
-	return a.settle(ctx, ledger, lock, current.Ask.ID, asks.NowAnswered(given, who, nil), who, nil)
+	return a.settle(ctx, ledger, lock, current.Ask.ID, asks.NowAnswered(given, who, nil), who, dismissed, nil)
 }
 
 func answerNow(ctx context.Context, ledger *docs.Ledger, selected []string, text *string, who model.Actor) (model.AskAnswer, error) {
@@ -138,9 +158,11 @@ func (a *Asks) Resolve(ctx context.Context, askID, kind, reason string, who mode
 }
 
 // Decline closes an open ask because the person asked does not want to decide it.
-func (a *Asks) Decline(ctx context.Context, askID, note string, who model.Actor, read ReadBack) (Written, error) {
-	return a.close(ctx, askID, who, read, RefuseDeclining, func(now time.Time) model.AskResolution {
-		return asks.Resolution(model.AskResolutionDeclined, note, who, now)
+func (a *Asks) Decline(ctx context.Context, askID string, decline Decline, who model.Actor, read ReadBack) (Written, error) {
+	return a.close(ctx, askID, who, read, func(ask asks.Ask) error {
+		return RefuseDeclining(ask, decline)
+	}, func(now time.Time) model.AskResolution {
+		return asks.Resolution(model.AskResolutionDeclined, decline.Note, who, now)
 	})
 }
 
@@ -157,8 +179,9 @@ func (a *Asks) closeOnce(
 ) (Written, error) {
 	var written Written
 	var event *model.Event
+	var dismissed Dismissal
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -176,17 +199,20 @@ func (a *Asks) closeOnce(
 		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
 			return err
 		}
-		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, nil)
+		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored([]*model.Event{event})
+	dismissed.Note(ctx)
+	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
 	return written, nil
 }
 
 func (a *Asks) settle(
-	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string, ending asks.Ending, who model.Actor, mention func(asks.Ask) error,
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string, ending asks.Ending, who model.Actor, dismissed *Dismissal,
+	mention func(asks.Ask) error,
 ) (asks.Ask, *model.Event, error) {
 	settled, event, err := asks.Settle(ctx, ledger.Asks, lock, askID, ending.Beside(func(settled asks.Ask) error {
 		if mention != nil {
@@ -194,7 +220,7 @@ func (a *Asks) settle(
 				return err
 			}
 		}
-		return dismissOwnReply(ctx, ledger, settled, who)
+		return dismissOwnReply(ledger, settled, who, dismissed)
 	}))
 	if err != nil {
 		return asks.Ask{}, nil, err
@@ -203,7 +229,21 @@ func (a *Asks) settle(
 	return settled, appended, err
 }
 
-func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask, who model.Actor) error {
+// Dismissal is how many threads the end of an ask took out of its writer's Reply list. The transaction
+// fills it before it commits, and one that was rolled back took out none.
+type Dismissal struct {
+	threads int
+	counted bool
+}
+
+// Note gives the count to the request's line in the access log, where the end of an ask counted.
+func (d Dismissal) Note(ctx context.Context) {
+	if d.counted {
+		accesslog.NoteInboxDismissed(ctx, d.threads)
+	}
+}
+
+func dismissOwnReply(ledger *docs.Ledger, settled asks.Ask, who model.Actor, dismissed *Dismissal) error {
 	login := threads.DirectLogin(who)
 	if login == "" {
 		return nil
@@ -218,7 +258,7 @@ func dismissOwnReply(ctx context.Context, ledger *docs.Ledger, settled asks.Ask,
 		return nil
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
-		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { accesslog.NoteInboxDismissed(ctx, count) })
+		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { *dismissed = Dismissal{threads: count, counted: true} })
 		return nil
 	})
 }
@@ -263,6 +303,9 @@ func refuseEnded(ask asks.Ask) error {
 // approval request that another session than who asked for. personPod says that who is a session on a
 // person's pod, whose credential decides nothing for that person.
 func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
+	if err := apiform.RefuseLongWriter(who, graphstore.MaxAddressBytes); err != nil {
+		return err
+	}
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}
@@ -277,8 +320,9 @@ func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
 	return nil
 }
 
-// RefuseDeclining refuses to decline the stored ask: one that ended already, and an approval request.
-func RefuseDeclining(ask asks.Ask) error {
+// RefuseDeclining refuses to decline the stored ask: one that ended already, an approval request, and
+// one edited since the version that the decline names.
+func RefuseDeclining(ask asks.Ask, decline Decline) error {
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}
@@ -287,11 +331,18 @@ func RefuseDeclining(ask asks.Ask) error {
 			"an approval request is answered with %s or %s; it is not declined",
 			docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
 	}
+	if decline.Read != nil && !sameText(decline.Read.EditedAt, ask.EditedAt) {
+		return errAskEdited("decline")
+	}
 	return nil
 }
 
 func errAnswerChanged() error {
 	return apicode.Refuse(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
+}
+
+func errAskEdited(confirm string) error {
+	return apicode.Refuse(apicode.AskEdited, "the question changed after you reviewed it; review the latest version and confirm your %s", confirm)
 }
 
 // RefuseAnswer refuses an answer of who that the stored ask does not take.
@@ -303,7 +354,7 @@ func RefuseAnswer(ask asks.Ask, answer Answer, who model.Actor) error {
 		return err
 	}
 	if !sameText(answer.EditedAt, ask.EditedAt) {
-		return apicode.Refuse(apicode.AskEdited, "the question changed after you reviewed it; review the latest version and confirm your answer")
+		return errAskEdited("answer")
 	}
 	if ask.State == asks.StateAnswered {
 		switch {

@@ -10,7 +10,6 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
-load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 
 all_files()
 
@@ -40,15 +39,6 @@ rig_binaries(
         "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
     },
     visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-rig_binaries_guard_test(
-    name = "rig_binaries_guard_test",
-    collector = ":rig_test_binaries",
-    untagged = {
-        "api.test": "packages/daemon/internal/api",
-        "workflow.test": "packages/daemon/internal/workflow",
-    },
 )
 
 # keep
@@ -112,6 +102,74 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
+# keep
+harness_test(
+    name = "codegraph_build_lock_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraph",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "codegraph_build_lock_command_line_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphReadsItsCommandLine",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "codegraph_build_lock_cli_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphsCLI",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
+    name = "codegraph_build_lock_replaced_file_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/docker/codegraph",
+        "codegraph_build_lock_test.TheImagesCodegraphOnAReplacedLockFile",
+    ],
+    data = [
+        "docker/codegraph/codegraph-build-lock.py",
+        "docker/codegraph/codegraph-launcher.sh",
+        "docker/codegraph/codegraph_build_lock_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 harness_test(
     name = "worker_notice_sources_test",
     size = "small",
@@ -119,6 +177,7 @@ harness_test(
     data = [
         "docker/claude-code-acp/package.json",
         "docker/codegraph/package.json",
+        "docker/codex-acp/package.json",
         "docker/language-servers/package.json",
         "docker/worker.Dockerfile",
         "//:.omp-pin",
@@ -203,6 +262,7 @@ exports_files(
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
+        "//packages/daemon/internal/rolerules:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
         "//packages/pi-legion:__pkg__",
@@ -275,7 +335,7 @@ filegroup(
     srcs = glob(["docker/claude-code/**"]),
     visibility = [
         "//packages/daemon/internal/capabilities:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/runtime/rolestart:__pkg__",
     ],
 )
 

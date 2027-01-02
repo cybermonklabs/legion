@@ -2,12 +2,15 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -101,6 +104,136 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
 	})
 
+	for name, row := range map[string]struct {
+		gap    func(kept uint64) bus.KeptGap
+		status int
+	}{
+		"a copy in a gap of the lane's cursor":                 {gap: func(kept uint64) bus.KeptGap { return bus.KeptGap{From: kept, Through: kept} }, status: http.StatusAccepted},
+		"a copy that a record nobody can read may have passed": {gap: func(kept uint64) bus.KeptGap { return bus.KeptGap{Through: kept, Cursor: kept} }, status: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := setUp(t, privateRigOptions{})
+			item := daemonsTask()
+			item.SourceSession = passDaemonSession
+			first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept := streamLastSeqOn(t, rig.harness.client, bus.KeptRoleSubject(passRole))
+			later := keepUnended(t, rig.harness.client, passRole)
+			writeCursor(t, rig.harness.client, passRole, bus.KeptRoleCursor{Kept: later, Gaps: []bus.KeptGap{row.gap(kept)}}, 0)
+			finishKeptWalk(t, *rig.deps.delivery)
+			item.SourceSession = ""
+			again := handOver(t, rig, item).require(t, "the task, handed over", row.status)
+			if row.status == http.StatusAccepted {
+				again.requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+			}
+		})
+	}
+
+	for name, row := range map[string]struct {
+		age    time.Duration
+		status int
+	}{
+		"a copy in a gap that is half an hour old":  {age: 30 * time.Minute, status: http.StatusAccepted},
+		"a copy in a gap whose hour has just ended": {age: 61 * time.Minute, status: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := setUp(t, privateRigOptions{})
+			item := daemonsTask()
+			item.SourceSession = passDaemonSession
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept, err := rig.harness.client.PublishStoredAckKeptFor(testwait.Context(t), bus.KeptRoleSubject(passRole), item,
+				bus.KeptMsgID(bus.MsgIDKey(item).String(), passRole), bus.Keep{Since: time.Now().Add(-row.age)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			later := keepUnended(t, rig.harness.client, passRole)
+			writeCursor(t, rig.harness.client, passRole, bus.KeptRoleCursor{Kept: later, Gaps: []bus.KeptGap{{From: kept.Sequence, Through: kept.Sequence}}}, 0)
+			finishKeptWalk(t, *rig.deps.delivery)
+			item.SourceSession = ""
+			again := handOver(t, rig, item).require(t, "the task, handed over", row.status)
+			if row.status == http.StatusAccepted {
+				again.requireOwnRepeat(t, "the task, handed over", item.EventID)
+			}
+		})
+	}
+
+	for name, inGap := range map[string]bool{
+		"a copy in a block that NATS cannot read": false,
+		"a copy in a gap that NATS cannot read":   true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+			rig := setUp(t, privateRigOptions{url: reads.URL()})
+			item := daemonsTask()
+			item.SourceSession = passDaemonSession
+			first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			kept := streamLastSeqOn(t, rig.harness.client, bus.KeptRoleSubject(passRole))
+			keepUnended(t, rig.harness.client, passRole)
+			block := bus.KeptGap{From: kept, Through: kept}
+			if inGap {
+				writeCursor(t, rig.harness.client, passRole, bus.KeptRoleCursor{Kept: kept, Gaps: []bus.KeptGap{block}}, 0)
+			}
+			reads.Block(block)
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, *rig.deps.delivery, sweep)
+			item.SourceSession = ""
+			handOver(t, rig, item).require(t, "the task while nobody knows whether it is kept", http.StatusServiceUnavailable)
+
+			reads.Heal()
+			sweepAgain(t, *rig.deps.delivery, sweep)
+			handOver(t, rig, item).require(t, "the task once the block can be read", http.StatusAccepted).
+				requireOwnRepeat(t, "the task once the block can be read", first.taken.EventID)
+		})
+	}
+
+	t.Run("a task that is not kept, and a block with nothing of its role", func(t *testing.T) {
+		t.Parallel()
+		reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+		rig := setUp(t, privateRigOptions{url: reads.URL()})
+		other := keepUnended(t, rig.harness.client, passRole+"-other")
+		keepUnended(t, rig.harness.client, passRole)
+		reads.Block(bus.KeptGap{From: other, Through: other})
+		finishKeptWalk(t, *rig.deps.delivery)
+		countUnreadKept(testwait.Context(t), *rig.deps.delivery)
+		handOver(t, rig, daemonsTask()).require(t, "a task that is not kept", http.StatusNotFound)
+	})
+
+	t.Run("a copy behind a block that NATS cannot read", func(t *testing.T) {
+		t.Parallel()
+		reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+		rig := setUp(t, privateRigOptions{url: reads.URL()})
+		older := streamLastSeqOn(t, rig.harness.client, bus.KeptRoleSubject(passRole))
+		item := daemonsTask()
+		item.SourceSession = passDaemonSession
+		first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		reads.Block(bus.KeptGap{From: older, Through: older})
+		finishKeptWalk(t, *rig.deps.delivery)
+		item.SourceSession = ""
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusAccepted).
+			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+	})
+
+	t.Run("a copy far past the lane's cursor", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, privateRigOptions{})
+		item := daemonsTask()
+		item.SourceSession = passDaemonSession
+		first := rig.route(t, "daemon", item, nil).require(t, "the task on the daemon's own route", http.StatusAccepted)
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		delivery := *rig.deps.delivery
+		delivery.clock, delivery.keptSearchMax = clocktest.TimeoutsAtGiveUp(t, clock.Real()), 1
+		rig.deps.delivery = &delivery
+		startWalksThatOnlyClaimsWake(t, delivery)
+		item.SourceSession = ""
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusAccepted).
+			requireOwnRepeat(t, "the task, handed over", first.taken.EventID)
+	})
+
 	t.Run("a forged copy that spells the daemon's key as another member", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, privateRigOptions{})
@@ -108,6 +241,14 @@ func TestADaemonsHandOverOfAMessageThatIsKeptAlreadyIsAnsweredWithThatCopy(t *te
 		forged := item
 		forged.DedupeKey = "forged-" + id.New()
 		rig.plants(t, bus.KeptRoleSubject(passRole), withKeyAfter(t, forged, "Dedupe_Key", item.DedupeKey), "planted-"+id.New())
+		handOver(t, rig, item).require(t, "the task, handed over", http.StatusNotFound)
+	})
+
+	t.Run("a copy with a keyed id and no coordinates", func(t *testing.T) {
+		t.Parallel()
+		rig := setUp(t, privateRigOptions{})
+		item := daemonsTask()
+		rig.plants(t, bus.KeptRoleSubject(passRole), marshalListenerEnvelope(t, item), "envoy.storage.v1."+strings.Repeat("a", 64))
 		handOver(t, rig, item).require(t, "the task, handed over", http.StatusNotFound)
 	})
 
@@ -288,6 +429,16 @@ func TestASendWhoseAnswerWasLostIsAcceptedAgainAndStoredOnce(t *testing.T) {
 	}
 }
 
+var otherWords = map[string]func(item *contracts.Envelope){
+	"other words":                  func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
+	"another payload":              func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
+	"an answer to another message": func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
+	"no answer to any message":     func(item *contracts.Envelope) { item.InReplyTo = "" },
+	"another message replaced":     func(item *contracts.Envelope) { item.Supersedes = "another-event" },
+	"another urgency":              func(item *contracts.Envelope) { item.Urgency = "low" },
+	"no reply expected":            func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
+}
+
 func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t *testing.T) {
 	t.Parallel()
 	t.Run("two sessions under one id", func(t *testing.T) {
@@ -314,6 +465,48 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		forged.PayloadSummary = "a forged notice"
 		rig.route(t, rig.token, forged, nil).require(t, "the session's forged notice", http.StatusOK)
 		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", "a forged notice")
+	})
+	t.Run("other words of a session under its own key", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		const live = "legion-infra-infra-41-reviewer"
+		rig.claimed(t, passHolder, live, "INFRA")
+		for when, row := range map[string]struct {
+			role, subject string
+			status        int
+		}{
+			"while the first message waits": {passRole, bus.KeptRoleSubject(passRole), http.StatusAccepted},
+			"while its holder is live":      {live, contracts.LegacyAgentSubject(passHolder), http.StatusOK},
+		} {
+			t.Run(when, func(t *testing.T) {
+				item := passEnvelope(row.role, "agent", passSender, "reused-"+id.New(), "the first words")
+				item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
+				handOver := func(item contracts.Envelope) passedAs {
+					item.EventID = id.New()
+					return rig.send(t, passOf(t, passSession(passSender, "INFRA"), item))
+				}
+				first := handOver(item).require(t, "the first send", row.status)
+				before := rig.stored(t, row.subject)
+				for name, change := range otherWords {
+					next := item
+					change(&next)
+					handOver(next).require(t, name, row.status).requireKeyTaken(t, name, item.PayloadSummary)
+				}
+				again := item
+				again.ExpiresAt = new(time.Now().Add(time.Hour).UnixMilli())
+				handOver(again).require(t, "the same words again", row.status).requireOwnRepeat(t, "the same words again", first.taken.EventID)
+				next := item
+				next.PayloadSummary = "other words"
+				routed := rig.route(t, rig.token, next, nil).require(t, "other words on the listener's own route", row.status)
+				routed.requireOwnRepeat(t, "other words on the listener's own route", first.taken.EventID)
+				if !routed.taken.Duplicate || routed.taken.PayloadSummary != item.PayloadSummary {
+					t.Errorf("other words on the listener's own route were answered %s, want a duplicate with the first message's words", routed.body)
+				}
+				if after := rig.stored(t, row.subject); !reflect.DeepEqual(after, before) {
+					t.Errorf("the stream holds %+v, want the first message alone, unchanged: %+v", after, before)
+				}
+			})
+		}
 	})
 	t.Run("other words of the daemon under its own key", func(t *testing.T) {
 		t.Parallel()
@@ -357,16 +550,9 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		item.InReplyTo, item.Supersedes, item.Urgency, item.ExpectsReply = "an-earlier-event", "an-older-event", "high", contracts.ExpectsReplyOptional
 		first := rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
 		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireOwnRepeat(t, "the same send again", first.taken.EventID)
-		for name, change := range map[string]func(item *contracts.Envelope){
-			"other words":                          func(item *contracts.Envelope) { item.PayloadSummary = "other words" },
-			"another payload":                      func(item *contracts.Envelope) { item.Payload = `{"other":true}` },
-			"an answer to another message":         func(item *contracts.Envelope) { item.InReplyTo = "another-event" },
-			"no answer to any message":             func(item *contracts.Envelope) { item.InReplyTo = "" },
-			"another message replaced":             func(item *contracts.Envelope) { item.Supersedes = "another-event" },
-			"another urgency":                      func(item *contracts.Envelope) { item.Urgency = "low" },
-			"no reply expected":                    func(item *contracts.Envelope) { item.ExpectsReply = contracts.ExpectsReplyUnset },
-			"the same words from a session's name": func(item *contracts.Envelope) { item.SourceSession = passOther },
-		} {
+		others := maps.Clone(otherWords)
+		others["the same words from a session's name"] = func(item *contracts.Envelope) { item.SourceSession = passOther }
+		for name, change := range others {
 			next := item
 			next.EventID = id.New()
 			change(&next)

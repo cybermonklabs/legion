@@ -4,7 +4,7 @@ import "testing"
 
 func TestTitleOnlyKeysAreInvalidatedByLegacyTitleWrites(t *testing.T) {
 	t.Parallel()
-	pool := openMigratedTestStore(t, 20261222235000).Pool
+	pool := openTestStore(t).Pool
 	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at,

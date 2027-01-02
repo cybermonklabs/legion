@@ -535,7 +535,7 @@ func TestReadsWhoseContextHasEndedAnswerOnlyFromTheCache(t *testing.T) {
 	if _, err := reg.RoleClaim(ended, role); !errors.Is(err, context.Canceled) || err.Error() != "read role reviewer's claim: context canceled" {
 		t.Fatalf("RoleClaim under an ended context = %v, want it to name the read and wrap context.Canceled", err)
 	}
-	release, err := reg.releaseReadExpiredRoleClaim(ended, role, claim, 0)
+	release, err := reg.releaseReadExpiredRoleClaim(ended, role, claim, 0, nil)
 	if release != ExpiredRoleClaimRetained || !errors.Is(err, context.Canceled) || !strings.HasPrefix(err.Error(), "release role reviewer's expired claim held by ses_lapsed: ") {
 		t.Fatalf("release under an ended context = %v, %v; want retained, naming the release and wrapping context.Canceled", release, err)
 	}
@@ -1510,7 +1510,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t 
 	if err != nil {
 		t.Fatalf("read the lapsed role claim to release: %v", err)
 	}
-	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
+	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0, nil)
 	if err != nil {
 		t.Fatalf("release lapsed role claim: %v", err)
 	}
@@ -1549,7 +1549,7 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 	if err != nil {
 		t.Fatalf("read the lapsed role claim to release: %v", err)
 	}
-	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
+	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0, nil)
 	if err != nil {
 		t.Fatalf("release lapsed role claim: %v", err)
 	}
@@ -2541,52 +2541,43 @@ func (kv *interleavingWriteKeyValue) Update(key string, value []byte, last uint6
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// If this test fails because it is brittle, delete it.
-func TestDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
+func TestDeleteThenStaleWatcherPutDoesNotRestoreInterest(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
+	// The cold registry has no running watcher. Only the delete's own
+	// read-back can apply the delete marker before we replay the put.
 	reg, kv := coldRegistry(t, conn)
 	const (
 		sessionID = "ses_delete"
 		machineID = "example-host"
 		topic     = "notifications.delete"
 	)
-	if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: machineID}, []string{topic}); err != nil {
-		t.Fatalf("Upsert: %v", err)
-	}
+	putInterest(t, kv, Interest{SessionID: sessionID, MachineID: machineID, Topics: []string{topic}}, reg.now)
 	entry, err := kv.Get(sessionID)
 	if err != nil {
 		t.Fatalf("Get seeded interest: %v", err)
 	}
-
-	useKV(t, reg, &historyFailKeyValue{
-		KeyValue: kv,
-		err:      errors.New("injected history failure"),
-	})
-	if deleted, err := reg.deleteInterestAt(context.Background(), sessionID, entry.Revision(), kvchunk.Layout{}, nil); err != nil || !deleted {
-		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", entry.Revision(), deleted, err)
+	stale := kvwatch.LegacyEntry(entry)
+	cache := interestCache{reg}
+	cache.Apply(stale, kvwatch.Read{})
+	if got := reg.Match(machineID, topic); len(got) != 1 || got[0].SessionID != sessionID {
+		t.Fatalf("initial watcher put matched %v, want %s", got, sessionID)
 	}
 
-	interestCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
+	ctx := testwait.Context(t)
+	if deleted, err := reg.deleteInterestAt(ctx, sessionID, stale.Revision, kvchunk.Layout{}, nil); err != nil || !deleted {
+		t.Fatalf("delete the interest at revision %d = %t, %v; want it deleted", stale.Revision, deleted, err)
+	}
+	cache.Apply(stale, kvwatch.Read{})
 
 	if got := reg.Match(machineID, topic); len(got) != 0 {
-		t.Fatalf("stale watcher update restored deleted route: %v", got)
+		t.Fatalf("stale watcher put restored deleted route: %v", got)
 	}
-	if _, err := reg.Get(context.Background(), sessionID); err == nil {
-		t.Fatal("Get returned a session restored by a stale watcher update")
+	if _, err := reg.Get(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after stale watcher put = %v, want nats.ErrKeyNotFound", err)
 	}
-}
-
-type historyFailKeyValue struct {
-	natsgo.KeyValue
-
-	err error
-}
-
-func (kv *historyFailKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
-	return nil, kv.err
 }
 
 func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }

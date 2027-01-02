@@ -64,7 +64,6 @@ func TestEachPlantedFaultBreaksTheOneHolderModel(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
 	entry := readModelEntry(t, root)
-	quint := modelreplay.Quint(t)
 	for _, fault := range entry.Faults {
 		t.Run(fault.Name, func(t *testing.T) {
 			t.Parallel()
@@ -74,7 +73,7 @@ func TestEachPlantedFaultBreaksTheOneHolderModel(t *testing.T) {
 			if out, err := apply.CombinedOutput(); err != nil {
 				t.Fatalf("git apply -p1 %s: %v\n%s", fault.Patch, err, out)
 			}
-			breaks(t, quint.WithModelRoot(copied), entry.Main, fault.Violates)
+			breaks(t, modelreplay.QuintForModelRoot(t, copied), entry.Main, fault.Violates)
 		})
 	}
 }

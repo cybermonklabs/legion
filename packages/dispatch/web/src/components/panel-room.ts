@@ -1,7 +1,7 @@
 import { stuckSide, uncoveredSpan } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
+import { moveTheBox, placeInView, whereTheReaderIs } from "../lib/readers-place";
 import { firstFocusableIn } from "./focus-place";
 
 const EDGE = 8;
@@ -47,6 +47,10 @@ export function moveAnchor(anchor: HTMLElement, by: number): void {
   }
 }
 
+export function bringAnchorIntoSight(anchor: HTMLElement | null): void {
+  if (anchor !== null) placeInView(anchor, { block: "nearest" });
+}
+
 export function useRoomToOpen(
   popup: HTMLElement | null,
   anchorRef: RefObject<HTMLElement | null>,
@@ -56,6 +60,7 @@ export function useRoomToOpen(
   useLayoutEffect(() => {
     if (popup === null) return;
     let scrolled = false;
+    let stoodAt = anchorRef.current?.getBoundingClientRect().top;
     const makeRoom = () => {
       const anchor = anchorRef.current;
       if (anchor === null || scrolled) return;
@@ -67,10 +72,12 @@ export function useRoomToOpen(
       const short = Math.min(leastHeight(popup), height) - Math.max(below, above, 0);
       if (short <= 0) return;
       moveAnchor(anchor, below >= above ? short : -short);
+      stoodAt = anchor.getBoundingClientRect().top;
       if (putAt?.current) putAt.current = anchor.getBoundingClientRect();
     };
     const leaveItThere = ({ target }: Event) => {
-      if (!(target instanceof Node && popup.contains(target))) scrolled = true;
+      if (target instanceof Node && popup.contains(target)) return;
+      if (anchorRef.current?.getBoundingClientRect().top !== stoodAt) scrolled = true;
     };
     room.current = makeRoom;
     const contents = new ResizeObserver(makeRoom);

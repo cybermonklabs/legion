@@ -1,15 +1,4 @@
 import { afterEach, beforeAll, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { api } from "../../api/client";
-import { useEventFeed } from "../../api/event-feed";
-import { eventRefreshTargets } from "../../api/event-refresh";
-import { liveSocketFor } from "../../api/live-socket";
-import { referenceTargetsQuery } from "../../api/queries";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactBlock,
@@ -21,7 +10,17 @@ import type {
   IssueAskRow,
   IssueDetails,
   ReferenceTarget,
-} from "../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { api } from "../../api/client";
+import { useEventFeed } from "../../api/event-feed";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { liveSocketFor } from "../../api/live-socket";
+import { referenceTargetsQuery } from "../../api/queries";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
 import {
@@ -130,6 +129,8 @@ const comment: Comment = {
   anchor: null,
   answers: null,
   artifact_id: null,
+  direct_session_id: null,
+  broadcast_id: null,
   ask_id: null,
   author: { id: "alice", kind: "user" },
   body: "One more turn of the conversation.",
@@ -150,15 +151,7 @@ const comment: Comment = {
   turn: null,
 };
 
-type TreeRead =
-  | "asks"
-  | "blocks"
-  | "comments"
-  | "coverage"
-  | "decisions"
-  | "login"
-  | "messages"
-  | "results";
+type TreeRead = "asks" | "blocks" | "comments" | "coverage" | "decisions" | "login" | "results";
 
 function stubTreeReads(
   answerNames: (refs: readonly string[]) => Promise<{
@@ -204,10 +197,6 @@ function stubTreeReads(
     spyOn(api, "listComments").mockImplementation(async () => {
       await answered("comments");
       return [...comments];
-    }),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => {
-      await answered("messages");
-      return [];
     }),
     spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
       await answered("blocks");
@@ -409,7 +398,6 @@ const TREE_READS: readonly TreeRead[] = [
   "asks",
   "coverage",
   "decisions",
-  "messages",
   "results",
   "blocks",
   "login",

@@ -2,7 +2,7 @@ package issues
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -24,25 +26,22 @@ func TreeProjectScope(r *http.Request) string {
 	return string(access.VisibilityArgument(viewer))
 }
 
-func visibleTreeIssue(alias string) string {
-	return refs.VisibleKind("issue", alias+".key", "$2") + " and " + access.ProjectClause(alias+".project_key", "$3")
-}
-
 var treeIssueBranchCount = `with recursive ancestors as (
-	select i.key,i.parent_key from issues i where i.key=$1 and ` + visibleTreeIssue("i") + `
+	select i.key,i.parent_key from issues i where i.key=$1 and ` + issuetree.VisibleIssue("i", "$2", "$3") + `
 	union
-	select i.key,i.parent_key from issues i join ancestors a on a.parent_key=i.key where a.key<>$4 and ` + visibleTreeIssue("i") + `
+	select i.key,i.parent_key from issues i join ancestors a on a.parent_key=i.key where a.key<>$4 and ` + issuetree.VisibleIssue("i", "$2", "$3") + `
 )
-select exists(select from ancestors where key=$4), (select count(*) from issues c where c.parent_key=$1 and c.key>$5 and ` + visibleTreeIssue("c") + `)`
+select exists(select from ancestors where key=$4), (select count(*) from issues c where c.parent_key=$1 and c.key>$5 and ` + issuetree.VisibleIssue("c", "$2", "$3") + `)`
 
 // Page candidates before computing their subtree rollups or looking up their links or blockers.
 var treeIssueChildrenStatement = issueChildrenSelect(
-	`(select c.key,c.status,c.updated_at from issues c where c.parent_key=$1 and c.key>$4 and `+visibleTreeIssue("c")+` order by c.key limit 20) page`,
-	`subtree s join issues i on i.parent_key=s.key and `+visibleTreeIssue("i"),
+	`(select c.key,c.status,c.updated_at from issues c where c.parent_key=$1 and c.key>$4 and `+issuetree.VisibleIssue("c", "$2", "$3")+` order by c.key limit 20) page`,
+	`subtree s join issues i on i.parent_key=s.key and `+issuetree.VisibleIssue("i", "$2", "$3"),
 	`issues i join rollup r on r.root=i.key`, "")
 
-var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + visibleTreeIssue("i")
-var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + visibleTreeIssue("c") + ` group by c.parent_key`
+var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + issuetree.VisibleIssue("i", "$2", "$3")
+
+var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + issuetree.VisibleIssue("c", "$2", "$3") + ` group by c.parent_key`
 
 func visibleTreeBlockers(ctx context.Context, q core.Queryer, blockers []string, reader any, project []byte) (map[string]bool, error) {
 	visible := make(map[string]bool)
@@ -67,7 +66,7 @@ func (s *Server) WriteIssueChildBranch(w http.ResponseWriter, r *http.Request, w
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, asked TreeQuery) (displaymodel.IssueTreeRead, error) {
@@ -86,7 +85,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		after = c.Source
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
@@ -147,6 +146,12 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 	}
 	result := displaymodel.IssueTreeRead{Issue: key, Nodes: make([]displaymodel.IssueTreeNode, 0, len(children)), DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
+	frame, err := issuetree.EncodeWithin(result, issuetree.MaxBytes-1)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	used := len(frame) + 1
+	preparer := IssueTreeTextSource{Query: tx, Trees: texttrees.Wanted(r)}
 	for i := range children {
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })
@@ -154,28 +159,45 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		child.PlanNeeds = treeChildPlanNeeds(child.Key, planNeeds, allowed)
 		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: child, ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
 		if node.ChildCount > 0 {
-			node.ChildrenCursor = (TreeCursor{Issue: key, Branch: child.Key, Kind: asked.Kind, Reader: asked.Reader}).Encode()
+			node.ChildrenCursor = (TreeCursor{Issue: key, Branch: child.Key, Kind: asked.Kind, Reader: asked.Reader}).Encode(nil)
 		}
-		result.Nodes = append(result.Nodes, node)
-	}
-	for {
-		if n := len(result.Nodes); n != 0 && n < total {
-			remaining := total - n
-			result.Remaining = &remaining
-			result.Cursor = (TreeCursor{Issue: key, Branch: branch, Kind: asked.Kind, Reader: asked.Reader, Source: result.Nodes[n-1].ID}).Encode()
+		next := i + 1
+		remaining := total - next
+		var cursor *string
+		overhead := 0
+		if len(result.Nodes) > 0 {
+			overhead++
 		}
-		encoded, err := json.Marshal(result)
+		if remaining > 0 {
+			cursor = (TreeCursor{Issue: key, Branch: branch, Kind: asked.Kind, Reader: asked.Reader, Source: child.Key}).Encode(nil)
+			overhead += len(*cursor) + len(`""`) - len("null") + len(fmt.Sprint(remaining)) - len("null")
+		}
+		allowance := issuetree.MaxBytes - used - overhead
+		err := preparer.Prepare(ctx, &node, allowance)
+		var encoded []byte
+		if err == nil {
+			encoded, err = issuetree.EncodeWithin(node, allowance)
+		}
 		if err != nil {
+			if errors.Is(err, issuetree.ErrNodeTooLarge) {
+				if len(result.Nodes) == 0 {
+					return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a child issue cannot fit on a tree page")
+				}
+				break
+			}
 			return displaymodel.IssueTreeRead{}, err
 		}
-		if len(encoded)+1 <= issuetree.MaxBytes {
-			return result, nil
+		used += len(encoded)
+		if len(result.Nodes) > 0 {
+			used++
 		}
-		if len(result.Nodes) <= 1 {
-			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a child issue cannot fit on a tree page")
+		result.Nodes = append(result.Nodes, node)
+		result.Cursor, result.Remaining = cursor, nil
+		if remaining > 0 {
+			result.Remaining = &remaining
 		}
-		result.Nodes = result.Nodes[:len(result.Nodes)-1]
 	}
+	return result, nil
 }
 
 // treeChildPlanNeeds is the stored qualified plan needs of waiter's selected plan whose target

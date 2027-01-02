@@ -1,0 +1,14 @@
+# nats-private-projects-old-form-written-again: a value that stands for the time at which NATS stored it is written again, and then stands for another time.
+# package: ./envoybus/
+# must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/a_value_of_the_old_form_that_the_database_does_not_explain
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -488,7 +488,7 @@
+ 		}
+ 		standing.unproven = unprovenDeletions(listed)
+ 		for _, key := range listed.FromCopy {
+-			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
++			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].at != 0) {
+ 				standing.copied = append(standing.copied, key)
+ 			}
+ 		}

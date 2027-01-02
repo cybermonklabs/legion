@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
@@ -28,7 +27,7 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
+// at a wake or after keptCountRetry. Every transaction it opens starts with keptCountSettings, so none
 // holds a migration's concurrent index build, which waits for every older snapshot, for long: a
 // unit its bounds end rolls back, the pending rows and marks it read stay for a later unit, and a
 // batch of asks to fill, taken off the list before its unit began, waits for the next read of that
@@ -39,10 +38,7 @@ type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
 	Clock clock.Clock
-	// BeforeCommit, when set, runs inside a unit that counted asks, after it wrote their counts
-	// and deleted their marks and before it commits. Production leaves it nil: a test holds a
-	// count there to write or read beside it.
-	BeforeCommit func(asks []string)
+	keptCountHooks
 
 	// manifest is the manifest the worker trusts the triggers under; empty is this build's
 	// (keptCountManifest), and only a test sets another.
@@ -86,16 +82,14 @@ const (
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
-// keptCountBegin is the begin of each of the worker's transactions: REPEATABLE READ, ended at
-// keptCountTransactionBound whatever holds it, a statement or its client stalled between two, each
-// statement ended at keptCountStatementBound, and marked as the worker's. Every statement after
-// BEGIN is a SET, which takes no snapshot, so the transaction's snapshot, taken by its first
-// statement that reads, stands only once every bound is armed: a SELECT of set_config would take
-// it at its own parse, before its calls run. It is one message with no arguments, which pgx sends
-// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer
-// a session default armed at the begin when a positive value replaces it, and arms one anew only
-// from 0.
-var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
+// keptCountSettings goes with the begin of each of the worker's transactions: it ends the transaction
+// at keptCountTransactionBound whatever holds it, a statement or its client stalled between two, ends
+// each statement at keptCountStatementBound, and marks the transaction as the worker's. Each part is a
+// SET, which takes no snapshot, so the transaction's snapshot, taken by its first statement that reads,
+// stands only once every bound is armed: a SELECT of set_config would take it at its own parse, before
+// its calls run. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session
+// default armed at the begin when a positive value replaces it, and arms one anew only from 0.
+var keptCountSettings = `set local transaction_timeout = 0; ` +
 	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
 	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
 	`set local dispatch.backlink_counts_worker = on`
@@ -211,10 +205,10 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens one of the worker's transactions (keptCountBegin), as the worker that may change the
-// count's own tables.
+// begin opens one of the worker's transactions, REPEATABLE READ under keptCountSettings, as the worker
+// that may change the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	return w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: keptCountBegin})
+	return w.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, keptCountSettings)
 }
 
 // expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
@@ -384,12 +378,12 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 	return err
 }
 
-// keptCountTimedOut says whether err is the end of a unit at one of keptCountBegin's bounds: its
+// keptCountTimedOut says whether err is the end of a unit at one of keptCountSettings' bounds: its
 // transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
 // raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {
 	state := store.ReadSQLState(err)
-	return state.Is(sqlstate.TransactionTimeout) ||
+	return state.Is(store.TransactionTimeout) ||
 		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
 }
 
@@ -450,9 +444,7 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 	if _, err := tx.Exec(ctx, `delete from backlink_marks where target_kind = 'ask' and target_id = any($1)`, asks); err != nil {
 		return fmt.Errorf("delete the backlink marks of the counted asks: %w", err)
 	}
-	if w.BeforeCommit != nil {
-		w.BeforeCommit(asks)
-	}
+	w.runBeforeCommit(asks)
 	return nil
 }
 
@@ -530,7 +522,7 @@ var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
-			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
+			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id and ` + releaseOneEdge("r"),
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
 		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
 			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
@@ -563,15 +555,16 @@ var keptCountKeysSQL = func() string {
 // the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
 // of: a graph node by every link whose source it is, a block row of an item by its links, a
 // document block by its tuples, by each tuple whose target it is and by each block_refs row whose
-// target it is and whose types block_ref_listed reads, an artifact by its links, and a link to a
-// part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
+// target it is and whose types block_ref_listed reads, an artifact by its links, a comment of no
+// issue and no document by its own links and its blocks' (directPost), and a link to a part by the
+// part's ask. The worker marks what they name (keptCountExpandSQL), and a read takes
 // an ask they name for marked (keptAskCountStatement), so the two reach the same asks. With no
 // pending row taken, the joins run under a one-time filter that is false, so a read of exact stored
 // counts reads no row of the counted tables whatever join the planner picks: a join can read its
 // other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	linked := []string{
-		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id`,
+		`select r.to_kind, r.to_id from pending_node n join refs r on r.from_kind = n.kind and r.from_id = n.id and ` + releaseOneEdge("r"),
 		`select r.to_kind, r.to_id from pending_node n join refs r on n.kind = 'block' and r.from_kind = 'lens_block' and r.from_id = n.id`,
 		`select r.to_kind, r.to_id from pending_node n join artifacts a on n.kind = 'artifact' and a.ref_key = n.id
 			join refs r on r.from_kind = 'artifact' and r.from_id = a.id::text`,
@@ -584,6 +577,8 @@ func keptPendingReach(taken string) string {
 		`select b.to_kind, b.to_id from pending_taken t join block_refs b on t.kind = 'document_block'
 			and b.to_kind in ('ask', 'ask_block') and b.to_id = t.key and b.to_types is not null`,
 		`select r.to_kind, r.to_id from pending_taken t join refs r on t.kind = 'artifact' and r.from_kind = 'artifact' and r.from_id = t.key`,
+		`select r.to_kind, r.to_id from pending_comment c join refs r on r.from_kind = '` + string(ItemComment) + `' and r.from_id = c.id`,
+		`select r.to_kind, r.to_id from pending_comment c join comment_block_refs r on r.comment_id = ` + store.CanonicalUUID(`c.id`),
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -600,6 +595,8 @@ func keptPendingReach(taken string) string {
 			select split_part(t.key, ':', 1), substr(t.key, strpos(t.key, ':') + 1) from pending_taken t where t.kind = 'graph_node'
 		), pending_item (kind, item, block) as (
 			select t.kind, split_part(t.key, '/', 1), substr(t.key, strpos(t.key, '/') + 1) from pending_taken t where t.kind like '%_block_row'
+		), pending_comment (id) as (
+			select t.key from pending_taken t where t.kind = '` + string(ItemComment) + `'
 		), pending_linked (to_kind, to_id) as (
 			` + strings.Join(linked, "\n\t\t\tunion all\n\t\t\t") + `
 		), pending_reached (ask) as materialized (

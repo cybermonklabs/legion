@@ -1,19 +1,21 @@
-import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import type {
   ArchitectureTree,
   ArchitectureTreeIssueRef,
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
-} from "../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
+import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { returnFromPlaceOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { statusText } from "../../lib/issue-status";
+import { focusIsLoose } from "../../lib/roving";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -26,12 +28,10 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { type IssueComponentsWrite, useIssueComponents } from "../issue/useIssueComponents";
-import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 import { useAttachmentRange } from "./useAttachmentRange";
 
@@ -185,10 +185,10 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
     <div ref={range.ref}>
       <section
         aria-labelledby={headingId}
-        className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+        className={`rounded-lg border p-4 ${card} ${borderDefault}`}
         data-testid={testId}
       >
-        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {heading}{" "}
           <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
         </h2>
@@ -407,7 +407,7 @@ function RetiredRow({
         <RowHead issue={issue} />
         {(issue.ids ?? []).map((id) => (
           <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+            className={`inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
             key={id}
           >
             retired: {id}
