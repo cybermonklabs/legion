@@ -229,6 +229,16 @@ func TestASwitchToPrivateThatIsTakenBackAndMadeAgainCountsFromTheSecondOne(t *te
 	r.requireJudged(t, "after the second switch", after, privEvent, framePass)
 }
 
+func TestASwitchToPrivateStandsWhileTheListDoesNotChange(t *testing.T) {
+	t.Parallel()
+	r := newSwitchRig(t)
+	const earlier = "ses_mail_switch_list_unchanged"
+	r.checkedAt(t, earlier, r.switched.Add(-time.Second), "PRIV")
+	r.switchPrivate(t, "PRIV", r.switched)
+	r.read(t)
+	r.requireJudged(t, "after a second read of the same list", earlier, privEvent, frameGiveBack)
+}
+
 func TestAListenerThatCannotReadTheListAnyMoreStillWaitsAfterASwitchItHasRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
