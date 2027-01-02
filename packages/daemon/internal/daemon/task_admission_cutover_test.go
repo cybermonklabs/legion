@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -79,12 +80,31 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 	r := newBusRig(t)
 	r.cfg.AdmissionCap = 1
 	issue, unlabelled := r.key(1), r.key(2)
+	type workflowRead struct {
+		issue   string
+		slotted bool
+		changed bool
+	}
+	var (
+		mu      sync.Mutex
+		reads   []workflowRead
+		changed bool
+	)
 	woken := make(chan struct{}, 1)
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
-		if !cutoverSnapshot(req, issue) {
+		rest, issuePath := strings.CutPrefix(req.URL.Path, "/api/v2/issues/")
+		key, workflowPath := strings.CutSuffix(rest, "/workflow")
+		if req.Method != http.MethodGet || !issuePath || !workflowPath || strings.Contains(key, "/") {
 			return false
 		}
-		if taskAdmissionSlot(req.Context(), t, r, issue) {
+		slotted := taskAdmissionSlot(req.Context(), t, r, key)
+		mu.Lock()
+		reads = append(reads, workflowRead{issue: key, slotted: slotted, changed: changed})
+		mu.Unlock()
+		if key != issue {
+			return false
+		}
+		if slotted {
 			select {
 			case woken <- struct{}{}:
 			default:
@@ -105,12 +125,32 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 	r.board.place(unlabelled, "todo", "", false)
 	r.board.show(issue, "todo")
 	r.board.sequence(issue, "A1", 2)
-	changed := r.issueUpdated(issue, "todo", 2)
-	r.store(changed)
-	r.publish(changed)
+	update := r.issueUpdated(issue, "todo", 2)
+	mu.Lock()
+	changed = true
+	mu.Unlock()
+	r.store(update)
+	r.publish(update)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the post-grant workflow read", "the grant must wake the current issue after its slot commits", woken)
 	if taskAdmissionSlot(t.Context(), t, r, unlabelled) {
 		t.Fatalf("unlabelled issue %s received an admission slot", unlabelled)
+	}
+	rows, err := r.st.Pool().Query(t.Context(), "select issue from slots order by issue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(admitted, []string{issue}) {
+		t.Fatalf("the slots after the grant name %v, %v; want the one slot of %s", admitted, err, issue)
+	}
+	mu.Lock()
+	seen := slices.Clone(reads)
+	mu.Unlock()
+	granted := slices.IndexFunc(seen, func(read workflowRead) bool { return read.changed && read.issue == issue && !read.slotted })
+	woke := slices.IndexFunc(seen, func(read workflowRead) bool { return read.slotted })
+	if granted < 0 || woke < granted || seen[woke].issue != admitted[0] {
+		t.Fatalf("the Dispatch workflow reads after the change of %s were %+v; want a read of %s before its slot committed, then the first read after the commit on the admitted issue %s",
+			issue, seen, issue, admitted[0])
 	}
 }
 

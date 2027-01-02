@@ -93,6 +93,10 @@ func TestTheFormerStopLeavesTheSelectedDispatchTaskUnchangedBeforeLaunch(t *test
 			issue := readIssue(t, r.st.Pool(), r.key)
 			return issue != nil && issue.StoppedBy == "" && issue.LastDispatchSeq >= todo
 		})
+		if issue := readIssue(t, r.st.Pool(), r.key); issue.ReadmittedSeq != todo || issue.ReadmittedGeneration != issue.Generation {
+			t.Fatalf("after the person's Todo at revision %d the daemon records %s re-admitted in generation %d at %d, at generation %d; want the generation that Todo opened",
+				todo, r.key, issue.ReadmittedGeneration, issue.ReadmittedSeq, issue.Generation)
+		}
 		worker, start := takeTypedPlanTask(r, original.ID)
 		after := readTypedPlan(t, client, r.key)
 		selected := typedPlanSlot(t, after, original.ID)
@@ -157,6 +161,9 @@ func backlogSelectedDispatchTask(t *testing.T, r *tasksRig, client *dispatch.HTT
 		issue := readIssue(t, r.st.Pool(), r.key)
 		return issue != nil && issue.DispatchStatus == "backlog" && issue.StoppedBy == r.key && issue.LastDispatchSeq >= move
 	})
+	if issue := readIssue(t, r.st.Pool(), r.key); issue.StopSeq != move {
+		t.Fatalf("the daemon records the Backlog stop of %s at revision %d, want the person's Backlog event at %d", r.key, issue.StopSeq, move)
+	}
 	approveTypedPlan(r)
 	stopped := readTypedPlan(t, client, r.key)
 	slot := typedPlanSlot(t, stopped, selected.ID)

@@ -30,9 +30,18 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	}
 	stopTheRootForOldStart(rig)
 	resumeTheRootForOldStart(rig)
-	setTheChildToTodo(rig)
-
 	called := len(rig.rt.Calls())
+	if err := rig.runner.execute(rig.ctx, held); err != nil && !stopEnded(err) {
+		t.Fatalf("the first start held from before the stop, run after the root's resume and before the child's own todo = %v, want it finished without acting", err)
+	}
+	if launches := launchesSince(rig.rt, token, called); len(launches) != 0 {
+		t.Fatalf("the start queued before the stop launched the child's architect %+v after the root's resume, before the child's own todo, want no launch while the root's stop holds the child",
+			launches)
+	}
+	setTheChildToTodo(rig)
+	todo := childsOwnTodo(rig)
+
+	called = len(rig.rt.Calls())
 	if err := rig.runner.execute(rig.ctx, held); err != nil {
 		t.Fatalf("the first start held from before the stop = %v, want it finished without acting", err)
 	}
@@ -46,9 +55,35 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	if err := rig.pool.QueryRow(rig.ctx, `select exists (select 1 from outbox where id = $1)`, held.ID).Scan(&left); err != nil || left {
 		t.Fatalf("the first start row %d remains after draining: %t, error %v; want it finished", held.ID, left, err)
 	}
-	if got := readIssue(t, rig.pool, doorChild); got.Phase == phase.Done || got.Generation != 2 {
+	got := readIssue(t, rig.pool, doorChild)
+	if got.Phase == phase.Done || got.Generation != 2 {
 		t.Fatalf("the child after its own todo stands at %s, generation %d, want it re-entered at generation 2", got.Phase, got.Generation)
 	}
+	if got.ReadmittedSeq != todo || got.ReadmittedGeneration != got.Generation {
+		t.Fatalf("the child after its own todo at %d is re-admitted in generation %d at %d, want generation %d re-admitted on that todo",
+			todo, got.ReadmittedGeneration, got.ReadmittedSeq, got.Generation)
+	}
+	rig.drain()
+	if launches := launchesSince(rig.rt, token, called); len(launches) != 1 || launches[0].Method != "Spawn" {
+		t.Fatalf("the child's own todo launched its architect %+v, want one spawn for the generation its todo opened", launches)
+	}
+	if starts := rig.architectStarts(doorChild); starts != 0 {
+		t.Fatalf("the child's own todo left %d starts of its architect queued after its launch, want none", starts)
+	}
+}
+
+func childsOwnTodo(rig *childArchitectRig) int64 {
+	rig.t.Helper()
+	var todo int64
+	for _, event := range rig.board.decoded(doorChild) {
+		if event.Type == "issue.updated" && event.Payload.Status == "todo" && event.Actor.Kind == "user" && event.Actor.ID == "smoke" {
+			todo = max(todo, event.Seq)
+		}
+	}
+	if todo == 0 {
+		rig.t.Fatalf("Dispatch holds no todo of %s by its person: %+v", doorChild, rig.board.decoded(doorChild))
+	}
+	return todo
 }
 
 // The retry half of the same case. Here the claim keeps its session through the stop, so the held
