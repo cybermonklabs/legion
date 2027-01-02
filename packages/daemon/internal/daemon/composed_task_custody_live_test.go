@@ -93,22 +93,16 @@ func liveCustodyReadinessHeld(t *testing.T) {
 	}
 	c.gate.disarm()
 	stale := c.await("Dispatch's answer to the held launch confirmation", func(x liveCustodyExchange) bool {
-		return liveCustodyConfirmationOf(source.Key)(x) && x.Attempt == held.Attempt && x.Launch == held.Launch && x.Done
+		return x.Seq == held.Seq && x.Done
 	}, 1)[0]
 	answer := testwait.Receive(t, "the first team's daemon's answer to its take", taken)
 	t.Logf("Dispatch answered launch %d of attempt %s confirmed at readiness %d with HTTP %d %s; the daemon answered its take with HTTP %d %s (%v)",
 		stale.Launch, stale.Attempt, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)
-	testwait.WithinPolling(t, liveCustodyStartBound, testwait.Poll, "the first team's daemon to settle the stale launch", func() bool {
-		return len(c.refusals(c.first.rig, held.Attempt)) != 0 || len(c.taskExecs(c.first.rig, source.Key)) != 0
-	})
+	c.settle("readiness-held: before readiness returned", source.Key)
 	if started := c.sourceExecs(source.Key); len(started) != 0 {
 		t.Fatalf("readiness-held: the stale take of %s started %d task processes before readiness returned (%s)", source.Key, len(started), liveCustodyTrace(started))
 	}
-	settled := c.custody(source.Key, open.Key)
-	if holder, ok := settled.attemptOf(held.Attempt); settled.Attempt != held.Attempt || !ok || len(holder.Launches) != 0 {
-		t.Errorf("readiness-held: Dispatch holds %s as %+v after the stale confirmation, want attempt %s with no confirmed launch", source.Key, settled, held.Attempt)
-	}
-	c.requireUnreleased("readiness-held: before readiness returned", source.Key, open.Key, settled, c.first)
+	c.requireUnreleased("readiness-held: before readiness returned", source.Key, open.Key, c.custody(source.Key, open.Key), c.first)
 	c.home.approve(source.PrimaryArtifactID)
 	restored := c.readinessReturned(source.Key, open.Key, revoked.Readiness)
 	c.requireOneStart("readiness-held: after readiness returned to the holder", c.first, c.second, source.Key, held.Attempt, restored)
@@ -128,11 +122,12 @@ func liveCustodyReadinessUnheld(t *testing.T) {
 	}
 	c.gate.disarm()
 	stale := c.await("Dispatch's answer to the held take", func(x liveCustodyExchange) bool {
-		return liveCustodyTakeOf(source.Key)(x) && x.RequestID == held.RequestID && x.Done
+		return x.Seq == held.Seq && x.Done
 	}, 1)[0]
 	answer := testwait.Receive(t, "the first team's daemon's answer to its stale take", first)
 	t.Logf("Dispatch answered the take %s at readiness %d with HTTP %d %s; the first team's daemon answered HTTP %d %s (%v)",
 		stale.RequestID, stale.Readiness, stale.Status, stale.Answer, answer.status, answer.body, answer.err)
+	c.settle("readiness-unheld: before readiness returned", source.Key)
 	settled := c.custody(source.Key, open.Key)
 	if take, ok := settled.takeOf(held.RequestID); ok || settled.Attempt != "" || len(settled.Attempts) != 0 {
 		t.Fatalf("readiness-unheld: Dispatch granted the stale take of %s (record %+v) or holds it as %+v, want no attempt before readiness returns",

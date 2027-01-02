@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,16 +27,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	liveCustodyCase          = "task-custody"
-	liveCustodyRefusedLaunch = "Dispatch refused a task launch"
-	liveCustodyStartBound    = 30 * time.Second
-	liveCustodyLaunchBound   = 20 * time.Second
+	liveCustodyCase        = "task-custody"
+	liveCustodyStartBound  = 30 * time.Second
+	liveCustodyLaunchBound = 20 * time.Second
 )
 
 var (
@@ -61,11 +62,18 @@ type liveCustodyRig struct {
 	*composedOutside
 	gate          *liveCustodyGate
 	execs         map[*personHandoverRig]*liveCustodyExecs
+	queues        map[*personHandoverRig]*atomic.Pointer[taskIssueQueue]
 	pool          *pgxpool.Pool
 	first, second composedTeam
+	counted       map[int]bool
 }
 
 func newLiveCustodyRig(t *testing.T, name string) *liveCustodyRig {
+	t.Helper()
+	return newLiveCustodyRigWith(t, name, nil)
+}
+
+func newLiveCustodyRigWith(t *testing.T, name string, prepare func(*composedOutside)) *liveCustodyRig {
 	t.Helper()
 	f := newComposedOutside(t, name)
 	f.sourceApp(f.home, f.other)
@@ -75,15 +83,34 @@ func newLiveCustodyRig(t *testing.T, name string) *liveCustodyRig {
 	f.decorateRuntime = func(r *personHandoverRig, w *composedWorkerRuntime) runtime.Runtime {
 		return &liveCustodyExecRuntime{composedWorkerRuntime: w, execs: execs[r]}
 	}
+	queues := map[*personHandoverRig]*atomic.Pointer[taskIssueQueue]{f.home: {}, f.other: {}}
+	for r, queue := range queues {
+		tune := r.tune
+		r.tune = func(o *overrides) {
+			if tune != nil {
+				tune(o)
+			}
+			taskQueue := o.taskQueue
+			o.taskQueue = func(q *taskIssueQueue) {
+				if taskQueue != nil {
+					taskQueue(q)
+				}
+				queue.Store(q)
+			}
+		}
+	}
 	pool, err := pgxpool.New(t.Context(), f.board.database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	if prepare != nil {
+		prepare(f)
+	}
 	f.home.boot()
 	f.other.boot()
 	return &liveCustodyRig{
-		composedOutside: f, gate: gate, execs: execs, pool: pool,
+		composedOutside: f, gate: gate, execs: execs, queues: queues, pool: pool, counted: map[int]bool{},
 		first:  f.team(f.other, "First team that wants the original task"),
 		second: f.team(f.home, "Second team that wants the original task"),
 	}
@@ -91,15 +118,64 @@ func newLiveCustodyRig(t *testing.T, name string) *liveCustodyRig {
 
 func (c *liveCustodyRig) openTask(title string) (scratchIssue, composedOutsideSlot) {
 	c.t.Helper()
+	source, open := c.openTasks(title, "work")
+	return source, open[0]
+}
+
+func (c *liveCustodyRig) openTasks(title string, ids ...string) (scratchIssue, []composedOutsideSlot) {
+	c.t.Helper()
 	source := c.issue(c.home, title, "backlog", "")
 	c.holdSpec(source)
-	c.ownerPlan("plan-"+source.Key, source.Key, c.document(source.Key, "work"), 1, composedOutsideTask("work"))
+	tasks := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		tasks = append(tasks, composedOutsideTask(id))
+	}
+	c.ownerPlan("plan-"+source.Key, source.Key, c.document(source.Key, ids...), 1, tasks...)
 	c.home.approve(source.PrimaryArtifactID)
-	open := c.workflow("open-"+source.Key, source.Key).slot(c.t, "work")
-	if !open.Ready || open.Attempt != "" {
-		c.t.Fatalf("the task of the backlogged %s is not open: %+v", source.Key, open)
+	view := c.workflow("open-"+source.Key, source.Key)
+	open := make([]composedOutsideSlot, 0, len(ids))
+	for _, id := range ids {
+		slot := view.slot(c.t, id)
+		if !slot.Ready || slot.Attempt != "" {
+			c.t.Fatalf("the task %s of the backlogged %s is not open: %+v", id, source.Key, slot)
+		}
+		open = append(open, slot)
 	}
 	return source, open
+}
+
+func (c *liveCustodyRig) send(client *http.Client, label, method, path, key string, input any) (int, []byte, http.Header) {
+	c.t.Helper()
+	body, err := json.Marshal(input)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	base := c.origin
+	if client == nil {
+		base, client = c.board.base, &http.Client{Timeout: 30 * time.Second}
+	}
+	request, err := http.NewRequestWithContext(c.t.Context(), method, base+path, bytes.NewReader(body))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	if base == c.board.base {
+		signedInAsThePerson(request)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		c.t.Fatalf("%s %s %s: %v", label, method, path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	composedCapture(c.t, c.name+"-"+label+".json", map[string]any{"method": method, "path": path, "status": response.StatusCode, "body": string(answer)})
+	return response.StatusCode, bytes.TrimSpace(answer), response.Header
 }
 
 func (c *liveCustodyRig) revoke(source scratchIssue) {
@@ -148,7 +224,9 @@ func (c *liveCustodyRig) daemonTake(team composedTeam, issue, task string) <-cha
 		}
 		defer response.Body.Close()
 		got.status = response.StatusCode
-		if got.body, got.err = io.ReadAll(response.Body); got.err == nil && got.status == http.StatusOK {
+		body, err := io.ReadAll(response.Body)
+		got.body, got.err = bytes.TrimSpace(body), err
+		if got.err == nil && got.status == http.StatusOK {
 			got.err = json.Unmarshal(got.body, &got.taken)
 		}
 	}()
@@ -169,8 +247,12 @@ type liveCustodyAttempt struct {
 }
 
 type liveCustodyLaunch struct {
-	Number    int64
-	Readiness int64
+	Number     int64
+	Readiness  int64
+	BindingID  string
+	Retired    bool
+	Ended      bool
+	ScopeEnded bool
 }
 
 type liveCustodyState struct {
@@ -191,27 +273,37 @@ func (c *liveCustodyRig) custody(issue, task string) liveCustodyState {
 		Scan(&state.Attempt, &state.Closed, &state.ReleaseID, &state.Readiness); err != nil {
 		c.t.Fatalf("read Dispatch's slot %s of %s: %v", task, issue, err)
 	}
-	rows, err := c.pool.Query(ctx, `select a.id::text, a.team_run::text,
-			coalesce(array_agg(l.launch order by l.launch) filter (where l.launch is not null), '{}'),
-			coalesce(array_agg(coalesce(l.readiness_revision, 0) order by l.launch) filter (where l.launch is not null), '{}')
-		from workflow_task_attempts a left join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
-		where a.issue_key = $1 and a.task_key = $2 group by a.id, a.team_run order by a.id`, issue, task)
+	rows, err := c.pool.Query(ctx, `select a.id::text, a.team_run::text from workflow_task_attempts a
+		where a.issue_key = $1 and a.task_key = $2 order by a.id`, issue, task)
 	if err != nil {
 		c.t.Fatalf("read Dispatch's attempts of %s: %v", task, err)
 	}
 	for rows.Next() {
 		var attempt liveCustodyAttempt
-		var numbers, readiness []int64
-		if err := rows.Scan(&attempt.ID, &attempt.TeamRun, &numbers, &readiness); err != nil {
+		if err := rows.Scan(&attempt.ID, &attempt.TeamRun); err != nil {
 			c.t.Fatal(err)
-		}
-		for i := range numbers {
-			attempt.Launches = append(attempt.Launches, liveCustodyLaunch{Number: numbers[i], Readiness: readiness[i]})
 		}
 		state.Attempts = append(state.Attempts, attempt)
 	}
 	if err := rows.Err(); err != nil {
 		c.t.Fatal(err)
+	}
+	for i := range state.Attempts {
+		launches, err := c.pool.Query(ctx, `select launch, coalesce(readiness_revision, 0), binding_id::text, retired, ended_at is not null, scope_end is not null
+			from workflow_run_launches where issue_key = $1 and run_id = $2::uuid order by launch`, issue, state.Attempts[i].ID)
+		if err != nil {
+			c.t.Fatalf("read Dispatch's launches of %s: %v", state.Attempts[i].ID, err)
+		}
+		for launches.Next() {
+			var launch liveCustodyLaunch
+			if err := launches.Scan(&launch.Number, &launch.Readiness, &launch.BindingID, &launch.Retired, &launch.Ended, &launch.ScopeEnded); err != nil {
+				c.t.Fatal(err)
+			}
+			state.Attempts[i].Launches = append(state.Attempts[i].Launches, launch)
+		}
+		if err := launches.Err(); err != nil {
+			c.t.Fatal(err)
+		}
 	}
 	takes, err := c.pool.Query(ctx, `select request_id::text, team_run::text, coalesce(attempt::text, ''), readiness_revision
 		from workflow_task_take_requests where issue_key = $1 and task_key = $2 order by request_id`, issue, task)
@@ -267,16 +359,6 @@ func (c *liveCustodyRig) requireUnreleased(stage, issue, task string, state live
 	}
 }
 
-func (c *liveCustodyRig) refusals(r *personHandoverRig, attempt string) []map[string]any {
-	var refused []map[string]any
-	for _, line := range loggedLines(c.t, r.logs.String(), liveCustodyRefusedLaunch) {
-		if line["attempt"] == attempt {
-			refused = append(refused, line)
-		}
-	}
-	return refused
-}
-
 func (c *liveCustodyRig) taskExecs(r *personHandoverRig, issue string) []liveCustodyExec {
 	var tasks []liveCustodyExec
 	for _, started := range c.execs[r].all() {
@@ -289,6 +371,16 @@ func (c *liveCustodyRig) taskExecs(r *personHandoverRig, issue string) []liveCus
 
 func (c *liveCustodyRig) sourceExecs(issue string) []liveCustodyExec {
 	return append(c.taskExecs(c.first.rig, issue), c.taskExecs(c.second.rig, issue)...)
+}
+
+func (c *liveCustodyRig) newExecs(r *personHandoverRig, issue string) []liveCustodyExec {
+	var fresh []liveCustodyExec
+	for _, started := range c.taskExecs(r, issue) {
+		if !c.counted[started.PID] {
+			fresh = append(fresh, started)
+		}
+	}
+	return fresh
 }
 
 func (c *liveCustodyRig) requireTeamWorkOnly(stage string, team composedTeam, issue string) {
@@ -315,45 +407,110 @@ func liveCustodyTrace(execs []liveCustodyExec) string {
 	return strings.Join(trace, "; ")
 }
 
-func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTeam, issue, attempt string, readiness int64) {
+func (c *liveCustodyRig) requireOneStart(stage string, starter, idle composedTeam, issue, attempt string, readiness int64) liveCustodyExec {
 	c.t.Helper()
-	testwait.Holds(liveCustodyLaunchBound, testwait.Poll, func() bool { return len(c.taskExecs(starter.rig, issue)) != 0 })
-	started := c.taskExecs(starter.rig, issue)
-	if len(started) != 1 || !started[0].boundTo(issue, attempt, starter) {
-		c.t.Fatalf("%s: the daemon of %s started %d task processes (%s), want exactly one of attempt %q of %s for team run %s",
-			stage, starter.issue, len(started), liveCustodyTrace(started), attempt, issue, starter.run)
+	testwait.Holds(liveCustodyLaunchBound, testwait.Poll, func() bool { return len(c.newExecs(starter.rig, issue)) != 0 })
+	first := c.newExecs(starter.rig, issue)
+	if len(first) == 0 {
+		c.t.Fatalf("%s: the daemon of %s started %d task processes (%s), want exactly one of attempt %q of %s for team run %s at readiness %d or later",
+			stage, starter.issue, len(first), liveCustodyTrace(first), attempt, issue, starter.run, readiness)
 	}
-	one := started[0]
 	built := c.streams[starter.rig]
 	built.mu.Lock()
 	launchStore := built.store
 	built.mu.Unlock()
+	task := first[0].Task
+	for _, started := range first {
+		if started.Attempt == attempt {
+			task = started.Task
+		}
+	}
 	var saved store.SavedTaskLaunch
 	var found bool
+	var one liveCustodyExec
 	bound := func() bool {
 		var err error
-		if saved, found, err = launchStore.LatestTaskLaunch(c.t.Context(), issue, one.Task, one.Attempt); err != nil {
+		if saved, found, err = launchStore.LatestTaskLaunch(c.t.Context(), issue, task, attempt); err != nil {
 			c.t.Fatal(err)
 		}
-		return found && saved.Claim == one.Claim && saved.ProcessGeneration == one.Generation && saved.TeamRun == starter.run &&
-			saved.ProcessLocator != nil && composedProcessOf(*saved.ProcessLocator) == composedProcessOf(one.Locator)
+		if !found || saved.TeamRun != starter.run || saved.ProcessLocator == nil {
+			return false
+		}
+		for _, started := range c.newExecs(starter.rig, issue) {
+			if saved.Claim == started.Claim && saved.ProcessGeneration == started.Generation &&
+				composedProcessOf(*saved.ProcessLocator) == composedProcessOf(started.Locator) {
+				one = started
+				return true
+			}
+		}
+		return false
 	}
 	if !testwait.Holds(liveCustodyLaunchBound, testwait.Poll, bound) {
-		c.t.Fatalf("%s: the daemon of %s bound its launch %+v (found %t), want the started process %s", stage, starter.issue, saved, found, one)
+		c.t.Fatalf("%s: the daemon of %s bound its launch %+v (found %t), want one of the started processes %s",
+			stage, starter.issue, saved, found, liveCustodyTrace(c.newExecs(starter.rig, issue)))
+	}
+	c.settle(stage, issue)
+	started, other := c.newExecs(starter.rig, issue), c.newExecs(idle.rig, issue)
+	if len(started) != 1 || started[0].PID != one.PID || !one.boundTo(issue, attempt, starter) || one.Readiness < readiness {
+		c.t.Fatalf("%s: the daemon of %s started %d task processes (%s), want exactly one of attempt %q of %s for team run %s at readiness %d or later",
+			stage, starter.issue, len(started), liveCustodyTrace(started), attempt, issue, starter.run, readiness)
+	}
+	if len(other) != 0 {
+		c.t.Fatalf("%s: the daemon of %s started %d task processes (%s), want none", stage, idle.issue, len(other), liveCustodyTrace(other))
+	}
+	if ticks, running, err := startTicks(one.PID); err != nil || !running || ticks != one.StartTicks {
+		c.t.Fatalf("%s: pid %d has start tick %d (running %t, %v), want the started process %s", stage, one.PID, ticks, running, err, one)
 	}
 	state := c.custody(issue, one.Task)
-	held, ok := state.attemptOf(attempt)
-	if state.Attempt != attempt || !ok || len(held.Launches) != 1 || held.Launches[0].Number != int64(saved.Launch) || held.Launches[0].Readiness < readiness {
-		c.t.Fatalf("%s: Dispatch holds %s as %+v, want attempt %s with the one confirmed launch %d at readiness %d or later",
-			stage, issue, state, attempt, saved.Launch, readiness)
-	}
-	if other := c.taskExecs(idle.rig, issue); len(other) != 0 {
-		c.t.Fatalf("%s: the daemon of %s started %d task processes (%s), want none", stage, idle.issue, len(other), liveCustodyTrace(other))
+	held, _ := state.attemptOf(attempt)
+	launch, confirmed := held.launch(int64(saved.Launch))
+	if state.Attempt != attempt || !confirmed || launch.Readiness < readiness || launch.Readiness < one.Readiness {
+		c.t.Fatalf("%s: Dispatch holds %s as %+v, want attempt %s with the started process's launch %d confirmed at readiness %d or later",
+			stage, issue, state, attempt, saved.Launch, max(readiness, one.Readiness))
 	}
 	c.requireTeamWorkOnly(stage, starter, issue)
 	c.requireTeamWorkOnly(stage, idle, issue)
+	c.counted[one.PID] = true
 	c.t.Logf("%s: the daemon of %s started %s for launch %d confirmed at readiness %d; the daemon of %s started no task process",
-		stage, starter.issue, one, saved.Launch, held.Launches[0].Readiness, idle.issue)
+		stage, starter.issue, one, saved.Launch, launch.Readiness, idle.issue)
+	return one
+}
+
+func (a liveCustodyAttempt) launch(number int64) (liveCustodyLaunch, bool) {
+	for _, launch := range a.Launches {
+		if launch.Number == number {
+			return launch, true
+		}
+	}
+	return liveCustodyLaunch{}, false
+}
+
+func (c *liveCustodyRig) settle(stage, issue string) {
+	c.t.Helper()
+	var snapshot struct {
+		Revision int64 `json:"revision"`
+	}
+	if err := json.Unmarshal(c.call("settle-"+issue, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK), &snapshot); err != nil {
+		c.t.Fatal(err)
+	}
+	hint := intake.IssueHint{Issue: issue, Revision: snapshot.Revision, Reload: true}
+	settled := make(chan error, len(c.queues))
+	for r, queue := range c.queues {
+		q := queue.Load()
+		if q == nil {
+			c.t.Fatalf("%s: the daemon of %s has no task queue", stage, r.cfg.Project)
+		}
+		testwait.WithinPolling(c.t, liveCustodyStartBound, testwait.Poll, stage+": the daemon of "+r.cfg.Project+" to take a reconcile of "+issue, func() bool {
+			return q.offer(c.t.Context(), hint, func(err error) { settled <- err })
+		})
+	}
+	for range c.queues {
+		if err := testwait.ReceiveWithin(c.t, liveCustodyStartBound, stage+": both daemons to reconcile "+issue,
+			"each daemon's work for the issue ends before the rig counts its processes", settled); err != nil {
+			c.t.Logf("%s: a daemon's reconcile of %s at revision %d ended with %v", stage, issue, snapshot.Revision, err)
+		}
+	}
+	c.t.Logf("%s: both daemons reconciled %s at revision %d", stage, issue, snapshot.Revision)
 }
 
 type liveCustodyExec struct {
@@ -369,16 +526,32 @@ type liveCustodyExec struct {
 	Task       string
 	Attempt    string
 	TeamRun    string
+	Readiness  int64
 	Locator    runtime.Locator
+	stdin      io.WriteCloser
+	exited     chan struct{}
+}
+
+func (e liveCustodyExec) exit() {
+	_ = e.stdin.Close()
+}
+
+func (e liveCustodyExec) running() bool {
+	select {
+	case <-e.exited:
+		return false
+	default:
+		return true
+	}
 }
 
 func (e liveCustodyExec) String() string {
-	return fmt.Sprintf("%s pid %d (start tick %d at %s) of %s on %s for %s task %q attempt %q team run %q under %s generation %d",
-		e.Method, e.PID, e.StartTicks, e.Started.Format(time.RFC3339Nano), e.Role, e.Executing, e.Source, e.Task, e.Attempt, e.TeamRun, e.Claim, e.Generation)
+	return fmt.Sprintf("%s pid %d (start tick %d at %s) of %s on %s for %s task %q attempt %q team run %q at readiness %d under %s generation %d",
+		e.Method, e.PID, e.StartTicks, e.Started.Format(time.RFC3339Nano), e.Role, e.Executing, e.Source, e.Task, e.Attempt, e.TeamRun, e.Readiness, e.Claim, e.Generation)
 }
 
 func (e liveCustodyExec) boundTo(issue, attempt string, team composedTeam) bool {
-	return e.PID > 0 && e.Source == issue && e.Task != "" && e.Attempt == attempt && e.TeamRun == team.run && e.Executing == team.issue
+	return e.PID > 0 && e.StartTicks != 0 && e.Source == issue && e.Task != "" && e.Attempt == attempt && e.TeamRun == team.run && e.Executing == team.issue
 }
 
 type liveCustodyExecs struct {
@@ -419,26 +592,43 @@ func (e *liveCustodyExecs) exec(ctx context.Context, method string, spec runtime
 			}
 			started.Task, started.Attempt, started.TeamRun = a.TaskKey, a.ID, a.TeamRun
 		}
-	}
-	command := exec.Command("sleep", "600")
-	if err := command.Start(); err != nil {
-		return fmt.Errorf("the fixture could not start the process of %s: %w", spec.Claim, err)
-	}
-	started.PID, started.Started = command.Process.Pid, time.Now()
-	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", started.PID)); err == nil {
-		if end := bytes.LastIndexByte(stat, ')'); end >= 0 {
-			if fields := strings.Fields(string(stat[end+1:])); len(fields) > 19 {
-				started.StartTicks, _ = strconv.ParseUint(fields[19], 10, 64)
+		for _, slot := range task.Snapshot.Tasks {
+			if started.Task != "" && slot.Key == started.Task {
+				started.Readiness = slot.ReadinessRevision
 			}
 		}
 	}
-	go func() { _ = command.Wait() }()
+	command := exec.Command("cat")
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("the fixture could not start the process of %s: %w", spec.Claim, err)
+	}
+	started.PID, started.Started, started.stdin, started.exited = command.Process.Pid, time.Now(), stdin, make(chan struct{})
+	started.StartTicks, _, _ = startTicks(started.PID)
+	go func(exited chan struct{}) {
+		_ = command.Wait()
+		close(exited)
+	}(started.exited)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.started = append(e.started, started)
 	key := composedProcessOf(loc)
 	e.running[key] = append(e.running[key], command)
 	return nil
+}
+
+func (e *liveCustodyExecs) exitedAt(loc runtime.Locator) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i := len(e.started) - 1; i >= 0; i-- {
+		if composedProcessOf(e.started[i].Locator) == composedProcessOf(loc) {
+			return !e.started[i].running()
+		}
+	}
+	return false
 }
 
 func (e *liveCustodyExecs) stop(loc runtime.Locator) {
@@ -475,6 +665,14 @@ func (r *liveCustodyExecRuntime) Resume(ctx context.Context, previous *runtime.L
 	return loc, r.execs.exec(ctx, "Resume", spec, loc)
 }
 
+func (r *liveCustodyExecRuntime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	observed, err := r.composedWorkerRuntime.Probe(ctx, loc)
+	if err == nil && r.execs.exitedAt(loc) {
+		observed.Kind = runtime.Gone
+	}
+	return observed, err
+}
+
 func (r *liveCustodyExecRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	r.execs.stop(loc)
 	return r.composedWorkerRuntime.Stop(ctx, loc)
@@ -494,6 +692,7 @@ const (
 )
 
 type liveCustodyExchange struct {
+	Seq       int
 	Kind      string
 	Issue     string
 	Attempt   string
@@ -507,6 +706,7 @@ type liveCustodyExchange struct {
 	Answer    string
 	Done      bool
 	Body      string
+	URI       string
 }
 
 type liveCustodyRule struct {
@@ -615,7 +815,7 @@ func liveCustodyExchangeOf(r *http.Request, body []byte) (liveCustodyExchange, b
 	}
 	_ = json.Unmarshal(body, &sent)
 	x.RequestID, x.Readiness, x.Held, x.TeamRun = sent.RequestID, sent.Readiness, sent.Held, sent.TeamRun
-	x.Body = string(body)
+	x.Body, x.URI = string(body), r.URL.RequestURI()
 	return x, true
 }
 
@@ -640,6 +840,7 @@ func (g *liveCustodyGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	index := len(g.exchanges)
+	x.Seq = index
 	g.exchanges = append(g.exchanges, x)
 	rule := g.rule
 	applies := rule != nil && rule.left != 0 && rule.match(x)
