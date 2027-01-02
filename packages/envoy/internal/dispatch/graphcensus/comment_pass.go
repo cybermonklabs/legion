@@ -17,7 +17,7 @@ import (
 // batches (zero and below is no bound), and one batch of the direct posts their parties. rows is
 // how many rows it wrote, and more is true where the bound left a comment that it can write.
 func WriteOwedCommentNodes(ctx context.Context, database *store.Store, batches int) (rows int64, more bool, err error) {
-	written, more, commentsErr := writeCommentRows(ctx, database, batches)
+	written, more, commentsErr := writeCommentRows(store.WithBackgroundPass(ctx), database, batches)
 	filled, fillErr := fillDirectPostParties(ctx, database)
 	return written + filled, more, errors.Join(commentsErr, fillErr)
 }

@@ -133,3 +133,22 @@ func TestTheCommentPassSkipsACommentBetweenARefusedPartyAndWritesTheRest(t *test
 		}
 	}
 }
+
+func TestTheCommentPassWaitsForItsBusyIssueWithNoConnection(t *testing.T) {
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	seedIdentityIssue(t, database, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into comments (issue_key, author, body) values ('IDEN-1', '{"kind":"user","id":"alice"}', 'A remark.')
+	`); err != nil {
+		t.Fatalf("write the comment: %v", err)
+	}
+	var written int64
+	storetest.RequireWaitWithoutConnection(t, database, store.IssueOwner("IDEN-1"), "the comment pass", func(ctx context.Context) (err error) {
+		written, _, err = WriteOwedCommentNodes(ctx, database, 1)
+		return err
+	})
+	if written != 1 {
+		t.Errorf("after the wait the comment pass wrote %d rows, want 1", written)
+	}
+}
