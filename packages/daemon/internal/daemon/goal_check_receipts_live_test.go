@@ -180,7 +180,7 @@ func goalLiveWaitRead(call sessionsCall, result, displayed string) (goalLiveTool
 		return goalLiveToolEvent{}, false
 	}
 	result = strings.TrimSuffix(result, "\n\nRan in a copy of the busy session shell; changes here won't persist.")
-	if body := strings.TrimRight(result, "\n"); body == "" || !strings.Contains(displayed, body) {
+	if body := strings.TrimRight(result, "\n"); body == "" || !goalLiveShown(displayed, body) {
 		return goalLiveToolEvent{}, false
 	}
 	return goalLiveToolEvent{call: call, argv: strings.Fields(command), result: result, answered: true}, true

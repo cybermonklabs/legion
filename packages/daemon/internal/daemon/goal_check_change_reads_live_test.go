@@ -5,7 +5,9 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +26,7 @@ type goalLivePullMetadata struct {
 	MergeSHA   string `json:"merge_commit_sha"`
 	Base, Head struct {
 		SHA  string
+		Ref  string
 		Repo struct {
 			FullName string `json:"full_name"`
 		}
@@ -112,20 +115,40 @@ func (reads *goalLiveChangeReads) observe(snapshot goalLivePullSnapshot, argv []
 		return false
 	}
 	pull := snapshot.metadata
-	shown := func(allowArtifactPreview bool) bool {
-		return goalLiveChangeOutputDisplayed(displayed, stdout, allowArtifactPreview)
+	shown := func(allowCutPreview bool) bool {
+		return goalLiveChangeOutputDisplayed(displayed, stdout, allowCutPreview)
 	}
 	switch filepath.Base(argv[0]) {
 	case "gh":
 		path := fmt.Sprintf("repos/%s/pulls/%d", pull.Base.Repo.FullName, pull.Number)
 		if len(argv) >= 3 && argv[1] == "api" && strings.TrimPrefix(argv[2], "/") == path+"/files" {
-			read := snapshot.matchFiles(stdout) && shown(true)
-			reads.patch = reads.patch || read
-			return read
+			_, cut, ok := goalLiveCutPreview(displayed, stdout)
+			if !ok || !snapshot.matchFiles(stdout) {
+				return false
+			}
+			hidden := map[string]bool{}
+			for _, line := range cut {
+				file, ok := snapshot.patchLineFile(line)
+				if !ok {
+					return false
+				}
+				hidden[file] = true
+			}
+			if len(hidden) == 0 {
+				reads.patch = true
+				return true
+			}
+			reads.stat = true
+			for _, file := range snapshot.files {
+				if !hidden[file.Filename] {
+					reads.sawFile(file.Filename)
+				}
+			}
+			return true
 		}
-		if len(argv) >= 3 && (argv[1] == "api" && strings.TrimPrefix(argv[2], "/") == path || argv[1] == "pr" && argv[2] == "view") {
-			var got goalLivePullMetadata
-			read := json.Unmarshal([]byte(stdout), &got) == nil && got == pull && shown(false)
+		if len(argv) >= 3 && (argv[1] == "api" && strings.TrimPrefix(argv[2], "/") == path ||
+			argv[1] == "pr" && argv[2] == "view" && goalLivePullNamed(argv[3:], pull)) {
+			read := goalLivePullCommitsShown(stdout, pull) && strings.Contains(displayed, strings.TrimSuffix(stdout, "\n"))
 			reads.pull = reads.pull || read
 			return read
 		}
@@ -147,22 +170,31 @@ func (reads *goalLiveChangeReads) observe(snapshot goalLivePullSnapshot, argv []
 		}
 		switch args[0] {
 		case "diff":
-			var revs []string
+			var revs, paths []string
 			var stat bool
-			for i, arg := range args[1:] {
+			options := args[1:]
+			if at := slices.Index(options, "--"); at >= 0 {
+				options, paths = options[:at], options[at+1:]
+			}
+			for _, arg := range options {
 				switch arg {
 				case "--stat":
 					stat = true
 				case "--no-ext-diff", "--no-color", "--patch", "-p":
-				case "--":
-					if i+2 != len(args) {
-						return false
-					}
 				default:
 					revs = append(revs, arg)
 				}
 			}
-			if !goalLivePinnedRange(revs, pull.Base.SHA, pull.Head.SHA) {
+			if !goalLivePinnedRange(revs, pull.Base.SHA, pull.Head.SHA) || len(paths) > 1 || stat && len(paths) != 0 {
+				return false
+			}
+			if len(paths) == 1 {
+				for _, file := range snapshot.files {
+					if file.Filename == paths[0] && strings.TrimSuffix(stdout, "\n") == file.Patch && shown(false) {
+						reads.sawFile(file.Filename)
+						return true
+					}
+				}
 				return false
 			}
 			if stat {
@@ -170,7 +202,7 @@ func (reads *goalLiveChangeReads) observe(snapshot goalLivePullSnapshot, argv []
 				reads.stat = reads.stat || read
 				return read
 			}
-			read := snapshot.matchRawPatch(stdout) && shown(true)
+			read := snapshot.matchRawPatch(stdout) && shown(false)
 			reads.patch = reads.patch || read
 			return read
 		case "show":
@@ -178,8 +210,7 @@ func (reads *goalLiveChangeReads) observe(snapshot goalLivePullSnapshot, argv []
 				return false
 			}
 			rev, file, ok := strings.Cut(args[1], ":")
-			if !ok || !goalLiveCommitPrefix(rev, pull.Head.SHA) &&
-				!(pull.Merged && goalLiveCommitPrefix(rev, pull.MergeSHA)) {
+			if !ok || !goalLivePullRev(rev, pull) {
 				return false
 			}
 			for _, expected := range snapshot.files {
@@ -199,10 +230,7 @@ func (reads *goalLiveChangeReads) observe(snapshot goalLivePullSnapshot, argv []
 					want = lines.String()
 				}
 				if stdout == want && shown(false) {
-					if reads.files == nil {
-						reads.files = make(map[string]bool, len(snapshot.files))
-					}
-					reads.files[file] = true
+					reads.sawFile(file)
 					return true
 				}
 			}
@@ -211,8 +239,108 @@ func (reads *goalLiveChangeReads) observe(snapshot goalLivePullSnapshot, argv []
 	return false
 }
 
+func (reads *goalLiveChangeReads) sawFile(file string) {
+	if reads.files == nil {
+		reads.files = map[string]bool{}
+	}
+	reads.files[file] = true
+}
+
+func (snapshot goalLivePullSnapshot) patchLineFile(line string) (string, bool) {
+	var field map[string]string
+	if json.Unmarshal([]byte("{"+strings.TrimSuffix(strings.TrimSpace(line), ",")+"}"), &field) != nil || len(field) != 1 {
+		return "", false
+	}
+	patch, ok := field["patch"]
+	for _, file := range snapshot.files {
+		if ok && strings.TrimSuffix(patch, "\n") == file.Patch {
+			return file.Filename, true
+		}
+	}
+	return "", false
+}
+
+func goalLivePullNamed(args []string, pull goalLivePullMetadata) bool {
+	repo, number := pull.Base.Repo.FullName, strconv.Itoa(pull.Number)
+	named := false
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "-R" || arg == "--repo":
+			if i+1 == len(args) || args[i+1] != repo {
+				return false
+			}
+			i++
+		case arg == "--json" || arg == "-q" || arg == "--jq" || arg == "-t" || arg == "--template":
+			i++
+		case strings.HasPrefix(arg, "--repo="):
+			if strings.TrimPrefix(arg, "--repo=") != repo {
+				return false
+			}
+		case strings.HasPrefix(arg, "-R"):
+			if strings.TrimPrefix(arg[2:], "=") != repo {
+				return false
+			}
+		case strings.HasPrefix(arg, "-"):
+		case named || arg != number && arg != pull.URL && arg != repo+"#"+number:
+			return false
+		default:
+			named = true
+		}
+	}
+	return true
+}
+
+func goalLivePullCommitsShown(stdout string, pull goalLivePullMetadata) bool {
+	if pull.Base.SHA == "" || pull.Head.SHA == "" {
+		return false
+	}
+	commit := func(raw json.RawMessage) string {
+		var sha string
+		if json.Unmarshal(raw, &sha) == nil {
+			return sha
+		}
+		var ref struct{ SHA string }
+		_ = json.Unmarshal(raw, &ref)
+		return ref.SHA
+	}
+	for _, value := range goalLiveJSONValues(stdout) {
+		var fields struct {
+			BaseRefOid, HeadRefOid string
+			Base, Head             json.RawMessage
+		}
+		if json.Unmarshal(value, &fields) == nil &&
+			(fields.BaseRefOid == pull.Base.SHA && fields.HeadRefOid == pull.Head.SHA ||
+				commit(fields.Base) == pull.Base.SHA && commit(fields.Head) == pull.Head.SHA) {
+			return true
+		}
+	}
+	return false
+}
+
+func goalLiveJSONValues(output string) []json.RawMessage {
+	decoder := json.NewDecoder(strings.NewReader(output))
+	var values []json.RawMessage
+	for {
+		var value json.RawMessage
+		err := decoder.Decode(&value)
+		if errors.Is(err, io.EOF) {
+			return values
+		}
+		if err != nil {
+			return nil
+		}
+		values = append(values, value)
+	}
+}
+
 func goalLiveCommitPrefix(arg, full string) bool {
 	return len(arg) >= 7 && strings.HasPrefix(full, arg)
+}
+
+func goalLivePullRev(rev string, pull goalLivePullMetadata) bool {
+	names := func(ref string) bool { return ref != "" && (rev == ref || rev == "origin/"+ref) }
+	return goalLiveCommitPrefix(rev, pull.Head.SHA) || names(pull.Head.Ref) ||
+		pull.Merged && (goalLiveCommitPrefix(rev, pull.MergeSHA) || names(pull.Base.Ref))
 }
 
 func goalLivePinnedRange(revs []string, base, head string) bool {
@@ -229,12 +357,20 @@ func goalLivePinnedRange(revs []string, base, head string) bool {
 
 func (snapshot goalLivePullSnapshot) matchFiles(output string) bool {
 	var files []goalLivePullFile
-	if json.Unmarshal([]byte(output), &files) != nil {
+	for _, value := range goalLiveJSONValues(output) {
+		var list []goalLivePullFile
 		var wrapper struct{ Files []goalLivePullFile }
-		if json.Unmarshal([]byte(output), &wrapper) != nil {
+		var file goalLivePullFile
+		switch {
+		case json.Unmarshal(value, &list) == nil:
+			files = append(files, list...)
+		case json.Unmarshal(value, &wrapper) == nil && wrapper.Files != nil:
+			files = append(files, wrapper.Files...)
+		case json.Unmarshal(value, &file) == nil:
+			files = append(files, file)
+		default:
 			return false
 		}
-		files = wrapper.Files
 	}
 	if len(files) == 0 || len(files) != len(snapshot.files) {
 		return false
@@ -494,10 +630,6 @@ func goalLiveChangeReceipts(raw json.RawMessage, yield func([]string, string, bo
 			}
 			output := stdout[[2]int{u, n}]
 			numbered := false
-			// A two-stage pipeline prints the command's output through its second stage:
-			// `cat -n` numbers the lines of a git read, and `head` with only a count passes
-			// a prefix unchanged. Each content check refuses a prefix that lacks part of
-			// the change.
 			if output == nil && command.Parent >= 0 &&
 				command.Parent < len(unit.Nodes) && unit.Nodes[command.Parent].Kind == "pipeline" {
 				var stages []int
@@ -506,14 +638,22 @@ func goalLiveChangeReceipts(raw json.RawMessage, yield func([]string, string, bo
 						stages = append(stages, i)
 					}
 				}
-				if len(stages) == 2 && stages[0] == n && completed(unit.Nodes[stages[1]]) {
-					next := argvs[[2]int{u, stages[1]}]
+				if len(stages) >= 2 && stages[0] == n {
+					last := stages[len(stages)-1]
+					passed := true
+					for _, stage := range stages[1:] {
+						next := argvs[[2]int{u, stage}]
+						passed = passed && completed(unit.Nodes[stage]) &&
+							(goalLiveHeadPrefix(next) || goalLiveCutPrefix(next) || binary == "gh" && len(next) != 0 && filepath.Base(next[0]) == "jq")
+					}
+					next := argvs[[2]int{u, last}]
 					switch {
-					case binary == "git" && len(next) == 2 && filepath.Base(next[0]) == "cat" && next[1] == "-n":
-						output = stdout[[2]int{u, stages[1]}]
+					case len(stages) == 2 && binary == "git" && completed(unit.Nodes[last]) &&
+						len(next) == 2 && filepath.Base(next[0]) == "cat" && next[1] == "-n":
+						output = stdout[[2]int{u, last}]
 						numbered = true
-					case goalLiveHeadPrefix(next):
-						output = stdout[[2]int{u, stages[1]}]
+					case passed:
+						output = stdout[[2]int{u, last}]
 					}
 				}
 			}
@@ -545,16 +685,48 @@ func goalLiveHeadPrefix(argv []string) bool {
 	return true
 }
 
-func goalLiveChangeOutputDisplayed(displayed, stdout string, allowArtifactPreview bool) bool {
-	if strings.Contains(displayed, strings.TrimSuffix(stdout, "\n")) {
-		return true
-	}
-	const footer = "\n[Some lines truncated to 768 bytes. Use artifact://"
-	if !allowArtifactPreview || !strings.Contains(displayed, footer) {
+var goalLiveCutRange = regexp.MustCompile(`^(?:1?-[0-9]+|1-)$`)
+
+func goalLiveCutPrefix(argv []string) bool {
+	if len(argv) < 2 || filepath.Base(argv[0]) != "cut" {
 		return false
 	}
-	const limit, ellipsis = 768, "…"
+	if args := argv[1:]; len(args) == 2 {
+		return (args[0] == "-c" || args[0] == "-b") && goalLiveCutRange.MatchString(args[1])
+	}
+	if len(argv) != 2 {
+		return false
+	}
+	for _, option := range []string{"--characters=", "--bytes=", "-c", "-b"} {
+		if rest, ok := strings.CutPrefix(argv[1], option); ok {
+			return goalLiveCutRange.MatchString(rest)
+		}
+	}
+	return false
+}
+
+var goalLiveCutNotice = regexp.MustCompile(`(?m)^\[(?:.*\. )?Some lines truncated to ([0-9]+) bytes(?:\. .*)?\]$`)
+
+func goalLiveChangeOutputDisplayed(displayed, stdout string, allowCutPreview bool) bool {
+	_, cut, ok := goalLiveCutPreview(displayed, stdout)
+	return ok && (allowCutPreview || len(cut) == 0)
+}
+
+func goalLiveCutPreview(displayed, stdout string) (string, []string, bool) {
+	if goalLiveShown(displayed, stdout) {
+		return stdout, nil, true
+	}
+	notice := goalLiveCutNotice.FindStringSubmatch(displayed)
+	if notice == nil {
+		return "", nil, false
+	}
+	const ellipsis = "…"
+	limit, err := strconv.Atoi(notice[1])
+	if err != nil || limit <= len(ellipsis) {
+		return "", nil, false
+	}
 	var preview strings.Builder
+	var cut []string
 	for line := range strings.SplitAfterSeq(stdout, "\n") {
 		line, newline := strings.CutSuffix(line, "\n")
 		if len(line) > limit {
@@ -564,6 +736,7 @@ func goalLiveChangeOutputDisplayed(displayed, stdout string, allowArtifactPrevie
 			}
 			preview.WriteString(line[:end])
 			preview.WriteString(ellipsis)
+			cut = append(cut, line)
 		} else {
 			preview.WriteString(line)
 		}
@@ -571,7 +744,29 @@ func goalLiveChangeOutputDisplayed(displayed, stdout string, allowArtifactPrevie
 			preview.WriteByte('\n')
 		}
 	}
-	return strings.Contains(displayed, strings.TrimSuffix(preview.String(), "\n"))
+	if !goalLiveShown(displayed, preview.String()) {
+		return "", nil, false
+	}
+	return preview.String(), cut, true
+}
+
+func goalLiveShown(displayed, output string) bool {
+	body := strings.TrimSuffix(output, "\n")
+	if body == "" {
+		return true
+	}
+	for at := 0; at <= len(displayed)-len(body); {
+		i := strings.Index(displayed[at:], body)
+		if i < 0 {
+			return false
+		}
+		start, end := at+i, at+i+len(body)
+		if (start == 0 || displayed[start-1] == '\n') && (end == len(displayed) || displayed[end] == '\n') {
+			return true
+		}
+		at = start + 1
+	}
+	return false
 }
 
 func TestGoalLiveChangeOutputRequiresMatchingArtifactPreview(t *testing.T) {
