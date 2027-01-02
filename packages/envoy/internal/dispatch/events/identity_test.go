@@ -43,7 +43,7 @@ func TestACallerFindsTheOpeningEventOfAnAskThroughItsIndex(t *testing.T) {
 	}
 	beside := map[string]opening{}
 	rows, err := request.Query(ctx, `select a.id::text, coalesce(`+AskOpenedEventIDSQL(ctx)+`, 0), `+AskOpenedEventExistsSQL+`
-		from asks a where a.id = any($1::text[]::uuid[])`, []string{answered, unopened, hidden})
+		from asks a where a.issue_key = any($1)`, []string{"OWN-1", "HID-1"})
 	if err != nil {
 		t.Fatalf("read the openings beside the asks: %v", err)
 	}
