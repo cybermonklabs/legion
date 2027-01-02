@@ -302,9 +302,10 @@ func (w *fillWorld) bulk(t *testing.T, files, blocks, questions int) string {
 	sizes := fillRead[string](t, w, `select string_agg(format('%s %s rows in %s blocks', c.relname, c.reltuples::bigint, pg_relation_size(c.oid) / 8192), ', ' order by c.relname)
 		from pg_class c where c.relname in ('agreements', 'decision_keeps', 'artifacts', 'asks', 'artifact_versions', 'events', 'graph_tuples') and c.relkind in ('r', 'p')`)
 	t.Logf("added the bulk rows and took the keys away in %s; %s", time.Since(began).Round(time.Second), sizes)
-	for table, count := range w.keylessRows(t) {
-		if count < 5000 {
-			t.Fatalf("only %d rows of %s are without keys before the fill", count, table)
+	keyless := w.keylessRows(t)
+	for _, table := range []string{"artifacts", "asks", "agreements", "decision_keeps", "graph_tuples"} {
+		if keyless[table] < 5000 {
+			t.Errorf("only %d rows of %s are without keys before the fill", keyless[table], table)
 		}
 	}
 	w.logKeyless(t, "before the fill")
@@ -323,7 +324,9 @@ func (w *fillWorld) keylessRows(t *testing.T) map[string]int {
 	t.Helper()
 	counts := map[string]int{}
 	for table, keyless := range map[string]string{"artifacts": "subject_project is null and owner is null", "asks": "project_key is null",
-		"agreements": "project_key is null and owner is null", "decision_keeps": "project_key is null and owner is null"} {
+		"agreements": "project_key is null and owner is null", "decision_keeps": "project_key is null and owner is null",
+		"graph_tuples": "project_key is null and owner is null", "events": "subject_project is null and owner is null",
+		"document_blocks": "project_key is null and owner is null", "comments": "project_key is null and owner is null"} {
 		counts[table] = fillRead[int](t, w, `select count(*)::int from `+table+` where `+keyless)
 	}
 	return counts
@@ -671,6 +674,7 @@ func fillBesideLiveAgreements(t *testing.T, duty float64, wal int64) {
 	deadlocks := fillRead[int64](t, w, agreementDeadlocks)
 	first := b.startCurrent(t, fillQuick("tester first"))
 	second := b.startCurrent(t, fillQuick("tester second"))
+	w.logKeyless(t, "with both servers up, before the fill")
 	logs := map[string]*dispatchProcess{"the first server": first, "the second server": second}
 	began := time.Now()
 	load := w.start(t, "client", func(*dispatchProcess) bool { return true }, first, second)
@@ -693,7 +697,7 @@ func fillBesideLiveAgreements(t *testing.T, duty float64, wal int64) {
 		}
 	}
 	t.Logf("the steps: %s", fillRead[string](t, w, `select string_agg(format('%s %s s, %s filled, stale %s, unsourced %s', table_name, round(extract(epoch from done_at - started_at)::numeric, 1), filled, stale, unsourced), e'\n' order by started_at)
-		from key_fills where filled > 0 or done_at - started_at > interval '2 seconds' or table_name in ('agreements', 'decision_keeps')`))
+		from key_fills where filled > 0 or done_at - started_at > interval '2 seconds' or table_name in ('agreements', 'decision_keeps', 'graph_tuples')`))
 	t.Logf("the fill at duty %v and %d bytes/s took %s; %s", duty, wal, filled.Sub(opened).Round(time.Second), w.fillState(t))
 	t.Logf("batches of 64 blocks: %s", fillRead[string](t, w, `select string_agg(format('%s %s', relname, ceil(pg_relation_size(oid) / 524288.0)), ', ' order by relname) from pg_class
 		where relname in ('agreements', 'decision_keeps', 'artifacts', 'asks') and relkind = 'r'`))
