@@ -30,7 +30,7 @@ import (
 func TestV2IssueOffsetPageUsesItsSnapshotAccess(t *testing.T) {
 	t.Parallel()
 	const ranked, project = "/api/v2/issues", "/api/v2/projects/VAULT/issues"
-	const ref, link = "example-org/refs#7", "https://github.com/example-org/refs/issues/7"
+	const ref = "example-org/refs#7"
 	for _, tc := range []struct {
 		name    string
 		path    string
@@ -65,7 +65,7 @@ func TestV2IssueOffsetPageUsesItsSnapshotAccess(t *testing.T) {
 			if tc.granted {
 				testserver.MakeMessageProjectPrivate(t, deps)
 			}
-			linkIssue := func(key string) {
+			linkIssue := func(key, link string) {
 				apitest.SeedExec(t, database, "link "+key+" to "+ref,
 					`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, key, link)
 			}
@@ -79,8 +79,8 @@ func TestV2IssueOffsetPageUsesItsSnapshotAccess(t *testing.T) {
 			case tc.linked:
 				readable = []string{open[0], open[2]}
 				target += "&ref=" + url.QueryEscape(ref)
-				linkIssue(open[0])
-				linkIssue(vault[0])
+				linkIssue(open[0], "https://github.com/example-org/refs/issues/7")
+				linkIssue(vault[0], "https://github.com/EXAMPLE-ORG/refs/issues/7")
 			}
 			var late string
 			change := func() {
@@ -94,7 +94,7 @@ func TestV2IssueOffsetPageUsesItsSnapshotAccess(t *testing.T) {
 				}
 				late = testserver.CreateProjectIssue(t, handler, "VAULT", "Issue created after the change of access", "")
 				if tc.linked {
-					linkIssue(open[2])
+					linkIssue(open[2], "https://github.com/Example-Org/refs/issues/7")
 				}
 			}
 			probe.Before.Store(&change)
