@@ -31,6 +31,11 @@ const input = z
     roleSubjectFile: z.string(),
     controllerEnrollment: z.string(),
     controllerSubjectFile: z.string(),
+    unnamed: z.object({
+      session: z.string(),
+      enrollment: z.string(),
+      subjectFile: z.string(),
+    }),
     setting: z.string().optional(),
     scopeCase: z.string().optional(),
   })
@@ -158,6 +163,11 @@ const replacementPod = {
   ...controllerPod,
   session: "receiver-controller-replacement",
   keyDirectory: "replacement-key",
+};
+const unnamedPod: Pod = {
+  ...input.unnamed,
+  label: "unnamed-pod",
+  keyDirectory: "unnamed-key",
 };
 function podEnvironment(pod: Pod): Env {
   return {
@@ -481,6 +491,7 @@ async function seed() {
   await registerPod(controllerPod);
   if (input.scopeCase) {
     await registerPod(replacementPod);
+    if (input.scopeCase === "candidate") await registerPod(unnamedPod);
   } else {
     const controller = await brokerClient(podEnvironment(controllerPod), controllerPod.session);
     await introspect(controller, controllerPod.label, ["issue-create"], false);
@@ -643,6 +654,9 @@ async function scopeMatrix() {
         break;
       case "9-fresh":
         credentials = await role(replacementPod, ["issue-create"]);
+        break;
+      case "10":
+        credentials = await role(unnamedPod, []);
         break;
       default:
         credentials = await role(issuePod, []);
