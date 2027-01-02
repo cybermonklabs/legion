@@ -2416,9 +2416,16 @@ describe("worker staging acceptance probe", () => {
     for (const host of ["claude", "codex"] as const) {
       test(`${role}/${host} finds the shared skills beside its row`, async () => {
         const base = join(work, `probe-shared-${role}-${host}`);
-        const stagedRoot = await sharedStaged.get(`${role}/${host}`)!;
+        const staged = sharedStaged.get(`${role}/${host}`);
+        if (!staged) throw new Error(`no staged shared skills for ${role}/${host}`);
+        const stagedRoot = await staged;
         const reviewSkills = role === "reviewer" ? ["thermonuclear-code-quality"] : [];
-        const expected = [...expectedSkillNames(role), "using-dispatch", "envoy", ...reviewSkills].sort();
+        const expected = [
+          ...expectedSkillNames(role),
+          "using-dispatch",
+          "envoy",
+          ...reviewSkills,
+        ].sort();
         expect(stagedSkillNames(stagedRoot, role, host)).toEqual(expected);
 
         const target = join(base, "home", "skills");
