@@ -1,6 +1,6 @@
 # lib/kind-broker.sh
 
-The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/dispatch/e2e/fake-broker.ts` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
+The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/envoy/cmd/cipher-fake` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
 `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` and `kind-case.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
@@ -12,15 +12,15 @@ With the fake broker, the daemon trades its own Dispatch token at its driver's b
 With the real broker, the daemon trades its own Dispatch token at that broker, with the exchange identity `kind_broker_start_cipherd` writes (below).
 This broker is its `runtime.kubernetes.agent_secrets`, whose `exchange_audience` makes the daemon register each role's session for its pod (`POST /v1/oauth/exchange/pod-sessions`, and `.../release` when it frees the names) and makes each role trade its pod's exchange identity for its own token (`POST /v1/oauth/token`).
 The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-credentials/token`) and enrols each pod's key under that login (`POST /v1/enrollments`, `DELETE /v1/enrollments/{id}`, `POST /v1/enrollments/carried`); a pod renews and reads its enrolment (`POST /v1/enrollments/{id}/renew`, `GET /v1/enrollments/self`).
-`packages/dispatch/e2e/fake-broker-exchange.ts` and `packages/dispatch/e2e/fake-broker-launcher.ts` say what the fake reads and refuses on each of those routes, as the real broker does.
+The Go files of `packages/envoy/cmd/cipher-fake` say what the fake reads and refuses on each of those routes, as the real broker does.
 
 `kind_broker_start ROOT WORK IMAGE` runs after `kind_sandbox_load_image IMAGE`:
 
-1. It bundles the fake with `bun build` from the checkout, after `bun install`.
+1. It builds the fake from the checkout with `go build`, static (`CGO_ENABLED=0`).
 
 2. It makes the run's CA and a server certificate for the node's address on the kind network with `openssl`.
 
-3. It runs the bundle on the worker image's `bun` as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443.
+3. It copies that program into the node and runs it from there on the worker image as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443.
    The daemon, in its container on the kind network, and the pods reach it at the same address.
 
 4. It makes the ServiceAccount `legion-daemon` in the `legion` namespace, and a `legion-worker` ServiceAccount in each namespace of `kind_broker_pod_namespaces`, making each of those namespaces other than `legion`, which `lib/kind-sandbox.sh` makes, that the cluster lacks (just `legion` unless the entry script set more before it calls `kind_broker_start`; `gateway-class-kind.sh` sets `legion` and its three control namespaces).
@@ -78,11 +78,11 @@ Each script fails the run when it returns 1 or counts zero, since then the proof
 
 ## Deadlines
 
-Each Docker, kubectl and Bun command of this library runs under [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds:
+Each Docker, kubectl and Go command of this library runs under [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds:
 
-- 900 for `bun install` and 300 for `bun build`.
+- 900 for the `go build` of the fake.
 
-- 60 for the `docker inspect` of the node's address and for the `docker exec` that makes the real broker's directory on the node, and 300 for the `docker cp` of its binary.
+- 60 for the `docker inspect` of the node's address and for the `docker exec` that makes the broker's directory on the node, and 300 for the `docker cp` of its binary.
 
 - 360 for each rollout and pod readiness wait, whose own `--timeout` is 300.
 
@@ -92,4 +92,4 @@ The tokens that the background loop writes again every 20 minutes have the same 
 The `/healthz` checks are `curl --max-time 5`, 30 tries a second apart.
 A read of the broker's log past its deadline leaves the deadline's message in `kind_broker_logs`'s `FILE`;
 `kind_broker_registrations` prints it on standard error and returns 1.
-The tokens are written under `umask 077` in the calling shell, and `bun install` runs in the checkout through `env -C`, so neither waits in a `( … )` subshell.
+The tokens are written under `umask 077` in the calling shell, so their writes wait in no `( … )` subshell.
