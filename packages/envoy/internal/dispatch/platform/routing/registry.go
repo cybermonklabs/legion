@@ -185,8 +185,12 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		if requests[of] {
 			schema.Required = taggedRequired(built)
 		} else {
-			optional := membersOfPointers(built)
-			schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return optional[member] })
+			left := MembersOfPointers(built)
+			schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool {
+				optional := left[member]
+				left[member] = true
+				return optional
+			})
 			if version == 2 && (!MarshalsItself(of) || sets.Closed[of]) {
 				schema.AdditionalProperties = false
 			}
@@ -443,15 +447,40 @@ func finishValues(schema *huma.Schema) {
 	}
 }
 
-func membersOfPointers(t reflect.Type) map[string]bool {
-	members := map[string]bool{}
-	for _, field := range reflect.VisibleFields(t) {
-		for depth := 1; depth < len(field.Index); depth++ {
-			if t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Pointer {
+// MembersOfPointers holds each member of the object of t, and whether encoding/json leaves it out where an
+// embedded pointer is nil. Of two fields with one name, encoding/json writes the one that is embedded less deep.
+func MembersOfPointers(t reflect.Type) map[string]bool {
+	type holder struct {
+		of      reflect.Type
+		pointer bool
+	}
+	members, seen := map[string]bool{}, map[reflect.Type]bool{}
+	for level := []holder{{of: t}}; len(level) > 0; {
+		var deeper []holder
+		found := map[string]bool{}
+		for _, held := range level {
+			if held.of == nil || held.of.Kind() != reflect.Struct || seen[held.of] {
+				continue
+			}
+			seen[held.of] = true
+			for index := range held.of.NumField() {
+				field := held.of.Field(index)
 				name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-				members[cmp.Or(name, field.Name)] = true
+				if field.Anonymous && name == "" {
+					embedded := holder{field.Type, held.pointer}
+					if field.Type.Kind() == reflect.Pointer {
+						embedded = holder{field.Type.Elem(), true}
+					}
+					deeper = append(deeper, embedded)
+					continue
+				}
+				name = cmp.Or(name, field.Name)
+				if _, covered := members[name]; !covered || found[name] {
+					members[name], found[name] = members[name] || held.pointer, true
+				}
 			}
 		}
+		level = deeper
 	}
 	return members
 }

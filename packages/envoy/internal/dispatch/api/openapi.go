@@ -392,7 +392,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	}
 	parent := openAPIStructOf(p.ParentSchema.ReflectType)
 	answered := !e.requestBodies[parent]
-	optional := answered && (openAPIThroughPointer(parent, p.Field) || e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}])
+	optional := answered && (routing.MembersOfPointers(parent)[p.Name] || e.leftOutAtACut[routing.SchemaMember{Owner: parent, Name: p.Name}])
 	if optional {
 		p.ParentSchema.Required = slices.DeleteFunc(p.ParentSchema.Required, func(name string) bool { return name == p.Name })
 	}
@@ -461,25 +461,6 @@ func openAPIIssueEligibility(parent reflect.Type, field reflect.StructField) boo
 func openAPIStatesItsSchema(goType reflect.Type) bool {
 	return goType.Kind() != reflect.Pointer && goType.Implements(reflect.TypeFor[jsonschema.RawExposer]()) &&
 		goType.Implements(reflect.TypeFor[json.Marshaler]())
-}
-
-func openAPIThroughPointer(parent reflect.Type, field reflect.StructField) bool {
-	if parent == nil {
-		return false
-	}
-	promoted, found := parent.FieldByName(field.Name)
-	if !found || promoted.Type != field.Type || promoted.Tag != field.Tag {
-		return false
-	}
-	holder := parent
-	for _, index := range promoted.Index[:len(promoted.Index)-1] {
-		embedded := holder.Field(index).Type
-		if embedded.Kind() == reflect.Pointer {
-			return true
-		}
-		holder = embedded
-	}
-	return false
 }
 
 func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (bool, error) {

@@ -119,21 +119,37 @@ type pointerMembers struct {
 	Own string `json:"own"`
 }
 
+type ValueBase struct {
+	Value string `json:"base"`
+}
+
+type coveredPointers struct {
+	*PointerBase `json:"held"`
+	*NullTail
+	ValueBase
+	Cover string `json:"tail"`
+}
+
 // TestNoMemberOfAnEmbeddedPointerIsRequired: encoding/json leaves it out where the pointer is nil. A request
-// body still requires the one that its tag names.
+// body still requires the one that its tag names, and an answer the one that covers it: a field of the
+// object itself with the same name. An embedded pointer with a name is a member as any other, and holds
+// the members of its struct inside.
 func TestNoMemberOfAnEmbeddedPointerIsRequired(t *testing.T) {
 	t.Parallel()
+	plain := reflect.TypeFor[pointerMembers]()
 	for name, c := range map[string]struct {
+		of   reflect.Type
 		sets SchemaSets
 		want []string
 	}{
-		"an answer":      {SchemaSets{}, []string{"base", "own"}},
-		"a request body": {SchemaSets{Requests: []reflect.Type{reflect.TypeFor[pointerMembers]()}}, []string{"tail"}},
+		"an answer":             {plain, SchemaSets{}, []string{"base", "own"}},
+		"a request body":        {plain, SchemaSets{Requests: []reflect.Type{plain}}, []string{"tail"}},
+		"an answer that covers": {reflect.TypeFor[coveredPointers](), SchemaSets{}, []string{"base", "held", "tail"}},
 	} {
 		registry := NewRegistry(nil)
-		registry.Schema(reflect.TypeFor[pointerMembers](), true, "")
+		registry.Schema(c.of, true, "")
 		FinishSchemas(registry, 2, c.sets)
-		got := slices.Sorted(slices.Values(registry.Map()["PointerMembers"].Required))
+		got := slices.Sorted(slices.Values(registry.Map()[SchemaName(c.of)].Required))
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s requires %v, want %v", name, got, c.want)
 		}
