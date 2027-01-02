@@ -3950,7 +3950,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}
 	}
-	return m.queueEndedTaskProcess(ctx)
+	return m.persistEndedClaim(ctx, StateFailed, CauseDied, "the process was lost")
 }
 
 func (m *Machine) relaunchDeath(raise func() error) error {
