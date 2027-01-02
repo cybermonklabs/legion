@@ -464,7 +464,7 @@ func current(repo, head string, prs []DecidedPR) func(context.Context, store.Que
 		if err != nil {
 			return false, err
 		}
-		if !sameDeciders(decidingPulls(pulls), prs) {
+		if !sameDeciders(pulls, prs) {
 			return false, nil
 		}
 		for _, decided := range prs {
