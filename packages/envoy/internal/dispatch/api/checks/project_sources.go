@@ -122,7 +122,7 @@ func (s *Server) SetProjectSource(ctx context.Context, actor model.Actor, key, o
 		if _, asked := checks[branch]; asked {
 			return nil
 		}
-		source, head, err := s.CheckSourceAccess(ctx, owner, name, branch)
+		source, head, err := s.CheckSourceAccess(ctx, core.ApiV2, owner, name, branch)
 		checks[branch] = sourceCheck{source, head}
 		return err
 	}

@@ -46,10 +46,11 @@ var SetSource = routing.Declare(Operations, routing.Operation[SetSourceInput, So
 			"The body names both, and null takes one away and leaves the other. Both null is 400 INVALID_INPUT: DELETE takes the whole source away. " +
 			"A part that is on and has the branch already stays as it is. For each other branch Dispatch first asks GitHub whether its app can read it: " +
 			"a missing branch, a commit SHA, a relative ref (main~1, HEAD) and a refs/ path are 409 SOURCE_ACCESS, as a credential problem is, and then neither part is written. " +
+			"502 GITHUB_UNREADABLE when GitHub does not answer that question, with Retry-After where a rate limit says how long, and then neither part is written. " +
 			"A new branch for the architecture starts its imports afresh and keeps the components. An architecture that is taken away takes its components with it. " +
 			"Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 	},
-	Policy: sourceWrite(projectMissing, sourceUnreadable),
+	Policy: sourceWrite(projectMissing, sourceUnreadable, githubUnanswered),
 })
 
 var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInput, struct{}]{
@@ -96,6 +97,7 @@ var (
 	ownerBusy        = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	projectMissing   = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
 	sourceMissing    = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
+	githubUnanswered = apicode.Refusal{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable}
 	sourceUnreadable = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 	namesNoSession   = apicode.Refusal{Condition: apicode.BearerNamesNoSession, Code: apicode.ActorKind}
 	sessionMismatch  = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}

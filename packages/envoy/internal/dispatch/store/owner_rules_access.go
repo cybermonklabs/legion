@@ -10,11 +10,6 @@ const OwnerManagesProjectAccess ownerrule.Rule = "manage a project's access as i
 
 const OwnerRecordsReachedProjects = ownerrule.RecordsReachedProjects
 
-// OwnerReadsSearchCandidates ranks the BM25 candidates of a search. pg_textsearch scores a text only for a role that
-// may read the column its index covers, and no request may read search_items. Each candidate comes from a function that
-// applies the caller's policy, and the statement answers no score and no weight of a word.
-const OwnerReadsSearchCandidates ownerrule.Rule = "rank the keyword candidates that a search's caller may read"
-
 // OwnerWeighsRelatedTerms counts, in a project that the caller reads, the items that hold each word of the caller's own
 // title and text, for the related-item check and the near-copy check. No request may read search_items or the kept word
 // counts. Only the words of the caller's text go in, and only their counts and the project's number of items come out.

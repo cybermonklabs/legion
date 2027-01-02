@@ -7,6 +7,7 @@ go_library(
         "copies.go",
         "hub.go",
         "lines.go",
+        "rewind.go",
         "state.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/acphub",
@@ -28,6 +29,7 @@ go_test(
         "export_test.go",
         "hub_test.go",
         "messages_test.go",
+        "rewind_test.go",
     ],
     embed = [":acphub"],
     deps = [

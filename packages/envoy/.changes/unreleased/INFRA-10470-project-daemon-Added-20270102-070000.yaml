@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   `PATCH /api/v2/projects/{key}` takes `daemon`: `{"state_url": "..."}` names the project's Legion daemon, and `null` removes it. The answer holds `daemon` where the body names it.
-  The field needs the settings scope, as `PUT` and `DELETE /api/v2/projects/{key}/legion/daemon` do, which stay. A credential that is held to one project gets `403 PROJECT_SCOPE_DEPLOYMENT`, and then nothing of the patch is written.
+  The field needs the settings scope, as `PUT` and `DELETE /api/v2/projects/{key}/legion/daemon` do, which stay. No credential that is held to one project has that scope. A wrong address is `400 INVALID_INPUT`, and then nothing of the patch is written.
 time: 2027-01-02T07:00:00Z
 custom:
   Issue: INFRA-10470

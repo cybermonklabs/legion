@@ -32,9 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"lowercase with one trailing .git trimmed, and null clears it. daemon names the Legion daemon that the " +
 			"project's state is read from: {state_url} sets it, an absolute http(s) URL with a host, no path and no user, " +
 			"password, query or fragment (400 INVALID_INPUT otherwise), and null takes it away and keeps what was " +
-			"already read. A write of daemon appends no event. The default repository and the daemon " +
-			"belong to the deployment, so a credential scoped to one project is refused them (403 " +
-			"PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's " +
+			"already read. A write of daemon appends no event. proven_sessions turns the project's " +
 			"proven-sessions setting on (true) or off (false): with it on, a role-holder publication passes only on " +
 			"a credential that proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
 			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, " +
@@ -65,7 +63,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
-			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 			core.ValueInvalidRefusal,
 		},
 	}

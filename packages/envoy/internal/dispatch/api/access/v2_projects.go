@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 
-	"fmt"
 	"net/http"
 	"slices"
 
@@ -148,22 +147,6 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[PatchProjectV2Input](r)
-	covers, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	for _, deployment := range []struct {
-		member string
-		sent   json.RawMessage
-	}{{"default_repository", body.DefaultRepository}, {"daemon", body.Daemon}} {
-		if covers.Tied() && len(deployment.sent) > 0 {
-			core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-				"this request's credential names %s, and a project's %s belongs to the deployment rather than to a project",
-				covers.Named(), deployment.member))
-			return
-		}
-	}
 	repo, repoNamed, err := core.ParseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
