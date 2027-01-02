@@ -39,6 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		RefusalForm: routing.RefusalProblem,
 		Going: goingapi.Declared{Own: goingapi.OwnAccess, Picks: map[string]any{"session": nil},
+			Since:   goingapi.Since{Read: "GET /projects/{key}/controller", Members: []string{"session", "status_session"}},
 			Heading: "Clear the Legion controller of {key}: its writes stop for the whole project until its daemon publishes again",
 			Unfilled: map[string]string{
 				"status_session": "a clear sends none, so that it takes the null of session",

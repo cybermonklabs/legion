@@ -46,6 +46,7 @@ const (
 	beforeTwoValues  = "two path values name its record, where a list names its records by one"
 	beforeNoRead     = "no read at or above its path answers its record, and no list names it"
 	beforeManyAtOnce = "it changes many records at once, and its path names none of them"
+	beforeMade       = "it makes its record under a new id that the bar fills in, so no record stands at its path before it"
 )
 
 // showsNothingNow is each PUT, PATCH and DELETE whose row shows no value of its record now, with why.
@@ -62,6 +63,7 @@ var showsNothingNow = map[string]string{
 	"PUT /api/v2/results/{id}/state state=retracted":                    beforeNoRead,
 	"PUT /api/v2/results/{id}/supersession":                             beforeNoRead,
 	"PATCH /api/v2/me/marks":                                            beforeManyAtOnce,
+	"PUT /api/v2/issues/{key}/steps/{id}":                               beforeMade,
 }
 
 // beforeWorld is a walkedWorld whose calls send every member of their body that the bar fills; a
@@ -227,6 +229,10 @@ func beforeReasonFault(catalogue goingapi.Catalogue, operation goingapi.Operatio
 	case beforeNoRead:
 		if above {
 			return "a read at or above its path answers a record, or a list names one"
+		}
+	case beforeMade:
+		if !operation.Makes() {
+			return "it makes no record under a new id"
 		}
 	case beforeManyAtOnce:
 		if strings.Contains(operation.Pattern, "{") {
