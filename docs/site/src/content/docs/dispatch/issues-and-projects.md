@@ -428,9 +428,8 @@ stays open or closed as you left it, on every issue, in this browser:
   then **+N**.
 - **About**: who opened the issue, and when it last changed.
 
-Under the groups come the issue's **Referenced by** list, closed until you open it, the facts of
-the row you focused, its pins, and the three newest events of the issue's history. **Show the
-history** shows the rest.
+Under the groups come the facts of the row you focused, its pins, and the three newest events of
+the issue's history. **Show the history** shows the rest.
 
 ### Changes Dispatch has not confirmed
 
@@ -676,6 +675,12 @@ below them, and the open questions stand below the answered ones.
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
 Verification tab shows the tree instead: the checks are written there, under their requirements.
+
+### What references the issue
+
+**Referenced by**, at the foot of the page, lists every issue, document, ask, comment, and message
+that links here. Its button reads and opens the list, and then shows how many there are. Every view
+has it but **Threads** and the **Artifacts** tab, which has a list of its own.
 
 ### Writing in the Conversation
 

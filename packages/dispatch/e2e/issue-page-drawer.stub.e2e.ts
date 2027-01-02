@@ -457,6 +457,7 @@ interface CensusItem {
   readonly pages: readonly ("today" | "new")[];
   readonly place:
     | { readonly kind: "drawer"; readonly testid: string }
+    | { readonly kind: "foot"; readonly testid: string }
     | { readonly group: GroupId; readonly kind: "group"; readonly row: string }
     | { readonly kind: "head"; readonly name: string }
     | { readonly kind: "menu"; readonly name: string };
@@ -494,6 +495,8 @@ drawerTest(ROWS.census, async ({ page, scene }) => {
     } else if (place.kind === "menu") {
       await actionsControl(page).click();
       reached = actionsMenu(page).getByRole("menuitem").filter({ hasText: place.name });
+    } else if (place.kind === "foot") {
+      reached = page.getByTestId(place.testid);
     } else {
       reached = drawer(page).getByTestId(place.testid);
     }

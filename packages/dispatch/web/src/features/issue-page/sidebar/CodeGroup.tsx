@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { EVENT_FRESH } from "../../../api/query-client";
 import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
+import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { GitHubLink } from "../../issue/GitHubLink";
@@ -15,7 +16,7 @@ import {
 } from "../../issue/IssueComponentsLine";
 import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
-import { DetailsErrorLine, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine } from "../details-error";
 import { NoValue, useListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";
 import { FILE_WORDS } from "../page-words";

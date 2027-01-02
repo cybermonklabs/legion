@@ -4,12 +4,13 @@ import { type ReactNode, type RefObject, useRef, useState } from "react";
 
 import type { IssueDetails } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
+import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
-import { DetailsErrorLine, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine } from "../details-error";
 import { NoValue, useListPages } from "../details-leaves";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";

@@ -7,10 +7,7 @@ import {
 } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
-import {
-  blockedByControlName,
-  referencedByControlName,
-} from "../web/src/features/issue-page/details-names";
+import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_GROUP_NAMES } from "../web/src/features/issue-page/page-structure";
@@ -64,7 +61,6 @@ import {
   asPlanner,
   CHANGES_REASON,
   COMPONENT_TITLE,
-  detailsReferences,
   detailsRow,
   expectOneLineBetweenBlocks,
   filesList,
@@ -507,13 +503,6 @@ test("every property with a value is visible in Details at every width @phone", 
             '[data-approval-step="spec"] [data-approval-artifact]'
           ),
         ],
-        [
-          "Referenced by's control",
-          detailsReferences(page).getByRole("button", {
-            exact: true,
-            name: referencedByControlName(undefined),
-          }),
-        ],
         ["a document's link", filesList(page).getByRole("link", { name: /notes-01\.md/ })],
       ];
       for (const [what, at] of values) {
@@ -710,14 +699,10 @@ test("every property with a value is visible in Details at every width @phone", 
       "href",
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
-    const referencedBy = detailsReferences(page).getByRole("button", { name: /Referenced by/ });
-    await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
-    await referencedBy.click();
-    await expect(referencedBy).toHaveAttribute("aria-expanded", "true");
-    const referencesPanel = page.locator(
-      `[id="${await referencedBy.getAttribute("aria-controls")}"]`
-    );
-    await expect(referencesPanel.getByRole("listitem").first()).toBeVisible();
+    await expect(
+      page.locator("aside[data-details]").getByRole("button", { name: /^Referenced by/ }),
+      "Details still draws the list that stands at the page's foot"
+    ).toHaveCount(0);
 
     if (!desktopProject) return;
     await page.setViewportSize(viewportAt(1440));

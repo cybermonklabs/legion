@@ -16,7 +16,6 @@ import { groupHeading } from "./group-parts";
 import { LabelsGroup } from "./LabelsGroup";
 import { PeopleGroup } from "./PeopleGroup";
 import { usePropertyFolds } from "./property-folds";
-import { ReferencedByRow } from "./ReferencedByRow";
 import { ReviewGroup } from "./ReviewGroup";
 import { useRelationTitlesSettled } from "./relation-titles";
 import { WhereItSitsGroup } from "./WhereItSitsGroup";
@@ -131,9 +130,6 @@ export function IssuePropertyGroups({
       </div>
       <div className={line}>
         <AboutGroup fold={folds.fold("about")} issue={issue} />
-      </div>
-      <div className={line}>
-        <ReferencedByRow issueKey={issue.key} reading={reading} />
       </div>
       <div className={line}>
         <DetailsFocusedNode issue={issue} state={state} />
