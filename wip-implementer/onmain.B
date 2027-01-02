@@ -1,0 +1,16 @@
+//:gazelle_test
+//packages/envoy/internal/dispatch/routes:routes_test
+//packages/envoy/internal/dispatch/outbox:outbox_test_shard_1
+//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2
+//packages/envoy/internal/dispatch/outbox:outbox_alone_test
+//packages/envoy/internal/dispatch/outbox:outbox_expects_reply_test
+//packages/envoy/internal/dispatch/outbox:outbox_publish_order_model_test
+//packages/envoy/internal/dispatch/outbox:outbox_publish_order_delivery_model_test
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/routes:routes_test_shard_4
+//packages/envoy/internal/dispatch/deliveryrank:deliveryrank_test
+//packages/envoy/internal/dispatch/deliveryrank/integration:integration_test

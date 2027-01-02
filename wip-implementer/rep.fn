@@ -1,0 +1,8 @@
+rep2 () 
+{ 
+    local n=$1 c=$2;
+    shift 2;
+    "$LEGION_REMOTE_TEST" --ref $c "$@" --out rt-rep-$n.log > rt-rep-$n.log.client 2>&1;
+    local r=$?;
+    echo "$(date -u +%T) $n exit $r: $(tr -d '\026' < rt-rep-$n.log | grep -aE '^//.*(PASSED|FAILED|TIMEOUT|FLAKY)' | sort -u | sed -E 's#//packages/envoy/##; s/ +/ /g' | tr '\n' ' ' | cut -c1-700)" >> rep.sum
+}

@@ -1,0 +1,8 @@
+//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_1
+//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_2
+//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_3
+//packages/envoy/internal/dispatch/api/tests/closes:managing_close_test
+//packages/envoy/internal/dispatch/api/tests/closes:xid_window_test
