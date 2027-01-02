@@ -34,7 +34,7 @@ func (s *listStores) Row(_ context.Context, session string) (native.FanoutRow, e
 	return s.rows[session], nil
 }
 
-func (s *listStores) Recorded(_ context.Context, session string) ([]Listed, error) {
+func (s *listStores) Recorded(_ context.Context, session string, _ look.Ancestry) ([]Listed, error) {
 	return s.recorded[session], s.failing
 }
 
