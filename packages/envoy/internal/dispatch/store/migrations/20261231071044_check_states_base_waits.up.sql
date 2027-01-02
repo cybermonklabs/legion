@@ -3,9 +3,19 @@
 -- then waits for a change that can alter the return, a write of that base or one of the two changes
 -- below, instead of reading GitHub on each step of the settler's backoff.
 --
--- check_states_base_waits holds one row for each repository that such a mark waits on. chain is the
--- times at which the backoff would have read again, up to the first one an hour or more after the
--- hold; the mark is due at the last of them, a backstop for a base move whose event was lost.
+-- check_states_base_waits holds one row for each repository that such a mark waits on. While a row
+-- of the issue for a repository has held_until ahead, no settle of the issue reads that
+-- repository's branch head; held_until is an hour after the read that stored the first wait
+-- (CheckStatesSchedule.HeldBackstop). chain is the times at which the backoff would have read
+-- again, up to the first one at or after the mark's earliest held_until; the mark is due at the
+-- last of them, a backstop for a base move whose event was lost.
+--
+-- Main's backoff starts again at each settle of the issue. So a settle that passes over a waiting
+-- repository, for an owe or for another mark that comes due, stores one more mark that waits on it
+-- with the same held_until, and its chain starts at that settle with the settle's failures; a wake
+-- then makes the issue due at the first time at which any of main's retries would have read. If no
+-- row of the issue for that repository is left when the settle stores its mark, its held_until is
+-- the settle's time.
 --
 -- Each insert or update of a repository's default_branch or base_sha, one that changes nothing
 -- included, wakes the marks that wait on it (check_states_base_moved): the wake drops their rows and
@@ -33,12 +43,13 @@ create table check_states_base_waits (
   mark bigint not null references check_states_owed (id) on delete cascade,
   repo text not null,
   chain timestamptz[] not null,
+  held_until timestamptz not null,
   primary key (mark, repo)
 );
 
 create index check_states_base_waits_repo on check_states_base_waits (repo);
 
-grant select (mark, repo, chain) on check_states_base_waits to dispatch_reader;
+grant select (mark, repo, chain, held_until) on check_states_base_waits to dispatch_reader;
 alter table only check_states_base_waits enable row level security;
 create policy dispatch_row_security on check_states_base_waits to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on check_states_base_waits using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));

@@ -1387,6 +1387,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("settle the observed pull applicability of %s: %w", issue, err)
 		}
 	}
+	if len(computed.baseWaits) != 0 {
+		parked, err := c.park(ctx, tx, issue, failures, computed.baseWaits)
+		if err != nil {
+			return settled, err
+		}
+		settled.parked = parked
+	}
 	if _, err := tx.Exec(ctx, deleteCheckStateMarks, marks); err != nil {
 		return settled, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
@@ -1404,13 +1411,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			issue, delay.Seconds(), failures+1); err != nil {
 			return settled, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
-	}
-	if len(computed.baseWaits) != 0 {
-		parked, err := c.park(ctx, tx, issue, failures, computed.baseWaits)
-		if err != nil {
-			return settled, err
-		}
-		settled.parked = parked
 	}
 	if !computed.expiresAt.IsZero() {
 		if _, err := tx.Exec(ctx, `
@@ -1580,9 +1580,28 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 }
 
 func (c *checkStatesSettler) park(ctx context.Context, tx pgx.Tx, issue string, failures int64, waits []checkStateBaseWait) (int64, error) {
+	repos, waiting := make([]string, len(waits)), make([]bool, len(waits))
+	for index, wait := range waits {
+		repos[index], waiting[index] = wait.repo, wait.waiting
+	}
+	var heldUntil []time.Time
+	var seconds float64
+	if err := tx.QueryRow(ctx, `
+		with held as (
+			select waited.n, case when waited.waiting then coalesce((
+				select max(w.held_until) from check_states_base_waits w join check_states_owed o on o.id = w.mark
+				where w.repo = waited.repo and o.issue_key = $3 and w.held_until > now()), now())
+			else now() + make_interval(secs => $4) end as at
+			from unnest($1::text[], $2::bool[]) with ordinality as waited (repo, waiting, n)
+		)
+		select array(select at from held order by n), extract(epoch from (select min(at) from held) - now())::float8`,
+		repos, waiting, issue, c.schedule.HeldBackstop.Seconds()).Scan(&heldUntil, &seconds); err != nil {
+		return 0, fmt.Errorf("read until when the mark of %s holds the reads of its bases back: %w", issue, err)
+	}
+	horizon := time.Duration(seconds * float64(time.Second))
 	var chain []float64
 	var at time.Duration
-	for len(chain) == 0 || at < c.schedule.HeldBackstop && len(chain) < checkStatesBaseWaitSteps {
+	for len(chain) == 0 || at < horizon && len(chain) < checkStatesBaseWaitSteps {
 		at += c.retryAfter(failures + int64(len(chain)))
 		chain = append(chain, at.Seconds())
 	}
@@ -1593,15 +1612,11 @@ func (c *checkStatesSettler) park(ctx context.Context, tx pgx.Tx, issue string, 
 		issue, at.Seconds(), failures+int64(len(chain))).Scan(&mark); err != nil {
 		return 0, fmt.Errorf("leave a mark of %s to wait for the base it read: %w", issue, err)
 	}
-	repos := make([]string, len(waits))
-	for index, wait := range waits {
-		repos[index] = wait.repo
-	}
 	if _, err := tx.Exec(ctx, `
-		insert into check_states_base_waits (mark, repo, chain)
+		insert into check_states_base_waits (mark, repo, chain, held_until)
 		select $1, waited.repo, array(select now() + make_interval(secs => step.at)
-			from unnest($3::float8[]) with ordinality as step (at, n) order by step.n)
-		from unnest($2::text[]) as waited (repo)`, mark, repos, chain); err != nil {
+			from unnest($3::float8[]) with ordinality as step (at, n) order by step.n), waited.held_until
+		from unnest($2::text[], $4::timestamptz[]) as waited (repo, held_until)`, mark, repos, chain, heldUntil); err != nil {
 		return 0, fmt.Errorf("store the bases that the mark of %s waits for: %w", issue, err)
 	}
 	return mark, nil

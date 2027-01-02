@@ -37,8 +37,9 @@ import (
 // names the repository in waits, and the caller's mark then waits for the next write of that base
 // (check_states_base_waits), for a change of the base branch of an open pull request of the issue,
 // or for a push to another branch that such a pull request is on, with an hourly backstop. While
-// such a mark of the issue waits, the return makes no read for that repository's pull requests on
-// the default branch.
+// such a wait of the issue holds, the return makes no read for that repository's pull requests on
+// the default branch, and names the repository in waits again, so that the caller stores one more
+// mark that waits with it from this settle, as main's backoff starts again at each settle.
 //
 // A pull request on another base, whose base_ref is not the default branch, uses that base's own
 // classification: Dispatch records no tip for that branch, so the read is against GitHub's head of
@@ -55,9 +56,9 @@ import (
 // Under the lock (returnTaskHead) only stored rows are compared with what those reads were made
 // from. retry is true when a stored row moved between the reads and the lock, and the caller then
 // leaves a retry mark. waits holds each repository whose head of the default branch GitHub
-// answered other than the recorded base, with the branch and the base that were read, and the
-// issue's count of moves (check_states_issue_moves) read with the pull requests, before any read
-// of GitHub.
+// answered other than the recorded base, and each whose wait holds the return's read back
+// (waiting), with the branch and the base that were read, and the issue's count of moves
+// (check_states_issue_moves) read with the pull requests, before any read of GitHub.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (retry bool, waits []checkStateBaseWait, err error) {
 	ctx = g.S.Deps.WorkflowContext(ctx)
 	type candidate struct {
@@ -69,7 +70,7 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `
 		select h.repo, b.repo, h.head_sha, case when b.default_branch = h.base_ref then b.base_sha else '' end, h.base_ref, h.number,
 		       b.default_branch = h.base_ref and exists (select from check_states_base_waits w join check_states_owed o on o.id = w.mark
-		               where w.repo = b.repo and o.issue_key = h.issue_key and o.due_at > now()),
+		               where w.repo = b.repo and o.issue_key = h.issue_key and w.held_until > now()),
 		       coalesce((select m.moves from check_states_issue_moves m where m.issue_key = h.issue_key), 0)
 		from pull_request_heads h
 		join merge_window_repositories b on b.repo = lower(h.repo)
@@ -96,15 +97,19 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 	}
 	for _, c := range candidates {
 		producer := uncarriedTaskProducer(w, c.repo, c.number, c.head)
-		if producer == nil || c.waiting {
+		if producer == nil {
+			continue
+		}
+		if c.waiting {
+			waits = addBaseWait(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, moves: c.moves, waiting: true})
 			continue
 		}
 		ordinary, unknown, err := g.ordinaryTaskHead(ctx, issue, c.repo, c.base, c.branch, producer.Report.Commit, c.head)
 		if err != nil {
 			return retry, waits, err
 		}
-		if unknown && !slices.ContainsFunc(waits, func(held checkStateBaseWait) bool { return held.repo == c.window }) {
-			waits = append(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, moves: c.moves})
+		if unknown {
+			waits = addBaseWait(waits, checkStateBaseWait{repo: c.window, branch: c.branch, base: c.base, moves: c.moves})
 		}
 		if !ordinary {
 			continue
@@ -121,6 +126,14 @@ func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string)
 type checkStateBaseWait struct {
 	repo, branch, base string
 	moves              int64
+	waiting            bool
+}
+
+func addBaseWait(waits []checkStateBaseWait, wait checkStateBaseWait) []checkStateBaseWait {
+	if slices.ContainsFunc(waits, func(held checkStateBaseWait) bool { return held.repo == wait.repo }) {
+		return waits
+	}
+	return append(waits, wait)
 }
 
 // uncarriedTaskProducer returns the attempt whose standing pass delivers the open pull request at

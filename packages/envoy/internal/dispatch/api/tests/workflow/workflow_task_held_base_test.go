@@ -94,6 +94,11 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     and the window reconcile then writes that same base, a write that owes the issue nothing
 //     (check_states_owe_merge_basis). The write alone (the trigger check_states_base_moved) makes the
 //     settler read again by main's backoff step and send join's delivery back.
+//   - owed_then_same_base_after_revert: while the return waits, the issue is owed again for
+//     another reason at two minutes, and at sixteen minutes GitHub's head of main goes back to the
+//     recorded base and the window reconcile writes that same base, which owes nothing. Main's
+//     backoff starts again at the owe, so main reads again at 17m30s; the settler reads by then
+//     too and sends join's delivery back.
 //   - base_write_before_the_wait_is_stored: the base moves after the settle read GitHub's head and
 //     before it stored its wait (CheckStatesHooks.AfterCompute), so the trigger finds no wait to
 //     wake. The settler's own check after its commit makes it read again by main's first backoff
@@ -291,6 +296,11 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			2 * time.Minute, time.Minute, time.Minute + 35*time.Second},
 		{heldPath{name: "same_base_after_revert", events: []heldEvent{{3 * time.Minute, heldTip(0)}, {5 * time.Minute, heldReconcile}}},
 			10 * time.Minute, 5 * time.Minute, 7*time.Minute + 35*time.Second},
+		{heldPath{name: "owed_then_same_base_after_revert", events: []heldEvent{{2 * time.Minute, heldOwe}, {16 * time.Minute, func(t *testing.T, run *heldRun) {
+			heldTip(0)(t, run)
+			heldReconcile(t, run)
+		}}}},
+			20 * time.Minute, 16 * time.Minute, 17*time.Minute + 35*time.Second},
 		{heldPath{name: "base_write_before_the_wait_is_stored", ownCommit: true, whileHeld: heldBasePush(1)},
 			2 * time.Minute, 0, 35 * time.Second},
 	} {
