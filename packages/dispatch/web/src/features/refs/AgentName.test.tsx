@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { Actor, Agent, AgentStateRow } from "@legion/contracts";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
@@ -7,9 +8,14 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
-import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
-import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
+import {
+  AgentName,
+  AskResolutionLine,
+  Avatar,
+  askResolutionParts,
+  useAgentText,
+} from "./AgentName";
 import {
   agentNode,
   FullListReader,
@@ -523,25 +529,15 @@ test("a resolution's description parts name who resolved it and leave the reason
 test("the text API names agents by the titles the client holds and fetches nothing", async () => {
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const client = newClient();
-  const emojiId = "fedcba0987654321";
-  const flagId = "3456789abcdef012";
-  const skinToneId = "456789abcdef0123";
-  seedChunk(client, namesValues({ sessions: [LISTED_ID, emojiId, flagId, skinToneId] }), [
-    listed(LISTED_ID, "Planner Bot"),
-    listed(emojiId, "🚀 rocket planner"),
-    listed(flagId, "🇫🇷 Paris ops"),
-    listed(skinToneId, "👍🏽 Go team"),
-  ]);
+  seedChunk(client, namesValues({ sessions: [LISTED_ID] }), [listed(LISTED_ID, "Planner Bot")]);
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
-    const text = useAgentText(owned, emojiId, flagId, skinToneId);
+    const text = useAgentText(owned);
     return (
       <ul>
         <li>{text.label(owned)}</li>
-        <li>{text.initials(owned)}</li>
-        <li>{text.initials({ id: emojiId, kind: "session" })}</li>
-        <li>{text.initials({ id: flagId, kind: "session" })}</li>
-        <li>{text.initials({ id: skinToneId, kind: "session" })}</li>
+        <li>{text.name(owned)}</li>
+        <li>{text.name({ id: "0123456789abcdef", kind: "session" }) ?? "no name"}</li>
         <li>{text.sessionText("0123456789abcdef", undefined)}</li>
         <li>{text.sessionText(LISTED_ID, "Stored")}</li>
       </ul>
@@ -552,14 +548,57 @@ test("the text API names agents by the titles the client holds and fetches nothi
     await act(async () => {});
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Planner Bot (for alice)",
-      "PB",
-      "🚀R",
-      "🇫🇷P",
-      "👍🏽G",
+      "Planner Bot",
+      "no name",
       "session:01234567…",
       "Planner Bot",
     ]);
     expect(agents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+test("an agent whose title starts as an unnamed one's label does keeps its letters in both badges", async () => {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const client = newClient();
+  const id = "0000000000000000";
+  seedChunk(client, namesValues({ sessions: [id] }), [listed(id, "session: relay watcher")]);
+  const { view } = renderWith(
+    <>
+      <Avatar actor={{ id, kind: "session" }} size="small" />
+      <Avatar actor={{ id, kind: "session" }} />
+    </>,
+    client
+  );
+  try {
+    await act(async () => {});
+    expect(
+      [...view.container.querySelectorAll("[data-person-avatar]")].map((badge) => badge.textContent)
+    ).toEqual(["SR", "SR"]);
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+test("an agent whose name is not known has the agent's sign, not letters, in both badges", async () => {
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
+  const client = newClient();
+  const id = "0000000000000000";
+  seedChunk(client, namesValues({ sessions: [id] }), []);
+  const { view } = renderWith(
+    <>
+      <Avatar actor={{ id, kind: "session" }} size="small" />
+      <Avatar actor={{ id, kind: "session" }} />
+    </>,
+    client
+  );
+  try {
+    await act(async () => {});
+    expect(view.container.textContent).toBe("");
+    expect(view.container.querySelectorAll('svg[data-sign="agent"]')).toHaveLength(2);
   } finally {
     view.unmount();
     agents.mockRestore();

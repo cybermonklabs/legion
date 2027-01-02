@@ -4,13 +4,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/constraints", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+		Method: http.MethodGet, Pattern: "/issues/{key}/constraints", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
+		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Description: "The constraints under the issue that the caller may see, in the order they were written: each with " +
 			"its address dispatch://constraint/<uuid>, id, standard, reference, measurement, value and taken_where (null " +
 			"where it holds none), author (the person or session that wrote it, null where the write named only a " +
@@ -21,10 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"offset select a page. Answers {items, total, limit, offset}. An issue that does not exist, and one the " +
 			"caller may not see, are the same 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueConstraintsV2,
-		Resource: "constraints", Kind: core.KindCollectionForAPI,
-		Query: issueConstraintsV2Query{}, List: core.ListBoundsForAPI{Whole: true},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[constraintRead]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Resource: "constraints", Kind: routing.KindCollection,
+		Query: issueConstraintsV2Query{}, List: routing.ListBounds{Whole: true},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[constraintRead]{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

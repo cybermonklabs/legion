@@ -3,7 +3,8 @@
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `claude-plugin-layout-kind.sh`, `hub-file-restart-kind.sh`, `answers-cursor.sh`, `verification-results.sh`, `typed-block-parity.sh`, `architecture-kinds.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh`, `dispatch-unreadable-rows.sh`, [`lib/dispatch-live-test.sh`](./dispatch-live-test.md#libdispatch-live-testsh) and `write-counts.sh` source it themselves.
+A library that makes the run for its proofs sources it for them, as [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh), [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) do.
+Every other proof sources it itself.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -28,9 +29,9 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`answers-cursor.sh`, `verification-results.sh`, `typed-block-parity.sh`, `architecture-kinds.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other nine trap each to their teardown with it.
-A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
+A script that traps `INT` and `TERM` for its own teardown, as [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) does, passes the signal's status (130, 143) to `run_verdict`:
+each trap calls the teardown with that status, or is an `exit` with it, which the `EXIT` trap reads.
+A `HUP` that the script does not trap reaches its `EXIT` trap as status 0 and reads FAIL by the mark.
 `dispatch-session-settings.sh` starts each process it stops in a process group of its own, so in an issue pod those stops hang up none of its callers ([its section](../dispatch-session-settings.md#dispatch-session-settingssh)).
 Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut its cleanup or its verdict short.
 
@@ -55,7 +56,7 @@ Each item below names a function, then what it does.
 
 - `run_status STATUS`
 
-  prints STATUS, or 1 for a status of 0 the run did not reach its end with, for a teardown that keeps evidence for a failure ([`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_teardown`, `share-volumes-kind.sh`'s `release_shares`), so a killed run keeps its evidence too
+  prints STATUS, or 1 for a status of 0 the run did not reach its end with, for a teardown that keeps evidence for a failure (as [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_teardown` does), so a killed run keeps its evidence too
 
 - `run_verdict STATUS PASSED FAILED`
 
@@ -66,4 +67,4 @@ Each item below names a function, then what it does.
   bash ends it with the signal once the trap returns
 
 The mark is the shell's own variable.
-A subshell starts with the value the shell had when it forked, so a run made in a subshell (`lib/live-daemon-proof.sh`'s, inside `approved-version-news.sh` and `busy-relaunch-delivery.sh`'s negative control) sets its own mark, and the script around it calls its own `run_end`.
+A subshell starts with the value the shell had when it forked, so a run made in a subshell sets its own mark, and the script around it calls its own `run_end`.

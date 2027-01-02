@@ -8,7 +8,7 @@ import { bet992Refusal, withheldRead } from "./bet-992";
 import { v1Routes } from "./captured-v2";
 import { capturedAnswer } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { declaredAt } from "./dispatch-v2";
+import { declaredAt, STAND_INS } from "./dispatch-v2";
 import { includedAt } from "./dispatch-v2-reads";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -360,6 +360,36 @@ test("a recording of /api/v1 reads answers each of them at /api/v2, in the /api/
   );
 });
 
+test("the schema read is the recorded block schema with the recorded limits, or the run's own where none is recorded", async () => {
+  const schema = { version: 26, nodes: [{ name: "doc" }], marks: [], types: [{ name: "check" }] };
+  const blocks = capturedAnswer("/api/v1/schema/blocks", {
+    ...schema,
+    lens_kinds: [{ id: "map" }],
+    store_types: [{ name: "check" }],
+  });
+  const limits = { ...STAND_INS.limits, block_units: 5, handoff_bytes: 8 };
+  for (const [reads, held] of [
+    [[blocks, capturedAnswer("/api/v1/limits", limits)], limits],
+    [[blocks], STAND_INS.limits],
+  ] as const) {
+    await using server = await standIn([...reads]);
+    const { status, body } = await server.get("/api/v2/schema");
+    expect({ status, body }).toEqual({
+      status: 200,
+      body: {
+        ...schema,
+        lens_kinds: [],
+        limits: {
+          ...held,
+          file_bytes: STAND_INS.fileBytes,
+          file_too_large: STAND_INS.fileTooLarge,
+        },
+      },
+    });
+    expect(answerErrors("GET /api/v2/schema", 200, body)).toEqual([]);
+  }
+});
+
 test("the block schema, the priorities and an issue's comments are answered at both addresses, each in its form", async () => {
   const schema = { types: [{ name: "plan_task", attributes: {} }] };
   const stored = { ...schema, lens_kinds: [{ id: "map" }], store_types: [{ name: "plan_task" }] };
@@ -458,7 +488,11 @@ test("the reads the skills name are answered from the addresses a recording hold
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {
   await using server = await standIn(recording);
-  for (const route of ["/api/v1/issues/DEMO-1/comments", "/api/v2/artifacts/art-1"]) {
+  for (const route of [
+    "/api/v1/issues/DEMO-1/comments",
+    "/api/v2/issues/DEMO-1",
+    "/api/v2/artifacts/art-1",
+  ]) {
     const plain = await server.get(route);
     expect(await server.get(`${route}?as_of=${at}`)).toEqual({ ...plain, cut: at });
     expect(plain).toMatchObject({ status: 200, cut: null });
@@ -613,6 +647,7 @@ const suggested = (accepted: boolean | null) => ({
   replies: [],
 });
 const issueRow = { ...counted, open_asks: 1 };
+const laterIssueRow = { ...issueRow, key: "DEMO-2" };
 const listed = { issues: [issueRow], total: 1, limit: 50, offset: 0 };
 const openAsks = {
   as_of: at,
@@ -747,6 +782,30 @@ const GAPS: readonly {
       capturedAnswer("/api/v1/issues?q=nothing-matches-this&limit=50", listed),
     ],
   },
+  ...(
+    [
+      ["/api/v1/issues?limit=50", { ...listed, issues: [issueRow, laterIssueRow], total: 2 }],
+      ["/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 }],
+      ["/api/v1/issues?limit=1", [issueRow]],
+    ] as const
+  ).map(([path, more]) => ({
+    read: "/api/v2/issues?limit=1",
+    partial: [capturedAnswer(path, more)],
+    whole: [capturedAnswer(path, listed)],
+    answer: { items: [{ key: "DEMO-1" }], total: 1, limit: 1, next: null },
+  })),
+  {
+    read: "/api/v2/issues?limit=1&offset=1",
+    partial: [capturedAnswer("/api/v1/issues?limit=1", { ...listed, total: 2, limit: 1 })],
+    whole: [
+      capturedAnswer("/api/v1/issues?limit=50", {
+        ...listed,
+        issues: [issueRow, laterIssueRow],
+        total: 2,
+      }),
+    ],
+    answer: { items: [{ key: "DEMO-2" }], total: 2, offset: 1, next: null },
+  },
   {
     read: "/api/v2/lens-kinds",
     partial: [ended("/api/v1/lens-kinds")],
@@ -866,6 +925,9 @@ const GAPS: readonly {
     whole: recording,
     answer: { name: "spec.md", markdown: "# Spec\n", unsettled: false },
   },
+  { read: "/api/v2/artifacts/art-1?version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=text&version=1", partial: recording },
+  { read: "/api/v2/artifacts/art-1?include=blocks,task_identities", partial: recording },
   {
     read: "/api/v2/artifacts/art-1/versions/1?include=blocks",
     partial: replaced("/api/v1/artifacts/art-1/versions/1?blocks=true", {
@@ -1011,10 +1073,14 @@ test("a member that no /api/v1 answer holds is derived from the capture, or stan
     capturedAnswer("/api/v1/artifacts/art-3", { ...spec, id: "art-3", kind: "image" }),
   ]);
   const wanted: readonly (readonly [string, Json])[] = [
-    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1 }],
+    ["/api/v2/issues", { items: [{ key: "DEMO-1", last_event_id: null }], total: 1, next: null }],
     [
       "/api/v2/issues?ref=DEMO-1",
-      { items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }], total: 1 },
+      {
+        items: [{ key: "DEMO-1", open_asks: 1, eligible: true, unmet_blockers: [] }],
+        total: 1,
+        next: null,
+      },
     ],
     ["/api/v2/events", { items: [{ seq: 1 }], total: null }],
     ["/api/v2/me", { person: "alice", session: "ses-run", admin: false }],
@@ -1088,7 +1154,7 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v1/issues/DEMO-3/comments"]
   );
   const refused: readonly (readonly [string, number, string, boolean])[] = [
-    ["/api/v2/issues/DEMO-1?as_of=2025-12-31T00:00:00Z", 400, "QUERY_KEY_UNKNOWN", true],
+    ["/api/v2/issues/DEMO-1/handoffs?as_of=2025-12-31T00:00:00Z", 400, "QUERY_KEY_UNKNOWN", true],
     ["/api/v2/artifacts/art-1?blocks=true", 400, "QUERY_KEY_UNKNOWN", true],
     ["/api/v2/artifacts/art-1/text", 404, "NO_ROUTE", true],
     ["/api/v2/issues/DEMO-1/comments?limit=0", 400, "INVALID_LIMIT", true],

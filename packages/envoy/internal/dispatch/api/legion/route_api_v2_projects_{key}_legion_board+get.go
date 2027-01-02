@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var legionBoardColumnsText = func() string {
@@ -24,9 +25,9 @@ var legionBoardColumnsText = func() string {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath, FullMembersOnly: true,
+		Read: core.ReadNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon, with the flow numbers of the telemetry store's views. " +
 			"The legion view on /ws/live sends the same body and pushes changes. The dashboard does not display the board. " +
 			"The board has " + legionBoardColumnsText + ". The step column holds an issue at a step of a role its plan defines, " +
@@ -65,6 +66,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: core.LegionBoardResponse{},
 			NoETag: "Its computed_at is the clock (getLegionBoard).",
 		},
-		OfINFRA979: true,
+		Undecoded: true,
 	}
 })

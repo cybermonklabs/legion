@@ -38,13 +38,16 @@ func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEnt
 	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
-func (UnclaimedRoles) LastSeen(string) int64 { return 0 }
+func (UnclaimedRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // HeldRoles resolves each role to the session that Hold gave it last, and every other role as one that nobody claims.
 type HeldRoles struct {
 	roleresolution.Windows
 	mu      sync.Mutex
 	holders map[string]string
+	silent  map[string]int64
 }
 
 func (h *HeldRoles) Hold(role, session string) {
@@ -54,6 +57,16 @@ func (h *HeldRoles) Hold(role, session string) {
 		h.holders = map[string]string{}
 	}
 	h.holders[role] = session
+}
+
+// Silence makes session a holder that does not answer, last seen at lastSeen, or one that no record dates where that is 0.
+func (h *HeldRoles) Silence(session string, lastSeen int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.silent == nil {
+		h.silent = map[string]int64{}
+	}
+	h.silent[session] = lastSeen
 }
 
 func (h *HeldRoles) Of(role string) string {
@@ -66,11 +79,19 @@ func (h *HeldRoles) RoleClaim(_ context.Context, role string) (roleresolution.Ro
 	return roleresolution.RoleClaim{HolderSessionID: h.Of(role)}, nil
 }
 
-func (*HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
+func (h *HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEntry, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lastSeen, silent := h.silent[id]
+	if !silent {
+		lastSeen = time.Now().UnixMilli()
+	}
+	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: lastSeen}, nil
 }
 
-func (*HeldRoles) LastSeen(string) int64 { return 0 }
+func (*HeldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()

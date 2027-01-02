@@ -809,11 +809,7 @@ function recordsBesideClock(configDir: string, stateDirectory: string, keeper: C
       file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
       open: (request: Parameters<OpenHostRecords>[0]) => store.during(openRecords(request)),
     },
-    step: {
-      each: () => {
-        if (store.areOver()) jest.advanceTimersByTime(1_000)
-      },
-    },
+    step: () => ({ each: store.passTime(1_000) }),
   }
 }
 
@@ -867,21 +863,21 @@ test.each([
       isDown = outage === undefined
       const repair = await outage?.(recordsFile)
       const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
-      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step)
+      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step())
       const idleFrom = Date.now()
       await turnsUntil(
         "ten minutes without a message",
         () => Date.now() - idleFrom > TEN_MINUTES_MS,
-        step,
+        step(),
       )
       expect(pod.shown).toEqual([])
 
       const sentAt = Date.now()
       nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
-      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
+      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step())
       const toldAt = Date.now()
       expect(toldAt - sentAt).toBeGreaterThan(60_000)
-      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step())
       expect(pod.shown).toEqual([{ ...DOWN_LINE, content: expect.stringContaining(reason) }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
@@ -893,7 +889,7 @@ test.each([
       await turnsUntil(
         "the message to be answered",
         () => answersOn(nats, "_INBOX.wait").length > 0,
-        step,
+        step(),
       )
       await settledInRealTime("the follow", following)
       expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
@@ -935,10 +931,10 @@ test("a start whose record file is damaged says so after a minute, and takes its
   const startedAt = Date.now()
   const session = await settledInRealTime("the session to start", start(nats))
   try {
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
+    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step())
     const toldAt = Date.now()
     expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step())
     expect(pod.shown).toEqual([
       { ...DOWN_LINE, content: expect.stringContaining("Invalid complete host record JSON") },
     ])
@@ -946,13 +942,13 @@ test("a start whose record file is damaged says so after a minute, and takes its
     expect(registrations()).toEqual([])
 
     await repair()
-    await turnsUntil("the registration", () => registrations().length > 0, step)
+    await turnsUntil("the registration", () => registrations().length > 0, step())
     await turnsUntil("the line that the outage is over", () => endLines(pod.shown).length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
+      step(),
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
@@ -1004,7 +1000,7 @@ test("a start whose store never answers says so after a minute, and takes its ma
     await turnsUntil(
       "the message to be answered",
       () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
+      step(),
     )
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
@@ -1313,23 +1309,26 @@ test("an opening that a shutdown cuts off saves nothing after it", async () => {
 const OUTAGE = "notice: Envoy inbound unavailable"
 const OUTAGE_ENDED = "notice: Envoy inbound restored"
 
-test("the lines of an outage start no turn in a terminal and leave no record, and a message after them shows once, also after a restart", async () => {
+test("a refused registration retries silently and recovers without an outage row, a prompt or a record, and a message after recovery shows once, also after a restart", async () => {
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
   const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
   await process.endTurn()
   process.refuseRegistrations(true)
-  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  await until("at least one registration to be refused", () => process.registrationRefusals > 0)
   process.refuseRegistrations(false)
-  await until("the row of its end", async () => (await machine.shown(OUTAGE_ENDED)) === 1)
+  await until("the registration to recover", () => process.registrationRecoveries > 0)
+  expect(await machine.shown(OUTAGE)).toBe(0)
+  expect(await machine.shown(OUTAGE_ENDED)).toBe(0)
   process.startTurn()
   expect(await process.settled(process.relay(raw))).toBe("done")
 
   await process.kill()
   const back = await claudeProcess("a terminal", machine)
   expect(await back.settled(back.relay(raw))).toBe("done")
-  expect([await machine.shown(), await machine.shown("Envoy inbound")]).toEqual([1, 2])
+  expect(await machine.shown()).toBe(1)
+  expect(await machine.shown("Envoy inbound")).toBe(0)
   expect([...process.prompts, ...back.prompts]).toEqual([])
   expect((await machine.completions()).map(({ identity }) => identity.person?.id)).toEqual([
     MESSAGE,
@@ -1525,7 +1524,7 @@ test.each([
   },
 )
 
-test("the line of an outage shows in a terminal while a person's message still waits to be saved, and no prompt quotes it when the turn ends", async () => {
+test("a refused registration while a person's message still waits to be saved produces no outage row, and no prompt quotes the refusal when the turn ends", async () => {
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
@@ -1534,7 +1533,8 @@ test("the line of an outage shows in a terminal while a person's message still w
   const reply = process.relay(raw)
   await until("Claude Code to hold the message", process.holds)
   process.refuseRegistrations(true)
-  await until("the outage's row", async () => (await machine.shown(OUTAGE)) === 1)
+  await until("at least one registration to be refused", () => process.registrationRefusals > 0)
+  expect(await machine.shown(OUTAGE)).toBe(0)
   expect(await machine.shown()).toBe(0)
 
   expect(await process.stop()).toEqual([MESSAGE])

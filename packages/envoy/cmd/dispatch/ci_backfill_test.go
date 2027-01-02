@@ -15,26 +15,28 @@ import (
 	"github.com/google/go-github/v93/github"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var backfillStart = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
 func (r *backfillRig) storeStatus(sha, name, state string) {
 	r.t.Helper()
-	at := time.Now().UTC().Add(-2 * time.Hour)
+	at := r.clock.Now().UTC().Add(-2 * time.Hour)
 	created := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, state, created_at,
-		first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, $3, $4, $6, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, created)
+		first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, $4, $6, $5, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, created)
 }
 
 func (r *backfillRig) recordGap() {
 	r.t.Helper()
-	now := time.Now().UTC()
+	now := r.clock.Now().UTC()
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
 		now.Add(-90*time.Minute), now.Add(-30*time.Minute), envoybustest.DispatchCICopiesPosition)
@@ -63,22 +65,24 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	return status
 }
 
-func (r *backfillRig) whole(sha string) bool {
+func (r *backfillRig) record(sha string) cievents.Head {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
 	if err != nil {
 		r.t.Fatalf("read the record of %s: %v", sha, err)
 	}
+	return head
+}
+
+func (r *backfillRig) whole(sha string) bool {
+	r.t.Helper()
+	head := r.record(sha)
 	return head.Known && head.Whole()
 }
 
 func (r *backfillRig) known(sha string) bool {
 	r.t.Helper()
-	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
-	if err != nil {
-		r.t.Fatalf("read the record of %s: %v", sha, err)
-	}
-	return head.Known
+	return r.record(sha).Known
 }
 
 func (r *backfillRig) recordSnapshot() string {
@@ -105,13 +109,13 @@ func (r *backfillRig) recordSnapshot() string {
 	return snapshot.String()
 }
 
-// The five heads of the plan's backfill step: B1, an open head with no row; B2, one whose record
+// Five heads: B1, an open head with no row; B2, one whose record
 // holds a row and a gap; B3, an open pull request's current head whole but for one status context
-// that reads incomplete after a recorded lane gap; B4, a whole head; B5, the head of a pull request
-// merged 31 days before. The backfill reads B1, B2 and B3, never B4 or B5, takes statuses from the
+// that reads incomplete after a recorded lane gap; B4, a whole head that a backfill covered; B5, the
+// head of a pull request merged 31 days before. The backfill reads B1, B2 and B3, never B4 or B5, takes statuses from the
 // commit's status list, each context's newest status, paces its calls, counts them as GitHub
 // sees them by its User-Agent, and a second run stores nothing new.
-func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
+func TestTheBackfillReadsNoWholeHeadThatABackfillCovered(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
 	acme := rig.github.installation("acme", 7, 15000)
@@ -141,10 +145,11 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 		statuses: []map[string]any{fakeStatus(31, "ci/gapped", "success", 120, "legion-bot[bot]", 77)},
 	})
 	rig.storeRun(b4, 401, 41, "build", false)
+	rig.cover(b4)
 	rig.github.head(b5, &fakeHead{runs: []map[string]any{fakeCheckRun(501, 51, b5, "build", "completed", "success")}})
 	acme.low[3] = 20 * time.Minute
 
-	code, out := rig.run("--steady-hour", "acme=5400")
+	code, out := rig.run()
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -156,7 +161,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	}
 	for _, sha := range []string{b4, b5} {
 		if named := headRequests(requests, sha); len(named) != 0 {
-			t.Errorf("head %s was read (%v); it is whole, or merged 31 days before", sha, named)
+			t.Errorf("head %s was read (%v); it is whole and covered, or merged 31 days before", sha, named)
 		}
 	}
 	for _, request := range requests {
@@ -171,16 +176,16 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	if line.read != 3 || line.wholeBefore != 0 {
 		t.Errorf("the last line reads %d heads read and %d whole before read, want 3 and 0:\n%s", line.read, line.wholeBefore, out)
 	}
-	if counted := countedRequests(requests); line.calls != len(counted) {
-		t.Errorf("the last line counts %d GitHub calls; the fake counted %d requests carrying its User-Agent, GET /rate_limit left out", line.calls, len(counted))
+	if line.calls != len(requests) {
+		t.Errorf("the last line counts %d GitHub calls; the fake counted %d requests carrying its User-Agent", line.calls, len(requests))
 	}
-	if !strings.Contains(line.installations, "acme: reading 5400, limit 15000, allowance 600") {
-		t.Errorf("the last line names %q, want acme's reading 5400, limit 15000 and allowance 600", line.installations)
+	if !strings.Contains(line.installations, "acme: limit 15000") {
+		t.Errorf("the last line names %q, want acme's limit 15000", line.installations)
 	}
 	calls := tokenCalls(requests, "acme")
 	for i, call := range calls {
 		if call.n == 3 && i+1 < len(calls) && calls[i+1].at.Before(call.at.Add(20*time.Minute)) {
-			t.Errorf("the call after the answer at 60 %% of the limit went at %s, before that answer's reset at %s", calls[i+1].at, call.at.Add(20*time.Minute))
+			t.Errorf("the call after the answer at 50 %% of the limit went at %s, before that answer's reset at %s", calls[i+1].at, call.at.Add(20*time.Minute))
 		}
 	}
 	var rows []string
@@ -209,7 +214,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 
 	before := rig.recordSnapshot()
 	rig.clock.Advance(time.Hour)
-	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
+	if code, out := rig.run(); code != 0 {
 		t.Fatalf("the second backfill exited %d:\n%s", code, out)
 	}
 	if after := rig.recordSnapshot(); after != before {
@@ -272,7 +277,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	for run := 1; run <= 2; run++ {
 		if run == 2 {
 			rig.clock.Advance(time.Hour)
-			rig.recordLaneGap()
+			rig.recordLaneGap(rig.clock.Now().UTC())
 			for _, sha := range []string{s1, s2} {
 				if rig.whole(sha) {
 					t.Errorf("run 2: %s reads whole after a second gap, want its contexts incomplete again", sha)
@@ -280,7 +285,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 			}
 		}
 		before := len(rig.github.seen())
-		code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+		code, out := rig.run("--statuses-only")
 		if code != 0 {
 			t.Fatalf("run %d: the backfill exited %d:\n%s", run, code, out)
 		}
@@ -309,7 +314,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	if rig.known(unheld) {
 		t.Fatalf("the head with no row is held after the statuses-only runs; want it left to the full run")
 	}
-	rig.recordLaneGap()
+	rig.recordLaneGap(rig.clock.Now().UTC())
 	for _, sha := range []string{s1, s2} {
 		if rig.whole(sha) {
 			t.Fatalf("%s reads whole after the third gap, want its contexts incomplete again", sha)
@@ -317,7 +322,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	}
 	rig.clock.Advance(time.Hour)
 	before := len(rig.github.seen())
-	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
+	if code, out := rig.run(); code != 0 {
 		t.Fatalf("the full backfill exited %d:\n%s", code, out)
 	}
 	requests := rig.github.seen()[before:]
@@ -367,7 +372,7 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig.github.head(stopped, &fakeHead{statuses: list()})
 	rig.github.head(whole, &fakeHead{statuses: list()})
 	rig.recordGap()
-	code, out := rig.run("--steady-hour", "acme=5400")
+	code, out := rig.run("--statuses-only")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -445,7 +450,7 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 			}
 			rig.github.head(sha, head)
 
-			_, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+			_, out := rig.run("--statuses-only")
 			if got := statusPages(rig.github.seen(), sha); fmt.Sprint(got) != "[1 2 3]" {
 				t.Errorf("pages read %v, want [1 2 3]", got)
 			}
@@ -472,19 +477,21 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 }
 
 // A cold-start head, whose record holds no row and so no context, has its status list read to the
-// end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
-// is read to its 10th and counted in <p>.
+// end: three pages, with contexts found only on pages 2 and 3 published too, and then the cover.
+// A list of 12 pages is read to its 10th and counted in <p>, and gets no cover.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name              string
 		total             int
 		pages             string
 		published, capped int
 	}{
-		{"three pages", 250, "[1 2 3]", 3, 0},
+		{"three pages", 250, "[1 2 3]", 4, 0},
 		{"twelve pages", 1150, "[1 2 3 4 5 6 7 8 9 10]", 10, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newBackfillRig(t, backfillStart)
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
@@ -492,7 +499,7 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 			rig.openPR(1, sha)
 			rig.github.head(sha, &fakeHead{statuses: statusContexts(c.total, func(n int) string { return fmt.Sprintf("ci/page%d", (n-1)/100+1) })})
 
-			_, out := rig.run("--steady-hour", "acme=5400")
+			_, out := rig.run()
 			if got := statusPages(rig.github.seen(), sha); fmt.Sprint(got) != c.pages {
 				t.Errorf("pages read %v, want %s", got, c.pages)
 			}
@@ -504,88 +511,66 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	}
 }
 
-// With a limit of 100 and a reading of 34, acme's allowance is 6: over 10 heads, no 60 minutes
-// hold more than 6 of its calls, they go at most one a second, and an answer at 60 % of the limit
-// still holds the next call until its reset.
-func TestTheBackfillKeepsItsOwnCallsInAnySixtyMinutesWithinItsAllowance(t *testing.T) {
+func TestAnInstallationThatWaitsForItsLimitDoesNotStopTheOther(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	acme := rig.github.installation("acme", 7, 100)
-	for n := 1; n <= 10; n++ {
-		rig.openPR(n, backfillSHA(n))
+	rig.clock = clocktest.New(backfillStart)
+	rig.github.clock = rig.clock
+	acme, beta := rig.github.installation("acme", 7, 100), rig.github.installation("beta", 8, 100)
+	acme.usedPercent, acme.usedUntil = 45, backfillStart.Add(25*time.Minute)
+	beta.usedPercent, beta.usedUntil = 50, backfillStart.Add(40*time.Minute)
+	later := backfillSHA(3)
+	rig.openPR(1, backfillSHA(1))
+	rig.openPR(2, backfillSHA(2))
+	rig.mergedPR(3, later, backfillStart.Add(-24*time.Hour))
+	rig.openPRIn("beta/gadgets", 4, backfillSHA(4))
+	complete := func() bool {
+		var recorded bool
+		if err := rig.db.Pool.QueryRow(context.Background(), `select backfill_completed_at is not null from ci_lane_controls`).Scan(&recorded); err != nil {
+			t.Errorf("read whether the full backfill is recorded: %v", err)
+		}
+		return recorded
 	}
-	acme.low[8] = 25 * time.Minute
+	rig.github.onRequest = func(request backfillRequest) {
+		if strings.Contains(request.path, later) && complete() {
+			t.Error("the full backfill was recorded while beta's open head was not read")
+		}
+	}
+	var code int
+	var out string
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		code, out = rig.run()
+	}()
 
-	code, out := rig.run("--steady-hour", "acme=34")
-	if code != 0 {
-		t.Fatalf("the backfill exited %d:\n%s", code, out)
+	rig.clock.AwaitArmedAt(t, "beta to wait for its reset", beta.usedUntil)
+	for {
+		armed := rig.clock.AwaitArmedWhere(t, "acme to wait beside beta", func(armed []time.Time) bool { return len(armed) == 2 })
+		if !armed[0].Before(acme.usedUntil) {
+			break
+		}
+		rig.clock.Set(armed[0])
 	}
 	calls := tokenCalls(rig.github.seen(), "acme")
-	if len(calls) != 40 {
-		t.Fatalf("acme's token made %d calls, want 4 for each of the 10 heads: %v", len(calls), calls)
+	if len(calls) != 8 || len(headRequests(calls, later)) != 0 {
+		t.Errorf("acme waited for its reset after the calls %v, want the 4 of each open head and none of the merged commit", calls)
 	}
-	for i, call := range calls {
-		held := 0
-		for _, other := range calls {
-			if !other.at.Before(call.at) && other.at.Before(call.at.Add(time.Hour)) {
-				held++
-			}
-		}
-		if held > 6 {
-			t.Errorf("the 60 minutes from %s hold %d of acme's calls, past its allowance of 6", call.at.Format(time.RFC3339), held)
-		}
-		if i > 0 && call.at.Sub(calls[i-1].at) < time.Second {
-			t.Errorf("calls at %s and %s are less than a second apart", calls[i-1].at, call.at)
-		}
-		if call.n == 9 {
-			if reset := calls[i-1].at.Add(25 * time.Minute); call.at.Before(reset) {
-				t.Errorf("the call after the answer at 60 %% of the limit went at %s, before its reset at %s", call.at, reset)
-			}
+	for i := 1; i < len(calls); i++ {
+		if waited := calls[i].at.Sub(calls[i-1].at); waited < time.Second || waited > time.Minute {
+			t.Errorf("acme's call %d went %s after the call before it, want about a second", calls[i].n, waited)
 		}
 	}
-	line := lastLine(t, out)
-	if line.read != 10 || !strings.Contains(line.installations, "acme: reading 34, limit 100, allowance 6") {
-		t.Errorf("the last line reads %d heads and names %q, want 10 and acme's reading 34, limit 100 and allowance 6", line.read, line.installations)
+	if waiting := tokenCalls(rig.github.seen(), "beta"); len(waiting) != 1 {
+		t.Errorf("beta made the calls %v at 50 %% of its limit, want the first alone", waiting)
 	}
-}
+	rig.clock.MoveAtEachArm(t)
+	testwait.Receive(t, "the backfill to end", ended)
 
-// With both limits 100, acme's reading of 40 leaves it no allowance: the backfill asks nothing for
-// acme beyond its token and GET /rate_limit, says so naming the reading and the limit, reads beta's
-// heads, and its last line names the window and both installations' readings and allowances.
-func TestTheBackfillRefusesAnInstallationWithNoAllowance(t *testing.T) {
-	rig := newBackfillRig(t, backfillStart)
-	rig.github.installation("acme", 7, 100)
-	rig.github.installation("beta", 8, 100)
-	a1, a2, b1, b2 := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4)
-	rig.openPR(1, a1)
-	rig.openPR(2, a2)
-	rig.openPRIn("beta/gadgets", 1, b1)
-	rig.openPRIn("beta/gadgets", 2, b2)
-
-	code, out := rig.run("--steady-hour", "acme=40", "--steady-hour", "beta=10")
-	if code != 1 {
-		t.Errorf("the backfill exited %d, want 1 for a refused installation:\n%s", code, out)
+	if line := lastLine(t, out); code != 0 || line.read != 4 || line.installations != "; acme: limit 100; beta: limit 100" {
+		t.Errorf("the backfill exited %d, read %d heads and names %q, want 0, 4 and both limits:\n%s", code, line.read, line.installations, out)
 	}
-	requests := rig.github.seen()
-	if calls := tokenCalls(requests, "acme"); len(calls) != 0 {
-		t.Errorf("acme's token made %v beyond GET /rate_limit", calls)
-	}
-	for _, sha := range []string{a1, a2} {
-		if named := headRequests(requests, sha); len(named) != 0 {
-			t.Errorf("acme's head %s was read: %v", sha, named)
-		}
-	}
-	for _, sha := range []string{b1, b2} {
-		if len(headRequests(requests, sha)) == 0 {
-			t.Errorf("beta's head %s was not read", sha)
-		}
-	}
-	if !strings.Contains(out, "ci-backfill: acme: refused: 40 % of the limit 100 less the reading 40 leaves an allowance of 0") {
-		t.Errorf("the output holds no refusal naming acme's reading 40 and limit 100:\n%s", out)
-	}
-	line := lastLine(t, out)
-	if line.window != "every hour" || !strings.Contains(line.installations, "; acme: reading 40, limit 100, allowance 0, refused, 2 heads not read") ||
-		!strings.Contains(line.installations, "; beta: reading 10, limit 100, allowance 30") {
-		t.Errorf("the last line names the window %q and %q", line.window, line.installations)
+	if !complete() {
+		t.Error("the run recorded no full backfill")
 	}
 }
 
@@ -598,7 +583,7 @@ func TestTheBackfillSendsNoRequestOutsideItsWindow(t *testing.T) {
 		rig.openPR(n, backfillSHA(n))
 	}
 
-	code, out := rig.run("--hours", "00-06", "--steady-hour", "acme=0")
+	code, out := rig.run("--hours", "00-06")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -635,7 +620,7 @@ func TestTheBackfillStopsOnAMissingRateLimitHeader(t *testing.T) {
 			rig.openPRIn("beta/gadgets", 2, backfillSHA(11))
 			acme.omit[3] = header
 
-			code, out := rig.run("--steady-hour", "acme=0", "--steady-hour", "beta=0")
+			code, out := rig.run()
 			if code != 1 {
 				t.Errorf("the backfill exited %d, want 1 for a stopped installation:\n%s", code, out)
 			}
@@ -653,16 +638,16 @@ func TestTheBackfillStopsOnAMissingRateLimitHeader(t *testing.T) {
 					t.Errorf("beta's head %s was read by %d requests, want 4", sha, got)
 				}
 			}
-			if line := lastLine(t, out); !strings.Contains(line.installations, "acme: reading 0, limit 15000, allowance 6000, stopped") {
+			if line := lastLine(t, out); !strings.Contains(line.installations, "acme: limit 15000, stopped") {
 				t.Errorf("the last line names %q, want acme stopped", line.installations)
 			}
 		})
 	}
 }
 
-// Three heads listed at the start: one made whole before the backfill reaches it is skipped, said
-// and counted, and no request names it; a head that loses its wholeness after the start is not
-// added.
+// Three heads listed at the start: one covered and made whole before the backfill reaches it is
+// skipped, said and counted, and no request names it; a covered head that loses its wholeness after
+// the start is not added.
 func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -671,9 +656,10 @@ func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 		rig.openPR(n+1, sha)
 	}
 	rig.storeRun(h4, 401, 41, "build", false)
+	rig.cover(h4)
 	var once sync.Once
 	rig.github.onRequest = func(request backfillRequest) {
-		if !strings.Contains(request.path, h1) {
+		if !strings.Contains(request.path, h3) {
 			return
 		}
 		once.Do(func() {
@@ -683,10 +669,13 @@ func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 					t.Errorf("%s: %v", sql, err)
 				}
 			}
+			if _, err := rig.db.Pool.Exec(context.Background(), coverHead, backfillRepo, h2); err != nil {
+				t.Errorf("cover %s: %v", h2, err)
+			}
 		})
 	}
 
-	code, out := rig.run("--steady-hour", "acme=0")
+	code, out := rig.run()
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -711,13 +700,13 @@ func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 
 // Every request the backfill sends carries its User-Agent: the installation lookup and the token
 // mint its App JWT signs as much as each read; and its last line's call count is the fake's count of
-// those requests, GET /rate_limit left out.
+// those requests.
 func TestTheBackfillMarksEveryRequestWithItsUserAgent(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
 	rig.openPR(1, backfillSHA(1))
 
-	code, out := rig.run("--steady-hour", "acme=0")
+	code, out := rig.run()
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -729,14 +718,13 @@ func TestTheBackfillMarksEveryRequestWithItsUserAgent(t *testing.T) {
 			t.Errorf("%v carried User-Agent %q, want %q", request, request.agent, ciBackfillUserAgent)
 		}
 	}
-	for _, want := range []string{"GET /repos/acme/widgets/installation", "POST /app/installations/7/access_tokens", "GET /rate_limit"} {
+	for _, want := range []string{"GET /repos/acme/widgets/installation", "POST /app/installations/7/access_tokens"} {
 		if !sent[want] {
 			t.Errorf("the backfill never sent %s; it sent %v", want, requests)
 		}
 	}
-	if line := lastLine(t, out); line.calls != len(countedRequests(requests)) || line.calls == 0 {
-		t.Errorf("the last line counts %d GitHub calls; the fake counted %d requests carrying its User-Agent, GET /rate_limit left out",
-			line.calls, len(countedRequests(requests)))
+	if line := lastLine(t, out); line.calls != len(requests) || line.calls == 0 {
+		t.Errorf("the last line counts %d GitHub calls; the fake counted %d requests carrying its User-Agent", line.calls, len(requests))
 	}
 }
 
@@ -767,7 +755,7 @@ func (c *callerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // Every call the backfill makes to GitHub counts under the caller kind ci_backfill, and its last
-// line's call count is those calls, GET /rate_limit left out.
+// line's call count is those calls.
 func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -775,7 +763,7 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	recorder := newBackfillCallerTransport(t, rig.github.url)
 	rig.network = recorder
 
-	code, out := rig.run("--steady-hour", "acme=0")
+	code, out := rig.run()
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -787,19 +775,16 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 			if caller != ciBackfillCaller {
 				t.Errorf("%s counted under %q, want %q", request, caller, ciBackfillCaller)
 			}
-			if request != "GET /rate_limit" {
-				counted++
-			}
+			counted++
 		}
 	}
 	if line := lastLine(t, out); line.calls != counted || counted == 0 {
-		t.Errorf("the last line counts %d GitHub calls, want the %d the transport saw, GET /rate_limit left out", line.calls, counted)
+		t.Errorf("the last line counts %d GitHub calls, want the %d the transport saw", line.calls, counted)
 	}
 }
 
-// The backfill publishes a listed status's id, state, context, times and texts, and no creator
-// (INFRA-7179's spec v29 dropped it), though GitHub's list names one. Mutant: the list's creator kept
-// in the body (fails).
+// The backfill publishes a listed status's id, state, context, times and texts, and no creator,
+// though GitHub's list names one.
 func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	var status github.RepoStatus
 	listed := `{"id":900,"state":"success","context":"ci/a","created_at":"2026-12-20T00:00:00Z",` +
@@ -875,7 +860,7 @@ func TestTheBackfillReadsTheCredentialThroughTheSettingsTable(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
 			rig.github.installation("acme", 7, 15000)
 			rig.env[row.variable] = row.value
-			code, out := rig.run("--steady-hour", "acme=10")
+			code, out := rig.run()
 			if code == 0 || !strings.Contains(out, row.want) {
 				t.Fatalf("the backfill with %s exited %d, want non-zero and %q:\n%s", name, code, row.want, out)
 			}

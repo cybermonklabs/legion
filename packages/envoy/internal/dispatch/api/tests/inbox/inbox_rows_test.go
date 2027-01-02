@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -90,7 +91,7 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 		if listed.Code != http.StatusOK {
 			t.Fatalf("inbox: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		for _, ask := range apitest.DecodeBody[[]core.InboxAskForTest](t, listed) {
+		for _, ask := range apitest.DecodeBody[[]inbox.InboxAskForTest](t, listed) {
 			if ask.ID == askID {
 				got["v1 ask"] = core.DerefForTest(ask.Issue.Status)
 			}
@@ -218,7 +219,7 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read alice's mark on s1: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if got := apitest.DecodeBody[core.MarkV2ForTest](t, read).UnreadReplies; got == nil || *got != 1 {
+	if got := apitest.DecodeBody[inbox.MarkV2ForTest](t, read).UnreadReplies; got == nil || *got != 1 {
 		t.Fatalf("the mark on s1 is %s, want 1 unread reply: the badge still counts an accepted Send's reply", read.Body.String())
 	}
 	if page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=agent"); apitest.ThreadsTotalV2(t, page) != 1 || len(page.Items) != 1 || page.Items[0].ThreadID != root.ID {

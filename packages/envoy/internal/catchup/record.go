@@ -120,7 +120,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 
 func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn) (presence.ServiceRecord, error) {
 	return stores.Request(ctx, conn, s.requestPlaces, stores.Readiness, func() (presence.ServiceRecord, error) {
-		write, err := s.requestPlaces.TakeWrite(ctx)
+		write, err := s.requestPlaces.TakeWrite(ctx, stores.Readiness)
 		if err != nil {
 			return presence.ServiceRecord{}, err
 		}
@@ -131,7 +131,7 @@ func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn) (prese
 
 func (s *Service) storeServiceRecord(ctx context.Context, conn *nats.Conn, last presence.ServiceRecord) (uint64, error) {
 	revision, _, err := bus.Bounded(ctx, conn, func() (uint64, error) {
-		write, err := s.requestPlaces.TakeWrite(ctx)
+		write, err := s.requestPlaces.TakeWrite(ctx, stores.Readiness)
 		if err != nil {
 			return 0, err
 		}
@@ -153,7 +153,7 @@ func (s *Service) takesHeartbeats(ctx context.Context) error {
 	failed, storedAt := s.failure, s.presenceStoredAt
 	s.mu.Unlock()
 	if left := failed.at.Add(failureWindow).Sub(now); failed.err != nil && left > 0 {
-		return heldBack{left, fmt.Errorf("a presence was not written in the last %s: %w", failureWindow, failed.err)}
+		return heldBack{left, fmt.Errorf("a presence was not confirmed as written in the last %s: %w", failureWindow, failed.err)}
 	}
 	if s.settings.RecordNeedsHeartbeats && elapsed(storedAt, now) > presenceWindow {
 		return errNoPresence
@@ -200,6 +200,6 @@ func (s *Service) countDropped(p *logins) {
 		return
 	}
 	s.series.dropped.Add(int64(more))
-	s.logger.Error("catch-up could not take heartbeats as fast as they came", "dropped", more)
+	s.sayAtTimes("heartbeats_dropped", "catch-up could not take heartbeats as fast as they came", "dropped", more)
 	s.failed(errDropped)
 }

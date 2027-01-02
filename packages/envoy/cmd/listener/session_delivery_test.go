@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -119,7 +120,12 @@ func (rig *sessionConsumerRig) post(t *testing.T, path, body string) string {
 
 func (rig *sessionConsumerRig) subscribe(t *testing.T, body string) subscribeAnswer {
 	t.Helper()
-	answer := subscribeAnswer{raw: rig.post(t, "/v1/interests/subscribe", body)}
+	return subscribeAnswerOf(t, rig.post(t, "/v1/interests/subscribe", body))
+}
+
+func subscribeAnswerOf(t *testing.T, raw string) subscribeAnswer {
+	t.Helper()
+	answer := subscribeAnswer{raw: raw}
 	if err := json.Unmarshal([]byte(answer.raw), &answer); err != nil {
 		t.Fatalf("decode the registration's answer %s: %v", answer.raw, err)
 	}
@@ -876,6 +882,10 @@ type recordingRelay struct {
 	calls []string
 }
 
+func (r *recordingRelay) pathChanged(string) {}
+
+func (r *recordingRelay) cameBack(string, bool) {}
+
 func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint64, _ relayConsumerFloor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -884,6 +894,12 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 		call = sessionID + " new epoch"
 	}
 	r.calls = append(r.calls, call)
+}
+
+func (r *recordingRelay) recordDirectSendOrigin(bus.DirectSendAttempt, bus.DirectSendPublication) <-chan struct{} {
+	ended := make(chan struct{})
+	close(ended)
+	return ended
 }
 
 func (r *recordingRelay) snapshot() []string {
@@ -954,7 +970,7 @@ func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic s
 	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("store %s's interest in %s: %v", sessionID, topic, err)
 	}
-	if err := rig.deps.consumers.consumers.UpdateFilter(context.Background(), sessionID, sessionConsumerFilter(sessionID, []string{topic})); err != nil {
+	if _, err := rig.deps.consumers.consumers.UpdateFilter(context.Background(), sessionID, sessionConsumerFilter(sessionID, []string{topic})); err != nil {
 		t.Fatalf("set the filter of %s's consumer: %v", sessionID, err)
 	}
 }
@@ -1122,7 +1138,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if lines := strings.Count(rig.harness.logs.String(), "every registration is refused until the grant carries them"); lines != 1 {
 		t.Fatalf("the missing grant was logged %d times, want once:\n%s", lines, rig.harness.logs.String())
 	}
-	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil) {
+	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil, nil) {
 		t.Fatal("the delete of ses_ungranted_gone's consumer reported the consumer gone; this user may make no session consumer call at all")
 	}
 	if lines := strings.Count(rig.harness.logs.String(), "every registration is refused until the grant carries them"); lines != 1 {
@@ -1283,9 +1299,9 @@ type heldCreates struct {
 
 func (h *heldCreates) let() { h.once.Do(func() { close(h.release) }) }
 
-func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
 	t.Helper()
-	rig := newSessionConsumerRig(t)
+	rig := newSessionConsumerRig(t, sessionOptions...)
 	clock := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = clock, clock
 	relay := &recordingRelay{}
@@ -1294,9 +1310,13 @@ func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordi
 }
 
 func registerInBackground(rig *sessionConsumerRig, sessionID string, answers chan<- *httptest.ResponseRecorder) {
+	subscribeInBackground(rig, consumerRegistration(sessionID, "epoch-1"), answers)
+}
+
+func subscribeInBackground(rig *sessionConsumerRig, body string, answers chan<- *httptest.ResponseRecorder) {
 	go func() {
 		recorder := httptest.NewRecorder()
-		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")))
+		rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", body))
 		answers <- recorder
 	}()
 }

@@ -42,7 +42,6 @@ get their copies before it merges.
 """
 
 import argparse
-import hashlib
 import json
 import re
 import shutil
@@ -57,6 +56,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+from mirror_digest import DigestMismatch, verify_digest
 
 # Every manifest whose ghcr-mirror rows a reader fetches. .github/scripts/tool_mirrors_test.py
 # fails when a manifest a reader names holds a ghcr-mirror row and is not listed here.
@@ -195,14 +196,6 @@ class Registry:
             raise RowError(f"oras push {row.tag_ref} failed (exit {result.returncode}): {result.stderr.strip()}")
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def fetch(url, dest, max_time):
     """The bytes url serves, at dest, fetched with ci_tools_curl. RowError when this runner cannot
     write the file (curl exit 23), and Unavailable for any other failure."""
@@ -236,9 +229,10 @@ def extract(archive, member, url, dest):
 
 
 def verify(row, path, what):
-    found = sha256(path)
-    if found != row.digest:
-        raise RowError(f"{what} has sha256 {found}, and the row pins {row.digest}; nothing is pushed")
+    try:
+        verify_digest(path, row.digest)
+    except DigestMismatch as error:
+        raise RowError(f"{what} has sha256 {error.actual}, and the row pins {row.digest}; nothing is pushed") from None
 
 
 def settled(check):

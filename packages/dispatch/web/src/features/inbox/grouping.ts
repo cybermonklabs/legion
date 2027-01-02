@@ -1,3 +1,5 @@
+import { UNASSIGNED_FILTER_VALUE } from "../../api/inbox-one-read";
+import { carriesEveryLabel, labelKey } from "../../components/list/label-match";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
@@ -15,13 +17,14 @@ import {
   type InboxListRow,
   rowAssignee,
   rowId,
+  rowLabels,
   rowLastActivityAt,
   rowPriority,
   rowProject,
   rowType,
   rowUrgency,
 } from "./list-row";
-import { INBOX_SECTIONS, type InboxSection, sectionOf, UNASSIGNED_FILTER_VALUE } from "./sections";
+import { INBOX_SECTIONS, type InboxSection, sectionOf } from "./sections";
 import { isSnoozed } from "./snooze";
 
 export interface InboxGroup {
@@ -65,12 +68,14 @@ export function dimensionValue(
 
 export const TYPE_LABELS: Record<InboxFilterType, string> = {
   approval: "Approval",
+  "check-in": "Check-ins",
   decision: "Decision",
   question: "Question",
   reply: "Threads",
 };
 
-export function dimensionValueLabel(dimension: InboxDimension, value: string): string {
+export function dimensionValueLabel(dimension: InboxListField, value: string): string {
+  if (dimension === "label") return value;
   if (value === NO_FILTER_VALUE) {
     if (dimension === "priority") return "No priority";
     if (dimension === "urgency") return "No urgency";
@@ -82,8 +87,9 @@ export function dimensionValueLabel(dimension: InboxDimension, value: string): s
   return value;
 }
 
-export const DIMENSION_LABELS: Record<InboxDimension, string> = {
+export const DIMENSION_LABELS: Record<InboxListField, string> = {
   assignee: "Assignee",
+  label: "Labels",
   priority: "Priority",
   project: "Project",
   type: "Type",
@@ -138,7 +144,9 @@ function bandLabel(
 ): string | undefined {
   if (by === "none") return undefined;
   if (by === "waiting-on") return titles[key as InboxSection] ?? key;
-  if (by === "type" && key !== "reply") return `${dimensionValueLabel(by, key)}s`;
+  if (by === "type" && key !== "reply" && key !== "check-in") {
+    return `${dimensionValueLabel(by, key)}s`;
+  }
   return dimensionValueLabel(by, key);
 }
 
@@ -190,20 +198,48 @@ export function group(
   return groups;
 }
 
+export type InboxListField = InboxDimension | "label";
+
+export function fieldKey(field: InboxListField, value: string): string {
+  return field === "label" ? labelKey(value) : value;
+}
+
+export function fieldValues(
+  row: InboxListRow,
+  field: InboxListField,
+  viewer: string
+): readonly string[] {
+  return field === "label" ? (rowLabels(row) ?? []) : [dimensionValue(row, field, viewer)];
+}
+
+function matchesPicks(
+  field: InboxListField,
+  values: readonly string[],
+  chosen: readonly string[]
+): boolean {
+  return field === "label"
+    ? carriesEveryLabel(values, chosen)
+    : values.some((value) => chosen.includes(value));
+}
+
 export function filterCounts(
   rows: readonly InboxListRow[],
-  field: InboxDimension,
+  field: InboxListField,
   matchesOtherFields: (row: InboxListRow) => boolean,
-  viewer: string
+  viewer: string,
+  chosen: readonly string[] = []
 ): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
+  const count = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
   for (const row of rows) {
     if (!matchesOtherFields(row)) continue;
-    const value = dimensionValue(row, field, viewer);
-    counts.set(value, (counts.get(value) ?? 0) + 1);
+    const values = fieldValues(row, field, viewer);
+    if (field === "label" && !matchesPicks(field, values, chosen)) continue;
+    const keys = new Set(values.map((value) => fieldKey(field, value)));
+    for (const key of keys) count(key);
     if (field === "assignee" && row.kind === "answered") {
       const waiting = answeredWaitingOn(row.answered) ?? UNASSIGNED_FILTER_VALUE;
-      if (waiting !== value) counts.set(waiting, (counts.get(waiting) ?? 0) + 1);
+      if (!keys.has(waiting)) count(waiting);
     }
   }
   return counts;
@@ -223,5 +259,5 @@ export function inFieldFilter(
   chosen: readonly string[] | undefined,
   viewer: string
 ): boolean {
-  return !fieldNarrows(chosen) || chosen.includes(dimensionValue(row, field, viewer));
+  return !fieldNarrows(chosen) || matchesPicks(field, fieldValues(row, field, viewer), chosen);
 }

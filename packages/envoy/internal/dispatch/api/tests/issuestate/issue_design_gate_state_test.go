@@ -3,16 +3,26 @@
 package issuestate_test
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,20 +54,25 @@ func verdictOf(open *bool) string {
 }
 
 type gateWrite struct {
-	name string
-	send func(*testing.T, *testserver.LegionStatusRig, string, string, map[string]any) *httptest.ResponseRecorder
+	name   string
+	sendAs func(t *testing.T, writer apitest.LegionCredential, key string, body map[string]any) *httptest.ResponseRecorder
 }
 
-var putGates = gateWrite{"PUT /api/v1/issues/{key}/design-gates", func(t *testing.T, rig *testserver.LegionStatusRig, credential, key string, body map[string]any) *httptest.ResponseRecorder {
-	return rig.Credential(t, credential).Send(t, http.MethodPut, "/api/v1/issues/"+key+"/design-gates", body)
+func (write gateWrite) send(t *testing.T, rig *testserver.LegionStatusRig, credential, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return write.sendAs(t, rig.Credential(t, credential), key, body)
+}
+
+var putGates = gateWrite{"PUT /api/v1/issues/{key}/design-gates", func(t *testing.T, writer apitest.LegionCredential, key string, body map[string]any) *httptest.ResponseRecorder {
+	return writer.Send(t, http.MethodPut, "/api/v1/issues/"+key+"/design-gates", body)
 }}
 
-var patchGates = gateWrite{"PATCH /api/v2/issues/{key}", func(t *testing.T, rig *testserver.LegionStatusRig, credential, key string, body map[string]any) *httptest.ResponseRecorder {
+var patchGates = gateWrite{"PATCH /api/v2/issues/{key}", func(t *testing.T, writer apitest.LegionCredential, key string, body map[string]any) *httptest.ResponseRecorder {
 	patch := map[string]any{"design_gates": body["gates"]}
 	if open, sent := body["open"]; sent {
 		patch["design_gates_open"] = open
 	}
-	return rig.Credential(t, credential).Send(t, http.MethodPatch, "/api/v2/issues/"+key, patch)
+	return writer.Send(t, http.MethodPatch, "/api/v2/issues/"+key, patch)
 }}
 
 var gateWrites = []gateWrite{putGates, patchGates}
@@ -88,62 +103,229 @@ func TestAPutOfTheDesignGatesAnswersTheStoredVerdict(t *testing.T) {
 	}
 }
 
-func TestDesignGatePublicationStoresOpenOnlyFromTheDaemonsOwnToken(t *testing.T) {
+func TestTheProjectsDaemonPublishesTheVerdict(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
-	for _, tc := range []struct {
-		credential       string
-		open             bool
-		wantOpen         string
-		wantPresent      bool
-		wantKind, wantID string
-	}{
-		{apitest.LegionDaemonToken, true, "true", true, "session", daemon},
-		{apitest.LegionDaemonToken, false, "false", true, "session", daemon},
-		{"the shared token naming the daemon's session", true, "null", false, "session", daemon},
-		{apitest.LegionSharedToken, true, "null", false, "session", apitest.SessionActor()["id"].(string)},
-		{apitest.LegionPersonScopedToken, true, "null", false, "", ""},
-		{apitest.LegionBrowserSignIn, true, "null", false, "user", apitest.BrokerTestPerson},
-	} {
-		for _, write := range gateWrites {
-			t.Run(write.name+" "+tc.credential+" "+strconv.FormatBool(tc.open), func(t *testing.T) {
-				key := publishGates(t, rig, write, tc.credential, map[string]any{"gates": []any{}, "open": tc.open})
-				if open, present := storedVerdict(t, rig.Database, key); open != tc.wantOpen || present != tc.wantPresent {
-					t.Fatalf("stored open=%s open_present=%t, want open=%s open_present=%t", open, present, tc.wantOpen, tc.wantPresent)
+	for _, write := range gateWrites {
+		for _, sent := range []bool{true, false} {
+			t.Run(write.name+" "+strconv.FormatBool(sent), func(t *testing.T) {
+				key := publishGates(t, rig, write, apitest.LegionDaemonToken, map[string]any{"gates": []any{}, "open": sent})
+				if open, present := storedVerdict(t, rig.Database, key); open != strconv.FormatBool(sent) || !present {
+					t.Errorf("stored open=%s open_present=%t, want open=%t open_present=true", open, present, sent)
 				}
-				if kind, id := storedPublisher(t, rig.Database, key); tc.wantID != "" && (kind != tc.wantKind || id != tc.wantID) {
-					t.Fatalf("published_by %s %q, want %s %q", kind, id, tc.wantKind, tc.wantID)
+				if kind, id := storedPublisher(t, rig.Database, key); kind != "session" || id != core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject {
+					t.Errorf("published_by %s %q, want the daemon's session", kind, id)
 				}
 			})
 		}
 	}
 }
 
-func TestDesignGatePublicationStoresNoOpenFromAnotherProjectsDaemon(t *testing.T) {
+// storedGates is every row that a write of an issue's design gates could change, and the issue with its events.
+func storedGates(t *testing.T, database *store.Store, issue string) string {
+	t.Helper()
+	return apitest.StoredText(t, database, "the design gates and the issue", `select jsonb_build_object(
+		'issue', (select to_jsonb(i) from issues i where i.key = $1),
+		'gates', (select jsonb_agg(to_jsonb(g) order by g.step) from design_gates g where g.issue = $1),
+		'publication', (select to_jsonb(p) from design_gate_publications p where p.issue = $1),
+		'changes', (select count(*) from design_gate_changes c where c.issue = $1),
+		'events', (select count(*) from events e where e.issue_key = $1))::text`, issue)
+}
+
+// publishedGates makes an issue whose gates its project's daemon published.
+func publishedGates(t *testing.T, rig *testserver.LegionStatusRig) string {
+	t.Helper()
+	return publishGates(t, rig, putGates, apitest.LegionDaemonToken, map[string]any{
+		"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": "the-daemons-document", "holds": true}}, "open": false,
+	})
+}
+
+func TestOnlyTheProjectsDaemonWritesDesignGates(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.LegionOtherProject, "title": rig.Title(), "force": true})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("make an issue of %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
+	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	writers := append(slices.Clone(rig.Credentials),
+		rig.BrokerCredential(t, "the daemon of another project", func(answer *ciphertoken.Introspection) {
+			answer.Session, answer.Scope = core.LegionDaemonSessionPrefixForTest+apitest.LegionOtherProject, cipheroauth.ScopeLegionStatus
+			answer.Projects = []string{apitest.LegionOtherProject}
+		}),
+		rig.BrokerCredential(t, "the daemon's session on a token that names no project", func(answer *ciphertoken.Introspection) {
+			answer.Session, answer.Scope = daemon, cipheroauth.ScopeLegionStatus
+			answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
+		}),
+		rig.BrokerCredential(t, "the daemon's session on a token without legion-status", func(answer *ciphertoken.Introspection) {
+			answer.Session = daemon
+		}),
+	)
+	another := []map[string]any{{"step": model.GatedStepCriteria, "artifact_id": "another-document"}}
+	bodies := []struct {
+		name string
+		body map[string]any
+	}{
+		{"another set", map[string]any{"gates": another}},
+		{"another set with open", map[string]any{"gates": another, "open": true}},
+		{"another set with open unknown", map[string]any{"gates": another, "open": nil}},
+		{"no gate", map[string]any{"gates": []any{}}},
+		{"the stored set", map[string]any{"gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": "the-daemons-document", "holds": true}}}},
 	}
-	key := apitest.DecodeBody[model.Issue](t, created).Key
-	for _, write := range gateWrites {
-		for _, open := range []bool{true, false} {
-			response := write.send(t, rig, apitest.LegionDaemonToken, key, map[string]any{"gates": []any{}, "open": open})
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s: another project's daemon publishes the gates of %s: status=%d body=%s", write.name, key, response.Code, response.Body.String())
-			}
-			if stored, present := storedVerdict(t, rig.Database, key); stored != "null" || present {
-				t.Fatalf("%s: another project's daemon publishing open=%t stored open=%s open_present=%t, want no open", write.name, open, stored, present)
+	key := publishedGates(t, rig)
+	before := storedGates(t, rig.Database, key)
+	for _, writer := range writers {
+		if writer.Name == apitest.LegionDaemonToken {
+			continue
+		}
+		code := "STEP_WRITER"
+		if writer.Verdict == apitest.LegionRefusedFirst {
+			code = writer.Code
+		}
+		for _, write := range gateWrites {
+			for _, sent := range bodies {
+				t.Run(write.name+" "+writer.Name+" "+sent.name, func(t *testing.T) {
+					apitest.RequireRefused(t, write.sendAs(t, writer, key, sent.body), http.StatusForbidden, code)
+					if after := storedGates(t, rig.Database, key); after != before {
+						t.Errorf("the refused write left %s, want %s", after, before)
+					}
+				})
 			}
 		}
 	}
-	if kind, id := storedPublisher(t, rig.Database, key); kind != "session" || id != core.LegionDaemonSessionPrefixForTest+apitest.BrokerTestProject {
-		t.Fatalf("published_by %s %q, want the publishing daemon's session", kind, id)
+}
+
+func TestALimitedMemberWritesNoDesignGates(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	key := publishedGates(t, rig)
+	const limited = "limited@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", "")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.BrokerTestProject)
+	before := storedGates(t, rig.Database, key)
+	writer := apitest.LegionCredential{Name: "a limited member of the project", Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, method, path, body, limited)
+	}}
+	if read := writer.Send(t, http.MethodGet, "/api/v2/issues/"+key, nil); read.Code != http.StatusOK {
+		t.Fatalf("the limited member reads %s: %d %s", key, read.Code, read.Body.String())
+	}
+	for write, code := range map[*gateWrite]string{&putGates: "RESTRICTED_MEMBER", &patchGates: "STEP_WRITER"} {
+		apitest.RequireRefused(t, write.sendAs(t, writer, key, map[string]any{"gates": []any{}}), http.StatusForbidden, code)
+		if after := storedGates(t, rig.Database, key); after != before {
+			t.Errorf("%s: the refused write left %s, want %s", write.name, after, before)
+		}
+	}
+}
+
+func TestAPatchRefusedForItsDesignGatesWritesNothingElse(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	settled := &settledIssues{API: rig.Deps.Docs}
+	api.ServerDepsForTest(rig.Served).Docs = settled
+	for _, patch := range []struct {
+		name   string
+		fields map[string]any
+	}{
+		{"a title", map[string]any{"title": "A title beside the gates"}},
+		{"a close", map[string]any{"status": "done"}},
+		{"an admission check", map[string]any{"status": "in_progress", "check_admission": true}},
+	} {
+		t.Run(patch.name, func(t *testing.T) {
+			key := publishedGates(t, rig)
+			before := storedGates(t, rig.Database, key)
+			patch.fields["design_gates"] = []any{}
+			if patch.fields["check_admission"] == true {
+				patch.fields["expected_sequence"] = apitest.ReadMarkedIssueState(t, rig.Database, key).LastSeq
+			}
+			apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, patch.fields), http.StatusForbidden, "STEP_WRITER")
+			if after := storedGates(t, rig.Database, key); after != before {
+				t.Errorf("the refused patch left %s, want %s", after, before)
+			}
+			if slices.Contains(settled.keys(), key) {
+				t.Errorf("the refused patch settled the documents of %s", key)
+			}
+		})
+	}
+	closed := rig.Issue(t, nil, "", "")
+	apitest.RequireTaken(t, "close an issue without gates", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+closed, map[string]any{"status": "done"}), http.StatusOK)
+	if !slices.Contains(settled.keys(), closed) {
+		t.Errorf("a close settled the documents of %v, want those of %s: the probe sees no settlement", settled.keys(), closed)
+	}
+}
+
+type settledIssues struct {
+	docs.API
+	mu     sync.Mutex
+	issues []string
+}
+
+func (d *settledIssues) SettleIssueDocuments(ctx context.Context, issue string) error {
+	d.mu.Lock()
+	d.issues = append(d.issues, issue)
+	d.mu.Unlock()
+	return d.API.SettleIssueDocuments(ctx, issue)
+}
+
+func (d *settledIssues) keys() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.issues)
+}
+
+func TestARepeatOfADesignGateWriteIsJudgedAsTheWriteIs(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "the-daemon-that-loses-its-scope"
+	holds := testserver.LiveDaemonTokenOf(caller.Jkt, apitest.BrokerTestProject)
+	lost := holds
+	lost.Scope = "dispatch.write"
+	rig.Broker.Says(token, holds)
+	rig.Broker.Says("without-"+token, lost)
+	for _, beside := range []map[string]any{nil, {"title": "A title beside the gates"}} {
+		key, body := rig.Issue(t, nil, "", ""), map[string]any{"design_gates": []any{}, "design_gates_open": true}
+		maps.Copy(body, beside)
+		send := func(request *http.Request) *httptest.ResponseRecorder {
+			request.Header.Set(contracts.IdempotencyKeyHeader, "the-gates-of-"+key)
+			return rig.Serve(request)
+		}
+		path := "/api/v2/issues/" + key
+		first := send(caller.Presenting(t, http.MethodPatch, path, token, body))
+		apitest.RequireTaken(t, "the daemon's write", first, http.StatusOK)
+		if again := send(caller.Presenting(t, http.MethodPatch, path, token, body)); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+			t.Errorf("the daemon's repeat answers %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
+		}
+		before := storedGates(t, rig.Database, key)
+		refused := send(caller.Presenting(t, http.MethodPatch, path, "without-"+token, body))
+		apitest.RequireRefused(t, refused, http.StatusForbidden, "STEP_WRITER")
+		if after := storedGates(t, rig.Database, key); after != before {
+			t.Errorf("the refused repeat left %s, want %s", after, before)
+		}
+		if again := send(caller.Presenting(t, http.MethodPatch, path, token, body)); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+			t.Errorf("after the refused repeat the daemon's repeat answers %d %s, want its first answer", again.Code, again.Body.String())
+		}
+	}
+}
+
+func TestADesignGateWriteTellsNothingOfAnIssueItsWriterDoesNotSee(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	key := publishedGates(t, rig)
+	const outsider = "outsider@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, apitest.BrokerTestProject)
+	writer := apitest.LegionCredential{Name: "an outsider", Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.Handler, method, path, body, outsider)
+	}}
+	const missing = apitest.BrokerTestProject + "-99999"
+	for _, write := range gateWrites {
+		hidden := write.sendAs(t, writer, key, map[string]any{"gates": []any{}})
+		apitest.RequireRefused(t, hidden, http.StatusNotFound, "ISSUE_NOT_FOUND")
+		none := write.sendAs(t, writer, missing, map[string]any{"gates": []any{}})
+		if got, want := strings.ReplaceAll(hidden.Body.String(), key, "KEY"), strings.ReplaceAll(none.Body.String(), missing, "KEY"); got != want {
+			t.Errorf("%s: a hidden issue answers %s, want the answer of a key that no issue has, %s", write.name, got, want)
+		}
 	}
 }
 
@@ -226,33 +408,26 @@ func TestAPatchRefusesAVerdictItCannotStore(t *testing.T) {
 	}
 }
 
-func TestOnlyTheDaemonChangesAStoredGateVerdict(t *testing.T) {
+func TestAPutRefusesAVerdictThatIsNoBooleanBeforeItReadsTheWriter(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
-	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
+	key := publishGates(t, rig, putGates, apitest.LegionDaemonToken, map[string]any{"gates": []any{}, "open": true})
+	another := map[string]any{"kind": "session", "id": "another-session"}
 	for _, tc := range []struct {
-		name, credential string
-		body             map[string]any
+		name   string
+		body   map[string]any
+		status int
+		code   string
 	}{
-		{"shared token, no open", apitest.LegionSharedToken, map[string]any{"gates": []any{}}},
-		{"shared token, open false", apitest.LegionSharedToken, map[string]any{"gates": []any{}, "open": false}},
-		{"shared token, open true", apitest.LegionSharedToken, map[string]any{"gates": []any{}, "open": true}},
-		{"browser sign-in, no open", apitest.LegionBrowserSignIn, map[string]any{"gates": []any{}}},
-		{"browser sign-in, open true", apitest.LegionBrowserSignIn, map[string]any{"gates": []any{}, "open": true}},
+		{"a word from the daemon", map[string]any{"gates": []any{}, "open": "yes"}, http.StatusBadRequest, "INVALID_JSON"},
+		{"a verdict in the name of another session", map[string]any{"gates": []any{}, "open": false, "actor": another}, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
+		{"a word in the name of another session", map[string]any{"gates": []any{}, "open": "yes", "actor": another}, http.StatusBadRequest, "INVALID_JSON"},
 	} {
-		for _, write := range gateWrites {
-			t.Run(write.name+" "+tc.name, func(t *testing.T) {
-				key := publishGates(t, rig, write, apitest.LegionDaemonToken, map[string]any{"gates": []any{}, "open": false})
-				if response := write.send(t, rig, tc.credential, key, tc.body); response.Code != http.StatusOK {
-					t.Fatalf("write: %d %s", response.Code, response.Body.String())
-				}
-				if open, present := storedVerdict(t, rig.Database, key); open != "false" || !present {
-					t.Fatalf("after the write the stored verdict is open=%s open_present=%t, want the daemon's false true", open, present)
-				}
-				if kind, id := storedPublisher(t, rig.Database, key); kind != "session" || id != daemon {
-					t.Fatalf("published_by %s %q, want the daemon's session %q", kind, id, daemon)
-				}
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			apitest.RequireRefused(t, putGates.send(t, rig, apitest.LegionDaemonToken, key, tc.body), tc.status, tc.code)
+			if open, present := storedVerdict(t, rig.Database, key); open != "true" || !present {
+				t.Errorf("after the refusal the stored verdict is open=%s open_present=%t, want the published true true", open, present)
+			}
+		})
 	}
 }

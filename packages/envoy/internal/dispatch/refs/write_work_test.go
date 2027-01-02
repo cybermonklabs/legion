@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -207,7 +208,7 @@ func listedPairs(from, to int) []blockPair {
 	pairs := make([]blockPair, 0, to-from+1)
 	for number := from; number <= to; number++ {
 		pairs = append(pairs, blockPair{
-			blockID: fmt.Sprintf("b%d", number), kind: "mentions", target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", number)},
+			blockID: fmt.Sprintf("b%d", number), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", number)},
 		})
 	}
 	return pairs

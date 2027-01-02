@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
@@ -72,7 +72,7 @@ func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 		} {
 			t.Run(version+"/"+tc.name, func(t *testing.T) {
 				tc.want = wantRankOrder(tc.want...)
-				call := rig.Caller.Presenting(t, http.MethodPost, "/api/"+version+"/delivery-rank", apitest.ScopedToken, apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: tc.issues})
+				call := rig.Caller.Presenting(t, http.MethodPost, "/api/"+version+"/delivery-rank", apitest.ScopedToken, issues.DeliveryRankOrderRequestForTest{Issues: tc.issues})
 				call.Header.Set("Idempotency-Key", "order-"+version+"-"+tc.name)
 				answer := requireDeliveryRankOrder(t, rig.Serve(call))
 				if !reflect.DeepEqual(answer.Order, tc.want) {
@@ -102,8 +102,8 @@ func TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne(t *testing.T) {
 		path := "/api/" + version + "/delivery-rank"
 		unreadOf := func(issue string) (*httptest.ResponseRecorder, map[string]any) {
 			t.Helper()
-			response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: []string{visible, issue}})
-			out := apitest.DecodeStrict[apiMoveIssues.DeliveryRankOrderUnreadForTest](t, response)
+			response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{visible, issue}})
+			out := apitest.DecodeStrict[issues.DeliveryRankOrderUnreadForTest](t, response)
 			if response.Code != http.StatusOK || out.Unread.Code != deliveryrank.RankInputMissing || out.Unread.Reason == "" || out.ReadAt.IsZero() {
 				t.Fatalf("%s for %s: %d %s, want 200 and unread %s", version, issue, response.Code, response.Body.String(), deliveryrank.RankInputMissing)
 			}
@@ -126,8 +126,8 @@ func TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne(t *testing.T) {
 		}
 		want := wantRankOrder(deliveryrank.OrderEntry{Issue: hidden}, deliveryrank.OrderEntry{Issue: visible})
 		for name, response := range map[string]*httptest.ResponseRecorder{
-			"the token that names the private project": rig.Send(t, apitest.NamingToken, http.MethodPost, path, apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: []string{visible, hidden}}),
-			"the person": rig.AsPerson(t, http.MethodPost, path, apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: []string{visible, hidden}}),
+			"the token that names the private project": rig.Send(t, apitest.NamingToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{visible, hidden}}),
+			"the person": rig.AsPerson(t, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{visible, hidden}}),
 		} {
 			if answer := requireDeliveryRankOrder(t, response); !reflect.DeepEqual(answer.Order, want) {
 				t.Fatalf("%s, %s: order %+v, want %+v", version, name, answer.Order, want)
@@ -153,7 +153,7 @@ func TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead(t *testing.T) {
 	rig.MakePrivate(t)
 	apitest.SeedExec(t, rig.Database, "hidden sequences", `update issues set last_seq = 800006123 where key = any($1)`, []string{hidden, mid})
 	apitest.SeedExec(t, rig.Database, "hidden project sequence", `update projects set last_seq = 800007123 where key = $1`, apitest.PrivateTestProject)
-	request := apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: []string{a1, b1, foot, b2}}
+	request := issues.DeliveryRankOrderRequestForTest{Issues: []string{a1, b1, foot, b2}}
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/delivery-rank"
 		response := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, request)
@@ -216,26 +216,26 @@ func TestDeliveryRankOrderRefusesBadInput(t *testing.T) {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
 				request.Header.Set("Content-Type", "application/json")
-				apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
+				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
 			})
 		}
-		valid := apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: []string{issue}}
-		apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
-		apitest.AssertRankRouteRefusal(t, rig.AsPerson(t, http.MethodPost, path, apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
-		duplicate := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, apiMoveIssues.DeliveryRankOrderRequestForTest{Issues: []string{hidden, hidden}})
-		apitest.AssertRankRouteRefusal(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
+		valid := issues.DeliveryRankOrderRequestForTest{Issues: []string{issue}}
+		apitest.RequireRefused(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
+		duplicate := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{hidden, hidden}})
+		apitest.RequireRefused(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
 		if strings.Contains(duplicate.Body.String(), hidden) {
 			t.Fatalf("%s: the duplicate refusal names the private issue: %s", version, duplicate.Body.String())
 		}
 	}
 }
 
-func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder) apiMoveIssues.DeliveryRankOrderForTest {
+func requireDeliveryRankOrder(t *testing.T, response *httptest.ResponseRecorder) issues.DeliveryRankOrderForTest {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("rank order: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeStrict[apiMoveIssues.DeliveryRankOrderForTest](t, response)
+	answer := apitest.DecodeStrict[issues.DeliveryRankOrderForTest](t, response)
 	if answer.Order == nil || answer.StackLending == nil || answer.ReadAt.IsZero() {
 		t.Fatalf("rank order %s, want an order, a stack lending array and a snapshot time", response.Body.String())
 	}

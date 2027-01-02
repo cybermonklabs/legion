@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel b/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
+index 5acd2b763a10cb98560d2fa0a7a2ef673c60d521..ab923a54b3d3e70114b6388796f156758c7ed1bb 100644
+--- a/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel
+@@ -24,12 +24,18 @@ go_library(
+         "search_ask.go",
+         "search_bm25.go",
+         "search_bm25_author.go",
++        "search_bm25_count.go",
++        "search_bm25_page.go",
++        "search_bm25_read.go",
++        "search_bm25_scans.go",
+         "search_bm25_sql.go",
+         "search_builtin.go",
+         "search_condition_rows.go",
++        "search_engine.go",
+         "search_exact_key.go",
+         "search_exact_number.go",
+         "search_items.go",
++        "search_items_drain.go",
+         "search_keyword_list.go",
+         "search_keyword_list_sql.go",
+         "search_meaning_arm_sql.go",

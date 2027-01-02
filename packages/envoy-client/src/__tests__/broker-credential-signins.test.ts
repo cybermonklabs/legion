@@ -16,6 +16,8 @@ import {
   writeSignIn,
 } from "@legion/cipher-client/test/sign-ins";
 import {
+  ANSWER_PROJECTS_REQUIRED,
+  FORM_PROJECTS,
   FORM_REQUESTED_TOKEN_TYPE,
   PLACEHOLDER_PREFIX,
   PROXY_APPROVE_NAME,
@@ -29,7 +31,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { span } from "@legion/test-fixtures/wait";
 import { keyedLayer } from "../../test/keyed-layer";
-import { leastAnswerFor } from "../../test/route-answers";
+import { leastAnswerFor, problemAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { type DispatchEnvironment, dispatchSettings } from "../dispatch-config";
 import { DispatchClient, DispatchWriteUnsettledError } from "../dispatch-http";
@@ -57,10 +59,12 @@ function signInBroker(): {
   trades: ProvedTrade[];
   revoked: Set<string>;
   away: Set<string>;
+  restricted: Set<string>;
 } {
   const trades: ProvedTrade[] = [];
   const revoked = new Set<string>();
   const away = new Set<string>();
+  const restricted = new Set<string>();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -80,7 +84,8 @@ function signInBroker(): {
         return new Response("the broker is away", { status: 503 });
       }
       const token = revoked.has(thumbprint) ? undefined : fixtureSecret("broker");
-      trades.push({ form: new URLSearchParams(await request.text()), thumbprint, token });
+      const form = new URLSearchParams(await request.text());
+      trades.push({ form, thumbprint, token });
       if (token === undefined) {
         return Response.json(
           { error: "invalid_grant", error_description: REVOKED },
@@ -92,11 +97,14 @@ function signInBroker(): {
         issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
         token_type: "DPoP",
         expires_in: 600,
+        ...(restricted.has(thumbprint) && !form.has(FORM_PROJECTS)
+          ? { [ANSWER_PROJECTS_REQUIRED]: true }
+          : {}),
       });
     },
   });
   servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away };
+  return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away, restricted };
 }
 
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
@@ -335,6 +343,31 @@ test("a sign-in the broker refused for good fails every later call in its words,
   ]);
 });
 
+test("a restricted member who names no project is told what to set before Dispatch is asked, and with a project the same sign-in is used at once", async () => {
+  const broker = signInBroker();
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  broker.restricted.add(record.thumbprint);
+
+  const told = await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}));
+  expect(told).toContain("set AGENT_SECRETS_PROJECTS to those that this session works on");
+  expect(await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}))).toBe(told);
+  expect(broker.trades).toHaveLength(1);
+  expect(dispatch.asked).toHaveLength(0);
+
+  const named = { ...env, AGENT_SECRETS_PROJECTS: "PRIV" };
+  await (await dispatchOf(named, "ses_01a9")).listAllIssues({});
+  expect(broker.trades.map((trade) => trade.thumbprint)).toEqual([
+    record.thumbprint,
+    record.thumbprint,
+  ]);
+  expect(dispatch.asked.map((one) => one.authorization)).toEqual([
+    `DPoP ${broker.trades[1]?.token}`,
+  ]);
+});
+
 test("after a refusal, a new sign-in with a new box key gets a client of its own, which trades with that key", async () => {
   const broker = signInBroker();
   const dispatch = stubDispatch();
@@ -444,21 +477,17 @@ test.each([
         asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
         if (asked.length === 1) {
           await rm(signInPath(signins, (renewed as SignInRecord).person));
-          return Response.json(
-            {
-              code: "ISSUE_CHECKS_CHANGED",
-              error:
-                "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.",
-              changed: child === undefined ? [] : [child],
-            },
-            { status: 503, headers: { "Idempotency-Key": key } }
-          );
+          const refusal = problemAnswer(503, {
+            code: "ISSUE_CHECKS_CHANGED",
+            error:
+              "The inputs to the issue's Verification checks changed while Dispatch read them for the close. Retry the close.",
+            ...(child === undefined ? {} : { changed: [child] }),
+          });
+          refusal.headers.set("Idempotency-Key", key);
+          return refusal;
         }
         return Response.json(
-          {
-            issue: { key: "DSP-1", status: "done" },
-            changed: [{ key: "DSP-1", status: "done", parent: null }],
-          },
+          { key: "DSP-1", status: "done", due_date: null },
           { headers: { "Idempotency-Key": key } }
         );
       },
@@ -474,17 +503,17 @@ test.each([
     renewed = await signedIn(PERSON, { client_id: CLIENT_ID });
     await writeSignIn(signins, renewed);
 
-    const error = await client
-      .changeIssueStatus("DSP-1", {
-        status: "done",
-        ...(option === "include_children" ? { include_children: true } : {}),
-        ...(option === "unlink_children" ? { unlink_children: true } : {}),
-        actor: { kind: "session", id: "ses_01a9" },
-      })
-      .then(
-        () => undefined,
-        (caught: unknown) => caught
-      );
+    const close = { status: "done", actor: { kind: "session", id: "ses_01a9" } } as const;
+    const sent: Promise<unknown> = {
+      include_children: () =>
+        client.changeIssueStatus("DSP-1", { ...close, include_children: true }),
+      unlink_children: () => client.changeIssueStatus("DSP-1", { ...close, unlink_children: true }),
+      "no option": () => client.updateIssue("DSP-1", close),
+    }[option]();
+    const error = await sent.then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
 
     const machine = broker.trades.find(
       (trade) => trade.form.get("subject_token_type") === SUBJECT_TOKEN_TYPE_KUBERNETES

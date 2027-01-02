@@ -36,9 +36,8 @@ export type DispatchSetting =
       readonly shape: "object";
       readonly list?: never;
       readonly fields: readonly string[];
-      readonly readOnlyFields: readonly string[];
       readonly requiredStringFields?: readonly string[];
-      readonly unset: "delete" | "unsupported";
+      readonly unset: "delete";
     });
 
 export function dispatchSettingWriteMethods(
@@ -122,36 +121,9 @@ export const DISPATCH_SETTINGS = {
     write: "/api/v2/settings/new-issue",
     shape: "object",
     fields: ["label", "session"],
-    readOnlyFields: [],
     requiredStringFields: ["label", "session"],
     unset: "delete",
     noContentOnDelete: true,
-  },
-  delivery: {
-    scope: "deployment",
-    read: "/api/v2/settings/delivery",
-    write: "/api/v2/settings/delivery",
-    shape: "object",
-    fields: [
-      "deploy_repo",
-      "deploy_workflow_path",
-      "production_job_names",
-      "production_apply_step_name",
-      "pr_checks_workflow_path",
-      "population_authors",
-      "excluded_repos",
-      "staging_e2e_job_name",
-      "staging_apply_job_name",
-      "pr_checks_rollup_job_name",
-    ],
-    readOnlyFields: [
-      "last_event_at",
-      "last_reconcile_at",
-      "last_error",
-      "updated_by",
-      "updated_at",
-    ],
-    unset: "unsupported",
   },
 } as const satisfies Readonly<Record<string, DispatchSetting>>;
 

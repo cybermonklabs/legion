@@ -77,7 +77,7 @@ func TestAPodThatCannotPrepareItsDurableAloneTriesAgain(t *testing.T) {
 			refused:   func(err error) { t.Errorf("refused the durable: %v", err) },
 			logger:    logging.NewWithWriter("box-stuck-unleased", logs),
 			timing:    timing,
-		})
+		}, nil)
 		receiver.Start(nil)
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -143,10 +143,10 @@ func TestADurableFilteredOnTheStreamSubjectsDeliversEverySubjectOnceCorrected(t 
 
 	want := map[string]bool{}
 	for _, pattern := range bus.StreamSubjects() {
-		if bus.StreamFilterLaneOf(pattern) != "" {
+		subject := strings.ReplaceAll(strings.ReplaceAll(pattern, ">", "regression"), "*", "x")
+		if !bus.StreamCaptures(subject) {
 			continue
 		}
-		subject := strings.ReplaceAll(strings.ReplaceAll(pattern, ">", "regression"), "*", "x")
 		if _, err := client.JS().Publish(subject, []byte(subject)); err != nil {
 			t.Fatalf("publish on %s: %v", subject, err)
 		}

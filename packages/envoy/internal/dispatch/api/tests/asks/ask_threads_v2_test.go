@@ -156,7 +156,9 @@ func TestAskThreadsRefuseAPositionOrAFilterThatTheyCannotRead(t *testing.T) {
 	refused := func(query, code string, naming ...string) {
 		t.Helper()
 		response := apitest.OutsidePerson("alice").Send(t, threads.handler, http.MethodGet, threads.target(query), nil)
-		requireAgreementRefusal(t, "?"+query, response, http.StatusBadRequest, code)
+		t.Run("?"+query, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, code)
+		})
 		for _, named := range naming {
 			if !strings.Contains(response.Body.String(), named) {
 				t.Errorf("?%s: the refusal %s does not name %s", query, response.Body.String(), named)

@@ -9,7 +9,7 @@
 --       -v out=loadtest/testdata/continuation -f loadtest/testdata/continuation/capture-counters.sql &&
 --     dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
 --
--- It creates the two tables from the migration's own text and duty_passes from migration 0115's;
+-- It creates the two tables and duty_passes as the migrations do;
 -- pads them with 2,000 other continuations, analyzed, so the planner reads a continuation's rows by
 -- their primary key as it does on a deployment; writes a continuation of 11 chunks (2,700 keys) as
 -- the first page's statement writes one, between two reads of pg_stat_wal; and then reads five
@@ -39,8 +39,31 @@
 \o /dev/null
 set client_min_messages = warning;
 
-\ir ../../../internal/dispatch/store/migrations/20261204160000_issue_continuations.up.sql
-\ir ../../../internal/dispatch/store/migrations/0115_duty_passes.up.sql
+create table issue_continuations (
+  id uuid primary key,
+  owner text not null,
+  route text not null check (route in ('GET /api/v2/issues', 'GET /api/v2/projects/{key}/issues')),
+  path text not null,
+  filters text not null check (filters ~ '^[0-9a-f]{64}$'),
+  projects text[] not null check (cardinality(projects) > 0),
+  total integer not null check (total > 0),
+  created_at timestamptz not null,
+  expires_at timestamptz not null,
+  check ((route = 'GET /api/v2/issues') = (path = '')),
+  check (expires_at > created_at)
+);
+create index issue_continuations_expires_at on issue_continuations (expires_at);
+create table issue_continuation_keys (
+  continuation_id uuid not null references issue_continuations (id) on delete cascade,
+  chunk integer not null check (chunk >= 0),
+  keys text[] compression lz4 not null check (cardinality(keys) between 1 and 250),
+  primary key (continuation_id, chunk)
+);
+create table duty_passes (
+  lease text primary key,
+  boundary timestamptz not null,
+  period_ns bigint not null
+);
 
 \set cid '7641c0de-0000-4000-8000-000000000011'
 \set expired '7641c0de-0000-4000-8000-0000000000ee'

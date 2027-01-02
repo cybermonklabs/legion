@@ -18,34 +18,117 @@ claude-envoy is the same design for Claude Code.
   The tool runs when the settings leave Dispatch off, and while the session has no id, since the command cannot run then.
   It leaves the tool in the list the model sees: the host has no single step that takes a tool out, and a read of the list followed by a write can lose another tool whose registration is pending.
 
+- The session's way to Envoy (`src/session-way.ts`), which is there only for a start that names the native path.
+  It opens `@legion/envoy-client`'s session transport over the records of the open session, and the broker decides with each token whether the relay or the library carries the session's mail.
+  `src/mail-harness.ts` is what the mail host asks of Oh My Pi, and the shared native registry stands in the place of the listener's client for the topics and roles.
+  A start without a server for the native path has none of this and takes its mail from the relay (`relayAlone` in envoy-client's `src/host/transport-path.ts`).
+  The native build that the extension takes (`releasedNative`) also says whether it asks Dispatch for removed subscriptions and reports them (`removalRequestsAndReports`), and without that the session names only the relay.
+
+- The check-in reminders (`extensions/check-in-reminders.ts`): the timer of `@legion/pi-shared/check-in-timer` for the Dispatch check-ins that name the session.
+  It runs in the terminal user interface of Oh My Pi.
+  A session that Legion launched (`LEGION_ROLE`) or manages starts no timer, and neither does a subagent.
+  Where the machine has a broker route, each Dispatch call carries the session's own broker token, bound to the session that the timer serves, also when `envoy.json` holds a token: a shared or personal token cannot see a check-in in a project its holder cannot read.
+  A checkout's own server and token stay as they are.
+  Without a broker route the calls carry the written token, and each record names the session as its actor, so the timer reminds of each check-in that token can see.
+  At a due time the reminder reaches the agent as an aside that starts or joins a turn, so it arrives during a running turn.
+  It takes its delivery from the card wake (`src/card-wake.ts`), as an Envoy card does, so a reminder that the host files with no turn gets the same hidden wake.
+  The timer serves its session only while the host's own session is that session, so a reminder that Dispatch records after the host has moved on, before the switch reaches the plugin, goes to no agent.
+  A `check_in.changed` event for the session, taken before the card step renders or drops it, and each new connection to Envoy make the timer read the check-ins again; neither shows a card or reaches the model.
+  `extensions/envoy.ts` only builds it and calls it from its session, inbound and connection steps, so the Dispatch plugin can take it over when the plugins split.
+
 ## Invariants
+
+- On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
+  A person's unsubscribe goes to Envoy there, and Dispatch hears that it is carried out once Envoy has answered.
+  The plugin follows neither the session's own address, a task subagent's address nor a role there.
+  The list that a move brings over from the relay names the session's own address too, and Envoy refuses only the direct names of other sessions.
+  The records do not say who a topic is for, so the entry `envoy-borrowed-follows` in the session file names the topics that are there only for a subagent or a role, and a move to the relay leaves them out of what the session itself follows.
+  The plugin saves that entry before such a topic goes into the list.
+  Without a list yet, a start takes the open follows as the session's own on either path (`unlistedFollows`).
+  A relay saves them as its list before it registers them, since the listener's answer closes them.
+
+- One session has one way at a time, and only one path of it is open.
+  Before a change of conversation the old session's way stops and its records are read once more.
+  The change does not wait for records that do not answer, and then they are no longer the program's own: the session's saved file is read in their place (`savedView` in `src/session-way.ts`).
+  A heartbeat during the change can open the old session's way again, and then what that opening read stands for this read.
+  A new conversation names the session that it replaces, which ends once the new one has its mail; a resumed one names none.
+  A role stays with the session when the program ends, since the same session can come back for it.
+  Mail of the session that a new conversation replaced, and mail of a topic that no subagent takes, shows in the conversation itself.
+  A resumed conversation replaces none, so it puts mail for another session's own address off.
+
+- Whether a message is a repeat, handled or stopped is the mail host's word on the native path: the plugin shows, types and runs what it is given.
+  A shell command whose start is being saved as the path moves, in either direction, runs where it began: the copy on the other path waits for it, and its person reads one answer.
+  Where the path moves before the relay's side has carried a person's message out, the native copy carries it out, and the relay's side tells the person nothing: only a session that was left or ended tells of it.
+  A card or a typed message that still waits in Oh My Pi from an earlier path of the session is taken over where it waits (`UnwrittenFrames.adopt`), and is not handed in again.
+  A person's message is taken over before Dispatch is asked for it, and only with the same words: a corrected text is a message of its own.
+  A command that the relay's side typed runs there, and the native copy waits for its end (`keepTypedCommands` in `extensions/envoy.ts`).
+  As the path goes back to the relay, native takes back what Oh My Pi has not begun and ends the rest itself, and the relay's copy waits for that end before it does anything.
+
+- On the native path the records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
+  A message that Oh My Pi took and did not show ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
+  A withdrawal from an earlier opening of the session that Dispatch does not show is told at the next opening.
+  A withdrawal that this run saves is not told, since the answer to the Stop names it; one whose message that answer gave as not known is told (`unnamedStops`).
+  A message to a session that this one replaced is in neither: the mail host tells its sender itself, with the plugin's words (`stopWords`).
+  Only a Stop asks Oh My Pi for what the running turn has taken (`forInterrupt`), since it ends that turn in the same step.
+  A card that Oh My Pi keeps at a take-back is not handed to it again: its place is given back at a heartbeat while the session is idle.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
   A role claim that is still on its way at the deadline of its move is cancelled, and the next claim goes out only once it has ended; the queue's other steps do not wait for it.
   A cancelled claim may have landed, so its role is recorded as a hold that a later pass confirms or hands back.
   A pass hands back a role that the process gave up under a session it has left once: after a failure it only watches that hold, and a later pass claims the role once the listener has freed it.
+  The watch ends once the listener has dropped the left session, which nobody keeps alive, and the next claim wins; once the listener names another process for that hold; once the agent calls `envoy_role_set`; or once the host returns to the left session, which hands the role back again.
+  While another process keeps the left session alive and the hold names this process or none, each heartbeat claims and looks again without an end, and the time of the hold (`last_seen`) tells nothing, since it changes for the same process too.
   A claim that the listener refuses for such a session hands the role back itself and asks once more.
-  Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
   Registration and delivery state belong to the open session, which may change during any `await`.
   In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
+
+- A role goes on over a move only into a fork of the session and from there back: a new session registers no topic of it, also where the role was only recorded and its claim had no answer yet.
+  `envoy_role_set` claims for the session that called it, so a call whose turn comes after a move to another session claims nothing.
+  A grant that comes after a move to a session that does not continue the one that asked opens no topic of the role, and the next pass hands it back.
+  While the host has moved and the plugin has not taken the move in yet, nobody knows whether the new session continues the old one, so the grant goes along.
+  Where the switch handler takes the move in, `endUnwantedRole` decides before the new session registers.
+  Where a heartbeat takes it in first, `settleRole` decides, and only after the registration, so the listener can name the role's topics for the new session for a moment.
+  A grant that comes after a move away and back answers a visit that has ended: the next pass hands it back, unless the session's records name the role.
+  A role that the listener answers to hold for another session of the lineage, as after the return from a fork, is booked on that session, so a hand-back names the session that has the claim.
+  The process keeps the number that the listener gave the last claim it granted for a role, and the hand-back of that claim names it, also at a stop (`src/hand-back-ledger.ts`).
+  It forgets the number before each claim of the same role and session, since a claim whose answer is lost can have a newer one, and a hand-back under the older number would leave that claim standing.
+  Until an answer brings a number again, a hand-back of that role and session names none.
+  Each claim counts as one that may hold its role from its send until an answer settles it, or until it is known that it never reached the listener.
+  So a role that ends before its claim is answered, at a move or at a stop, is handed back too.
+  The stop hands back at once every role that the process still holds or owes, also one whose hand-back is on its way, and a role whose claim is on its way once that claim has ended, within the stop's own limit.
+  A hold whose hand-back got no answer is not taken back without a call: the pass claims the role again, and that claim first repeats the hand-back.
+  Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
 
 - Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
-  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
-  The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
-  A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
+  `envoy_list` fails where a move overtakes its read, since the row and the followed topics would then belong to two sessions.
+  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted or the tool answers that its own one failed; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
+  The session's records name a new follow before its registration is sent, so neither a crash nor a failed registration loses it.
+  A follow of a topic that the process follows already is saved too, always: another process of the session can have ended the topic, and this one reads only its own copy of the transcript.
+  The whole relay position is saved with it: the other process's position no longer names the topic's first time, and a topic that a role left behind has its time there alone.
+  A change of session saves the list without the topics that are still tagged, so returning to a session restores only a topic that the tool's answer named.
+  The same save names the topic as an owed unfollow, unless a role or a notice still holds it: the registration can land after a restart, and the next start then takes the topic off the row again.
+  When another extension cancels that change, the list gets the topic back and owes nothing for it at the end of its tag, also where the registration failed, since the session goes on following it.
+  If the process dies between the cancelled change and the follow's answer, the topic is lost: the saved list does not name it, and the next start takes it off the row.
+  An unfollow that the agent makes while the session opens is saved as a change of the saved list before its call, since the session does not follow those topics yet.
+
+- A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
   Oh My Pi writes only into the session that it has open, so a change that waits for an earlier save is handed over before a switch, before a branch and at the end of the process (`leave` of the delivery ledger), and each of the three waits at most `SHUTDOWN_SETTLE_MS` for it.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
   A person's unsubscribe counts only once it is saved.
   A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
   A Stop ends this wait too: the tool then answers that it changed nothing.
   The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
+  A follow by the agent after an unfollow starts anew, also while the listener has not confirmed that unfollow, so it shows no message from the time between them.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   What it ends there is decided by the names that the subagent asked for, not by those of the session.
+  The time of that follow also decides: one that the subagent asked for after the request stays, and so does one that it asked for again.
+  A newer follow that only waits for its turn keeps no topic, neither the session's nor a subagent's: the request ends the topic, and that follow starts it anew at its turn.
+  A topic that the session itself asked for after the request stays out of the saved removal, since the saved unfollow would end that follow too.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
@@ -63,11 +146,41 @@ claude-envoy is the same design for Claude Code.
   A switch of the host that keeps the session id waits behind a pass that still reads the records, since the queue runs one pass at a time.
   A switch to another session id closes the records that are still read for the session it leaves, so its pass does not wait behind that read.
 
-- While the records of a session are read, the plugin takes in no mail for it: the relay is made only after the read.
+- While the records of a session are read, the plugin takes in no mail for it: the relay, or the session's way to Envoy where the start names the native path, is made only after the read.
   An Envoy tool called once the read has released a start or a switch waits for the read, ends with the call's abort signal, and refuses where the read fails or has not ended after 30 s, since a tool can change the follows that the takeover writes.
+  On a start that names the native path that tool waits for the start of the session's way too, under the same limit, and answers that there is no path yet where the read has ended and the way has not started by then.
+  The way counts a session as new by what its journal held when the read released the start, since the first run can begin before the way opens.
+  A follow that waited so counts from when the tool was called, so a person's unsubscribe from the time between ends it.
   A tool called before that release, or during a read of another pass, such as the heartbeat's after the relay closed, does not wait for it.
   A run that starts meanwhile writes its first entry after the read, and every other read or write of these records waits for it too.
   A session switch or a closed record runtime ends the read and its takeover at the next slice, and a write checks both directly before the host appends its entry.
+
+- A topic leaves the listener's row by one path, `releaseAtListener` in `extensions/envoy.ts`, and what is owed until the listener confirms it lies in a place of its own for each kind of removal.
+  The agent's unsubscribe and the end of a task subagent's follow are owed in the session's records, as `unfollowed`, and each resume asks for them again, also where the row no longer has the topic.
+  An answer that comes after the session was left cannot be saved, so only that second question ends such a debt.
+  A person's unsubscribe is owed in its own `removal` record, and the session asks for it again and again while it runs.
+  A role's topics that end with the role are owed nowhere, since they are never among the saved follows and so the next resume takes them out.
+  A notice topic can be the role's and the agent's own at once: the agent's follow is saved and stays when the role ends, and an unsubscribe ends only the agent's part while the role is held.
+  Those of an earlier session are owed nowhere either: its records are closed, and its own next resume takes them out.
+  What a resume itself could not take out, the next one does.
+  A call that a killed process sent can reach the listener late and put a topic back that this process took out.
+  So the answer to a registration names the row, and a topic that this process removed is taken out once more where such a call was possible (`expectLateCall` in `packages/envoy-client/src/host/removals.ts`).
+  The first registration at least 20 seconds after the unanswered try or the start does so (`returned` there), and only for the session that the call was for.
+  That happens once for each such call, since a second open process of the session can follow the topic.
+
+- A resume trusts the follows that the session has saved once their list has the mark `rowTaken` (`packages/envoy-client/ARCHITECTURE.md`).
+  It follows those, and in one unsubscribe it takes every other topic out of the listener's row, together with the unfollows that are still owed.
+  Private addresses and role lanes stay, since no saved follow names them.
+  The saved list leaves out a topic that Legion's plugin follows only for a role (`subscribeLegionNotice`), so a resume takes it out as well, and it returns with the claim of its role, when the plugin follows it again.
+  A notice that was stored on it before then is not shown.
+  Where the list has no mark, as an older plugin saved it, or no follow was ever saved, the session also follows what its row holds, so that no follow is lost.
+  Where `envoy-agent` brought the session's messages before this start, the saved list is made new first, from the row and from what the agent asked of that program (`ENVOY_ASKED_FILE`, same document).
+  What the agent followed there by itself is then no longer in `envoy-borrowed-follows`.
+  A session that never saved a follow therefore keeps a closed role's topic whose removal got no answer, and gets that topic's messages.
+  Until the listener has answered that read, each pass asks again, and a message on a topic that the session neither follows nor has left goes back to the stream, since the row may name its topic.
+  A listener that has no row for the session has answered too.
+  A topic that was left while the read ran does not come back with its answer, and is taken out of the row again.
+  The file of a session that was opened and left can still be empty, so a return to it reads the row as well; the first start of such a session does not.
 
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
   Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
@@ -100,6 +213,11 @@ claude-envoy is the same design for Claude Code.
   A role that the launch names is not Legion's, so the agent can move off it.
   A process in which Legion's plugin has not made its claim yet refuses nothing, since the session file does not say who gave a role.
 
+- A session is told once for each time that the listener withholds its GitHub topics, and is not told when they come again.
+  Every other outage of its messages goes to the log alone.
+  A move to a session that is no fork of it starts this anew, so the session that is opened is told of the interruption that it is in.
+  A fork already has that notice in its conversation and is not told again.
+
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
   The parent session receives a message only through its own relay.
   Through the same relay a task subagent receives the topics that it follows and the messages to its private address, which go to the parent where the subagent cannot take them.
@@ -108,11 +226,27 @@ claude-envoy is the same design for Claude Code.
   A copy that comes while a subagent still saves the post goes back, also where the main agent follows the topic; each reader that already has the post takes no second copy.
   A subagent that ends before its store confirms the line gives the post up: it is answered `done`, and the log says so.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
-  A card that Oh My Pi takes back unwritten, at an abort, is handed over again, and one that it drops at a change of session goes back with that session.
+
+- A card that Oh My Pi has lost unwritten is handed over again at a heartbeat (`handBackWithdrawn` in `src/unwritten-frames.ts`), and one that it drops at a change of session goes back with that session.
+  An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and `isIdle()` does not tell of it.
+  `hasPendingMessages()` tells of it from `v19.9.0-sami.20270101-113110` on, so the heartbeat leaves the card there; an older Oh My Pi says that nothing waits.
+  So each card goes out under a tag (`hostTag`), and the heartbeat asks for that tag with `withdrawQueued()` before it hands the card again or gives it up.
+  A card that Oh My Pi gives back is handed again, and one that a run has taken stays there.
+  One that Oh My Pi no longer has is handed again where the session has no line of it: a `/clear`, for example, drops a waiting card.
+  Where the session has that line, the heartbeat settles the card as written, since Oh My Pi can save a line without an event for it.
+  A message and its corrected version have one tag, so a heartbeat asks for a tag once, and the line must be that of the same version.
+  The heartbeat asks for a person's typed message too, by the message's id, before it gives the message up for a new delivery.
+  A skill that Oh My Pi gives back is typed again at once, under the same claim and the same record that it has started, so it runs once and its person gets no message about it.
+  The heartbeat does not ask for any other typed command that has started: a second typing could run the command's own code twice, and only the copy that Oh My Pi still has can run.
+  An Oh My Pi without `withdrawsQueuedCards` drops the tag of a card and is asked for no typed message: it starts a waiting card's turn as soon as the run has ended, and a card that still waits once it is idle is handed again.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself.
   The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's line is saved, since a kill before that would lose the message and the word of its loss.
+  Oh My Pi's `pendingWork()` names the next deadline among the timers an extension makes with `ctx.setInterval` and `ctx.setTimeout`, and counts no plain timer (`src/session-timers.ts`).
+  So work that only keeps a registration or a view fresh runs on plain timers, each of which catches and logs its own error: the registry heartbeat, the plan reread and the context frame's trailing publish.
+  Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which on the native path the heartbeat also looks for, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
+  Each of these stops once nothing is owed, and at shutdown.
 
 - Oh My Pi lists a line, and gives it to the model, before its store holds it, so the plugin asks for the save itself, with `flushSyncThenConfirm()` of Oh My Pi's session manager.
   Oh My Pi's published types leave that function out, so an update can drop it without a word: a test on the pinned build guards it, and where it is missing each line counts as saved once it is written, which the plugin logs at its start.
@@ -139,6 +273,9 @@ claude-envoy is the same design for Claude Code.
   That notice waits for an idle host as every notice does, since a running turn would run one more model turn for it.
   A notice with a lasting id, such as that of an answer that Dispatch did not confirm, is saved before the host gets it and counts as shown only once its line is written: Oh My Pi writes the line later, and drops it from its queue when the session is left.
   Oh My Pi gives a journal no id, so the records name the session in that place.
+  Dispatch is told how many of the person's messages wait for the records, once one has waited 10 seconds, and again when that number changes (`packages/envoy-client/src/host/held-messages.ts`).
+  A message counts while its save waits (`heldByRecords`), while the coordinator's questions to the records wait for it (`waitsForRecords`), and while it waits in the coordinator's lane behind a message that waits for the records.
+  Only the live agent view reads that number, so no delivery waits for the report, and a refusal or a silence of Dispatch changes no delivery.
 
 - Startup imports completed legacy entries, follows, command receipts and Stop withdrawals on upgrade and after rollbacks, and keeps all handled identities for the conversation's lifetime without count eviction.
   The plugin marks its own command receipts with `host_records`, since takeover would otherwise take them for an older plugin's.
@@ -165,13 +302,32 @@ claude-envoy is the same design for Claude Code.
   A Stop during a read of an earlier process's attempt treats its outcome as unknown until Dispatch says what was accepted.
   That uncertainty affects the Stop only, so a never-accepted attempt can still be taken anew.
   A Stop that cancels the read releases the delivery lane while its reply waits, so later mail can show.
-  Once Oh My Pi queues an untagged card, the plugin cannot take that copy back, so the agent still reads it after a Stop.
+  A Stop takes back no card that Oh My Pi has queued under a random tag or under none, so the agent still reads that card after a Stop.
+  The turn that such a card then starts is a new one with an id of its own, and a second Stop ends it.
+  The promise of Oh My Pi's `abort()` resolves once the run has ended, and that settles the stopped turn (`interruptAgentStreamTurn` in `extensions/envoy.ts`).
+  The next run can start before that, and some modes of Oh My Pi give no promise, so the next `agent_start` settles a stopped turn too.
+  An `agent_end` that continues settles nothing, except where the run waits for background work (`awaitingAsyncWork`), since Oh My Pi can report the end of the stopped run before the Stop, as the next run starts, or after that.
+  A Stop is answered once its turn is settled and its withdrawals are saved.
+  An abort that throws or whose promise is rejected has failed: a later Stop is told so, and a run that goes on keeps its id.
   A Stop tells the person of each message that waits as such a card that the outcome is not known (`cardsStopped` in `src/unwritten-frames.ts`), once for each card, and its record then says `stop-not-known`.
   It leaves out a card that the conversation already holds.
   Where Dispatch is still asked for the message, its answer decides: an accepted message is taken back then, and the Stop's answer waits for it.
   That Stop is saved on the attempt at the press, so a kill before Dispatch's answer leaves the message taken back.
 
+- A person's card goes to Oh My Pi under the message with its attempt (`handledAttemptKey`) as its tag, so a Stop takes that card out of Oh My Pi's queue and leaves a comment, another agent's card and a notice there.
+  A card that no Stop and no take-back names goes out under a random tag (`newCardTag` in `src/host-records.ts`), which only the heartbeat asks for.
+  An Oh My Pi that keeps no tag on a card drops it without an error, so the plugin asks `withdrawsQueuedCards` on the session's context, and never a version number.
+  Without that member a card goes out untagged and stays in Oh My Pi's queue, its person is told nothing of a card that Oh My Pi wrote and no request carried, and an earlier attempt that the Stop withdrew is told at the next start.
+  A card that a run had taken and not written ends as a typed turn in that state does: its Stop is saved, and the Stop's answer does not name it.
+  The stopped run still writes such a card before it ends, so the card counts as shown and the agent reads it in the next turn.
+  Where the run ends without writing it, its person is told that the outcome is not known.
+  A person's card that Oh My Pi wrote while it was idle is in the conversation before a model request carries it, so a Stop before that request tells its person that the outcome is not known, and the record stays `conversation`.
+  `before_provider_request` says that a request carries it, and so does the model's answer, because the `devin-agent` transport sends no such event.
+  A card written during a run is not counted, because its line is written where the run makes its next request.
+
 - A Stop names a message as withdrawn only once the records hold the withdrawal of its newest attempt made up to the press, the one that Dispatch marks as not run, and no copy of that attempt has shown or still waits, since the person would otherwise read "not run" of words that the agent has.
+  Dispatch marks only that attempt, so once the withdrawals are saved and the Stop is answered, the plugin tells the person of each earlier attempt that it took back that the stop withdrew it.
+  Where Dispatch does not take those words, the next start sends the same ones, once, and saves nothing more.
   The same possible-repeat fact that adds the warning to a recovered card or typed Retry makes its Stop outcome `stop-not-known`.
   It stays unknown even where this process takes back its waiting copy before Pi gets it.
   A possible-repeat typed turn leaves the unwritten-turn list before its bounded Stop save, so idle heartbeats cannot answer it first.
@@ -184,13 +340,14 @@ claude-envoy is the same design for Claude Code.
   Where Dispatch gives no answer to that question, or refuses the session's sign-in, the message goes back, and the log gets one line for each session and cause (`returnsLog` in pi-shared's `src/stop-told.ts`).
   Where Dispatch refuses to say what a Stop told the person, nobody knows it, so the message neither runs nor shows and counts as a failed delivery, and after the last try the agent gets the notice of a message that was not shown.
   On a host without `withdrawQueued` a Stop takes no message back: it aborts the turn, and keeps a shell command from its start while that start is still being saved.
-  Oh My Pi's queue knows a message and not its attempts, so an attempt that a Stop withdrew leaves the turns that are found by message, and waits on its own until its person is told.
+  Oh My Pi's queue knows a typed message and not its attempts, so an attempt that a Stop withdrew leaves the turns that are found by message, and waits on its own until its person is told.
   Only the row of a turn that Oh My Pi was given and no longer queues can show what became of it at a Stop, so the person is told that its outcome is not known only where the journal holds no such row.
   That Stop is saved on the attempt before its person is told and before it is answered, since the session can be left before the row could come, and the message would then show on its return.
   Only a save that takes longer than `STOP_SAVE_WAIT_MS` ends later: the person is told and the Stop is answered before it.
   An idle heartbeat neither tells nor releases such a turn while its Stop is still being saved, and the save has the same limit as every other save of a Stop.
   It names at most `AGENT_STREAM_LIMITS.withdrawnMessages` messages, since Dispatch refuses the whole answer where the list is longer.
-  Each one past that number is saved as withdrawn too, so it does not run, and the next start of the session tells its person that the outcome is not known, as after a Stop whose answer was lost.
+  Each one past that number is saved as withdrawn too, so it does not run, and its person is told that the stop withdrew it.
+  Where Dispatch does not take those words, the next start tells its person that the outcome is not known, as after a Stop whose answer was lost, because the records do not say what the answer named.
 
 - A person's command goes through the shared records like every other message: it is saved as started before it runs, and one whose session leaves before that save is answered as not run.
   Whether it may run is decided at that save (`begin` in the shared delivery) and not when it came, since a copy can start, or a Stop can come, while it waits.
@@ -213,6 +370,9 @@ claude-envoy is the same design for Claude Code.
   The plugin takes none of them out of the listener's row, since it cannot know that nothing is owed any more (`packages/envoy-client/ARCHITECTURE.md`).
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
   A topic that is followed since later than that claim belongs to a claim that was not saved, so it ends at the start.
+  A topic that the agent or a person ended is none of these, although a role names it.
+  So the position drops it once the listener has confirmed the unfollow (`releasedFollows`), and a start leaves out each topic that the saved list owed then.
+  A follow that a move cut off is owed in the same way.
 
 - A registration names a role's topic for the first time only once the topic's start time is saved, whether the agent, the launch or the Legion plugin asked for the role.
   After a kill between the two, the listener would send posts of a topic that no saved position names, and the next start would take the topic as new and confirm them without showing.
@@ -230,17 +390,25 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi copies the whole list of entries for each call, so the records ask for it only once the journal's leaf has moved, and they find a card by the keys in its `details`, which loads no old card's text.
   Oh My Pi parses an older message's whole stored record to give its tag, so only a search for a message reads the tags.
 
-- Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
-  The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
-  So the extension declares, where the host offers `registerCarryRule`, that the record carries none of each kind the plugin writes or once wrote (`extensions/envoy.ts`, `src/carry-rules.ts`), and a new kind joins that list.
-  If the plugin registers a session reducer, or a host stops reading the whole session for it, these rules must be decided again from what each reader takes back.
-
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
   What a Stop told a person is read only through pi-shared's `src/stop-told.ts`, in claude-envoy too.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+
+- A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
+  A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.
+  Read means that the model has produced something after the line.
+  An answer that ended in an error does not count, nor does one that the program's stop cut off.
+  Oh My Pi shows such a stop by its entry `session_exit` before the answer, or by a fixed error text, which the next start also writes after a kill.
+  A turn that a person ended does count.
+  A `/clear` takes the lines before it out of the agent's view, so they bring no wake.
+  The check comes one second after the start's handlers, since Oh My Pi gives the start's own prompt after them, and that turn goes first.
+  Only the prompt of Legion's controller holds the wake back for longer, so in another session whose start takes more than that second, the wake can come before the prompt.
+  A run with a prompt of its own (`omp -p`) gets no wake, and a card that comes before the prompt starts no turn: Oh My Pi refuses a prompt during a turn, and the run would end without it.
+  Its prompt's turn reads those messages, and the next start wakes the agent for the ones that it did not.
+  Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
@@ -268,6 +436,14 @@ claude-envoy is the same design for Claude Code.
   The parent also routes ordinary topics to the main-thread conversations that follow them, and still takes the posts that a role's ended topic is owed.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
 
+- The topics of a running subagent stay with the session that started it, over each move of the process (`subagentTargets` in `extensions/envoy.ts`).
+  They count while that session or a fork of it is open.
+  A new session registers none of them.
+  On the relay path, the subagent is shown each post from the time away, once, after the return.
+  The subagent can follow a new topic while its parent's session or a fork of it is open; in any other session the call is refused.
+  An unsubscribe, a person's removal or a refusal of the same topic in a session where they do not count leaves the subagent's follow alone.
+  Where a subagent ends while they do not count, or a fork that registered its topics is left, a topic comes off that session's row only once that session is open again.
+
 - While the parent's registration holds a private address, an agent's message for it ends in the subagent's conversation or in its parent's, never in a silent `done` (`src/ended-subagent-mail.ts`).
   Only a subagent that cannot be woken, or that ended, loses its address: one that is attached and slow to answer keeps it, because the model of a worker thread answers later than the parent waits for the worker's reply, so the end of that wait is neither a stop nor a failure.
   The error of that wait carries the worker's later reply, because a stop that the worker reports then counts too.
@@ -285,12 +461,12 @@ claude-envoy is the same design for Claude Code.
   The warning is a line beginning `This may be a repeat` on a card or typed Retry, and a `repeat:` field with those words in an ended-subagent notice.
   The address is released only after a quiet time, within one unbroken connection, that is longer than the listener's longest wait before it sends a refused message again, because an edge listener has few messages out at once and a release drops those still behind them.
 
-- A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.
+- A Legion controller is told every event delivered to its conversation, on the native path from the moment that the program is one (`showsEveryEvent`); a person's Dispatch post to it is first checked against Dispatch's stored copy.
   Private record frames use the shared client's validated canonical interest matching for both the parent conversation and task subagents.
 
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
   A model request's card ages and failed replies, and a history page's handled deliveries and history start, are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
-  Before a main-loop request reads its branch, the walk of its cards' ages is advanced over what the branch gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readCardTimesAhead`): the first request after a resume would otherwise read every entry of a long session in one block.
+  Before a main-loop request reads its branch, the walks of its cards' ages and of its tools' start times are advanced over what the branch gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readCardTimesAhead`, `readToolStartsAhead`): the first request after a resume would otherwise read every entry of a long session in one block.
   A request whose host moved to another session while it waited on that walk writes nothing into the session the host moved to.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
@@ -321,7 +497,7 @@ claude-envoy is the same design for Claude Code.
   Each of the other three signs makes the statement `incomplete` without the session that was left, since those words do not come from it.
 
 - The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
-  The host's list proves nothing where the host left out a record that it could not parse, has not yet read the entries before the newest compaction, or has closed the session and emptied the list.
+  The host's list proves nothing where the host left out a record that it could not parse, refuses to give its entries, or has closed the session and emptied the list.
   A host that does not count the records it left out has its session's file read instead.
 
 - The parents' part comes from their session files, which the plugin reads itself.
@@ -354,8 +530,9 @@ claude-envoy is the same design for Claude Code.
   A page of a record that the store does not have yet, and a page of a session that has no file, says `incomplete`, also where the session says `none`: without a header, or a file to compare its parent with, nothing shows what the record brings.
   The session's id stands in no such list, and the session's own statement takes nothing over from a subagent, whose result reaches it as a message.
   Every subagent's record has a `session_init` and is named for the agent, so neither counts against the record itself, and both still count against a parent behind it.
-  Oh My Pi copies a consulted session (`seance`) whole into the record, and the header names it twice: by its id as `parentSession` and by its path as `seanceSource`.
-  A record that moves to a file of its own can get the session as its `parentSession` and keeps `seanceSource`, so where the two differ the page says `incomplete` and names the consulted session.
+  A stored record can be that of a subagent that ran on another session (`seance`).
+  It holds that session whole, and its header names the session twice: by its id as `parentSession` and by its path as `seanceSource`.
+  Such a record that moved to a file of its own can have the session as its `parentSession` and keeps `seanceSource`, so where the two differ the page says `incomplete` and names the consulted session.
   The statement belongs to the read that gave the page its rows and is made when the page is, so a record that is replaced in between never puts its statement on the old rows.
   The files behind a record are read once for as long as the record is held, since a consulted session can be long, and again when the session's id or its file changes, since the record's parent is compared with both.
 
@@ -364,6 +541,13 @@ claude-envoy is the same design for Claude Code.
 
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
   agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
+
+- While turn admission is closed (`src/admission-socket.ts`), no Envoy code starts a turn, and neither path answers a message that arrived after the close.
+  The relay's `ConsumerDelivery` holds those frames without `received`, `done` or `nak`, so the listener's consumer does not move past them; a frame taken before the close may still settle.
+  On the native path envoy-client's mail host holds the messages (`turnAdmission`, "Session mail host" in its `ARCHITECTURE.md`), and Envoy keeps each of them open.
+  A session that moves between the paths meanwhile leaves its held messages to the other path, which holds them too.
+  Every other Envoy turn start (a card wake, an ask self-check or reminder, a failure notice, a subagent revival, a hand-back of a card that starts a turn) waits in the gate until `open`, and counts as busy meanwhile.
+  Only the top-level session serves the socket; each subagent session's instance reports its own host work to it over one `BroadcastChannel` (`src/actor-work.ts`), and a subagent that does not answer makes the answer an error, never idle.
 
 ## Build and deploy
 

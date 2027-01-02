@@ -1,11 +1,41 @@
-import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { useDelayedFocus } from "../../../components/reader-acts";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearanceAround } from "../../../theme/shell-classes";
 import { PageButton } from "../PageButton";
 import { CONTROL_LABELS } from "../page-words";
 
 export const FailedLineLeaves = createContext<(() => void) | undefined>(undefined);
+
+export function useRetryFocus(following: string) {
+  const acts = useRef<AbortController | undefined>(undefined);
+  const armedFor = useRef<string | undefined>(undefined);
+  const watch = useDelayedFocus();
+  const retry = useCallback(() => {
+    acts.current?.abort();
+    armedFor.current = following;
+    acts.current = watch(() => false);
+  }, [following, watch]);
+  useLayoutEffect(
+    () => () => {
+      if (armedFor.current !== following) return;
+      acts.current?.abort();
+      acts.current = undefined;
+      armedFor.current = undefined;
+    },
+    [following]
+  );
+  return [armedFor.current === following ? acts : undefined, retry] as const;
+}
 
 export interface FailedReadLineProps {
   failure?: number;

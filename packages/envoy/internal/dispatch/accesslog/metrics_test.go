@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -305,6 +306,23 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			t.Fatalf("the download that sent no byte was observed under 2xx:\n%s", rig.registry.Text(RequestDurationMetric))
 		}
 	})
+	for _, stream := range []struct{ name, header, value string }{
+		{"an event stream", "Content-Type", "text/event-stream"},
+		{"a download", "Content-Disposition", "attachment"},
+	} {
+		t.Run(stream.name+" whose first byte comes after the read deadline is a 5xx, as the 503 its client gets", func(t *testing.T) {
+			rig := newObservedRig()
+			ctx, end := context.WithCancelCause(context.Background())
+			end(ErrReadDeadline)
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/late", nil).WithContext(ctx), "/late", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(stream.header, stream.value)
+				w.WriteHeader(http.StatusOK)
+				rig.clock.Advance(20 * time.Millisecond)
+				_, _ = io.WriteString(w, "the first byte")
+			})
+			requireObserved(t, rig.registry, http.MethodGet, "/late", "5xx", 0.02)
+		})
+	}
 	t.Run("an unmatched path is route unmatched, and an unmounted method is other", func(t *testing.T) {
 		rig := newObservedRig()
 		for _, method := range []string{"BREW", http.MethodGet} {
@@ -362,6 +380,39 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			t.Fatalf("an unobserved request was observed:\n%s", text)
 		}
 	})
+}
+
+func TestADryRunIsObservedAndLoggedApartFromItsRoute(t *testing.T) {
+	rig, logged := newObservedRig(), capture(t)
+	const route = "/api/v2/issues/{key}/asks"
+	serve := func(handler http.HandlerFunc) string {
+		t.Helper()
+		before := len(accesslogtest.Lines(logged.String()))
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v2/issues/ACME-1/asks", nil), route, handler)
+		return strings.Join(accesslogtest.Lines(logged.String())[before:], "\n")
+	}
+	tried := serve(func(w http.ResponseWriter, r *http.Request) {
+		NoteDryRun(r.Context())
+		rig.clock.Advance(4 * time.Second)
+		NoteComparison(r.Context(), []slog.Attr{slog.Int64("search_ms", 700)})
+		w.WriteHeader(http.StatusOK)
+	})
+	requireObserved(t, rig.registry, http.MethodPost, route+"?dry_run=true", "2xx", 4)
+	for _, field := range []string{`"route":"` + route + `"`, `"dry_run":true`, `"search_ms":700`, `"elapsed_ms":4000`} {
+		if !strings.Contains(tried, field) {
+			t.Errorf("the line of a dry run lacks %s: %s", field, tried)
+		}
+	}
+	if _, found := requestSeries(t, rig.registry, http.MethodPost, route, "2xx"); found {
+		t.Error("the dry run is observed under its route too")
+	}
+	created := serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) })
+	for _, field := range []string{"dry_run", "search_ms"} {
+		if strings.Contains(created, field) {
+			t.Errorf("the line of a create holds %s: %s", field, created)
+		}
+	}
+	requireObserved(t, rig.registry, http.MethodPost, route, "2xx", 0)
 }
 
 // Once a method, route and status class has a series, observing another request in it allocates

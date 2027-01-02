@@ -104,6 +104,35 @@ func observeExcerptLoop(t *testing.T, service *Service) <-chan excerptWait {
 	return waits
 }
 
+func TestAFailedWalkForStaleExcerptsIsMadeAgainWithoutAWake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	createDocument(t, database, "# First")
+	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Clock = fake
+	service := newSeamService(t, deps)
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+			t.Fatalf("rename %s, which the walk alone reads, to %s: %v", from, to, err)
+		}
+	}
+	rename("artifacts", "artifacts_away")
+	waits := observeExcerptLoop(t, service)
+	retry := fake.Now().Add(referenceExcerptSchedule.retryBase)
+	failed := testwait.Receive(t, "the wait after the failed walk", waits)
+	rename("artifacts_away", "artifacts")
+	if !failed.armed || !failed.at.Equal(retry) {
+		t.Fatalf("after a failed walk the excerpt loop waits at %+v, want its next try at %v", failed, retry)
+	}
+	requireDueAt(t, fake, "the next try of the walk", retry)
+	fake.Advance(time.Nanosecond)
+	if done := testwait.Receive(t, "the wait after the walk's next try", waits); done.armed {
+		t.Errorf("after a walk that ended the excerpt loop waits at %+v, want no remaining work", done)
+	}
+}
+
 func TestADocumentTheExcerptReconciliationCannotDeferIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -186,6 +215,15 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 			break
 		}
 		fake.Advance(time.Nanosecond)
+	}
+	if _, err := database.Pool.Exec(ctx, `update reference_excerpt_backoff set attempts = 20 where artifact_id = $1`, failing); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(time.Nanosecond)
+	report := testwait.Receive(t, "the excerpt loop's wait after many attempts", waits)
+	earliest, latest := fake.Now().Add(6*time.Hour), fake.Now().Add(7*time.Hour+12*time.Minute)
+	if !report.armed || report.at.Before(earliest) || report.at.After(latest) {
+		t.Fatalf("after many attempts the excerpt loop reports %+v, want a timer in [%v, %v]", report, earliest, latest)
 	}
 	if !isOwed(t, database, failing) {
 		t.Fatal("the failing document's mention is no longer owed")

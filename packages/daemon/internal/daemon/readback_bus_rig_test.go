@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,14 +17,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -82,83 +79,6 @@ func (r *busRig) restart(between func()) {
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
 	r.boot()
-}
-
-type busArchitect struct {
-	root, session, secret string
-}
-
-func (r *busRig) architectClaim(key string) {
-	r.t.Helper()
-	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
-		Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(r.t)),
-	}); err != nil {
-		r.t.Fatalf("record the architect's unfinished launch on %s: %v", key, err)
-	}
-	writePrompt(r.t, r.cfg, token)
-}
-
-func (r *busRig) registerArchitect(key string) busArchitect {
-	t := r.t
-	t.Helper()
-	token, err := claim.NewToken(r.project, key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "the launch of "+string(token), func() bool {
-		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
-		})
-	})
-	launch := lastLaunch(t, r.rt, token)
-	dialShim(t, r.built.address, launch.BootToken)
-	session := "ses_" + strings.ToLower(strings.ReplaceAll(key, "-", "_"))
-	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s = %d %s, want 200", token, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration of %s: %v", token, err)
-	}
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
-	}
-	return busArchitect{root: key, session: session, secret: registered.Secret}
-}
-
-func (r *busRig) registerGate(t *testing.T, architect busArchitect, body map[string]any) (int, string) {
-	t.Helper()
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: architect.root, Issue: architect.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(answer, &granted); err != nil {
-		t.Fatalf("decode the grant: %v", err)
-	}
-	call := maps.Clone(body)
-	call["grantId"], call["issue"] = granted.GrantID, architect.root
-	status, answer = r.d.request(http.MethodPost, "/legion/v1/gates/register", call, false)
-	if status == http.StatusOK {
-		return status, ""
-	}
-	var failure api.Failure
-	if err := json.Unmarshal(answer, &failure); err != nil {
-		t.Fatalf("decode register_gate's refusal %s: %v", answer, err)
-	}
-	return status, failure.Code
 }
 
 func (r *busRig) seed(what string, body func(ctx context.Context, tx pgx.Tx) error) {
@@ -378,6 +298,33 @@ func dispatchHandled(t *testing.T, js jetstream.JetStream, project string, seq u
 		consumer, err := stream.Consumer(ctx, name)
 		return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
 	})
+}
+
+// dispatchAcknowledged waits until the Dispatch reader acknowledges the message that publish sends.
+// It does not wait for earlier messages: the reader returns an event of a busy issue with a growing delay.
+func dispatchAcknowledged(t *testing.T, js jetstream.JetStream, project string, publish func() uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	reader := "legion-go-" + project + "-dispatch"
+	answers, err := js.Conn().SubscribeSync("$JS.ACK.ENVOY_NOTIFICATIONS." + reader + ".>")
+	if err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", reader, err)
+	}
+	defer func() { _ = answers.Unsubscribe() }()
+	if err := js.Conn().FlushWithContext(ctx); err != nil {
+		t.Fatalf("watch the acknowledgements of %s: %v", reader, err)
+	}
+	seq := strconv.FormatUint(publish(), 10)
+	for {
+		answer, err := answers.NextMsgWithContext(ctx)
+		if err != nil {
+			t.Fatalf("%s did not acknowledge stream message %s: %v", reader, seq, err)
+		}
+		// $JS.ACK.<stream>.<reader>.<delivery count>.<stream sequence>.<consumer sequence>.<time>.<pending>
+		if tokens := strings.Split(answer.Subject, "."); len(tokens) == 9 && tokens[5] == seq && string(answer.Data) == "+ACK" {
+			return
+		}
+	}
 }
 
 func (r *busRig) processed(id int64) bool {

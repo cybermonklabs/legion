@@ -7,13 +7,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/definitions", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/definitions", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
@@ -25,8 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
 			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
 			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
-			"and its use are stored, without waiting for the model. The initial read has state defining; read its " +
-			"draft with GET /definitions/{id}/stream and its final result (defined or failed) with GET /definitions/{id}. " +
+			"and its use are stored, without waiting for the model. The initial read has state defining; GET " +
+			"/definitions/{id} streams its draft and reads its final result (defined or failed). " +
 			"The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
@@ -49,16 +52,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
-		Handler:     (&Server{Server: s}).createDefinition,
+		Recovery:    core.RecoverableWrite[core.DefinitionRecovery]{Write: (&Server{Server: s}).createDefinition, Replay: (&Server{Server: s}).replayDefinition}.On(s),
 		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.DefineInput{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: core.DefinitionRead{}},
-		Scope:  core.ScopeSessionForAPI,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDefinition),
+		Resource:    "definitions", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: graphkit.DefineInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
+		Scope: routing.ScopeSession,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, core.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
+			definitionInputRefusal, definedAskRefusal, core.DocumentMissingRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
 	}
 })

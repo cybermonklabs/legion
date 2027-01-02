@@ -39,7 +39,9 @@ export const legionRoleStaysText = (role: string): string =>
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +
-  `It is \`gone\` after more than an hour or if it has no registration. ${UNRESPONSIVE_RULE}`;
+  "It is `gone` after more than an hour or if it has no registration. " +
+  "The listener can return `unresponsive` past that hour if the session's plugin answers its probe. " +
+  `Use the session status the listener returns, not your own age calculation from \`last_seen\`. ${UNRESPONSIVE_RULE}`;
 
 const DELIVERY_CONTRACT = "Use `at` for freshness, not to order deliveries across topics.";
 
@@ -65,7 +67,7 @@ export const PUBLISHED_DELIVERY =
   "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
   "and `notifications.legion.<project>.input.v1.`. " +
   "It refuses every topic under `notifications.envoy.`, where Envoy's own programs write. " +
-  "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
+  "It refuses a topic in which a part between two dots is empty or holds `*`, `>`, white space or a control character. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))
@@ -83,7 +85,7 @@ const TOPIC_GUIDE =
   "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
   "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
-  "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
+  "- GitHub: in owner, repository, branch, tag and workflow file names, write `_` for each dot, `*`, `>`, white space and control character. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
   "The base topic carries lifecycle events, such as `opened`, `synchronize`, `closed` and `dequeued`. " +
@@ -92,7 +94,12 @@ const TOPIC_GUIDE =
   "The other topics end in `.comment`, `.review`, `.mention`, `.checks` or `.merge_state`.\n" +
   "- Checks: wait for `.checks` with the commit's `sha`. For the same `sha`, an event with " +
   '`superseded_settlement: "true"` updates an earlier settlement. ' +
-  "Read failing check names and URLs in the event and each latest run in `check_runs`. " +
+  "Read each run by its own ID in `check_run_details`, same-named runs included, with its `group` and `disposition`. " +
+  "`run_counts` counts them, `failing_checks` links the current failed ones and `superseded_run_ids` names replaced ones. " +
+  "Report all passed only if that list is readable, not empty and holds only `current` runs in the `passed` group. " +
+  "If the list is missing, empty or unreadable, the result is unknown. An `unresolved` run makes it incomplete. " +
+  "Keep a run you hold for that commit until a settlement lists its ID or names it in `superseded_run_ids`. " +
+  "`check_runs` and the status groups hold one run per name and can hide a failure. " +
   "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
   "Keep a context when the next settlement omits it. " +
   "Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +
@@ -100,14 +107,17 @@ const TOPIC_GUIDE =
   "Read `head_sha` and `base_ref` to identify the conflict.\n" +
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
-  "`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
+  "To wait for one workflow run of a pull request, subscribe to `github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` " +
+  "and read `run_id`, `run_attempt`, `head_sha` and `conclusion`. " +
+  "Only a topic that names `pr_workflow` receives these runs: the pull request family above and a repository-wide wildcard do not. " +
   "If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
   "The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
   "A repository-wide wildcard alone does not receive CI copies.\n" +
   "- Dispatch: use `dispatch.issue.<PROJECT>.<KEY>.>` for issue events, `dispatch.document.<PROJECT>.<slug>.>` " +
   "for document events and `dispatch.project.<PROJECT>.>` for project events. " +
-  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded` and `step.recorded`, not issue events. " +
-  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state.\n" +
+  "`dispatch.record.<PROJECT>.<KEY>.>` carries `plan.recorded`, `step.recorded`, and `milestone.recorded`. " +
+  "Only the Legion controller displays these quiet deliveries. Read `GET /api/v2/issues/<KEY>/steps` for the run state " +
+  "and `GET /api/v2/issues/<KEY>?include=milestones` for milestones.\n" +
   "- Other topics: `slack.<team>.<channel>.message|mention`, " +
   "`slack.<team>.<channel>.thread.<ts>.message|mention`, `ghostwispr.<session>.<kind>`, " +
   "`whatsapp.<phone>.<jid>.<kind>` and `envoy.exceptions.<original-topic>`. " +
@@ -400,6 +410,8 @@ export function sendConfirmationText(
     readonly duplicate: boolean;
   } & SendTargetState
 ): string {
+  const forRecipient = result.recipient === "" ? "" : ` for ${result.recipient}`;
+  const toRecipient = result.recipient === "" ? "" : ` to ${result.recipient}`;
   if (result.state === "stopped" || result.state === "no_receiver") {
     const seen =
       result.lastSeen === undefined ? "" : ` (last seen ${lastSeenText(result.lastSeen)})`;
@@ -408,12 +420,12 @@ export function sendConfirmationText(
         ? `the session is stopped${seen}; if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, it gets the message`
         : `the session runs but takes no message into its conversation now; the message is stored, and if the session takes messages within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, it gets the message`;
     if (result.duplicate) {
-      return `queued once for ${result.recipient}: ${STORED_ONCE}; ${waits}`;
+      return `queued once${forRecipient}: ${STORED_ONCE}; ${waits}`;
     }
-    return `queued ${result.envelope.event_id} for ${result.recipient}: ${waits}`;
+    return `queued ${result.envelope.event_id}${forRecipient}: ${waits}`;
   }
   if (result.duplicate) {
-    return `sent to ${result.recipient} once: ${STORED_ONCE}`;
+    return `sent${toRecipient} once: ${STORED_ONCE}`;
   }
   const since =
     result.lastSeen === undefined ? "" : ` since ${new Date(result.lastSeen).toISOString()}`;
@@ -421,7 +433,7 @@ export function sendConfirmationText(
     result.recipientState === "unresponsive"
       ? `unresponsive${since}, so it is stored until that session answers; ${UNRESPONSIVE_RULE}`
       : result.recipientState;
-  return `sent ${result.envelope.event_id} to ${result.recipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
+  return `sent ${result.envelope.event_id}${toRecipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
 }
 
 const KEY_TAKEN_AGAIN = {

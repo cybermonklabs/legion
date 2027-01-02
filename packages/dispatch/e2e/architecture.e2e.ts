@@ -16,6 +16,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests, watchTableChunk } from "./traffic";
 import { asUser } from "./users";
@@ -65,6 +66,62 @@ async function seedArchitecture() {
   await patchIssue(contract.key, { components: { ids: ["api"], mode: "explicit" } });
   await patchIssue(hire.key, { components: { mode: "none", reason: "hiring, not code" } });
   return { child, contract, hire, login, loose, shipped };
+}
+
+async function arrowDrawing(
+  item: Locator,
+  toward: "component" | "dependency"
+): Promise<{ pointsToward: boolean; strokeStyle: string } | null> {
+  const arrow = item.locator('svg[aria-hidden="true"]');
+  await expect(arrow).toBeVisible();
+  return arrow.evaluate((svg, toward) => {
+    const minimumSpan = svg.getBoundingClientRect().width / 2;
+    const strokes = Array.from(
+      svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
+    ).filter((shape) => {
+      for (let node: Element | null = shape; node; node = node.parentElement) {
+        if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return false;
+      }
+      const style = getComputedStyle(shape);
+      return (
+        style.visibility === "visible" &&
+        style.stroke !== "none" &&
+        Number.parseFloat(style.strokeWidth) > 0 &&
+        Number.parseFloat(style.strokeOpacity) > 0
+      );
+    });
+    const shaft = strokes.find((shape) => shape.getBoundingClientRect().width > minimumSpan);
+    const link = svg.closest("li")?.querySelector("a");
+    if (!shaft || !link) return null;
+    const end = shaft.getBoundingClientRect();
+    const distance = link.getBoundingClientRect().left - end.right;
+    const tip = toward === "dependency" ? end.right : end.left;
+    const inward = toward === "dependency" ? -1 : 1;
+    const center = end.top + end.height / 2;
+    const pointsToward =
+      distance >= 0 &&
+      distance < minimumSpan &&
+      strokes.some((shape) => {
+        const transform = shape.getScreenCTM();
+        if (!transform) return false;
+        const length = shape.getTotalLength();
+        const points = Array.from({ length: 25 }, (_, index) =>
+          shape.getPointAtLength((index * length) / 24).matrixTransform(transform)
+        );
+        const hasTip = points.some(({ x, y }) => Math.abs(x - tip) < 1 && Math.abs(y - center) < 1);
+        const upperWing = points.some(({ x, y }) => (x - tip) * inward > 1 && y < center - 1);
+        const lowerWing = points.some(({ x, y }) => (x - tip) * inward > 1 && y > center + 1);
+        return hasTip && upperWing && lowerWing;
+      });
+    const style = getComputedStyle(shaft);
+    const width = Number.parseFloat(style.strokeWidth);
+    const hasLongDashes = style.strokeDasharray
+      .split(/[\s,]+/)
+      .some((length, index) => index % 2 === 0 && Number.parseFloat(length) > width);
+    const strokeStyle =
+      style.strokeDasharray === "none" ? "solid" : hasLongDashes ? "dashed" : "dotted";
+    return { pointsToward, strokeStyle };
+  }, toward);
 }
 
 function row(page: Page, title: string): Locator {
@@ -195,6 +252,52 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
   }
 });
 
+for (const [width, height] of [
+  [1280, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): the model and its six issues, then the page opened with a mouse and by touch.
+  test(`at ${width} px the fold of a component's done work is ${height} px high with its triangle first, and by touch it and each issue's fold take a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    await seedArchitecture();
+    for (const hasTouch of [false, true]) {
+      const context = await asUser(browser, "alice", {
+        hasTouch,
+        viewport: { height: 900, width },
+      });
+      try {
+        const page = await context.newPage();
+        await page.goto("/projects/CORE/architecture?component=web");
+        const details = page.getByTestId("component-details");
+        const fold = details.getByRole("button", { name: /^(Show|Hide) 1 done$/ });
+        const triangle = fold.locator("svg");
+        for (const [name, turn] of [
+          ["Show 1 done", "none"],
+          ["Hide 1 done", "90deg"],
+        ] as const) {
+          const where = `${name} at ${width} px ${hasTouch ? "by touch" : "with a mouse"}`;
+          await expect(fold, where).toHaveText(name);
+          await expect(triangle, where).toHaveCSS("rotate", turn);
+          const face = await fold.boundingBox();
+          expect(face?.height, where).toBe(height);
+          const mark = await triangle.boundingBox();
+          expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+          if (hasTouch) {
+            await expectClearPresses(
+              details.getByRole("button", { name: /^((Show|Hide) 1 done|Expand children of .*)$/ }),
+              where
+            );
+          }
+          if (name === "Show 1 done") await fold.click();
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  });
+}
+
 // SLOW(>=2s): import the model, then follow two dependencies and return at desktop and narrow widths.
 test("Component dependency diagram shows and follows build and runtime arrows", async ({
   browser,
@@ -254,60 +357,10 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
         await kindLabel.getAttribute("id")
       );
 
-      const arrow = target.locator('svg[aria-hidden="true"]');
-      await expect(arrow).toBeVisible();
-      const drawing = await arrow.evaluate((svg) => {
-        const minimumSpan = svg.getBoundingClientRect().width / 2;
-        const strokes = Array.from(
-          svg.querySelectorAll<SVGGeometryElement>("path, line, polyline, polygon")
-        ).filter((shape) => {
-          for (let node: Element | null = shape; node; node = node.parentElement) {
-            if (Number.parseFloat(getComputedStyle(node).opacity) === 0) return false;
-          }
-          const style = getComputedStyle(shape);
-          return (
-            style.visibility === "visible" &&
-            style.stroke !== "none" &&
-            Number.parseFloat(style.strokeWidth) > 0 &&
-            Number.parseFloat(style.strokeOpacity) > 0
-          );
-        });
-        const shaft = strokes.find((shape) => shape.getBoundingClientRect().width > minimumSpan);
-        const target = svg.closest("li")?.querySelector("a");
-        if (!shaft || !target) return null;
-        const end = shaft.getBoundingClientRect();
-        const distance = target.getBoundingClientRect().left - end.right;
-        const pointsTowardTarget =
-          distance >= 0 &&
-          distance < minimumSpan &&
-          strokes.some((shape) => {
-            const transform = shape.getScreenCTM();
-            if (!transform) return false;
-            const length = shape.getTotalLength();
-            const points = Array.from({ length: 25 }, (_, index) =>
-              shape.getPointAtLength((index * length) / 24).matrixTransform(transform)
-            );
-            const center = end.top + end.height / 2;
-            const hasTip = points.some(
-              ({ x, y }) => Math.abs(x - end.right) < 1 && Math.abs(y - center) < 1
-            );
-            const upperWing = points.some(({ x, y }) => x < end.right - 1 && y < center - 1);
-            const lowerWing = points.some(({ x, y }) => x < end.right - 1 && y > center + 1);
-            return hasTip && upperWing && lowerWing;
-          });
-        const style = getComputedStyle(shaft);
-        const width = Number.parseFloat(style.strokeWidth);
-        const hasLongDashes = style.strokeDasharray
-          .split(/[\s,]+/)
-          .some((length, index) => index % 2 === 0 && Number.parseFloat(length) > width);
-        const strokeStyle =
-          style.strokeDasharray === "none" ? "solid" : hasLongDashes ? "dashed" : "dotted";
-        return { strokeStyle, pointsTowardTarget };
-      });
-      expect(drawing, `${kind} arrow points at ${title} and shows its kind`).toEqual({
-        strokeStyle: kind === "runtime" ? "dashed" : "solid",
-        pointsTowardTarget: true,
-      });
+      expect(
+        await arrowDrawing(target, "dependency"),
+        `${kind} arrow points at ${title} and shows its kind`
+      ).toEqual({ pointsToward: true, strokeStyle: kind === "runtime" ? "dashed" : "solid" });
     }
 
     await diagram.screenshot({ path: testInfo.outputPath("dependency-diagram-1280.png") });
@@ -348,7 +401,8 @@ test("Component dependency diagram shows and follows build and runtime arrows", 
     await expect(apiHeading).toBeFocused();
     await expect(apiHeading).toBeInViewport();
     await expect(details.getByText("Nothing", { exact: true })).toBeVisible();
-    await expect(details.getByRole("figure")).toHaveCount(0);
+    await expect(details.getByRole("figure", { name: "API depends on" })).toHaveCount(0);
+    await expect(details.getByRole("figure", { name: "API is used by" })).toBeVisible();
 
     await page.goBack();
     await expect(page).toHaveURL(`${architecture}?component=web`);
@@ -457,6 +511,79 @@ for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
     }
   });
 }
+
+// SLOW(>=2s): imports a model, then follows four dependency links by key and by mouse, going Back after each.
+test("a component's Used by draws each dependent with an arrow into the component; Enter opens a dependent and Back returns the focus to its link in the same list", async ({
+  browser,
+}) => {
+  await importArchitectureModel({
+    ...model,
+    "api.md":
+      "---\ntitle: API\nparent: platform\ndepends_on: {worker: runtime}\n---\nThe HTTP surface.\n",
+    "worker.md":
+      "---\ntitle: Worker\nparent: platform\ndepends_on: {api: runtime}\n---\nThe queue.\n",
+  });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  const page = await context.newPage();
+  const architecture = "/projects/CORE/architecture";
+  try {
+    await page.goto(`${architecture}?component=api`);
+    const details = page.getByTestId("component-details");
+    const heading = (name: string) => details.getByRole("heading", { exact: true, level: 2, name });
+    await expect(heading("API")).toBeVisible();
+    const usedBy = details
+      .getByRole("figure", { exact: true, name: "API is used by" })
+      .getByRole("list", { exact: true, name: "API is used by" });
+    const dependsOn = details
+      .getByRole("figure", { exact: true, name: "API depends on" })
+      .getByRole("list", { exact: true, name: "API depends on" });
+    const item = (list: Locator, title: string) =>
+      list
+        .getByRole("listitem")
+        .filter({ has: page.getByRole("link", { exact: true, name: title }) });
+    for (const { kind, title } of [
+      { kind: "build", title: "Web" },
+      { kind: "runtime", title: "Worker" },
+    ]) {
+      const dependent = item(usedBy, title);
+      await expect(dependent).toHaveCount(1);
+      await expect(dependent.getByText(new RegExp(`^${kind}$`, "i"))).toBeVisible();
+      expect(
+        await arrowDrawing(dependent, "component"),
+        `${title}'s ${kind} arrow points into API`
+      ).toEqual({ pointsToward: true, strokeStyle: kind === "runtime" ? "dashed" : "solid" });
+    }
+    expect(await arrowDrawing(item(dependsOn, "Worker"), "dependency")).toEqual({
+      pointsToward: true,
+      strokeStyle: "dashed",
+    });
+
+    for (const { list, name, title } of [
+      { list: usedBy, name: "Used by", title: "Web" },
+      { list: usedBy, name: "Used by", title: "Worker" },
+      { list: dependsOn, name: "Depends on", title: "Worker" },
+    ]) {
+      const link = item(list, title).getByRole("link", { exact: true, name: title });
+      await link.focus();
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(`${architecture}?component=${title.toLowerCase()}`);
+      await expect(heading(title)).toBeFocused();
+      await page.goBack();
+      await expect(page).toHaveURL(`${architecture}?component=api`);
+      await expect(link, `Back from ${title} under ${name} focuses that link`).toBeFocused();
+    }
+
+    await item(usedBy, "Web").getByRole("link", { exact: true, name: "Web" }).click();
+    await expect(page).toHaveURL(`${architecture}?component=web`);
+    await expect(heading("Web")).toBeVisible();
+    await expect(details.getByRole("figure", { exact: true, name: "Web is used by" })).toHaveCount(
+      0
+    );
+    await expect(details.getByText("Used by", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
 
 test("the architecture reason box writes a line on Enter and saves on Ctrl/Cmd+Enter", async ({
   browser,
@@ -600,7 +727,7 @@ test("a components write that settles after a live update took away the control 
 });
 
 // SLOW(>=2s): two sources imported before the page draws, one of them twice, then a refresh of each, one after the other
-test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line, and no tap on a total or a Refresh lands on the chip under it", async ({
+test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch area refreshes that source, not the one on the next line; at 1440 px and at 820 px, no tap on a total or a Refresh lands on the chip under it", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -627,83 +754,96 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
     "legion/arch": { contents: "read", files: model, installation_id: 101 },
   });
   expect((await syncArchitectureSource("CORE", "acme/infra")).last_error).toBeNull();
-  const context = await asUser(browser, "alice", {
-    hasTouch: true,
-    viewport: { height: 900, width: 1440 },
-  });
-  const page = await context.newPage();
+  for (const { taps, width } of [
+    { taps: true, width: 1440 },
+    { taps: false, width: 820 },
+  ]) {
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    const page = await context.newPage();
 
-  try {
-    await page.goto("/projects/CORE/architecture");
-    const upper = page.getByRole("button", { exact: true, name: "Refresh legion/arch" });
-    const lower = page.getByRole("button", { exact: true, name: "Refresh acme/infra" });
-    for (const { from, link, repo } of [
-      { from: 20, link: upper, repo: "legion/arch" },
-      { from: -20, link: lower, repo: "acme/infra" },
-    ]) {
-      await expect(upper).not.toHaveAttribute("aria-disabled");
+    try {
+      await page.goto("/projects/CORE/architecture");
+      const upper = page.getByRole("button", { exact: true, name: "Refresh legion/arch" });
+      const lower = page.getByRole("button", { exact: true, name: "Refresh acme/infra" });
+      if (taps) {
+        for (const { from, link, repo } of [
+          { from: 20, link: upper, repo: "legion/arch" },
+          { from: -20, link: lower, repo: "acme/infra" },
+        ]) {
+          await expect(upper).not.toHaveAttribute("aria-disabled");
+          await expect(lower).not.toHaveAttribute("aria-disabled");
+          const [box, above, below] = await Promise.all(
+            [link, upper, lower].map(async (each) => {
+              const bounds = await each.boundingBox();
+              if (bounds === null) throw new Error("a Refresh is not drawn");
+              return bounds;
+            })
+          );
+          expect(below.y, "acme/infra is on the line under legion/arch").toBeGreaterThan(above.y);
+          const left = Math.max(above.x, below.x);
+          const right = Math.min(above.x + above.width, below.x + below.width);
+          expect(right, "the two Refresh links stand over one another").toBeGreaterThan(left);
+          expect(Math.abs(from), "the tap is outside the link's own box").toBeGreaterThan(
+            box.height / 2
+          );
+          const asked = page.waitForRequest(
+            (request) =>
+              request.method() === "POST" &&
+              request.url().endsWith("/api/v2/projects/CORE/architecture-syncs")
+          );
+          await page.touchscreen.tap((left + right) / 2, box.y + box.height / 2 + from);
+          const request = await asked;
+          expect(
+            request.postDataJSON(),
+            `at ${width} px a tap ${from} px from the middle of ${repo}'s`
+          ).toEqual({
+            repos: [repo],
+          });
+          await request.response();
+        }
+      }
+
+      const totals = page.getByTestId("architecture-scope");
+      const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
       await expect(lower).not.toHaveAttribute("aria-disabled");
-      const [box, above, below] = await Promise.all(
-        [link, upper, lower].map(async (each) => {
-          const bounds = await each.boundingBox();
-          if (bounds === null) throw new Error("a Refresh is not drawn");
-          return bounds;
-        })
+      const overChip = await lower.evaluate(
+        (link, under) => {
+          if (under === null) throw new Error("the chip is not drawn");
+          const own = link.getBoundingClientRect();
+          const other = under.getBoundingClientRect();
+          link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
+          const moved = link.getBoundingClientRect();
+          const below = under.getBoundingClientRect();
+          return moved.bottom <= below.top && moved.left < below.right && moved.right > below.left;
+        },
+        await chip.elementHandle()
       );
-      expect(below.y, "acme/infra is on the line under legion/arch").toBeGreaterThan(above.y);
-      const left = Math.max(above.x, below.x);
-      const right = Math.min(above.x + above.width, below.x + below.width);
-      expect(right, "the two Refresh links stand over one another").toBeGreaterThan(left);
-      expect(Math.abs(from), "the tap is outside the link's own box").toBeGreaterThan(
-        box.height / 2
-      );
-      const asked = page.waitForRequest(
-        (request) =>
-          request.method() === "POST" &&
-          request.url().endsWith("/api/v2/projects/CORE/architecture-syncs")
-      );
-      await page.touchscreen.tap((left + right) / 2, box.y + box.height / 2 + from);
-      const request = await asked;
-      expect(request.postDataJSON(), `a tap ${from} px from the middle of ${repo}'s`).toEqual({
-        repos: [repo],
+      expect(overChip, `at ${width} px the Refresh stands over the chip`).toBe(true);
+      expect(
+        await designFindings(page, '[aria-label="Refresh acme/infra"]', "presses"),
+        `at ${width} px a Refresh that stands over the chip takes every press on its 44 px square`
+      ).toEqual([]);
+      await totals.evaluate((line) => {
+        line.style.width = "480px";
       });
-      await request.response();
+      const underLink = await chip.evaluate((node) => {
+        const own = node.getBoundingClientRect();
+        return [...(node.parentElement?.querySelectorAll("button") ?? [])].some((link) => {
+          const above = link.getBoundingClientRect();
+          return above.bottom <= own.top && above.left < own.right && above.right > own.left;
+        });
+      });
+      expect(underLink, `at ${width} px the chip stands under a total`).toBe(true);
+      expect(
+        await designFindings(page, '[data-testid="architecture-scope"]', "presses"),
+        `at ${width} px each total and the chip take every press on their own 44 px square`
+      ).toEqual([]);
+    } finally {
+      await context.close();
     }
-
-    const totals = page.getByTestId("architecture-scope");
-    const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
-    await expect(lower).not.toHaveAttribute("aria-disabled");
-    await lower.evaluate(
-      (link, under) => {
-        if (under === null) throw new Error("the chip is not drawn");
-        const own = link.getBoundingClientRect();
-        const other = under.getBoundingClientRect();
-        link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
-      },
-      await chip.elementHandle()
-    );
-    expect(
-      await designFindings(page, '[aria-label="Refresh acme/infra"]', "presses"),
-      "a Refresh that stands over the chip takes every press on its 44 px square"
-    ).toEqual([]);
-    await totals.evaluate((line) => {
-      line.style.width = "480px";
-    });
-    const underLink = await chip.evaluate((node) => {
-      const own = node.getBoundingClientRect();
-      return [...(node.parentElement?.querySelectorAll("button") ?? [])].some((link) => {
-        const above = link.getBoundingClientRect();
-        return above.bottom <= own.top && above.left < own.right && above.right > own.left;
-      });
-    });
-    expect(underLink, "the chip stands under a total").toBe(true);
-    const presses = await designFindings(page, '[data-testid="architecture-scope"]', "presses");
-    expect(
-      presses.filter((line) => !line.endsWith("px square miss it")),
-      "the totals are lower than the press square, but each keeps its own box"
-    ).toEqual([]);
-  } finally {
-    await context.close();
   }
 });
 

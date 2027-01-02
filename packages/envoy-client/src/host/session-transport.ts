@@ -1,0 +1,542 @@
+import type { DeliveryCapability } from "@legion/contracts";
+import type { EnvoyPresence, RoleReleaseMode } from "@legion/contracts/envoy-native";
+import type { NatsConnection } from "@nats-io/nats-core";
+import type { PathServers } from "../envoy-settings";
+import { LoggableError, messageFor } from "../errors";
+import type { NativeClock } from "../native/clock";
+import type { RoleName } from "../native/host";
+import type { RoleMail } from "../native/mail-open";
+import type { RoleHolder } from "../native/mail-options";
+import type { TopicChange } from "../native/session-news";
+import type { NatsServers } from "../nats-connection";
+import type { NatsTokenFunctions } from "../nats-credential";
+import type { HandledIdentity } from "./identity";
+import type { NativeRemovalHost } from "./native-removals";
+import type { RecordView } from "./records";
+import {
+  type NativeSessionPayload,
+  type Notice,
+  type ReplacedSession,
+  replacedChain,
+} from "./records-native";
+import { openSavedCards, type SavedCards } from "./saved-cards";
+import type {
+  Ended,
+  OpenSessionMail,
+  SessionMail,
+  SessionMailOpening,
+  TakeOrder,
+} from "./session-mail";
+import {
+  type HandledBefore,
+  lineIdentityIn,
+  type OpenSessionMail as MailHost,
+  openSessionMailHost,
+  type SessionMailHarness,
+  type SessionMailHostSetup,
+  type StoppedMessage,
+  type Unfinished,
+  unsavedLines,
+} from "./session-mail-host";
+import { movingWords } from "./session-mail-words";
+import {
+  createSessionOutage,
+  openRefusalIds,
+  owedEndIds,
+  roleKey,
+  type ToldSilences,
+} from "./session-outage";
+import {
+  createTransportPath,
+  type DeliveryModes,
+  type NativePathCapabilities,
+  type TokenPathRequest,
+  type TransportBroker,
+  type TransportConnection,
+  type TransportFactoryInput,
+  type TransportPath,
+  type TransportPathController,
+  type TransportPathStatus,
+  tokenPathRequest,
+} from "./transport-path";
+
+export type { HostWord, RoleName } from "../native/host";
+export type { TopicChange } from "../native/session-news";
+export type { NativeRemovalHost } from "./native-removals";
+export type { SessionMail, SessionMailOpening, SessionNews, TakeOrder } from "./session-mail";
+export type { TokenPathRequest } from "./transport-path";
+
+const END_WITHIN_MS = 5_000;
+const CLAIM_WITHIN_MS = 5_000;
+const MOVE_WITHIN_MS = 10_000;
+
+type SignIn = SessionMailOpening["signIn"];
+type Start = TransportFactoryInput<undefined>;
+
+export type RelayStart = Omit<Start, "context">;
+
+export interface NativePath {
+  readonly openSessionMail: OpenSessionMail;
+  readonly broker: (request: TokenPathRequest, session: string) => TransportBroker;
+}
+
+export interface Replacement {
+  readonly session: SessionTransport;
+  readonly roles: readonly RoleName[];
+}
+
+export interface SessionTransportSetup extends NativePath {
+  readonly sessionId: string;
+  readonly process: string;
+  readonly capabilities: Omit<NativePathCapabilities, "library">;
+  readonly servers: PathServers;
+  readonly deliveryModes: DeliveryModes;
+  readonly harness: SessionMailHarness;
+  readonly told: ToldSilences;
+  readonly clock: NativeClock;
+  readonly clockOffset: () => number | undefined;
+  readonly log: SessionMailOpening["log"];
+  readonly view: () => Promise<RecordView>;
+  readonly save: (payload: NativeSessionPayload) => Promise<void>;
+  readonly mail: () => Promise<
+    Pick<SessionMailHostSetup, "binding" | "records" | "hold" | "startsFirst" | "recordOf">
+  >;
+  readonly removals: NativeRemovalHost;
+  readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
+  readonly replaces?: Replacement | undefined;
+  readonly signIn: (tokens: NatsTokenFunctions | undefined, servers: NatsServers) => SignIn;
+  readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
+  readonly opened: (native: NativeSession) => void;
+  readonly roleAnswered?: ((role: RoleName, isHeld: boolean) => void) | undefined;
+  readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
+  readonly startRelay: (input: RelayStart) => Promise<TransportConnection>;
+}
+
+export interface NativeSession {
+  readonly ready: Promise<void>;
+  change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): ReturnType<MailHost["change"]>;
+  saveAsked(asked: readonly string[]): Promise<void>;
+  stop(): Promise<readonly StoppedMessage[]>;
+  wantRole(role: RoleName, previous?: string): void;
+  takeRole(role: RoleName): Promise<void>;
+  tellGrant(role: RoleName, text?: string): void;
+  claimUnderWay(role: RoleName): string | undefined;
+  unsettled(): number;
+  hasRights(): boolean;
+  releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
+}
+
+export interface SessionTransport
+  extends Pick<TransportPathController, "setDeliveryModes" | "sendFrame" | "onOrder" | "close"> {
+  readonly sessionId: string;
+  readonly earlier: readonly string[];
+  readonly takenOver: Promise<void>;
+  readonly ended: Promise<void>;
+  start(): Promise<void>;
+  status(): TransportPathStatus;
+  native(): NativeSession | undefined;
+  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  stopUnfinished(): Promise<readonly StoppedMessage[]> | undefined;
+  leave(): Promise<void>;
+  passOn(): SessionTransport;
+  chain(): Promise<readonly ReplacedSession[]>;
+  end(): Promise<HandledBefore>;
+}
+
+const epochOf = (holder: RoleHolder): bigint | undefined =>
+  holder !== "not-known" && holder.result === "lease" ? holder.holder_epoch : undefined;
+
+function reporting(signIn: SignIn, report: (isUp: boolean) => void): SignIn {
+  let current: NatsConnection | undefined;
+  return async (signal, need) => {
+    const signedIn = await signIn(signal, need);
+    const { connection } = signedIn;
+    current = connection;
+    const tell = (isUp: boolean): void => {
+      if (current === connection) report(isUp);
+    };
+    void connection.closed().then(() => tell(false));
+    void (async () => {
+      for await (const { type } of connection.status()) {
+        if (type === "disconnect") tell(false);
+        else if (type === "reconnect") tell(true);
+      }
+    })();
+    tell(true);
+    return signedIn;
+  };
+}
+
+export function openSessionTransport(setup: SessionTransportSetup): SessionTransport {
+  const { sessionId, clock, harness, log, replaces } = setup;
+  const warn = (what: string, error: unknown): void => log("warn", `${what}: ${messageFor(error)}`);
+  const note = unsavedLines({
+    sessionId,
+    harness,
+    failed: (error) => {
+      if (!isClosed) warn("a line was not shown", error);
+    },
+  });
+  const save = async (notices: readonly Notice[]): Promise<boolean> => {
+    try {
+      await setup.save({ notices });
+      return true;
+    } catch (error) {
+      if (!isClosed) warn("the session's record does not name an outage", error);
+      return false;
+    }
+  };
+  const outage = createSessionOutage({ clock, note, save, told: setup.told });
+  const shownIn = async (noticeIds: readonly string[]): Promise<readonly string[]> => {
+    if (noticeIds.length === 0) return [];
+    const { binding, records, hold } = await setup.mail();
+    const lineIdentity = lineIdentityIn(sessionId);
+    const shown: string[] = [];
+    for (const id of noticeIds) {
+      const row = await hold.ask(
+        () => records.findRepeat(binding, lineIdentity(id), Math.floor(clock.now())),
+        (work) => work
+      );
+      if (row.kind === "found") shown.push(id);
+    }
+    return shown;
+  };
+  const toldBefore = async (noticeIds: Iterable<string>): Promise<readonly string[]> => {
+    const named = [...noticeIds];
+    const ends = await shownIn(owedEndIds(named));
+    if (ends.length > 0) void save(ends.map((id) => ({ id, text: movingWords() })));
+    const all = [...named, ...ends];
+    const refusals = openRefusalIds(all);
+    const read = await shownIn(refusals);
+    return all.filter((id) => !refusals.includes(id) || read.includes(id));
+  };
+  let deliveryModes = setup.deliveryModes;
+  let takeOrder: TakeOrder | undefined;
+  let controller: TransportPathController | undefined;
+  let open:
+    | { readonly session: SessionMail; readonly mail: MailHost; readonly native: NativeSession }
+    | undefined;
+  let ending: Promise<Ended | undefined> | undefined;
+  let unfinished: Unfinished | undefined;
+  let savedCards: SavedCards | undefined;
+  let handledBefore: Promise<HandledBefore> | undefined;
+  let hasOpened = false;
+  let hasLeft = false;
+  let isClosed = false;
+  const earlier =
+    replaces === undefined ? [] : [replaces.session.sessionId, ...replaces.session.earlier];
+  let holder: SessionTransport | undefined;
+  let claimsFrom: string | undefined;
+  let unclaimed = replaces?.roles ?? [];
+  const unanswered = new Set(unclaimed.map(roleKey));
+  const claimed = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const takenOver = Promise.withResolvers<void>();
+  const hasEnded = Promise.withResolvers<void>();
+  const closing = Promise.withResolvers<false>();
+  const roleAnswered = (role: RoleName, isHeld: boolean): void => {
+    unanswered.delete(roleKey(role));
+    if (unanswered.size === 0) answered.resolve();
+    setup.roleAnswered?.(role, isHeld);
+  };
+  const markOpen = (): void => {
+    hasOpened = true;
+    unclaimed = [];
+    claimed.resolve();
+  };
+
+  const reportOf = (path: TransportPath, { signal, connection }: Start) => {
+    const stands = outage.connectionOf(path);
+    return (isUp: boolean): void => {
+      if (signal.aborted) return;
+      connection(isUp);
+      stands(isUp);
+      if (isUp && path === "native") open?.mail.removals?.connected();
+    };
+  };
+
+  const nativeOver = (
+    mail: MailHost,
+    session: SessionMail,
+    ready: Promise<void>,
+    hasRights: () => boolean
+  ): NativeSession => ({
+    ready,
+    hasRights,
+    change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
+    saveAsked: (asked) => mail.saveAsked(asked),
+    stop: () => mail.stop(),
+    wantRole(role, previous) {
+      outage.claimRole(role);
+      session.want(role, previous);
+    },
+    async takeRole(role) {
+      const epoch = epochOf(await session.holder(role));
+      outage.claimRole(role);
+      session.take(role, epoch);
+    },
+    tellGrant: (role, text) => mail.tellGrant(role, text),
+    claimUnderWay: (role) => mail.claimUnderWay(role),
+    unsettled: () => mail.unsettled(),
+    releaseRole(role, mode) {
+      mail.releaseRole(role);
+      return session.release(role, mode);
+    },
+  });
+
+  const settlesWithin = async (work: Promise<unknown>, ms: number): Promise<boolean> => {
+    const { promise, resolve } = Promise.withResolvers<false>();
+    const cancel = clock.setTimer(ms, () => resolve(false));
+    const isSettled = await Promise.race([work.then(() => true), promise, closing.promise]);
+    cancel();
+    return isSettled;
+  };
+  const chainOf = async (
+    session: SessionTransport,
+    held: SessionTransport
+  ): Promise<readonly ReplacedSession[]> => {
+    const chain = await session.chain();
+    const isNamed = chain.some((earlier) => earlier.session === held.sessionId);
+    return isNamed ? chain : [...chain, ...(await held.chain())];
+  };
+  const takeOver = async ({ session, roles }: Replacement): Promise<void> => {
+    const left = session.leave();
+    const held = session.passOn();
+    const lastAnswers = held === session ? left : held.leave();
+    holder = held;
+    claimsFrom = held.sessionId;
+    takenOver.resolve(held.ended);
+    if (held !== session) {
+      session.close().catch((error: unknown) => {
+        warn("the replaced session, which never opened, was not closed", error);
+      });
+    }
+    await setup.save({ replaces: await chainOf(session, held) });
+    if (roles.length === 0) answered.resolve();
+    const isFree = settlesWithin(held.takenOver, MOVE_WITHIN_MS);
+    const hasMoved = async (): Promise<void> => {
+      await isFree;
+      if (await settlesWithin(claimed.promise, CLAIM_WITHIN_MS))
+        await settlesWithin(Promise.all([answered.promise, lastAnswers]), CLAIM_WITHIN_MS);
+    };
+    handledBefore = hasMoved()
+      .then(() => {
+        if (holder === undefined) return "not-known" as const;
+        holder = undefined;
+        return held.end();
+      })
+      .catch((error: unknown) => {
+        warn("the replaced session was not ended", error);
+        return "not-known" as const;
+      });
+    await isFree;
+  };
+  const refuseAfterLeaving = (): void => {
+    if (hasLeft) throw new LoggableError("another session has taken the place of this one");
+  };
+
+  const startNative = async (given: Start): Promise<TransportConnection> => {
+    let session: SessionMail | undefined;
+    await unfinished?.close();
+    let hasRights = false;
+    const mail = await openSessionMailHost({
+      ...(await setup.mail()),
+      harness,
+      outage,
+      claimRole: (role, previous) => open?.native.wantRole(role, previous),
+      roleAnswered,
+      awaitsRole: setup.awaitsRole,
+      earlierHere: earlier,
+      note,
+      clock,
+      clockOffset: setup.clockOffset,
+      log: (line) => log("warn", line),
+      removals: { ...setup.removals, handOn: (changes) => session?.change(changes) },
+      mailTimes: () => session?.status(),
+      takes: given.takes,
+      opening: given.signal,
+      turnAdmission: setup.turnAdmission,
+      handledBefore,
+    });
+    try {
+      given.signal.throwIfAborted();
+      refuseAfterLeaving();
+      const signIn = setup.signIn(given.tokens, given.servers);
+      const signInForRights: SignIn = async (signal, need) => {
+        hasRights = false;
+        const signedIn = await signIn(signal, need);
+        hasRights = signedIn.rights !== undefined;
+        return signedIn;
+      };
+      session = await setup.openSessionMail({
+        session: sessionId,
+        process: setup.process,
+        signIn: reporting(signInForRights, reportOf("native", given)),
+        presence: () => setup.presence(given.takes()),
+        log,
+        host: mail.host,
+        start: mail.options,
+      });
+      given.signal.throwIfAborted();
+      refuseAfterLeaving();
+    } catch (error) {
+      try {
+        await session?.close();
+      } finally {
+        await mail.close();
+      }
+      throw error;
+    }
+    const stopped = Promise.withResolvers<never>();
+    const ready = Promise.race([session.ready, stopped.promise]);
+    ready.catch(() => undefined);
+    const native = nativeOver(mail, session, ready, () => hasRights);
+    const opened = { session, mail, native };
+    open = opened;
+    for (const role of unclaimed) opened.native.wantRole(role, claimsFrom);
+    markOpen();
+    setup.opened(opened.native);
+    mail.removals?.start();
+    return {
+      async close() {
+        if (open === opened) open = undefined;
+        stopped.reject(new LoggableError("this session has left Envoy's native path"));
+        try {
+          await (ending ?? opened.session.close());
+        } finally {
+          if (isClosed) await mail.close();
+          else unfinished = await mail.handBack();
+        }
+      },
+      sendFrame: (frame) => opened.session.sendFrame(frame),
+      onOrder: (take) => opened.session.onOrder(take),
+    };
+  };
+
+  const close = async (): Promise<void> => {
+    isClosed = true;
+    closing.resolve(false);
+    try {
+      await controller?.close();
+      await unfinished?.close();
+      await handledBefore;
+    } finally {
+      hasEnded.resolve();
+    }
+  };
+
+  const transport: SessionTransport = {
+    sessionId,
+    earlier,
+    takenOver: takenOver.promise,
+    ended: hasEnded.promise,
+    async start() {
+      if (replaces === undefined) takenOver.resolve();
+      else await takeOver(replaces);
+      const { native } = await setup.view();
+      const told = await toldBefore(native.noticeIds);
+      if (isClosed) return;
+      outage.resume(told);
+      const capabilities = {
+        ...setup.capabilities,
+        library: { roleMail: true, sessionMailR7ToR11: true },
+      };
+      const { servers } = setup;
+      controller = createTransportPath({
+        context: undefined,
+        capabilities,
+        servers,
+        firstConnectionStands: false,
+        deliveryModes,
+        broker: setup.broker(
+          tokenPathRequest({
+            capabilities,
+            servers,
+            firstConnectionStands: false,
+            replaced: native.replaced,
+          }),
+          setup.sessionId
+        ),
+        async startRelay(given) {
+          refuseAfterLeaving();
+          markOpen();
+          answered.resolve();
+          const cards = openSavedCards({
+            mail: setup.mail,
+            harness,
+            clock,
+            view: setup.view,
+            isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+            log: (line) => log("warn", line),
+          });
+          savedCards = cards;
+          const connection = reportOf("relay", given);
+          const relay = await setup
+            .startRelay({ ...given, connection })
+            .catch(async (error: unknown) => {
+              await cards.close();
+              throw error;
+            });
+          cards.show();
+          return {
+            ...relay,
+            async close() {
+              await cards.close();
+              await relay.close();
+            },
+          };
+        },
+        startNative,
+        tell: outage.tellPath,
+        onError: (error) => warn("the session's path to Envoy failed", error),
+      });
+      if (takeOrder !== undefined) controller.onOrder(takeOrder);
+      await controller.start();
+    },
+    status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
+    native: () => open?.native,
+    untilEnded: (identity) => unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
+    stopUnfinished: () => unfinished?.stop(),
+    async setDeliveryModes(modes) {
+      deliveryModes = modes;
+      await controller?.setDeliveryModes(modes);
+    },
+    sendFrame: (frame) => controller?.sendFrame(frame) ?? false,
+    onOrder(take) {
+      takeOrder = take;
+      controller?.onOrder(take);
+    },
+    async leave() {
+      hasLeft = true;
+      await (open?.mail.leave() ?? unfinished?.ended);
+    },
+    passOn() {
+      if (holder === undefined || hasOpened) return transport;
+      const passed = holder;
+      holder = undefined;
+      return passed;
+    },
+    async chain() {
+      const view = await setup.view().catch((error: unknown) => {
+        warn("the record of a session that another one replaces was not read", error);
+        return undefined;
+      });
+      const path = open === undefined ? "relay" : "native";
+      return view === undefined
+        ? [{ session: sessionId, path, connectedAt: "not-known" }]
+        : replacedChain(view, path);
+    },
+    async end() {
+      if (open !== undefined)
+        ending = open.session.end(END_WITHIN_MS, "replaced").catch((error: unknown) => {
+          warn("the session's end at Envoy failed", error);
+          return undefined;
+        });
+      const ended = await ending;
+      await close();
+      return ended?.handled ?? "not-known";
+    },
+    close,
+  };
+  return transport;
+}

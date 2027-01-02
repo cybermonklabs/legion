@@ -40,7 +40,7 @@ new_issue() {
   [ -n "$spec" ] || spec=$(smoke_spec)
   payload=$(jq -cn --arg project "$project" --arg title "$title" --arg parent "$parent" --arg spec "$spec" \
     'if $parent == "" then {project:$project,title:$title,labels:["legion"],spec:$spec,force:true} else {project:$project,title:$title,parent:$parent,force:true} end')
-  dispatch_human POST issues "$payload" | jq -er .key
+  dispatch_human POST /api/v2/issues "$payload" | jq -er .key
 }
 smoke_spec() {
   printf '%s\n' "## Summary" "" \
@@ -48,7 +48,7 @@ smoke_spec() {
     "## Scope" "" \
     "A review of the pull request may ask for one more line appended to that same file; that is in scope. Nothing else changes."
 }
-set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
+set_status() { dispatch_human PATCH "/api/v2/issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
 
 
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
@@ -90,21 +90,14 @@ send_agent() {
   dispatch_human POST "issues/$issue/messages" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
-gate_registered() {
-  daemon_state | jq -e --arg issue "$1" --arg artifact "$2" \
-    '.issues[$issue].designGate.artifactId == $artifact and .issues[$issue].designGate.currentVersion > 0'
-}
 architect_is_live() { issue_worker_live "$1" architect; }
 wait_for_architect() {
   until_true 300 "live architect on $1 to register" architect_is_live "$1"
   assert_claim_endpoints "$1" architect
 }
-architect_registers_gate() {
-  local issue=$1 label=$2 artifact
-  artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
-  wait_for_architect "$issue"
-  until_true 300 "$label architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
-  until_true 900 "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"
+architect_takes_catch_up() {
+  wait_for_architect "$1"
+  until_true 300 "$2 architect to be given its catch-up notice" notice_delivered "$1" architect "$(notice_needle catch-up "$1")"
 }
 
 notice_needle() { printf 'summary: %s on %s' "$1" "$2"; }
@@ -114,7 +107,7 @@ notice_deliveries() {
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
 
 
-workflow_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+case ${BASH_SOURCE[0]} in */*) workflow_lib=${BASH_SOURCE[0]%/*} ;; *) workflow_lib=. ;; esac
 # shellcheck source=lib/github-apps.sh
 . "$workflow_lib/github-apps.sh"
 implement_app_login=

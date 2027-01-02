@@ -21,7 +21,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // replies read by id.
 //
 // The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (unreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
+// (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
 // read: a session's own reply under a root this person targeted at that session, newer than the
 // later of their read mark (user_agent_read, keyed on the canonical login $1) and their Clear
 // (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records), and not one
@@ -29,7 +29,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // at a time rather than of every root at once, and myAgentUnreadReplyTest is the one place this
 // file spells it, so the two can differ in what they cost and not in what they mean.
 //
-// Parameters are unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), so the first free one is
+// Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs), so the first free one is
 // $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
 // $5 and $6; a count read binds neither.
 
@@ -51,13 +51,13 @@ func agentThreadCTE(root string) string {
 }
 
 // agentSessionOf reads the session a root was targeted at out of its target, as
-// unreadDirectRepliesCTE reads it.
+// UnreadDirectRepliesCTE reads it.
 func agentSessionOf(target string) string {
 	return `substr(` + target + `, length('session:') + 1)`
 }
 
 // MyAgentMarks is every session this person has a read mark or a Clear for, which is
-// unreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
+// UnreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
 // actor id the Clear, the asymmetry that file records. It is materialized and read once per
 // statement rather than per root - a person has a row here per session they have ever read or
 // cleared, a handful, where the roots are every direct message they ever sent.
@@ -93,9 +93,10 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 // ReplyRead passes a reply of a person's conversation with an agent where viewer may read it. The one
 // that addressed wrote, the agent that the conversation is with, is read with the conversation, so a
 // statement asks access.ConversationClause or whether viewer may read that agent too. Any other is
-// judged as the direct message it is. reply names the row of the reply, with its id and author.
+// judged as the direct message it is. Both hold the reply back from a viewer who is not open where it stands in a project that they
+// do not see. reply names the row of the reply, with its id and author.
 func ReplyRead(reply, addressed, viewer string) string {
-	return `case when ` + reply + `.author->>'id' = ` + addressed + ` or ` + access.EveryRowSeen(viewer) + ` then true
+	return `case when ` + reply + `.author->>'id' = ` + addressed + ` or ` + access.EveryRowSeen(viewer) + ` then ` + access.DirectProjectClause("messages", reply+`.id::text`, viewer) + `
 			else ` + access.DirectMessageClause(reply+`.id::text`, viewer) + ` end`
 }
 
@@ -160,7 +161,7 @@ func MyAgentRootAnswered(root, viewer string) string {
 //
 // `newest` - `order by created_at desc, id desc limit 1` - and unread_reply_ids are what the
 // page draws of an Agent row and what a dismissal of that row carries back
-// (inboxDismissCheckAgentRoots, api/inbox_dismiss.go). That check reads them out of this same
+// (inboxDismissCheckAgentRoots, api/inbox/inbox_dismiss.go). That check reads them out of this same
 // lateral rather than spelling the walk again, so the reply the page drew and the reply the
 // check reads are one reply by construction: a second spelling that named another would refuse
 // every dismissal this page's own answer asks for.

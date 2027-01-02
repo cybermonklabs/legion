@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { putTheBoxAt, scrollportTop, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import {
+  putTheBoxAt,
+  scrollportHeight,
+  scrollportTop,
+  whatScrolls,
+  whereTheReaderIs,
+} from "../doc/readers-place";
+import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 
 const FOLLOW_POSITION_TOLERANCE_PX = 1;
 const NEWEST_TURN_SELECTOR = "[data-turn]";
 const COMPOSER_SELECTOR = '[aria-label="Comment composer"]';
+const CONVERSATION_SELECTOR = '[aria-label="Conversation"]';
 
 function whatTheyAreIn(): HTMLElement | null {
   return (
@@ -34,6 +42,14 @@ function composerBand(): string {
   return "0px";
 }
 
+function endAboveTheFoot(scroller: HTMLElement | null, newest: HTMLElement): number {
+  const foot = document.querySelector(`[${PAGE_FOOT_ATTRIBUTE}]`)?.getBoundingClientRect().bottom;
+  const list = newest.closest(CONVERSATION_SELECTOR)?.getBoundingClientRect().bottom;
+  if (foot === undefined || list === undefined || foot <= list) return Number.POSITIVE_INFINITY;
+  const page = scroller ?? document.documentElement;
+  return page.scrollHeight - scrollportHeight(scroller) - (foot - list);
+}
+
 export function useFollowLatest({
   enabled,
   latestItemSeq,
@@ -48,7 +64,7 @@ export function useFollowLatest({
   ownSendCount: number;
 }): {
   atTop: boolean;
-  jumpToLatest: () => void;
+  jumpToLatest: () => HTMLElement | null;
   newestCardOnScreen: boolean;
   pinnedToTop: () => boolean;
 } {
@@ -86,9 +102,10 @@ export function useFollowLatest({
         newest.getBoundingClientRect().top -
         scrollportTop(scroller) -
         composerHeight;
-      putTheBoxAt(scroller, Math.max(target, 0));
+      putTheBoxAt(scroller, Math.max(Math.min(target, endAboveTheFoot(scroller, newest)), 0));
     }
     followedAt.current = whereTheReaderIs(scroller);
+    return newest;
   }, []);
   useEffect(() => {
     const onScroll = (event?: Event) => {

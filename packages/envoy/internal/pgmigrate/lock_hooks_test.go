@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -67,7 +68,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	direct.DefaultQueryExecMode = pgx.QueryExecModeExec
-	cutsCancel := &pgconn.PgError{Code: queryCanceled, Message: "canceling statement due to user request"}
+	cutsCancel := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}
 	stop, stopDecided := newTracedStop()
 	var running atomic.Pointer[watch]
 	firstEnded := make(chan error, 1)
@@ -117,8 +118,8 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	}
 	err = testwait.Receive(t, "the blocked statement to be cancelled by the second cutting reading", blockedErr)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
-		t.Errorf("the blocked statement ended with %v, want SQLSTATE %s from the second cutting reading", err, queryCanceled)
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+		t.Errorf("the blocked statement ended with %v, want SQLSTATE %s from the second cutting reading", err, pgerrcode.QueryCanceled)
 	}
 }
 
@@ -210,7 +211,7 @@ func TestAStopKeepsACuttingReadingWhereTheWatchHasNamedNoWait(t *testing.T) {
 	config.DefaultQueryExecMode = pgx.QueryExecModeExec
 	stop, stopDecided := newTracedStop()
 	var running atomic.Pointer[watch]
-	lockTimedOut := &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
+	lockTimedOut := &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: "canceling statement due to lock timeout"}
 	config.Tracer = &cuttingReadings{onStart: func(_ context.Context, n int32) {
 		if n == 1 {
 			stop.begin(ctx, running.Load(), lockTimedOut)
@@ -326,7 +327,7 @@ func TestALockTimeoutOnASecondLockNamesThatLockAndItsHolder(t *testing.T) {
 		return run.watchExec(ctx, runner, bound, nil, false, func(ctx context.Context) error {
 			select {
 			case <-lockTimedOut:
-				return &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
+				return &pgconn.PgError{Code: pgerrcode.LockNotAvailable, Message: "canceling statement due to lock timeout"}
 			case <-ctx.Done():
 				return ctx.Err()
 			}

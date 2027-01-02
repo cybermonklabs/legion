@@ -16,10 +16,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -71,7 +73,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 		brokerURL: strings.TrimSuffix(brokerURL, "/"),
 		account:   account,
 		projects:  projects,
-		client:    &http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)},
+		client:    redirects.Refused(&http.Client{Timeout: sendRequestBound(edgeRepositoryReadTimeout)}),
 		now:       time.Now,
 		withheld:  withheld,
 		logger:    logger,
@@ -271,6 +273,11 @@ func repositoryNamed(repositories []string, owner, name string) bool {
 		}
 	}
 	return false
+}
+
+func repositoryOfTopicAmong(repositories []string, topic string) bool {
+	owner, name, single := copyrules.GithubSubjectRepository(topic)
+	return single && repositoryAmong(repositories, owner, name)
 }
 
 func repositoryAmong(repositories []string, owner, name string) bool {

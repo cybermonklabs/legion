@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -481,7 +481,7 @@
+ 	for _, project := range named {
+ 		worst = max(worst, r.sees(project, private))
+ 	}
+-	if readErr != nil {
++	if readErr != nil && len(named) != 0 {
+ 		worst = max(worst, r.seesEvery(private))
+ 	}
+ 	return worst

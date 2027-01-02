@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type slowWriteInput struct {
@@ -62,7 +63,7 @@ func (s *Server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
 		s.Hooks.SlowWrites.Store(route, &slowWriteArm{delay: time.Duration(input.DelayMS) * time.Millisecond, refuseNotice: input.RefuseNotice, released: released})
 	}
 	s.Hooks.SlowWritesArming.Unlock()
-	core.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
+	routing.WriteJSON(w, http.StatusOK, core.TestHookOK{OK: true})
 }
 
 func (s *Server) SlowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
@@ -95,4 +96,13 @@ func (s *Server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+func SlowWriteLayerCodes() []apicode.Code { return []apicode.Code{apicode.SlowWriteCutOff} }
+
+func (s *Server) Slowed(handler http.HandlerFunc) http.HandlerFunc {
+	if !s.Deps.TestHooks.Enabled {
+		return handler
+	}
+	return (&Server{Server: s.Server}).SlowedByTestHook(handler)
 }

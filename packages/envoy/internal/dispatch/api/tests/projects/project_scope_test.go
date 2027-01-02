@@ -15,10 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryMutatingRouteIsClassed: undecidableWrites, the walk register refuses a route table by,
+// TestEveryMutatingRouteIsClassed: UndecidableWrites, the walk register refuses a route table by,
 // names a mutating row with no class and a row classed as a project's write whose address names
 // no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
@@ -53,7 +55,7 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 // placed rows are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
-	if faults := api.ControllerRuleFaultsForTest(api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))); len(faults) > 0 {
+	if faults := requestkit.ControllerRuleFaultsForTest(apptest.Table(true)); len(faults) > 0 {
 		t.Fatalf("the table names the controller rule where it may not:\n%s", strings.Join(faults, "\n"))
 	}
 	project := func(method, pattern string) core.RouteRowForTest {
@@ -79,7 +81,7 @@ func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) 
 		fieldLevel(deployment, core.SettingsScopeForTest),
 	}
 	var named []string
-	for _, fault := range api.ControllerRuleFaultsForTest(routes) {
+	for _, fault := range requestkit.ControllerRuleFaultsForTest(routes) {
 		named = append(named, strings.SplitN(fault, ":", 2)[0])
 	}
 	if want := []string{

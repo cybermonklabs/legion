@@ -5,14 +5,15 @@ import { useMemo, useState } from "react";
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Artifact,
   ArtifactBlock,
   DecisionEntry,
   GraphReferences,
   IssueDecisions,
+  ShownArtifact,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
+import { referencesOfKindQuery } from "../refs/reference-queries";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
 export const STALE_BLOCK_TITLE = "A decision that shaped this block changed after it.";
@@ -135,7 +136,7 @@ export function useSpecMarks({
   issueKey,
   shownVersion,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   enabled: boolean;
   issueKey: string;
   shownVersion: number | undefined;
@@ -156,9 +157,8 @@ export function useSpecMarks({
   const readVersion = readAtOpen?.version ?? null;
   const specReference = `dispatch://${issueKey}/spec`;
   const parts = useQuery({
+    ...referencesOfKindQuery(specReference, "part_of"),
     enabled: enabled && readVersion !== null,
-    queryFn: () => api.getReferences(specReference, { kind: "part_of" }),
-    queryKey: ["references", "to", specReference, "part_of"],
   });
   const blocks = useQuery({
     enabled: enabled && readVersion !== null,

@@ -288,10 +288,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
 		want.OptStartSeq = max(start, stream.FirstSeq)
 	}
-	if err := c.tuning.runBeforeCreate(); err != nil {
-		return err
-	}
-	if err := c.nats.CreateCIDurable(ctx, want); err != nil {
+	if err := c.tuning.aroundCreate(func() error { return c.nats.CreateCIDurable(ctx, want) })(); err != nil {
 		// Another creator can win even though we own this process's hold.
 		if !errors.Is(err, bus.ErrDurableExists) {
 			return err
@@ -337,7 +334,7 @@ func (c *CIIntake) clearHolderGauges() {
 	if c.replayer == nil {
 		return
 	}
-	c.metrics.lag.Set(0)
+	c.metrics.lag.set(bus.CIConsumerState{})
 	c.metrics.oldestPending.Set(0)
 	c.metrics.bound.Set(0)
 }
@@ -542,10 +539,9 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 }
 
 func (c *CIIntake) recordFetch(ctx context.Context, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	if err := c.tuning.runBeforeFetchRecord(); err != nil {
-		return err
-	}
-	return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
+	return c.tuning.aroundFetchRecord(func() error {
+		return recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest)
+	})()
 }
 
 func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMessage, alone bool) {
@@ -601,16 +597,15 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	for _, result := range results {
 		applied = append(applied, result.Applied...)
 	}
-	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
-		return nil, err
-	}
-	if err := c.tuning.runBeforeCommit(); err != nil {
+	err = cievents.MarkOwed(ctx, tx, applied)
+	if err = c.tuning.runBeforeCommit(err); err != nil {
 		return nil, err
 	}
 	// Receipt readiness and the backfill's repair barrier need contiguous positions.
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
-		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
+		acknowledged, open := c.open.afterBatch(raws, results, newest)
+		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest, acknowledged, open); err != nil {
 			return nil, err
 		}
 	}

@@ -18,7 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -145,7 +146,7 @@ func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 				apitest.QmArtifactRefKey(t, database, verification.ID) + "#verify",
 				apitest.QmArtifactRefKey(t, database, plan.ID) + "#implement",
 			}
-			name := strings.Repeat("d", core.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
+			name := strings.Repeat("d", documentkit.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
 			if fixture.legacy {
 				name = strings.Repeat("d", 5000) + ".md"
 				apitest.SeedExec(t, database, "store a legacy long checkpoint document", `
@@ -155,8 +156,8 @@ func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 			}
 			checkpoint := testserver.CreateIssueDocument(t, handler, issue, name, "The checkpoint document.\n")
 			checkpointRef := apitest.QmArtifactRefKey(t, database, checkpoint.ID)
-			if !fixture.legacy && len(checkpointRef) != core.MaxNewArtifactKeyBytesForTest {
-				t.Fatalf("current reference has %d bytes, want %d", len(checkpointRef), core.MaxNewArtifactKeyBytesForTest)
+			if !fixture.legacy && len(checkpointRef) != documentkit.MaxNewArtifactKeyBytesForTest {
+				t.Fatalf("current reference has %d bytes, want %d", len(checkpointRef), documentkit.MaxNewArtifactKeyBytesForTest)
 			}
 			var checkpointRole *string
 			if err := database.Pool.QueryRow(t.Context(), `select role from artifacts where id=$1::uuid`, checkpoint.ID).Scan(&checkpointRole); err != nil {
@@ -356,7 +357,7 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 			handler, database := testserver.NewTestHandlerWithStore(t)
 			apitest.CreateTestProject(t, handler, "TRPD")
 			issue := apitest.CreateAtCutIssue(t, handler, "TRPD", "Reader-only document checkpoints", nil)
-			name := strings.Repeat("d", core.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
+			name := strings.Repeat("d", documentkit.MaxNewArtifactKeyBytesForTest-len(issue+"/-md")) + ".md"
 			if fixture.legacy {
 				name = strings.Repeat("d", 5000) + ".md"
 				apitest.SeedExec(t, database, "store a legacy long branch document", `
@@ -370,7 +371,7 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 			otherRef := apitest.QmArtifactRefKey(t, database, other.ID)
 			var want []string
 			for range 51 {
-				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", map[string]any{
+				created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses", map[string]any{
 					"on": "dispatch://" + issue + "/artifact/" + document.Slug, "kind": "trade-off",
 				}, "alice")
 				apitest.RequireTaken(t, "invoke a lens on the long document", created, http.StatusCreated)
@@ -455,7 +456,7 @@ func TestTreeCheckpointAnswersAHiddenDocumentAsAnAbsentOne(t *testing.T) {
 	for _, name := range []string{"reserved", "retired", "deleted"} {
 		ids[name] = testserver.CreateIssueDocument(t, handler, issue, name+".md", "The "+name+" document.\n").ID
 	}
-	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
 		map[string]any{"on": "dispatch://" + issue, "kind": "trade-off"}, "alice")
 	apitest.RequireTaken(t, "invoke a lens on the issue", invoked, http.StatusCreated)
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked).ID

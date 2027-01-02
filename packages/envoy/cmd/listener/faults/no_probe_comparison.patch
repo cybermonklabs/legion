@@ -1,9 +1,9 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -2360,7 +2360,7 @@
- 	}
- 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
- 		StreamSeq: stored.Sequence, ConsumerSeq: frame.delivery.Number, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+@@ -2876,7 +2876,7 @@
+ 	msg := bus.SessionMessage{Subject: stored.Subject, Header: exact.Header, Data: stored.Data,
+ 		StreamSeq: stored.Seq, ConsumerSeq: frame.delivery.Number, StoredAt: stored.StoredAt, Delivered: frame.delivered, SessionAcker: frame.acker}
+ 	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
 -	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +	checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
  	checked, verdict := m.sourceVerdict(msg, checked, refusal)

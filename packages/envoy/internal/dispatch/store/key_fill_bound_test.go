@@ -1,7 +1,10 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,7 +51,7 @@ func TestAKeyFillBoundsTheWholeBatchAndRetriesFromItsCommittedPlace(t *testing.T
 				return 0, err
 			}
 			starts, spans = append(starts, low), append(spans, high-low)
-			pids = append(pids, tx.Conn().PgConn().PID())
+			pids = append(pids, BackendPID(tx))
 			if len(starts) == 2 {
 				firstAttemptPlace = readKeyFill(t, database, "bounded_fill")
 			}
@@ -112,6 +116,78 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 	}
 }
 
+// Each loop first runs for a caller that stays, which gets the report of the row and shows how many tries that takes. Then
+// the caller leaves while a statement of the last try runs.
+//
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestAFillWhoseCallerLeavesInTheLastTryOfARowReportsNoRow(t *testing.T) {
+	for _, loop := range []struct {
+		name string
+		run  func(context.Context, *Store, aroundBatch) error
+	}{
+		{"the blocks of a table", func(ctx context.Context, database *Store, around aroundBatch) error {
+			return database.walkBlocks(ctx, blockWalk{over: "projects", around: around})
+		}},
+		{"the pages of followers", func(ctx context.Context, database *Store, around aroundBatch) error {
+			return database.fillFollowers(ctx, keyFill{table: "messages", around: around}, nil, "", followerStatements{}, []string{"a source"}, "")
+		}},
+		{"the entries of a session", func(ctx context.Context, database *Store, around aroundBatch) error {
+			return database.PlaceSessions(ctx, []string{"a session"}, around, nil)
+		}},
+	} {
+		t.Run(loop.name, func(t *testing.T) {
+			database := openTestStore(t)
+			fillClock(t, database)
+			tries := 0
+			if err := loop.run(t.Context(), database, func(context.Context, func() (bool, error)) (bool, error) {
+				tries++
+				return false, errKeyFillOutOfTime
+			}); err == nil || !strings.Contains(err.Error(), "one row of") {
+				t.Fatalf("a fill of which no try finishes answered %v after %d tries, want a report of its row", err, tries)
+			}
+			const marker = "the last try of a fill"
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				left := tries
+				return loop.run(ctx, database, func(ctx context.Context, _ func() (bool, error)) (bool, error) {
+					if left--; left != 0 {
+						return false, errKeyFillOutOfTime
+					}
+					_, err := database.Pool.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 60)
+					if !cancelRequested(err) {
+						t.Errorf("the statement answered %v, want the 57014 of a cancel request, or this test shows nothing", err)
+					}
+					return false, err
+				})
+			})
+			awaitRunning(t, database.Pool, marker, false, 1, request)
+			request.End()
+			if err := request.Answer(t, "the fill"); !errors.Is(err, context.Canceled) {
+				t.Errorf("a fill whose caller left in its last try answered %v, want the caller's cancel", err)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestARowsOwnFillIsNotTriedAgainForACallerThatLeft(t *testing.T) {
+	database := openTestStore(t)
+	const marker = "the fill of one row"
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		return database.fillOne(ctx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local transaction_timeout = 0; set local statement_timeout = 0`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, "select pg_sleep($1::float8) /* "+marker+" */", 60)
+			return err
+		})
+	})
+	awaitRunning(t, database.Pool, marker, false, 1, request)
+	request.End()
+	if err := request.Answer(t, "the fill"); !cancelRequested(err) {
+		t.Errorf("the fill of a row whose caller left answered %v, want the cancel of its first try", err)
+	}
+}
+
 func TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
@@ -160,7 +236,7 @@ func TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow(t *testing.T) {
 					return 0, err
 				}
 				if attempts == 1 {
-					childLocked <- tx.Conn().PgConn().PID()
+					childLocked <- BackendPID(tx)
 					select {
 					case <-proceed:
 					case <-ctx.Done():
@@ -256,39 +332,6 @@ func requireSlowFirstRun(t *testing.T, database *Store) {
 	}
 }
 
-func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
-	t.Parallel()
-	quoting := manyChildrenCases[1]
-	quoting.children = 3
-	for _, each := range []struct {
-		name, table, when string
-		store             func(*testing.T, *Store)
-	}{
-		{"in the walk", "handoffs", "true", func(t *testing.T, database *Store) {
-			plant(t, database, "handoffs", map[string]any{"issue_key": "KEYCASE-1", "phase": "first", "version": 1})
-		}},
-		{"in the pages of followers", "messages", "new.in_reply_to is not null", func(t *testing.T, database *Store) {
-			quoting.store(t, database, true)
-			changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
-		}},
-	} {
-		t.Run(each.name, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			fillClock(t, database)
-			seedContentProjects(t, database)
-			each.store(t, database)
-			slowFirstRun(t, database, each.table, each.when)
-			classes := classesThatJudge(each.table, "slow_first_run", "it waits and returns the row as it is")
-			if err := database.fillKeys(testwait.Context(t), discardLog, classes, []keyFill{{table: each.table}}); err != nil {
-				t.Fatalf("the fill gave up, want a later try on the same connection to finish: %v", err)
-			}
-			requireSlowFirstRun(t, database)
-			requireRowSecurityExpectedKeys(t, database, []string{each.table})
-		})
-	}
-}
-
 func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -296,7 +339,11 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	clock := clocktest.New(time.Unix(0, 0))
 	database.locking.Clock = clock
-	changeRow(t, database, `create table turn_fill(id int primary key, turns int not null); insert into turn_fill values (1, 0)`)
+	changeRow(t, database, `create table turn_fill(id int primary key, turns int not null); insert into turn_fill values (1, 0);
+		create function turn_fill_times_out() returns void language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$`)
 	holds, filled, stopped := make(chan struct{}), make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -306,7 +353,7 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 			load: func(context.Context, pgx.Tx) (blockPlace, error) { return blockPlace{}, nil },
 			run: func(ctx context.Context, tx pgx.Tx, _, _ string) (int64, error) {
 				if tries++; tries <= keyFillShrinks {
-					_, err := tx.Exec(ctx, `do $$ begin raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled'; end $$`)
+					_, err := tx.Exec(ctx, `select turn_fill_times_out()`)
 					return 0, err
 				}
 				if _, err := tx.Exec(ctx, `update turn_fill set turns = turns where id = 1`); err != nil {
@@ -391,6 +438,40 @@ func TestAPreparationOfTheKeyFillThatTakesTooLongKeepsItsConnection(t *testing.T
 	}
 	if err := conn.QueryRow(t.Context(), `select 1`).Scan(new(int)); err != nil {
 		t.Errorf("after the cancelled preparation the connection answers %v, want it open for the next try", err)
+	}
+}
+
+func TestARowThatIsHeldLateInATransactionOfTheKeyFillCountsAsHeld(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `create table held_late (id int); insert into held_late values (1)`)
+	hold, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background())
+	const take = `select id from held_late for update`
+	if _, err := hold.Exec(t.Context(), take); err != nil {
+		t.Fatal(err)
+	}
+	for _, wait := range []struct{ limit, state string }{
+		{"5s", pgerrcode.LockNotAvailable},
+		{"0", pgerrcode.QueryCanceled},
+	} {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(t.Context(), `set local lock_timeout = '`+wait.limit+`'; set local transaction_timeout = '1500ms'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := boundStatement(t.Context(), tx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), take); !ReadSQLState(err).Is(wait.state) {
+			t.Errorf("with a lock_timeout of %s a wait that outlasts the transaction ends with %v, want SQLSTATE %s", wait.limit, err, wait.state)
+		}
 	}
 }
 

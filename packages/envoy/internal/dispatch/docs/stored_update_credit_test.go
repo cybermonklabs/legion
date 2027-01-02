@@ -23,18 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A version that stores a browser's update itself, because its read of the room met the update
-// before the room's own append stored it, credits the update as that append would have: with the
-// credit the update is stored with (storedClasses), whenever the update's observer credited it,
-// and with none of the credit of an update committed after the read. The tests below drive each
-// order of a browser's update, a version's credit bound and its read, on the settlement, on an
-// agent's version with and without a write of its own, and on a write's read of the room's
-// pending authors for its removals.
-
-// settleReadCredited settles artifactID with edit, a browser's, held before its update observer
-// runs (beforeObserveUpdate): the settlement's own read credits the edit, above the credit bound
-// the settlement loaded before that read, and the settlement stores it. It answers the release of
-// the held observer.
 func settleReadCredited(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) (release func()) {
 	t.Helper()
 	release = holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, edit)
@@ -42,10 +30,6 @@ func settleReadCredited(t *testing.T, service *Service, artifactID string, edit 
 	return release
 }
 
-// settleObserverCredited settles artifactID with edit, a browser's, made once the settlement has
-// loaded its credit bound and before it reads the room (afterSettleAuthorsTake), its update
-// observer held once it has credited the edit (afterCreditUpdate): the credit is numbered above
-// the bound, and the settlement stores the edit. It answers the release of the held observer.
 func settleObserverCredited(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) (release func()) {
 	t.Helper()
 	service.afterSettleAuthorsTake = func(room string) {
@@ -61,13 +45,8 @@ func settleObserverCredited(t *testing.T, service *Service, artifactID string, e
 	return release
 }
 
-// aboveBoundAsk is an open ask block that a settlement indexes.
 const aboveBoundAsk = ":::ask{#ship urgency=\"med\" multiple=\"false\" state=\"open\"}\nShould we ship?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n"
 
-// aliceEditFixture is a settled document holding markdown, whose first paragraph reads "First.",
-// then edited by alice's committed write of that paragraph as "First, alice.", which leaves the
-// document's pending row and latest person sender naming her, with bob's browser connected to its
-// room. It answers alice and bob.
 func aliceEditFixture(t *testing.T, markdown string) (service *Service, artifactID string, alice, bob model.Actor) {
 	t.Helper()
 	service, artifactID = newTestService(t)
@@ -83,9 +62,6 @@ func aliceEditFixture(t *testing.T, markdown string) (service *Service, artifact
 	return service, artifactID, alice, bob
 }
 
-// requireAskEditNamesBob has bob's browser change the question of an ask a settlement indexed,
-// over aliceEditFixture, and settles that edit with settle: the settlement reconciles the ask with
-// one ask.edited, which names bob.
 func requireAskEditNamesBob(t *testing.T, settle func(*testing.T, *Service, string, func(*pmdoc.Node) *pmdoc.Node) func()) {
 	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\n"+aboveBoundAsk)
 	ask := blockAskOn(t, service, artifactID, "ship")
@@ -101,9 +77,6 @@ func requireAskEditNamesBob(t *testing.T, settle func(*testing.T, *Service, stri
 	release()
 }
 
-// requireCheckRefusalNamesBob has bob's browser add a check block carrying ci_check with no
-// negative_control, over aliceEditFixture, and settles that edit with settle: the settlement
-// takes the ci_check off with one block.invalid, whose actor and DisturbedBy name bob.
 func requireCheckRefusalNamesBob(t *testing.T, settle func(*testing.T, *Service, string, func(*pmdoc.Node) *pmdoc.Node) func()) {
 	service, artifactID, _, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	before := latestEventID(t, service.store)
@@ -121,14 +94,10 @@ func requireCheckRefusalNamesBob(t *testing.T, settle func(*testing.T, *Service,
 	release()
 }
 
-// refusedBlock is one block.invalid event: its actor, and the editor its payload says disturbed
-// the block (model.BlockInvalidEventPayload.DisturbedBy).
 type refusedBlock struct {
 	actor, disturbedBy model.Actor
 }
 
-// blockInvalidEventsAfter is each block.invalid event of blockID the log appended after the event
-// whose id is after, oldest first.
 func blockInvalidEventsAfter(t *testing.T, database *store.Store, after int64, blockID string) []refusedBlock {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -276,10 +245,6 @@ func TestAStoredEditNoOnePersonCanBeCreditedWithNamesNoEditor(t *testing.T) {
 		service.addConnection(artifactID, 2, model.Actor{Kind: "user", ID: "carol"})
 		return service, artifactID, alice
 	}
-	// noOneChangesTheQuestion settles the change of the indexed ask's question that bob's or
-	// carol's browser made, read by the settlement before its update observer ran, and requires
-	// the settlement's version and its ask.edited to name SettlementActor, and its edit notice the
-	// last editor the window had before it.
 	noOneChangesTheQuestion := func(t *testing.T, service *Service, artifactID string) {
 		t.Helper()
 		ask := blockAskOn(t, service, artifactID, "ship")
@@ -450,11 +415,8 @@ func TestASettlementNamesNoEditorOfAnUpdateItStoresAsNoChange(t *testing.T) {
 	}
 }
 
-// agentVersionActor is the session whose versions the tests below take.
 var agentVersionActor = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 
-// agentSnapshot is agentVersionActor's snapshot of artifactID with no write of its own in its
-// transaction (captureLiveTextAndAuthors), committed.
 func agentSnapshot(t *testing.T, service *Service, artifactID string) VersionResult {
 	t.Helper()
 	var snapshot VersionResult
@@ -467,8 +429,6 @@ func agentSnapshot(t *testing.T, service *Service, artifactID string) VersionRes
 	return snapshot
 }
 
-// agentWriteVersion is agentVersionActor's edit of "First, alice." and its named version of that
-// write, in one transaction (captureWrite), committed.
 func agentWriteVersion(t *testing.T, service *Service, artifactID string) model.Version {
 	t.Helper()
 	var named VersionResult
@@ -550,9 +510,6 @@ func TestAWritesVersionNoticeNamesTheEditorOfAnEditMadeBetweenItsCreditBoundAndF
 	release()
 }
 
-// retypeRunAsPeer is the update a browser synced from room sends when it deletes the text run
-// reading text and types the same text in its place: room renders no change, while a state that
-// changed the run before the update holds the retyped text beside that change.
 func retypeRunAsPeer(t *testing.T, room *crdt.Doc, text string) []byte {
 	t.Helper()
 	peer := crdt.New()
@@ -585,19 +542,11 @@ func retypeRunAsPeer(t *testing.T, room *crdt.Doc, text string) []byte {
 	return crdt.EncodeStateAsUpdateV1(peer, synced)
 }
 
-// agentWriteRace is how bob's browser update and an agent's live write of the paragraph "Second."
-// meet in a room (raceAnAgentWrite): update is bob's, made on the room as the write's fork read
-// finds it, and write is the agent's.
 type agentWriteRace struct {
 	update func(t *testing.T, room *crdt.Doc) []byte
 	write  func(service *Service, artifactID string) error
 }
 
-// retypedUnderAReplacement has bob delete the run "Second." and type it again while the agent
-// replaces "Second." with "Second, agent.". The room renders bob's update as no change, and it
-// records the connected peers for every such update (unchangedCredit); stored after the write,
-// the update leaves bob's text beside the agent's, which the write's shadow measures as a change,
-// so whoever stores it stores it with bob's credit (storedClasses).
 var retypedUnderAReplacement = agentWriteRace{
 	update: func(t *testing.T, room *crdt.Doc) []byte { return retypeRunAsPeer(t, room, "Second.") },
 	write: func(service *Service, artifactID string) error {
@@ -606,11 +555,6 @@ var retypedUnderAReplacement = agentWriteRace{
 	},
 }
 
-// typedUnderARemoval has bob type into the paragraph "Second." while the agent removes it. The
-// room renders bob's update as a change, and its update observer credits him at once (an F
-// credit), before any later read loads its credit bound; stored after the write, his typing lands
-// inside the removed paragraph, which the shadow measures as no change, so whoever stores the
-// update stores it with no credit (storedClasses).
 var typedUnderARemoval = agentWriteRace{
 	update: func(t *testing.T, room *crdt.Doc) []byte {
 		_, typed := peerEdit(t, room, replaceRun("Second.", "Second, bob."))
@@ -622,8 +566,6 @@ var typedUnderARemoval = agentWriteRace{
 	},
 }
 
-// underAnAgentWrite is a document whose pending row names alice, whose committed write came last
-// before the agent's, with race run over it (raceAnAgentWrite). It answers bob.
 func underAnAgentWrite(t *testing.T, race agentWriteRace) (*Service, string, model.Actor) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -637,10 +579,6 @@ func underAnAgentWrite(t *testing.T, race agentWriteRace) (*Service, string, mod
 	return service, artifactID, raceAnAgentWrite(t, service, gated, artifactID, race)
 }
 
-// raceAnAgentWrite runs race in artifactID's room: bob, alone connected, applies race.update after
-// the agent's fork read (afterForkRead), and race.write commits and publishes. The room's own
-// append of bob's update is held (gatedAppends), so the update is still unstored once the write
-// has finished, and the write's shadow is still the room's. It answers bob.
 func raceAnAgentWrite(t *testing.T, service *Service, gated *gatedAppends, artifactID string, race agentWriteRace) model.Actor {
 	t.Helper()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -732,9 +670,6 @@ func TestAVersionTakesNoCreditWithinItsBoundForAnUpdateItStoresAsNoChange(t *tes
 	})
 }
 
-// requireAVersionOfAnUpdateStoredAsNoChange requires the latest version, over underAnAgentWrite
-// with typedUnderARemoval, to hold the agent's removal with bob's update stored last as no change,
-// to list the agent and alice, and to name alice as its edit notice's last editor.
 func requireAVersionOfAnUpdateStoredAsNoChange(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	requireLatestVersionMarkdown(t, service, artifactID, "First, alice.\n")
@@ -804,9 +739,6 @@ func TestAnUpdateCommittedBeforeACaptureMeasuresIsInNoneOfItsVersion(t *testing.
 	release()
 }
 
-// answeredAskDocument is a gated service's document "First.\n\n<ask ship>\nSecond.\n", settled, so
-// its block index holds the ask block, whose ask alice has answered on its node and row, as the
-// answer route does. It answers the service, its gate, the document and the ask's id.
 func answeredAskDocument(t *testing.T) (*Service, *gatedAppends, string, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -820,15 +752,10 @@ func answeredAskDocument(t *testing.T) (*Service, *gatedAppends, string, string)
 	return service, gated, artifactID, ask.ID
 }
 
-// uploadHoldingRemoval uploads markdown to artifactID as the agent (ReplaceText) and answers the
-// person the upload's transaction holds the room's removal of the answered ask askID as
-// (holdRoomRemovals), "" where it holds none, and whether the upload changed the document. Both
-// are read before the transaction commits, off its ledger, where the version that states a
-// removal takes it from, and off its live write.
-func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, askID string) (person string, changed bool) {
+func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown string, base *model.EditPrecondition, askID string) (person string, changed bool) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := service.ReplaceText(ctx, artifactID, markdown, agentVersionActor, nil); err != nil {
+		if _, err := service.ReplaceText(ctx, artifactID, markdown, agentVersionActor, base); err != nil {
 			return err
 		}
 		person = ledgerFrom(ctx).removals[artifactID][askID].person
@@ -849,8 +776,7 @@ func uploadHoldingRemoval(t *testing.T, service *Service, artifactID, markdown, 
 // takes it (readCreditBound, takenCreditsLocked), so the removal is held as bob's, as it is once
 // the room has stored his deletion, and not as carol's, whose committed write the pending row
 // names. The write is the agent's upload of the document as it stands, a write that changes
-// nothing, as the decisions step's restore reads the decisions document
-// (holdDecisionsRoomRemovals). The room's own append of bob's deletion is held (gatedAppends).
+// nothing. The room's own append of bob's deletion is held (gatedAppends).
 func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(t *testing.T) {
 	t.Parallel()
 	service, gated, artifactID, ask := answeredAskDocument(t)
@@ -866,7 +792,12 @@ func TestAWriteThatChangesNothingHoldsARemovalCreditedAboveItsBoundAsItsEditors(
 			editAsPeer(t, service, artifactID, removeBlockWithID("ship"))
 		}
 	}
-	person, changed := uploadHoldingRemoval(t, service, artifactID, "First, carol.\n\nSecond.\n", ask)
+	const standing = "First, carol.\n\nSecond.\n"
+	token, err := nodeToken(parseTokenTree(t, standing))
+	if err != nil {
+		t.Fatalf("take the token of the document bob's deletion leaves: %v", err)
+	}
+	person, changed := uploadHoldingRemoval(t, service, artifactID, standing, &model.EditPrecondition{Document: token}, ask)
 	service.afterForkAuthorsTake = nil
 	if !deleted.Load() || changed {
 		t.Fatalf("bob's deletion landed between the bound and the fork read = %t, the upload changed the document = %t, want true and false: this test is for a write that changes nothing", deleted.Load(), changed)
@@ -892,7 +823,7 @@ func TestAWriteHoldsNoRemovalAsTheEditorOfAnUpdateItStoresAsNoChange(t *testing.
 	service.removeConnection(artifactID, 2)
 	waitForLandedAppends(t, service, artifactID)
 	raceAnAgentWrite(t, service, gated, artifactID, typedUnderARemoval)
-	person, changed := uploadHoldingRemoval(t, service, artifactID, "First.\n\nThird.\n", ask)
+	person, changed := uploadHoldingRemoval(t, service, artifactID, "First.\n\nThird.\n", liveDocumentToken(t, service, artifactID), ask)
 	if !changed {
 		t.Fatal("the agent's upload changed nothing: this test is for a write that stores bob's update")
 	}

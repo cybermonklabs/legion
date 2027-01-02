@@ -27,6 +27,7 @@ type JoinedContentGitTransport struct {
 	AfterTree     func(context.Context, string) error
 	mu            sync.Mutex
 	Compared      map[[2]string]int
+	answers       map[string]string
 }
 
 func (g *JoinedContentGitTransport) Comparisons(left, right string) int {
@@ -81,12 +82,25 @@ func (g *JoinedContentGitTransport) RoundTrip(request *http.Request) (*http.Resp
 		return answer.Result(), nil
 	}
 	git := func(args ...string) (string, error) {
+		command := strings.Join(args, " ")
+		g.mu.Lock()
+		answer, answered := g.answers[command]
+		g.mu.Unlock()
+		if answered {
+			return answer, nil
+		}
 		cmd := exec.CommandContext(request.Context(), "git", args...)
 		cmd.Dir, cmd.Env = g.Dir, g.Env
 		out, err := cmd.Output()
 		if err != nil {
 			return "", fmt.Errorf("joined-content Git %s: %w", args[0], err)
 		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.answers == nil {
+			g.answers = map[string]string{}
+		}
+		g.answers[command] = string(out)
 		return string(out), nil
 	}
 	var payload any

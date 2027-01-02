@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -226,6 +227,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		kinds []string
 	}{
 		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}},
+		{"meaning naming the project and messages alone", url.Values{"project": {project}, "kind": {"message"}}, []string{"message"}},
 		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}},
 		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
 			[]string{"document", "comment"}},
@@ -281,7 +283,10 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			}
 			untouched := asof.IssueUnchangedAfter("present_issue", cut.Literal())
 			sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+asked(nil).Encode(), cut), cut.String(),
-				"statements that take an untouched issue from its row", func(sql string) bool { return strings.Contains(sql, untouched) },
+				"page statements that take an untouched issue from its row",
+				func(sql string) bool {
+					return strings.Contains(sql, untouched) && !strings.Contains(sql, wordsStatement)
+				},
 				func(displaymodel.SearchResponse) string { return "" })
 			sent.SQL = strings.ReplaceAll(sent.SQL, untouched, "true")
 			owners := map[string]string{}
@@ -324,7 +329,8 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 
 // No route moves a text to another project. A stored version names its own project all the same, and
 // the project is tested before the look for a newer version, so that look must not test it too: it
-// would miss the version of the new project, and the old one would stand.
+// would miss the version of the new project, and the old one would stand. The stored ends are of the
+// item's versions in every project for the same reason.
 func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "LEFT", "The old home", "no word of it")
@@ -342,13 +348,13 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 	if err != nil || moved.RowsAffected() != int64(len(texts)) {
 		t.Fatalf("move the texts to JOINED: %v, %v", moved, err)
 	}
-	ranked := func(at time.Time, project string, change func(string) string) []string {
+	ranked := func(at store.TextVersions, project string, change func(string) string) []string {
 		t.Helper()
-		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: core.SearchDefaultLimitForTest,
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "lantern keeper", Project: project, Limit: searchkit.SearchDefaultLimit,
 			Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
-		var words []byte
-		if err := w.database.Pool.QueryRow(t.Context(), change(core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: at}, 0)), core.SearchAsOfWordsArgumentsForTest(parameters)...).Scan(&words); err != nil {
-			t.Fatalf("rank the texts of %q at %v: %v", project, at, err)
+		words, err := searchkit.SearchAsOfHeldWordsForTest(t.Context(), w.database.Pool, change(searchkit.SearchAsOfWordsQueryForTest(at, 0)), parameters)
+		if err != nil {
+			t.Fatalf("rank the texts of %q at %+v: %v", project, at, err)
 		}
 		var answer struct{ Standing []struct{ Kind, ID string } }
 		if err := json.Unmarshal(words, &answer); err != nil {
@@ -366,11 +372,13 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 		name, held, other string
 		cut               time.Time
 	}{{"before the move", "LEFT", "JOINED", before.Time()}, {"after the move", "JOINED", "LEFT", after}} {
-		if found := ranked(at.cut, at.held, asWritten); !slices.Equal(found, texts) {
-			t.Errorf("%s a search of %s ranks %v, want %v", at.name, at.held, found, texts)
-		}
-		if found := ranked(at.cut, at.other, asWritten); len(found) != 0 {
-			t.Errorf("%s a search of %s ranks %v, want none: they stood in %s", at.name, at.other, found, at.held)
+		for _, versions := range []store.TextVersions{{Cut: at.cut}, {Cut: at.cut, EndsMissing: true}} {
+			if found := ranked(versions, at.held, asWritten); !slices.Equal(found, texts) {
+				t.Errorf("%s a search of %s, ends missing %t, ranks %v, want %v", at.name, at.held, versions.EndsMissing, found, texts)
+			}
+			if found := ranked(versions, at.other, asWritten); len(found) != 0 {
+				t.Errorf("%s a search of %s, ends missing %t, ranks %v, want none: they stood in %s", at.name, at.other, versions.EndsMissing, found, at.held)
+			}
 		}
 	}
 	const newer = "l.id = v.id and l.event_seq > v.event_seq"
@@ -380,7 +388,7 @@ func TestATextThatLeftItsProjectIsRankedOnlyWhereItStoodAtTheCut(t *testing.T) {
 		}
 		return strings.ReplaceAll(sql, newer, newer+" and l.project_key = v.project_key")
 	}
-	if found := ranked(after, "LEFT", control); !slices.Equal(found, texts) {
+	if found := ranked(store.TextVersions{Cut: after, EndsMissing: true}, "LEFT", control); !slices.Equal(found, texts) {
 		t.Errorf("the control, whose look for a newer version tests the project too, ranks %v in LEFT after the move, want the texts that left it, %v", found, texts)
 	}
 }

@@ -31,7 +31,7 @@ func TestPagesKeepTheirTextAfterFiftyRewrites(t *testing.T) {
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	holdRoomsResident(t, service)
-	made := newMadeText(pagesParagraphs, pagesMadeWords)
+	made := docstest.NewRewrittenText(pagesParagraphs, pagesMadeWords)
 	artifactID := createDocument(t, database, "history")
 	seedServiceText(t, service, artifactID, pagesMarkdown(made))
 
@@ -57,7 +57,7 @@ func TestPagesKeepTheirTextAfterFiftyRewrites(t *testing.T) {
 		t.Helper()
 		for range count {
 			rewrites++
-			made.rewriteWords()
+			made.RewriteWords()
 			rewriteStored(t, versioned, artifactID, rewrites, func(held *pmdoc.Node) *pmdoc.Node { return withMadeParts(t, held, made) })
 			outcome, err := service.catchUpRoom(ctx, database.Pool, artifactID, service.srv.GetDoc(artifactID))
 			if err != nil || outcome == catchUpGone || outcome == catchUpReplaced {
@@ -112,7 +112,7 @@ func TestPagesKeepTheirTextAfterFiftyRewrites(t *testing.T) {
 		markPage(t, leaves.Doc, comments["offline"], MarkSpec{Kind: MarkComment, ID: "offline", By: model.Actor{Kind: "user", ID: "bob"}}.pmMark())
 	})
 
-	rewrite(madeRewrites / 2)
+	rewrite(docstest.TextRewrites / 2)
 	shows(stays, "alice")
 	sendPageUpdate(t, stays, pageEdit(stays.Doc, func() {
 		editPage(t, stays.Doc, origin, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -121,7 +121,7 @@ func TestPagesKeepTheirTextAfterFiftyRewrites(t *testing.T) {
 	}))
 	edits = append(edits, "Closing 11 holds", "Closing 11 still holds")
 	requireStored("the open page's edit to be stored")
-	rewrite(madeRewrites - madeRewrites/2)
+	rewrite(docstest.TextRewrites - docstest.TextRewrites/2)
 
 	leaves = reconnectWriter(t, server.URL, artifactID, "bob", leaves.Doc)
 	sendPageUpdate(t, leaves, unsent)
@@ -175,9 +175,9 @@ func TestPagesKeepTheirTextAfterFiftyRewrites(t *testing.T) {
 
 type pageOrigin struct{ _ byte }
 
-func pagesMarkdown(made *madeText) string {
-	lines := make([]string, len(made.paragraphs))
-	for index, words := range made.paragraphs {
+func pagesMarkdown(made *docstest.RewrittenText) string {
+	lines := make([]string, len(made.Paragraphs))
+	for index, words := range made.Paragraphs {
 		lines[index] = fmt.Sprintf("Opening %[1]d keeps its **bold** words. **Part:** %[2]s **End:** Closing %[1]d holds the `code` words.",
 			index, strings.Join(words, " "))
 	}
@@ -197,7 +197,7 @@ func renderedMarkdown(t *testing.T, markdown string) string {
 	return rendered
 }
 
-func withMadeParts(t *testing.T, held *pmdoc.Node, made *madeText) *pmdoc.Node {
+func withMadeParts(t *testing.T, held *pmdoc.Node, made *docstest.RewrittenText) *pmdoc.Node {
 	t.Helper()
 	tree, err := pmdoc.Parse(pagesMarkdown(made))
 	if err != nil {
@@ -256,7 +256,7 @@ func markPage(t *testing.T, page *crdt.Doc, quote string, mark pmdoc.Mark) {
 		if err != nil {
 			return err
 		}
-		words, err := pmdoc.FindQuote(tree, quote, nil, nil)
+		words, err := pmdoc.FindQuote(tree, quote, nil)
 		if err != nil {
 			return err
 		}

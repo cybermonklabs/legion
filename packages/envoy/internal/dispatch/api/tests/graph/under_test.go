@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -663,7 +664,7 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 	f := newUnderFixture(t)
 	ctx := context.Background()
 	const kind = "testnode"
-	kinds := append(slices.Clone(core.UnderNodeKindsForTest), kind)
+	kinds := append(slices.Clone(conversationkit.UnderNodeKindsForTest), kind)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seed := func(project, visibility, state string, parties []string, ofIssue ...bool) string {
 		t.Helper()
@@ -679,19 +680,19 @@ func TestUnderTakesANodeOfAListedKindThatNamesItsIssue(t *testing.T) {
 		{"kept for its parties", seed("CORE", "project", "live", []string{"person:alice"}, true)},
 		{"of another project", seed("VAULT", "project", "live", nil, true)},
 	} {
-		if place, err := core.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+refused.id, kinds); err != nil || place != nil {
+		if place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+refused.id, kinds); err != nil || place != nil {
 			t.Errorf("a %s node %s resolves to %+v (%v), want nothing", kind, refused.name, place, err)
 		}
 	}
-	place, err := core.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, kinds)
+	place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, kinds)
 	if err != nil || place == nil || place.FieldsForTest() != [3]string{kind, held, "dispatch://" + kind + "/" + held} {
 		t.Fatalf("a live %s node of the issue resolves to %+v (%v), want it", kind, place, err)
 	}
 	if tuples := place.TuplesForTest(graphstore.KindComment, f.comment, alice, time.Now()); len(tuples) != 1 ||
-		tuples[0].Kind != graphstore.TuplePartOf || tuples[0].ToKind != kind || tuples[0].ToID != held || !tuples[0].Asserted {
+		tuples[0].Name() != graphstore.TuplePartOf || tuples[0].ToKind != kind || tuples[0].ToID != held || !tuples[0].Asserted {
 		t.Errorf("the place states %+v, want one asserted part_of to the %s node", tuples, kind)
 	}
-	if place, err := core.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, core.UnderNodeKindsForTest); err != nil || place != nil {
+	if place, err := conversationkit.ResolveUnderForTest(ctx, f.database.Pool, alice, f.issue, "dispatch://"+kind+"/"+held, conversationkit.UnderNodeKindsForTest); err != nil || place != nil {
 		t.Errorf("the kinds the routes pass take a %s node, which they do not list: %+v (%v)", kind, place, err)
 	}
 }
@@ -966,9 +967,11 @@ func TestTwoMovesThatTogetherWouldCloseALoopTakeTheIssueInTurn(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(rig.issue)); err != nil {
 		t.Fatalf("hold the issue: %v", err)
 	}
+	elsewhere := rig
+	elsewhere.handler = testserver.AnotherProcess(t, rig.database)
 	answered := make(chan *httptest.ResponseRecorder, 2)
 	go func() { answered <- rig.send(nodeOperationsAgent, nodeOp("move", upper, "under", lowerReason)) }()
-	go func() { answered <- rig.send(nodeOperationsAgent, nodeOp("move", lower, "under", upperReason)) }()
+	go func() { answered <- elsewhere.send(nodeOperationsAgent, nodeOp("move", lower, "under", upperReason)) }()
 	apitest.AwaitLockWaiters(t, rig.database, 2)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the moves go: %v", err)

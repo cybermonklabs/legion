@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -107,10 +108,15 @@ type stepModelsStep struct {
 }
 
 type stepModelsEvent struct {
-	token  claim.Token
-	step   int
-	report chan string
-	live   chan struct{}
+	token   claim.Token
+	step    int
+	report  chan string
+	refused string
+}
+
+type stepModelsCopyRun struct {
+	command, branch, shell, identity, output string
+	isError, ran                             bool
 }
 
 type stepModelsStandin struct {
@@ -134,6 +140,8 @@ type stepModelsStandin struct {
 	next, step, inStep    int
 	inTurn                bool
 	identity, workingCopy string
+	pullCopy              string
+	copies                []stepModelsCopyRun
 	list                  []servedResponse
 	asking                int
 	running               int
@@ -245,8 +253,14 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		}
 		completes = place == 3 && script.ended
 		startsSubagent = place == 2
-		if place == 1 && !script.ended && s.events != nil && !s.observed(req.Context(), step, &evidence) {
-			return
+		if place == 2 {
+			s.keepCopyResult(step, turn.result)
+		}
+		if place == 4 && script.ended && turn.result != nil && turn.result.IsError && s.events != nil {
+			refused := stepModelsEvent{token: s.token, step: step, refused: fmt.Sprintf("%q", blocksText(contentBlocks(turn.result.Content)))}
+			if !s.tell(req.Context(), refused, &evidence) {
+				return
+			}
 		}
 		report := ""
 		if completes && s.events != nil {
@@ -288,8 +302,8 @@ func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent, e
 	switch {
 	case event.report != nil:
 		kind = "report-request"
-	case event.live != nil:
-		kind = "live-request"
+	case event.refused != "":
+		kind = "report-refused"
 	}
 	s.keepRequest(evidence, "event-produced", kind)
 	select {
@@ -340,25 +354,6 @@ func (s *stepModelsStandin) reportOf(asked context.Context, step int, evidence *
 	}
 }
 
-func (s *stepModelsStandin) observed(asked context.Context, step int, evidence *stepModelsRequestEvidence) bool {
-	live := make(chan struct{})
-	if !s.tell(asked, stepModelsEvent{token: s.token, step: step, live: live}, evidence) {
-		return asked.Err() == nil
-	}
-	s.keepRequest(evidence, "live-wait", "")
-	select {
-	case <-live:
-		s.keepRequest(evidence, "live-observed", "")
-		return true
-	case <-s.stopped:
-		s.keepRequest(evidence, "live-stopped", "")
-		return true
-	case <-asked.Done():
-		s.keepRequest(evidence, "live-canceled", "")
-		return false
-	}
-}
-
 func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
 	for changed := partner.unsettled(); changed != nil; changed = partner.unsettled() {
 		select {
@@ -388,10 +383,40 @@ func (s *stepModelsStandin) identityOf() string {
 	return s.identity
 }
 
-func (s *stepModelsStandin) workingCopyOf() string {
+func (s *stepModelsStandin) shellOf() (said, command string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.workingCopy
+	switch {
+	case s.workingCopy != "":
+		return "I will open this task's working copy, as the brief says.", s.workingCopy
+	case s.step < len(s.copies) && s.copies[s.step].shell != "":
+		return "I will move the issue's working copy to the head branch of the pull request, as the brief says.", s.copies[s.step].shell
+	}
+	return "I will run the scratch check of this step.", "true"
+}
+
+func (s *stepModelsStandin) setPullCopy(command string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pullCopy = command
+}
+
+func (s *stepModelsStandin) keepCopyResult(step int, result *requestBlock) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if result == nil || step < 0 || step >= len(s.copies) {
+		return
+	}
+	s.copies[step].output, s.copies[step].isError, s.copies[step].ran = blocksText(contentBlocks(result.Content)), result.IsError, true
+}
+
+func (s *stepModelsStandin) copyRunOf(step int) (stepModelsCopyRun, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if step < 0 || step >= len(s.copies) {
+		return stepModelsCopyRun{}, false
+	}
+	return s.copies[step], true
 }
 
 func stepModelsWorkingCopyIn(text string) string {
@@ -404,6 +429,29 @@ func stepModelsWorkingCopyIn(text string) string {
 		return ""
 	}
 	return text[open+1 : at+end]
+}
+
+const (
+	stepModelsBranchLine = "Your task's branch is "
+	stepModelsPullBranch = "the head branch of "
+)
+
+func stepModelsBranchIn(text string) string {
+	_, rest, found := strings.Cut(text, stepModelsBranchLine)
+	if !found {
+		return ""
+	}
+	for at := strings.IndexByte(rest, '.'); at >= 0; {
+		if at+1 == len(rest) || rest[at+1] == ' ' || rest[at+1] == '\n' {
+			return rest[:at]
+		}
+		next := strings.IndexByte(rest[at+1:], '.')
+		if next < 0 {
+			break
+		}
+		at += next + 1
+	}
+	return rest
 }
 
 func stepModelsIdentityIn(text string) string {
@@ -423,10 +471,7 @@ const stepModelsIdentityLine = "Task report identity: "
 func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report, identity string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
 	switch {
 	case place == 1:
-		said, command := "I will run the scratch check of this step.", "true"
-		if brief := s.workingCopyOf(); brief != "" {
-			said, command = "I will open this task's working copy, as the brief says.", brief
-		}
+		said, command := s.shellOf()
 		return s.blocks("tool_use", anthropicText(said),
 			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": command}))), false
 	case place == 2:
@@ -486,6 +531,11 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
 		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
+		run := stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text), shell: s.workingCopy, identity: s.identity}
+		if run.shell == "" && strings.HasPrefix(run.branch, stepModelsPullBranch) {
+			run.shell = s.pullCopy
+		}
+		s.copies = append(s.copies, run)
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
@@ -546,6 +596,7 @@ type stepModelsTurn struct {
 	continues, side                bool
 	reports                        int
 	shape                          string
+	result                         *requestBlock
 }
 
 func readStepModelsTurn(body []byte) stepModelsTurn {
@@ -572,6 +623,9 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	blocks := turnOf(request)
 	turn.text = blocksText(blocks)
 	turn.continues = slices.ContainsFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" })
+	if at := slices.IndexFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" }); at >= 0 {
+		turn.result = &blocks[at]
+	}
 	for _, block := range blocks {
 		turn.reports += strings.Count(block.Text, stepModelsSubagentReport) + strings.Count(string(block.Content), stepModelsSubagentReport)
 	}
@@ -616,6 +670,8 @@ const (
 
 const stepModelsTask = "a"
 
+const stepModelsVerification = "implementation-proof"
+
 const stepModelsCheckTask = "t"
 
 const stepModelsChainBound = 75 * time.Second
@@ -635,9 +691,6 @@ func (r *stepModelsLive) bound(wait time.Duration) time.Duration {
 	return wait
 }
 
-// stepModelsBudgetTransport ends each request at the test's budget. The Dispatch client's own
-// timeout of 10 s and the daemon client's reply bound of testwait.DefaultSpan outlast what is left
-// of the budget near its end, so without it a read that hangs would run the test past its limit.
 type stepModelsBudgetTransport struct {
 	deadline time.Time
 	next     http.RoundTripper
@@ -654,7 +707,6 @@ func (b stepModelsBudgetTransport) RoundTrip(request *http.Request) (*http.Respo
 	return response, nil
 }
 
-// stepModelsBudgetBody keeps the request's bound until its caller closes the body it reads.
 type stepModelsBudgetBody struct {
 	io.ReadCloser
 	cancel context.CancelFunc
@@ -682,7 +734,7 @@ type stepModelsIssue struct {
 	name                           string
 	key, title, spec, rank         string
 	lastSeq                        int64
-	head, workspace                string
+	base, head, workspace          string
 	number                         int
 	implementer, tester, architect claim.Token
 	printed                        string
@@ -711,13 +763,11 @@ type stepModelsLive struct {
 	architects                                      map[claim.Token]*stepModelsArchitect
 	seen                                            map[claim.Token]api.OperatorClaim
 	chained                                         bool
-	observations                                    []stepModelsObservation
 	sessions                                        map[claim.Token][]stepModelsSession
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
+	apply                                           func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	stops                                           []stepModelsStop
-	watches                                         map[string]*stepModelsStopWatch
-	watching                                        bool
 	steps                                           map[string][2]int
 	scripted                                        map[string][2][]string
 	notes                                           *bytes.Buffer
@@ -725,7 +775,6 @@ type stepModelsLive struct {
 	reported                                        map[claim.Token][]time.Time
 	captureSkip                                     string
 	budget                                          context.Context
-	localEnds                                       map[string]*stepModelsLocalEnd
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -751,13 +800,6 @@ func (r *stepModelsLive) run(name string, body func()) {
 		started := time.Now()
 		defer func() {
 			at := r.failedAt
-			if t.Failed() && r.watching {
-				r.watching = false
-				if chosen := r.joinWatches(); chosen != nil {
-					t.Errorf("%s", chosen.why)
-					at = chosen.failed
-				}
-			}
 			r.t, r.d.t, r.dispatch.t = parent, parent, parent
 			if t.Failed() {
 				if at == "" {
@@ -782,14 +824,6 @@ func (r *stepModelsLive) note(format string, args ...any) {
 
 func (r *stepModelsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
-	if r.watching {
-		r.watching = false
-		if chosen := r.joinWatches(); chosen != nil {
-			r.t.Logf("the chain also failed at %s: %s", assertion, fmt.Sprintf(format, args...))
-			r.failedAt = chosen.failed
-			r.t.Fatalf("%s", chosen.why)
-		}
-	}
 	r.failedAt = assertion
 	r.t.Fatalf(format, args...)
 }
@@ -927,9 +961,6 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		r.note("%s at %s", strings.TrimSpace(string(version)), binary)
 	}
 
-	// The plan gives each task its role, agent and model, fields this Dispatch release reads but holds
-	// back from a write unless DISPATCH_CREATE_HELD_PLAN_FIELDS is on, as a deployment sets it once its
-	// daemon reads them; this daemon does.
 	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
 		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
 		env: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
@@ -958,10 +989,15 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		r.initWorkspace(issue, seed)
 	}
 	r.serveGitHub()
+	laidOut := time.Now()
 	r.boot()
+	booted := time.Now()
 	for _, issue := range r.issues {
 		r.architects[issue.architect] = r.meetArchitect(issue)
 	}
+	fmt.Printf("setup took %s of the test's budget of %s: the layout %s, the daemon's boot %s, the two architects %s\n",
+		time.Since(started).Round(100*time.Millisecond), stepModelsBudget, laidOut.Sub(started).Round(100*time.Millisecond),
+		booted.Sub(laidOut).Round(100*time.Millisecond), time.Since(booted).Round(100*time.Millisecond))
 	return r
 }
 
@@ -1011,6 +1047,7 @@ func (r *stepModelsLive) setUpDispatch() {
 		issue.implementer = r.token(issue.key, claim.RoleImplementer)
 		issue.tester = r.token(issue.key, claim.RoleTester)
 		issue.architect = r.token(issue.key, claim.RoleArchitect)
+		r.dispatch.approveTesterCheck(issue.key, stepModelsVerification)
 		r.issues = append(r.issues, issue)
 		r.note("issue %s: %s, %q, spec %s, pull request #%d", name, issue.key, issue.title, issue.spec, issue.number)
 	}
@@ -1154,8 +1191,6 @@ func (r *stepModelsLive) startRuntime() {
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
 	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
-	// The test's origin is a local path, and the working-copy command's runner allows Git https
-	// alone (workspace.transportEnvironment), so each pane's git also allows the file transport.
 	fileGit := filepath.Join(r.work, "file-git")
 	if err := os.MkdirAll(fileGit, 0o700); err != nil {
 		r.t.Fatalf("make the directory of the panes' git %s: %v", fileGit, err)
@@ -1222,29 +1257,37 @@ func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue, seed string) {
 		t.Fatalf("%s's panes work in %s, and the daemon's layout puts its working copy at %s", issue.key, issue.workspace, located.Dir)
 	}
 	r.gitRunner.Run(seed, "git", "checkout", "--quiet", "--detach", "main")
-	writeProofFile(t, filepath.Join(seed, "implementation.txt"), "The change "+issue.key+" asks for.\n")
+	writeProofFile(t, filepath.Join(seed, "issue.txt"), "The change "+issue.key+" asks for.\n")
+	r.gitRunner.Run(seed, "git", "add", "issue.txt")
+	r.gitRunner.Run(seed, "git", "commit", "--quiet", "-m", "describe "+issue.key)
+	issue.base = r.gitRunner.Run(seed, "git", "rev-parse", "HEAD")
+	writeProofFile(t, filepath.Join(seed, "implementation.txt"), "The implementation of "+issue.key+".\n")
 	r.gitRunner.Run(seed, "git", "add", "implementation.txt")
 	r.gitRunner.Run(seed, "git", "commit", "--quiet", "-m", "implement "+issue.key)
 	issue.head = r.gitRunner.Run(seed, "git", "rev-parse", "HEAD")
 	branch, own := claim.IssueBranch(issue.key), claim.TaskBranch(issue.key, stepModelsTask)
-	r.gitRunner.Run(seed, "git", "push", "--quiet", "origin", issue.head+":refs/heads/"+branch, issue.head+":refs/heads/"+own)
+	r.gitRunner.Run(seed, "git", "push", "--quiet", "origin", issue.base+":refs/heads/"+branch, issue.head+":refs/heads/"+own)
 	clone := located.Clone
-	r.gitRunner.Run(clone, "jj", "git", "fetch", "--branch", branch, "--branch", own, "-R", clone)
+	r.gitRunner.Run(clone, "jj", "git", "fetch", "--branch", branch, "-R", clone)
 	r.gitRunner.Run(clone, "jj", "bookmark", "track", branch+"@origin", "--ignore-working-copy", "-R", clone)
-	pushed := strings.TrimSpace(r.gitRunner.Out(clone, "jj", "log", "-r", stepModelsPushed(own), "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", clone))
-	if pushed != issue.head {
-		t.Fatalf("%s@origin is %q, want the implementer's commit %s", own, pushed, issue.head)
+	held := strings.TrimSpace(r.gitRunner.Out(clone, "jj", "log", "-r", fmt.Sprintf("bookmarks(exact:%q) | remote_bookmarks(exact:%q) | present(%s)", own, own, issue.head),
+		"--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "-R", clone))
+	if held != "" {
+		t.Fatalf("before %s's brief runs its working-copy command, the shared clone %s already holds %s or its commit %s: %q", issue.key, clone, own, issue.head, held)
 	}
 	if err := os.MkdirAll(filepath.Dir(issue.workspace), 0o700); err != nil {
 		t.Fatalf("make the parent of %s's working copy %s: %v", issue.key, issue.workspace, err)
 	}
 	r.gitRunner.Run(clone, "jj", "workspace", "add", issue.workspace, "--name", filepath.Base(issue.workspace), "-r", branch, "--sparse-patterns", "empty", "-R", clone)
 	r.gitRunner.Run(issue.workspace, "jj", "sparse", "reset", "-R", issue.workspace)
-	if stands := r.workspaceJJ(issue, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); stands != issue.head {
-		t.Fatalf("%s's working copy %s stands on %q, want the implementer's commit %s", issue.key, issue.workspace, stands, issue.head)
+	if stands := r.workspaceJJ(issue, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); stands != issue.base {
+		t.Fatalf("%s's working copy %s stands on %q, want %s, the commit %s holds", issue.key, issue.workspace, stands, issue.base, branch)
 	}
-	r.note("%s's working copy %s is a workspace of the shared clone %s on the implementer's commit %s, which %s and %s on origin are; %s has no copy of its own until its brief's working-copy command makes one",
-		issue.key, issue.workspace, clone, issue.head, branch, own, own)
+	r.note("%s's working copy %s is a workspace of the shared clone %s on %s, the commit %s holds; %s on origin holds the implementer's commit %s, a child of it, which the shared clone does not hold until the brief's working-copy command fetches it",
+		issue.key, issue.workspace, clone, issue.base, branch, own, issue.head)
+	issueCopy := shellprefix.Word(issue.workspace)
+	r.panes[issue.implementer].setPullCopy(fmt.Sprintf("jj -R %[1]s git fetch --branch %[2]s && jj -R %[1]s new %[3]s && jj -R %[1]s log -r @- --no-graph -T commit_id",
+		issueCopy, shellprefix.Word(branch), shellprefix.Word(branch+"@origin")))
 }
 
 func (r *stepModelsLive) workspaceJJ(issue *stepModelsIssue, args ...string) string {
@@ -1268,8 +1311,13 @@ func (p stepModelsPull) answer() string {
 
 func (r *stepModelsLive) serveGitHub() {
 	g := &stepModelsGitHub{}
+	base := r.workspaceJJ(r.issues[0], "log", "-r", "main@origin", "--no-graph", "-T", "commit_id")
 	for _, issue := range r.issues {
-		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: "legion/" + issue.key, head: issue.head})
+		branch := claim.IssueBranch(issue.key)
+		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: branch, head: issue.head})
+		r.dispatch.seedCheckPull(r.budget, r.cfg.Project, issue.key, handoffRecordsPull{
+			number: issue.number, branch: branch, head: issue.head, base: base,
+		})
 	}
 	r.githubAPI = githubtest.Server(r.t, githubtest.Spec{Handle: g.ServeHTTP})
 }
@@ -1372,6 +1420,9 @@ func (r *stepModelsLive) overrides() overrides {
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
 	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	return o
 }
 
@@ -1508,12 +1559,13 @@ func (r *stepModelsLive) driveChain() {
 		r.openGate(issue)
 	}
 	r.driveTurns()
-	r.awaitStopRecordedLocally()
-	r.awaitStopEnded()
-	r.stopLeftNoLaunch()
+	r.checkLocalEnds()
+	r.awaitStopRecorded()
+	retired := time.Now()
 	for _, issue := range r.issues {
-		r.readSteps(issue)
+		r.readSteps(issue, func() { r.stopsLeftNoLaunch(retired, false) })
 	}
+	r.stopLeftNoLaunch(retired)
 	r.chained = true
 }
 
@@ -1566,11 +1618,6 @@ func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.architectGrant(issue), Issue: issue.key, ArtifactID: issue.spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
-	}
 	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
 		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
@@ -1607,19 +1654,25 @@ func (r *stepModelsLive) driveTurns() {
 			len(stopped), len(r.issues), why, strings.Join(where, "; "))
 	}
 	for len(stopped) < len(r.issues) {
-		r.reportWatches(false)
 		select {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
 			issue := r.issueOf(event.token)
-			if event.live != nil {
-				r.observe(issue, event.token, "live before the step's first response")
-				close(event.live)
-				continue
+			if event.refused != "" {
+				r.fails("the step's report", "the Legion tool refused the handoff_complete of %s's step %d: %s", event.token, event.step+1, event.refused)
 			}
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
 				report := r.stepReport(issue, event)
+				if event.token == issue.tester {
+					shell := r.personsShell()
+					shell.session, shell.token = r.seen[event.token].Session, r.dispatch.token
+					verdict := r.panes[event.token].steps[event.step].verdict
+					if verdict == "" {
+						verdict = "pass"
+					}
+					shell.recordTesterCheck(r.root, issue.key, stepModelsVerification, issue.head, verdict)
+				}
 				r.reported[event.token] = append(r.reported[event.token], time.Now())
 				event.report <- report
 				continue
@@ -1632,23 +1685,6 @@ func (r *stepModelsLive) driveTurns() {
 			ended(fmt.Sprintf("the chain's bound of %s ran out (the test's budget is %s)", chainBound, stepModelsBudget))
 		}
 	}
-}
-
-type stepModelsObservation struct {
-	Kind       string    `json:"kind"`
-	Issue      string    `json:"issue"`
-	Task       string    `json:"task"`
-	Claim      string    `json:"claim"`
-	Session    string    `json:"session,omitempty"`
-	Launch     uint64    `json:"launch,omitempty"`
-	Attempt    string    `json:"attempt,omitempty"`
-	Ordinal    int       `json:"ordinal,omitempty"`
-	Ended      bool      `json:"ended,omitempty"`
-	Retired    bool      `json:"retired,omitempty"`
-	AskedAt    time.Time `json:"askedAt"`
-	AnsweredAt time.Time `json:"answeredAt"`
-	Status     int       `json:"status,omitempty"`
-	Why        string    `json:"why,omitempty"`
 }
 
 type stepModelsSession struct {
@@ -1682,76 +1718,6 @@ func (r *stepModelsLive) keepSession(token claim.Token, held api.OperatorClaim) 
 	r.sessions[token] = append(kept, stepModelsSession{Session: held.Session, File: held.SessionFile})
 }
 
-func (r *stepModelsLive) observe(issue *stepModelsIssue, token claim.Token, why string) string {
-	r.t.Helper()
-	seen, state := r.observation(issue, token, why)
-	r.observations = append(r.observations, seen)
-	return state
-}
-
-func (r *stepModelsLive) observation(issue *stepModelsIssue, token claim.Token, why string) (stepModelsObservation, string) {
-	r.t.Helper()
-	return r.observationOf(issue, token, why, "")
-}
-
-func (r *stepModelsLive) observationOf(issue *stepModelsIssue, token claim.Token, why, attemptID string) (stepModelsObservation, string) {
-	r.t.Helper()
-	role := claim.RoleImplementer
-	task := stepModelsTask
-	if token == issue.tester {
-		role, task = claim.RoleTester, stepModelsCheckTask
-	}
-	asked := time.Now().UTC()
-	var snapshot struct {
-		Attempts []struct {
-			ID         string `json:"id"`
-			Task       string `json:"task"`
-			Current    bool   `json:"current"`
-			Definition struct {
-				Role string `json:"role"`
-			} `json:"definition"`
-			Launches []struct {
-				Number  uint64     `json:"number"`
-				Session string     `json:"session"`
-				EndedAt *time.Time `json:"ended_at"`
-				Retired bool       `json:"retired"`
-			} `json:"launches"`
-		} `json:"attempts"`
-	}
-	r.workflowOf(issue, &snapshot)
-	answered := time.Now().UTC()
-	seen := stepModelsObservation{Kind: "launch", Issue: issue.key, Task: task, Claim: string(token), AskedAt: asked, AnsweredAt: answered, Why: why}
-	state := "none"
-	ordinal := 0
-	for _, attempt := range snapshot.Attempts {
-		if attempt.Task != task || len(attempt.Launches) == 0 {
-			continue
-		}
-		ordinal++
-		if attempt.Definition.Role != string(role) || (attemptID == "" && !attempt.Current) || (attemptID != "" && attempt.ID != attemptID) {
-			continue
-		}
-		launch := attempt.Launches[len(attempt.Launches)-1]
-		seen.Attempt, seen.Ordinal, seen.Launch, seen.Session = attempt.ID, ordinal, launch.Number, launch.Session
-		seen.Ended, seen.Retired = launch.EndedAt != nil, launch.Retired
-		state = stepModelsLaunchState(seen)
-	}
-	seen.Why = why + ": " + state
-	return seen, state
-}
-
-func stepModelsLaunchState(seen stepModelsObservation) string {
-	switch {
-	case seen.Retired && seen.Ended:
-		return "retired"
-	case seen.Retired:
-		return "retired, not ended"
-	case seen.Ended:
-		return "ended"
-	}
-	return "live"
-}
-
 func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) {
 	r.t.Helper()
 	other := issue.implementer
@@ -1775,37 +1741,137 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	if event.token == issue.tester {
 		word = "test"
 	} else {
-		r.checkTaskCopy(issue)
+		r.checkTaskCopy(issue, event.step)
+		if event.step == 0 {
+			r.pushPullHead(issue)
+		}
 	}
 	r.keepSession(event.token, held)
 	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
 		event.token, event.step+1, held.Session, word, issue.head)
-	return string(headBody(issue.key, word, issue.head))
+	body := headBody(issue.key, word, issue.head)
+	if event.token == issue.implementer {
+		var withPull map[string]any
+		if err := json.Unmarshal(body, &withPull); err != nil {
+			r.fails("the implementation report", "decode %s's report: %v", issue.key, err)
+		}
+		withPull["pull_request"] = map[string]any{"repository": liveRepo, "number": issue.number}
+		var err error
+		body, err = json.Marshal(withPull)
+		if err != nil {
+			r.fails("the implementation report", "encode %s's report: %v", issue.key, err)
+		}
+	}
+	return string(body)
 }
 
-func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue) {
+func (r *stepModelsLive) pushPullHead(issue *stepModelsIssue) {
+	r.t.Helper()
+	head, seed := claim.IssueBranch(issue.key), filepath.Join(r.work, "seed")
+	if _, err := r.within("the step's report", seed, "git", "push", "--quiet", "origin", issue.head+":refs/heads/"+head); err != nil {
+		r.fails("the step's report", "push %s to %s on origin from %s: %v%s", issue.head, head, seed, err, stepModelsStderr(err))
+	}
+	r.note("%s's implementer report links pull request #%d, whose head branch %s now holds %s on origin, the commit the report names",
+		issue.key, issue.number, head, issue.head)
+}
+
+func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 	r.t.Helper()
 	branch := claim.TaskBranch(issue.key, stepModelsTask)
 	dir, err := workspace.TaskDir(issue.workspace, branch)
 	if err != nil {
 		r.fails("the brief's working copy", "the daemon's layout names no working copy of %s: %v", branch, err)
 	}
-	read := func(in string, argv ...string) string {
-		command := exec.Command(argv[0], argv[1:]...)
-		command.Dir, command.Env = in, r.gitRunner.Env
-		out, err := command.Output()
-		if err != nil {
-			return fmt.Sprintf("<%s: %v>", strings.Join(argv, " "), err)
-		}
-		return strings.TrimSpace(string(out))
+	run, found := r.panes[issue.implementer].copyRunOf(step)
+	if !found {
+		r.fails("the brief's working copy", "the stand-in of %s's implementer saw no brief of step %d", issue.key, step+1)
 	}
-	pushed := read(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
-	stands := read(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
-	if stands != pushed || pushed != issue.head {
-		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names: before its report the implementer runs the working-copy command of its brief, which fetches %s and makes that copy on it",
-			issue.key, dir, stands, branch, pushed, issue.head, branch)
+	if step > 0 {
+		r.checkPullCopy(issue, step, run, dir, branch)
+		return
 	}
-	r.note("the working-copy command of %s's brief made its copy %s, which stands on %s, the commit %s@origin holds there", issue.key, dir, stands, branch)
+	switch {
+	case run.command == "" || run.branch != "`"+branch+"`":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want `%s` and its working-copy command",
+			issue.key, step+1, run.branch, run.command, branch)
+	case !run.ran:
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.command)
+	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == dir }):
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is the directory %s",
+			issue.key, step+1, run.command, run.isError, run.output, dir)
+	}
+	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	stands := r.copyRead(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	if stands != pushed || pushed != issue.head || issueStands != issue.base {
+		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names. The issue's working copy %s stands on %s; want %s. Before its report the implementer runs the working-copy command of its brief, which fetches %s and makes its own copy on it",
+			issue.key, dir, stands, branch, pushed, issue.head, issue.workspace, issueStands, issue.base, branch)
+	}
+	r.note("%s's implementer step %d ran its brief's `%s`, which printed %s; that copy stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
+		issue.key, step+1, run.command, dir, stands, branch, issueStands)
+}
+
+func (r *stepModelsLive) checkPullCopy(issue *stepModelsIssue, step int, run stepModelsCopyRun, dir, own string) {
+	r.t.Helper()
+	pull, head := stepModelsPullBranch+fmt.Sprintf("%s#%d", liveRepo, issue.number), claim.IssueBranch(issue.key)
+	switch {
+	case run.branch != pull || run.command != "":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want %q and no command: each implementer report links the open pull request #%d, and a retry keeps the head branch of the pull request an earlier attempt reported",
+			issue.key, step+1, run.branch, run.command, pull, issue.number)
+	case !run.ran:
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.shell)
+	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == issue.head }):
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is %s, the commit %s, the head branch of pull request #%d, holds",
+			issue.key, step+1, run.shell, run.isError, run.output, issue.head, head, issue.number)
+	}
+	var carried struct {
+		Branch *string `json:"branch"`
+	}
+	if err := json.Unmarshal([]byte(run.identity), &carried); err != nil || carried.Branch != nil {
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d carries the report identity %q; want one with no branch: the retry reports from the issue's working copy on the head branch of pull request #%d, and a branch in the identity sends the Legion tool to that branch's own copy",
+			issue.key, step+1, run.identity, issue.number)
+	}
+	issuePushed := r.copyRead(issue.workspace, "jj", "log", "-r", stepModelsPushed(head), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(own), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	stands := r.copyRead(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	if issueStands != issuePushed || issuePushed != issue.head || stands != pushed || pushed != issue.head {
+		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names and the head of pull request #%d. The copy %s that step 1 made stands on %s, and its %s@origin is %s; want both at %s. Before its report a retry moves the issue's working copy onto the head branch of the pull request its brief names",
+			issue.key, issue.workspace, issueStands, head, issuePushed, issue.head, issue.number, dir, stands, own, pushed, issue.head)
+	}
+	r.note("the brief of %s's implementer step %d names %s and no working-copy command; its stand-in ran `%s`, and the issue's working copy %s then stands on %s, the commit %s@origin holds; the copy %s that step 1 made stands on %s, the commit %s@origin holds",
+		issue.key, step+1, pull, run.shell, issue.workspace, issueStands, head, dir, stands, own)
+}
+
+func (r *stepModelsLive) within(stage, in string, argv ...string) (string, error) {
+	r.t.Helper()
+	call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+	defer cancel()
+	command := exec.CommandContext(call, argv[0], argv[1:]...)
+	command.Dir, command.Env, command.WaitDelay = in, r.gitRunner.Env, time.Second
+	out, err := command.Output()
+	if call.Err() != nil {
+		r.fails(stage, "run %s in %s: gave up waiting for it to exit when its bound ended: %v; one read has %s, inside the test's budget of %s",
+			strings.Join(argv, " "), in, err, stepModelsRead, stepModelsBudget)
+	}
+	return strings.TrimSpace(string(out)), err
+}
+
+func (r *stepModelsLive) copyRead(in string, argv ...string) string {
+	r.t.Helper()
+	out, err := r.within("the brief's working copy", in, argv...)
+	if err != nil {
+		return fmt.Sprintf("<%s: %v%s>", strings.Join(argv, " "), err, stepModelsStderr(err))
+	}
+	return out
+}
+
+func stepModelsStderr(err error) string {
+	var exited *exec.ExitError
+	if errors.As(err, &exited) && len(exited.Stderr) > 0 {
+		return ": " + strings.TrimSpace(string(exited.Stderr))
+	}
+	return ""
 }
 
 func stepModelsPushed(branch string) string {
@@ -1828,42 +1894,37 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 			stepModelsWait, event.token, state, pane.where())
 	}
 	r.keepSession(event.token, r.seen[event.token])
-	if state := r.observe(issue, event.token, "live after the step's last response"); state != "live" {
-		r.fails("the stop of the task", "before the stop, the launch of %s's current %s attempt stands %s, want live", issue.key, event.token, state)
+	if event.token == issue.implementer {
+		r.checkTaskCopy(issue, event.step)
 	}
-	before := r.observations[len(r.observations)-1]
-	task := stepModelsTask
+	task, role := stepModelsTask, claim.RoleImplementer
 	if event.token == issue.tester {
-		task = stepModelsCheckTask
+		task, role = stepModelsCheckTask, claim.RoleTester
 	}
 	var launches stepModelsTaskLaunches
 	r.workflowOf(issue, &launches)
-	stopping, binding, outside, why := stepModelsStopNamed(issue.key, before, launches)
-	if why != "" {
-		r.fails("the stop of the task", "%s", why)
+	current, found := launches.current(task, role)
+	if !found {
+		r.fails("the stop of the task", "before the stop, %s's workflow holds no current %s attempt of task %s with a launch", issue.key, role, task)
+	}
+	before := current.Launches[len(current.Launches)-1]
+	if before.EndedAt != nil || before.Retired {
+		r.fails("the stop of the task", "before the stop, launch %d of %s's current %s attempt %s has an end %t and is retired %t, want neither",
+			before.Number, issue.key, role, current.ID, before.EndedAt != nil, before.Retired)
 	}
 	clock := time.Now()
 	asked := clock.UTC()
 	status, body := r.moveToBacklog(issue)
-	answered := time.Now().UTC()
-	r.observations = append(r.observations, stepModelsObservation{
-		Kind: "stop", Issue: issue.key, Task: task, Claim: string(event.token), AskedAt: asked, AnsweredAt: answered, Status: status,
-	})
 	if status != http.StatusOK {
 		r.fails("the stop of the task", "the person's move of %s to Backlog = %d %s, want 200", issue.key, status, body)
 	}
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: a person moved %s to Backlog, which stops its task %s",
 		event.token, event.step+1, issue.key, task)
-	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: before.Attempt, launch: before.Launch,
-		session: before.Session, binding: binding, outside: outside, launches: launches.keys(), asked: asked, clock: clock})
-	r.watchStop(r.stops[len(r.stops)-1])
-	r.watchLocalEnd(r.stops[len(r.stops)-1])
-	needs := "same-issue work, so the stop needs its matched end and its stopped record"
-	if outside {
-		needs = "outside work, so the stop needs its matched end, its scope end and its stopped record"
-	}
-	r.note("the stop names launch %d of attempt %s, bound to session %s (binding %q); its team issue is %q: %s",
-		before.Launch, before.Attempt, before.Session, binding, stopping.TeamIssue, needs)
+	stop := stepModelsStop{issue: issue, token: event.token, task: task, attempt: current.ID, launch: before.Number,
+		session: before.Session, binding: before.BindingID, launches: launches.keys(), asked: asked, clock: clock}
+	stop.localEnd, stop.record = r.watchLocalEnd(stop), r.watchStopRecord(stop)
+	r.stops = append(r.stops, stop)
+	r.note("the stop names launch %d of attempt %s, bound to session %s (binding %q)", before.Number, current.ID, before.Session, before.BindingID)
 }
 
 func (r *stepModelsLive) moveToBacklog(issue *stepModelsIssue) (int, []byte) {
@@ -1877,20 +1938,6 @@ func (r *stepModelsLive) moveToBacklog(issue *stepModelsIssue) (int, []byte) {
 	return r.dispatch.do(request)
 }
 
-func stepModelsStopNamed(key string, before stepModelsObservation, launches stepModelsTaskLaunches) (stepModelsTaskAttempt, string, bool, string) {
-	stopping, found := launches.attempt(before.Attempt)
-	if !found || len(stopping.Launches) == 0 || stopping.Launches[len(stopping.Launches)-1].Number != before.Launch ||
-		stopping.Launches[len(stopping.Launches)-1].Session != before.Session {
-		return stopping, "", false, fmt.Sprintf("before the stop, %s's workflow does not hold launch %d of attempt %s bound to session %s as its read just did", key, before.Launch, before.Attempt, before.Session)
-	}
-	binding := stopping.Launches[len(stopping.Launches)-1].BindingID
-	outside := stopping.TeamIssue != "" && stopping.TeamIssue != key
-	if outside && binding == "" {
-		return stopping, "", true, fmt.Sprintf("before the stop, launch %d of %s's attempt %s does outside work for %s but Dispatch serves no binding for it", before.Launch, key, before.Attempt, stopping.TeamIssue)
-	}
-	return stopping, binding, outside, ""
-}
-
 type stepModelsStop struct {
 	issue         *stepModelsIssue
 	token         claim.Token
@@ -1898,143 +1945,16 @@ type stepModelsStop struct {
 	launch        uint64
 	session       string
 	binding       string
-	outside       bool
 	launches      []stepModelsLaunchKey
 	asked         time.Time
 	clock         time.Time
+	localEnd      <-chan stepModelsLocalEnd
+	record        <-chan stepModelsStopRecord
 }
 
 type stepModelsLaunchKey struct {
 	attempt string
 	number  uint64
-}
-
-// stepModelsStopOrder names the checks that a stopped launch is retired or recorded stopped only
-// after its matched end, and outside work only after its scope end too.
-const stepModelsStopOrder = "the stopped launch's end order"
-
-type stepModelsStopWatch struct {
-	done    chan struct{}
-	reads   []stepModelsObservation
-	notes   []string
-	state   string
-	last    time.Duration
-	counted bool
-	failed  string
-	why     string
-}
-
-func (r *stepModelsLive) watchStop(stop stepModelsStop) {
-	watch := &stepModelsStopWatch{done: make(chan struct{})}
-	if r.watches == nil {
-		r.watches = map[string]*stepModelsStopWatch{}
-	}
-	r.watches[stop.issue.name] = watch
-	r.watching = true
-	deadline := stop.clock.Add(stepModelsWait)
-	if r.deadline.Before(deadline) {
-		deadline = r.deadline
-	}
-	go func() {
-		defer close(watch.done)
-		for {
-			asked := time.Now()
-			if !asked.Before(deadline) {
-				return
-			}
-			read, cancel := context.WithDeadline(context.Background(), deadline)
-			var snapshot stepModelsTaskLaunches
-			err := r.readWorkflow(read, stop.issue, &snapshot)
-			answered := time.Now()
-			cancel()
-			if !answered.Before(deadline) {
-				return
-			}
-			if err != nil {
-				watch.failed, watch.why = "the stopped launch's read", err.Error()
-				return
-			}
-			watch.last, watch.counted = asked.Sub(stop.clock), true
-			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
-			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked.UTC(), answered.UTC()
-			if assertion != "" {
-				watch.failed, watch.why = assertion, why
-				return
-			}
-			if state != watch.state {
-				watch.notes = append(watch.notes, stepModelsStopNote(stop, state, answered.Sub(stop.clock)))
-			}
-			watch.state = state
-			if seen.Ended || seen.Retired {
-				watch.reads = append(watch.reads, seen)
-			}
-			if stepModelsStopRecorded(state) {
-				return
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-	}()
-}
-
-func stepModelsStopRecorded(state string) bool {
-	return state == "stopped"
-}
-
-func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
-	var chosen *stepModelsStopWatch
-	for _, stop := range r.stops {
-		watch := r.watches[stop.issue.name]
-		if watch == nil {
-			continue
-		}
-		if wait {
-			<-watch.done
-		} else {
-			select {
-			case <-watch.done:
-			default:
-				continue
-			}
-		}
-		if watch.failed == "" {
-			continue
-		}
-		if chosen == nil || (chosen.failed != stepModelsStopOrder && watch.failed == stepModelsStopOrder) {
-			chosen = watch
-		}
-	}
-	return chosen
-}
-
-func (r *stepModelsLive) reportWatches(wait bool) {
-	r.t.Helper()
-	if r.watchFailure(wait) == nil {
-		return
-	}
-	r.watching = false
-	chosen := r.joinWatches()
-	r.fails(chosen.failed, "%s", chosen.why)
-}
-
-func (r *stepModelsLive) joinWatches() *stepModelsStopWatch {
-	r.t.Helper()
-	chosen := r.watchFailure(true)
-	for _, stop := range r.stops {
-		if watch := r.watches[stop.issue.name]; watch != nil && watch != chosen && watch.failed != "" {
-			r.t.Logf("another stop watcher also failed at %s: %s", watch.failed, watch.why)
-		}
-	}
-	return chosen
-}
-
-func stepModelsStopNote(stop stepModelsStop, state string, since time.Duration) string {
-	switch state {
-	case "retired":
-		return fmt.Sprintf("Dispatch retired the launch of %s's stopped task %s %s after the stop", stop.issue.key, stop.task, since.Round(time.Second))
-	case "stopped":
-		return fmt.Sprintf("Dispatch recorded the launch of %s's stopped task %s stopped %s after the stop", stop.issue.key, stop.task, since.Round(time.Second))
-	}
-	return fmt.Sprintf("the launch of %s's stopped task %s stands %s %s after the stop", stop.issue.key, stop.task, state, since.Round(time.Second))
 }
 
 func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssue, into any) error {
@@ -2060,203 +1980,169 @@ func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssu
 
 const stepModelsLocalStopBound = 10 * time.Second
 
-func (r *stepModelsLive) awaitStopRecordedLocally() {
-	r.t.Helper()
-	for _, stop := range r.stops {
-		end := r.localEnds[stop.issue.name]
-		<-end.done
-		r.reportWatches(false)
-		if why := stepModelsLocalStopJudged(stop, end); why != "" {
-			r.fails("the stop's local end", "%s", why)
-		}
-		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request, and a read found it %s after the stop; no outbox sweep stands between the stop and that record",
-			stop.launch, stop.issue.key, stop.attempt, end.at.Sub(stop.asked).Round(time.Millisecond), end.answered.Sub(stop.clock).Round(time.Millisecond))
-	}
-}
-
-// stepModelsLocalEnd is what the reads of the daemon's own store found of a stopped launch's end:
-// the end it records, and when the first read that found it answered.
 type stepModelsLocalEnd struct {
-	done     chan struct{}
-	at       time.Time
-	answered time.Time
-	recorded bool
-	err      error
+	ended *time.Time
+	read  time.Time
+	err   error
 }
 
-// watchLocalEnd reads the daemon's own store for the end of the launch a stop named from the
-// moment of that stop, so the other issue's later stop does not delay the read of this one.
-func (r *stepModelsLive) watchLocalEnd(stop stepModelsStop) {
-	if r.localEnds == nil {
-		r.localEnds = map[string]*stepModelsLocalEnd{}
+func (r *stepModelsLive) watchLocalEnd(stop stepModelsStop) <-chan stepModelsLocalEnd {
+	until := stop.clock.Add(stepModelsLocalStopBound)
+	if r.deadline.Before(until) {
+		until = r.deadline
 	}
-	deadline := stop.clock.Add(stepModelsLocalStopBound)
-	if r.deadline.Before(deadline) {
-		deadline = r.deadline
-	}
-	st := r.st
-	r.localEnds[stop.issue.name] = stepModelsWatchLocalEnd(deadline, func(ctx context.Context) (time.Time, bool, error) {
-		var ended *time.Time
-		err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
-				where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
-				stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
-		})
-		if err != nil || ended == nil {
-			return time.Time{}, false, err
-		}
-		return *ended, true, nil
-	})
-}
-
-// stepModelsWatchLocalEnd reads until a read finds the end or the deadline passes. A read that the
-// deadline cut found no end; any other failed read is the watch's error.
-func stepModelsWatchLocalEnd(deadline time.Time, read func(context.Context) (time.Time, bool, error)) *stepModelsLocalEnd {
-	end := &stepModelsLocalEnd{done: make(chan struct{})}
+	found := make(chan stepModelsLocalEnd, 1)
 	go func() {
-		defer close(end.done)
-		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		bound, cancel := context.WithDeadline(r.budget, until)
 		defer cancel()
 		for {
-			at, recorded, err := read(ctx)
-			answered := time.Now()
+			var ended *time.Time
+			err := store.TransactWith(bound, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
+					where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
+					stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
+			})
 			switch {
-			case err != nil && ctx.Err() == nil:
-				end.err = err
+			case err == nil && ended != nil:
+				found <- stepModelsLocalEnd{ended: ended, read: time.Now()}
 				return
-			case err == nil && recorded:
-				end.at, end.answered, end.recorded = at, answered, true
+			case bound.Err() != nil:
+				found <- stepModelsLocalEnd{}
+				return
+			case err != nil:
+				found <- stepModelsLocalEnd{err: err}
 				return
 			}
 			select {
-			case <-ctx.Done():
-				return
+			case <-bound.Done():
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
 	}()
-	return end
+	return found
 }
 
-// stepModelsLocalStopJudged says what is wrong with the daemon's own record of a stopped launch's
-// end, judged by the first read that found it: no read within the bound of the stop found it, or
-// the end it records is not within the bound after the stop request.
-func stepModelsLocalStopJudged(stop stepModelsStop, end *stepModelsLocalEnd) string {
-	switch {
-	case end.err != nil:
-		return fmt.Sprintf("read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
-			stop.launch, stop.issue.key, stop.attempt, stop.session, end.err)
-	case !end.recorded || !end.answered.Before(stop.clock.Add(stepModelsLocalStopBound)):
-		return fmt.Sprintf("within %s of the stop request at %s, no read of the daemon's own store answered with an end of launch %d of %s's attempt %s bound to session %s",
-			stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
-	case end.at.Before(stop.asked) || end.at.After(stop.asked.Add(stepModelsLocalStopBound)):
-		return fmt.Sprintf("the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
-			stop.launch, stop.issue.key, stop.attempt, end.at.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
-	}
-	return ""
-}
-
-func (r *stepModelsLive) awaitStopEnded() {
+func (r *stepModelsLive) checkLocalEnds() {
 	r.t.Helper()
-	if r.watchFailure(true) == nil {
-		for _, stop := range r.stops {
-			for _, note := range r.watches[stop.issue.name].notes {
-				r.note("%s", note)
-			}
-		}
-	}
-	r.reportWatches(true)
-	r.watching = false
-	left := map[string]string{}
 	for _, stop := range r.stops {
-		watch := r.watches[stop.issue.name]
-		left[stop.issue.name] = watch.state
+		local := <-stop.localEnd
 		switch {
-		case !watch.counted:
-			r.note("no read of the launch of %s's stopped task %s answered inside the bound of %s, so none was counted",
-				stop.issue.key, stop.task, stepModelsWait)
-		case !stepModelsStopRecorded(watch.state):
-			r.note("the last counted read of the launch of %s's stopped task %s started %s after the stop request, inside the bound of %s",
-				stop.issue.key, stop.task, watch.last.Round(time.Millisecond), stepModelsWait)
+		case local.err != nil:
+			r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
+				stop.launch, stop.issue.key, stop.attempt, stop.session, local.err)
+		case local.ended == nil:
+			r.fails("the stop's local end", "within %s of the stop request at %s, reads of the daemon's own store from the stop on found no end of launch %d of %s's attempt %s bound to session %s",
+				stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
+		case local.ended.Before(stop.asked) || local.ended.After(stop.asked.Add(stepModelsLocalStopBound)):
+			r.fails("the stop's local end", "the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
+				stop.launch, stop.issue.key, stop.attempt, local.ended.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
 		}
-		r.observations = append(r.observations, stepModelsStopReads(watch.reads)...)
-		var snapshot json.RawMessage
-		read, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := r.readWorkflow(read, stop.issue, &snapshot)
-		cancel()
-		if err != nil {
-			r.note("the workflow of %s after the stop is not kept as evidence: %v", stop.issue.key, err)
-			continue
-		}
-		r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
-	}
-	if slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return !stepModelsStopRecorded(left[stop.issue.name]) }) {
-		r.fails("the stopped launch's record", "within %s of each stop request, the launches the stops named stand %v; want each ended after its stop request with its record stopped, and an outside launch's scope ended too; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
-			stepModelsWait, left)
+		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request, and a read %s after the stop request found it",
+			stop.launch, stop.issue.key, stop.attempt, local.ended.Sub(stop.asked).Round(time.Millisecond), local.read.Sub(stop.clock).Round(time.Millisecond))
 	}
 }
 
-func stepModelsStopHolds(stop stepModelsStop, snapshot stepModelsTaskLaunches) (*stepModelsTaskAttempt, int, string) {
-	var held *stepModelsTaskAttempt
-	ordinal := 0
-	for i, attempt := range snapshot.Attempts {
-		if attempt.Task != stop.task || len(attempt.Launches) == 0 {
-			continue
-		}
-		ordinal++
-		if attempt.ID == stop.attempt {
-			held = &snapshot.Attempts[i]
-			break
-		}
+type stepModelsStopRecord struct {
+	state, assertion, why string
+	read                  time.Time
+	err                   error
+}
+
+func (r *stepModelsLive) watchStopRecord(stop stepModelsStop) <-chan stepModelsStopRecord {
+	until := stop.clock.Add(stepModelsWait)
+	if r.deadline.Before(until) {
+		until = r.deadline
 	}
-	if held == nil {
-		return nil, 0, fmt.Sprintf("%s's workflow holds no launch of the stopped attempt %s", stop.issue.key, stop.attempt)
+	found := make(chan stepModelsStopRecord, 1)
+	go func() {
+		seen := stepModelsStopRecord{state: "unread"}
+		for {
+			var snapshot stepModelsTaskLaunches
+			read, cancel := context.WithDeadline(r.budget, until)
+			err := r.readWorkflow(read, stop.issue, &snapshot)
+			cancel()
+			late := !time.Now().Before(until)
+			switch {
+			case err != nil && !late:
+				found <- stepModelsStopRecord{err: err}
+				return
+			case err == nil:
+				seen.state, seen.assertion, seen.why = stepModelsStoppedLaunch(stop, snapshot)
+				seen.read = time.Now()
+				if seen.assertion != "" || seen.state == "stopped" {
+					found <- seen
+					return
+				}
+			}
+			if late {
+				found <- seen
+				return
+			}
+			time.Sleep(min(200*time.Millisecond, time.Until(until)))
+		}
+	}()
+	return found
+}
+
+func (r *stepModelsLive) awaitStopRecorded() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		record := <-stop.record
+		switch {
+		case record.err != nil:
+			r.fails("the stopped launch's read", "%v", record.err)
+		case record.assertion != "":
+			r.fails(record.assertion, "%s", record.why)
+		case record.state != "stopped":
+			r.fails("the stopped launch's record", "within %s of the stop request at %s, reads of Dispatch from the stop on found launch %d of %s's stopped attempt %s %s; want it ended after the stop request, retired, and its record stopped",
+				stepModelsWait, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, record.state)
+		}
+		r.note("Dispatch records launch %d of %s's stopped attempt %s ended, retired and stopped %s after the stop request, in reads from the stop on",
+			stop.launch, stop.issue.key, stop.attempt, record.read.Sub(stop.clock).Round(100*time.Millisecond))
+	}
+}
+
+func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunches) (state, assertion, why string) {
+	held, lost := stepModelsStopHolds(stop, snapshot)
+	if lost != "" {
+		return "", "the stopped launch's identity", "after the stop, " + lost
+	}
+	launch := held.Launches[0]
+	recorded := held.Step != nil && held.Step.Result == "stopped"
+	switch {
+	case launch.EndedAt != nil && launch.EndedAt.Before(stop.asked):
+		return "", "the stopped launch's end", fmt.Sprintf("launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
+			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), stop.asked.Format(time.RFC3339Nano))
+	case (launch.Retired || recorded) && launch.EndedAt == nil:
+		return "", "the stopped launch's end order", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired %t and its record stopped %t with no recorded end; a stopped launch is retired and recorded only with its matched end",
+			launch.Number, stop.attempt, stop.issue.key, launch.Retired, recorded)
+	case launch.Retired && held.Step != nil && !recorded:
+		return "", "the stopped launch's record", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired at its end %s, and the same read shows that attempt's record %q; want stopped: Dispatch records a retired launch with no report stopped in the read that shows it retired",
+			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), held.Step.Result)
+	case recorded && !launch.Retired:
+		return "", "the stopped launch's record", fmt.Sprintf("Dispatch shows the record of the stopped attempt %s of %s stopped, and the same read shows its launch %d not retired; want both: Dispatch records a launch with no report stopped only when it is retired, in the read that shows it retired",
+			stop.attempt, stop.issue.key, launch.Number)
+	case recorded:
+		return "stopped", "", ""
+	case launch.Retired:
+		return "retired", "", ""
+	case launch.EndedAt != nil:
+		return "ended", "", ""
+	}
+	return "live", "", ""
+}
+
+func stepModelsStopHolds(stop stepModelsStop, snapshot stepModelsTaskLaunches) (*stepModelsTaskAttempt, string) {
+	held, found := snapshot.attempt(stop.attempt)
+	if !found || held.Task != stop.task || len(held.Launches) == 0 {
+		return nil, fmt.Sprintf("%s's workflow holds no launch of the stopped attempt %s", stop.issue.key, stop.attempt)
 	}
 	if len(held.Launches) != 1 || held.Launches[0].Number != stop.launch || held.Launches[0].Session != stop.session ||
 		held.Launches[0].BindingID != stop.binding {
-		return held, ordinal, fmt.Sprintf("the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
+		return &held, fmt.Sprintf("the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
 			stop.attempt, stop.issue.key, stepModelsLaunchList(held.Launches), stop.launch, stop.session, stop.binding)
 	}
-	return held, ordinal, ""
-}
-
-func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunches) (stepModelsObservation, string, string, string) {
-	seen := stepModelsObservation{Kind: "launch", Issue: stop.issue.key, Task: stop.task}
-	held, ordinal, lost := stepModelsStopHolds(stop, snapshot)
-	seen.Ordinal = ordinal
-	if lost != "" {
-		return seen, "", "the stopped launch's identity", "after the stop, " + lost
-	}
-	launch := held.Launches[0]
-	if launch.EndedAt != nil && launch.EndedAt.Before(stop.asked) {
-		return seen, "", "the stopped launch's end", fmt.Sprintf("launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
-			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), stop.asked.Format(time.RFC3339Nano))
-	}
-	if launch.Retired && launch.EndedAt == nil {
-		return seen, "", stepModelsStopOrder, fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired with no recorded end; a stopped launch is retired only with its matched end",
-			launch.Number, stop.attempt, stop.issue.key)
-	}
-	if launch.Retired && stop.outside && launch.ScopeEndedAt == nil {
-		return seen, "", stepModelsStopOrder, fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s, outside work, retired with no scope end; outside work is retired only with its scope end",
-			launch.Number, stop.attempt, stop.issue.key)
-	}
-	recorded := held.Step != nil && held.Step.Result == "stopped"
-	if recorded && launch.EndedAt == nil {
-		return seen, "", stepModelsStopOrder, fmt.Sprintf("Dispatch shows the record of the stopped attempt %s of %s stopped while its launch %d has no recorded end; a stopped record needs its launch's matched end",
-			stop.attempt, stop.issue.key, launch.Number)
-	}
-	if recorded && stop.outside && launch.ScopeEndedAt == nil {
-		return seen, "", stepModelsStopOrder, fmt.Sprintf("Dispatch shows the record of the stopped attempt %s of %s, outside work, stopped with no scope end; outside work is recorded stopped only with its scope end",
-			stop.attempt, stop.issue.key)
-	}
-	seen.Attempt, seen.Launch, seen.Session = held.ID, launch.Number, launch.Session
-	seen.Ended, seen.Retired = launch.EndedAt != nil, launch.Retired
-	state := stepModelsLaunchState(seen)
-	if recorded && (state == "ended" || state == "retired") {
-		state = "stopped"
-	}
-	seen.Why = "after the stop: " + state
-	return seen, state, "", ""
+	return &held, ""
 }
 
 func stepModelsLaunchList(launches []stepModelsLaunchRead) string {
@@ -2274,28 +2160,12 @@ func stepModelsLaunchList(launches []stepModelsLaunchRead) string {
 	return strings.Join(listed, "; ")
 }
 
-// stepModelsStopReads keeps, in their order, the first read after a stop that shows the launch
-// ended and every read that shows it retired, for the run's evidence.
-func stepModelsStopReads(polled []stepModelsObservation) []stepModelsObservation {
-	var kept []stepModelsObservation
-	endSeen := false
-	for _, seen := range polled {
-		first := seen.Ended && !endSeen
-		endSeen = endSeen || seen.Ended
-		if first || seen.Retired {
-			kept = append(kept, seen)
-		}
-	}
-	return kept
-}
-
 type stepModelsLaunchRead struct {
-	Number       uint64     `json:"number"`
-	Session      string     `json:"session"`
-	BindingID    string     `json:"binding_id"`
-	EndedAt      *time.Time `json:"ended_at"`
-	ScopeEndedAt *time.Time `json:"scope_ended_at"`
-	Retired      bool       `json:"retired"`
+	Number    uint64     `json:"number"`
+	Session   string     `json:"session"`
+	BindingID string     `json:"binding_id"`
+	EndedAt   *time.Time `json:"ended_at"`
+	Retired   bool       `json:"retired"`
 }
 
 type stepModelsRecordRead struct {
@@ -2303,11 +2173,14 @@ type stepModelsRecordRead struct {
 }
 
 type stepModelsTaskAttempt struct {
-	ID        string                 `json:"id"`
-	Task      string                 `json:"task"`
-	TeamIssue string                 `json:"team_issue"`
-	Launches  []stepModelsLaunchRead `json:"launches"`
-	Step      *stepModelsRecordRead  `json:"step"`
+	ID         string `json:"id"`
+	Task       string `json:"task"`
+	Current    bool   `json:"current"`
+	Definition struct {
+		Role string `json:"role"`
+	} `json:"definition"`
+	Launches []stepModelsLaunchRead `json:"launches"`
+	Step     *stepModelsRecordRead  `json:"step"`
 }
 
 type stepModelsTaskLaunches struct {
@@ -2317,6 +2190,15 @@ type stepModelsTaskLaunches struct {
 func (s stepModelsTaskLaunches) attempt(id string) (stepModelsTaskAttempt, bool) {
 	for _, attempt := range s.Attempts {
 		if attempt.ID == id {
+			return attempt, true
+		}
+	}
+	return stepModelsTaskAttempt{}, false
+}
+
+func (s stepModelsTaskLaunches) current(task string, role claim.Role) (stepModelsTaskAttempt, bool) {
+	for _, attempt := range s.Attempts {
+		if attempt.Task == task && attempt.Current && attempt.Definition.Role == string(role) && len(attempt.Launches) > 0 {
 			return attempt, true
 		}
 	}
@@ -2338,27 +2220,31 @@ func (s stepModelsTaskLaunches) keys() []stepModelsLaunchKey {
 
 const stepModelsLaunchWindow = 2*stepModelsProbeInterval + 2*launchBackoffFirst
 
-func (r *stepModelsLive) stopLeftNoLaunch() {
+func (r *stepModelsLive) stopLeftNoLaunch(retired time.Time) {
 	r.t.Helper()
-	began := time.Now()
-	until := began.Add(stepModelsLaunchWindow)
+	until := retired.Add(stepModelsLaunchWindow)
 	for {
 		last := !time.Now().Before(until)
-		for _, stop := range r.stops {
-			var snapshot stepModelsTaskLaunches
-			r.workflowOf(stop.issue, &snapshot)
-			r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(began).Round(time.Second)), last)
-		}
+		r.stopsLeftNoLaunch(retired, last)
 		if last {
 			return
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(min(200*time.Millisecond, time.Until(until)))
+	}
+}
+
+func (r *stepModelsLive) stopsLeftNoLaunch(retired time.Time, note bool) {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		var snapshot stepModelsTaskLaunches
+		r.workflowOf(stop.issue, &snapshot)
+		r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(retired).Round(time.Second)), note)
 	}
 }
 
 func (r *stepModelsLive) stopLaunchesHeld(stop stepModelsStop, snapshot stepModelsTaskLaunches, where string, note bool) {
 	r.t.Helper()
-	if _, _, lost := stepModelsStopHolds(stop, snapshot); lost != "" {
+	if _, lost := stepModelsStopHolds(stop, snapshot); lost != "" {
 		r.fails("the stopped task's launches", "%safter the stop of %s's task %s, %s", where, stop.issue.key, stop.task, lost)
 	}
 	attempts := 0
@@ -2397,11 +2283,21 @@ func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (step
 	return stepModelsStop{}, false
 }
 
-func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
+const stepModelsRead = 10 * time.Second
+
+func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	read := func() bool {
-		out, code := r.personsShell().bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
+		before()
+		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+		defer cancel()
+		shell := r.personsShell()
+		shell.bound = call
+		shell.cut = func(why string) {
+			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsRead, stepModelsBudget)
+		}
+		out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
 		issue.printed = string(out.stdout)
 		if code != 0 {
 			issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)
@@ -2412,9 +2308,11 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 			issue.readErr = err
 			return false
 		}
-		issue.lines, issue.readErr = printed.lines, nil
-		if len(printed.lines) != want {
-			issue.readErr = fmt.Errorf("it holds %d records, want %d", len(printed.lines), want)
+		issue.lines, issue.readErr = slices.DeleteFunc(slices.Clone(printed.lines), func(line stepLine) bool {
+			return line.role == string(claim.RolePlanner)
+		}), nil
+		if len(issue.lines) != want {
+			issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
 			return false
 		}
 		for _, line := range printed.lines {
@@ -2462,7 +2360,6 @@ func (r *stepModelsLive) keepEvidence() {
 			}
 		}
 	}
-	r.writeEvidenceJSON("observations.json", r.observations)
 }
 
 func copyEvidenceFile(from, to string) error {
@@ -2557,8 +2454,6 @@ func stepModelsResultOf(endedBy string, role claim.Role) string {
 	return "passed"
 }
 
-// stepModelsRecordedModel is the whole name a record gives the model a stand-in served: an Oh My Pi
-// pane's provider is the stand-in's own name, and Claude Code's provider is Anthropic.
 func stepModelsRecordedModel(pane *stepModelsStandin) string {
 	provider := pane.name
 	if pane.harness == runtime.BackendClaude {
@@ -2618,9 +2513,6 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	return lines, scanner.Err()
 }
 
-// scriptedRecords holds the person's read of each issue to the script: one record of each scripted
-// attempt, and each attempt that its agent ended names its task and the result the script gave it.
-// The stopped attempts are held by the stopped-recorded stages.
 func (r *stepModelsLive) scriptedRecords() {
 	r.reachedRecords()
 	for _, issue := range r.issues {
@@ -2660,10 +2552,6 @@ func (r *stepModelsLive) scriptedRecords() {
 	}
 }
 
-// stepModelsTesterGate holds each tester attempt to the implementer report it tests: Dispatch
-// accepted the implementer's report k after the driver released it, and the tester's attempt k
-// started after that acceptance. `dispatch steps` prints a reported attempt's end as the time of
-// its report's workflow.report.accepted event, so both times are Dispatch's.
 func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
 	accepted := map[int]string{}
 	for _, line := range lines {
@@ -2708,8 +2596,6 @@ func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
 	return ""
 }
 
-// stepModelsCaptureSkip names why the captures do not run: only after a failed chain that left
-// less than a capture needs of the test's budget. A slow chain that passed still runs them, and fails.
 func stepModelsCaptureSkip(chained bool, left time.Duration) string {
 	if chained || left >= stepModelsCaptureNeed {
 		return ""
@@ -2718,8 +2604,6 @@ func stepModelsCaptureSkip(chained bool, left time.Duration) string {
 		stepModelsBudget, max(left, 0).Round(time.Millisecond), stepModelsCaptureNeed)
 }
 
-// stepModelsRecordsReached says whether a record stage runs: it runs after a chain that read the
-// records, it is not reached after a failed chain, and a chain that neither failed nor read them is a fault.
 func stepModelsRecordsReached(chained, chainFailed bool) (skip, fault string) {
 	switch {
 	case chained:

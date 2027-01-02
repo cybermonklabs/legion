@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -48,14 +48,16 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.Detached.Begin(1)
+	if !s.Detached.Begin(1) {
+		return nil
+	}
 	defer s.Detached.Done()
 	questions := &graph.Server{Server: s.Server}
-	if err := apiMoveCore.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
+	if err := core.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
 		return err
 	}
 	var owed []string
-	if err := apiMoveCore.RunSweep(ctx, "owed side questions", func() (err error) {
+	if err := core.RunSweep(ctx, "owed side questions", func() (err error) {
 		owed, err = questions.OwedSideQuestions(ctx)
 		return err
 	}); err != nil {
@@ -64,14 +66,15 @@ func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
 	sent := questions.SendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
 	err := s.settleUnsendableMentions(ctx)
-	return errors.Join(err, apiMoveCore.SweepFailure(ctx, "owed side questions", sent()))
+	return errors.Join(err, core.SweepFailure(ctx, "owed side questions", sent()))
 }
 
 func (s *Server) settleUnsendableMentions(ctx context.Context) error {
-	if err := apiMoveCore.RunSweep(ctx, "undeliverable mentions", func() error { return s.SettleUndeliverable(ctx) }); err != nil {
+	ctx = store.WithBackgroundPass(ctx)
+	if err := core.RunSweep(ctx, "undeliverable mentions", func() error { return s.SettleUndeliverable(ctx) }); err != nil {
 		return err
 	}
-	return apiMoveCore.RunSweep(ctx, "superseded mentions", func() error { return s.SettleSupersededMentions(ctx) })
+	return core.RunSweep(ctx, "superseded mentions", func() error { return s.SettleSupersededMentions(ctx) })
 }
 
 type UndeliverableAttempt struct {
@@ -95,15 +98,15 @@ func (s *Server) SettleUndeliverable(ctx context.Context) error {
 		}
 		settled := 0
 		for _, attempt := range undeliverable {
-			if apiMoveCore.SweepStopped(ctx) {
+			if core.SweepStopped(ctx) {
 				total += settled
-				return apiMoveCore.ErrSweepCutoff
+				return core.ErrSweepCutoff
 			}
 			done, err := s.SettleUndeliverableMention(ctx, attempt)
 			if err != nil {
 				if settlementBoundHit(ctx, err) {
 					total += settled
-					return apiMoveCore.ErrSweepCutoff
+					return core.ErrSweepCutoff
 				}
 				slog.Error("dispatch: settle an owed delivery nothing can send", "comment", attempt.commentID,
 					"target", attempt.target, "attempt", attempt.attempt, "error", err)
@@ -137,12 +140,12 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			where `+supersededCommentAttempt+`
 			order by d.created_at
 			limit $1
-		`, s.SweepBatchSize())
+		`, conversationkit.Of(s.Server).SweepBatchSize())
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
 		overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return core.ScanCommentDelivery(row)
+			return conversationkit.ScanCommentDelivery(row)
 		})
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
@@ -168,17 +171,17 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			}
 		}
 		total += settled
-		if len(overtaken) < s.SweepBatchSize() || settled == 0 {
+		if len(overtaken) < conversationkit.Of(s.Server).SweepBatchSize() || settled == 0 {
 			return nil
 		}
 	}
 }
 
 func (s *Server) settleSupersededMention(ctx context.Context, attempt model.CommentDelivery) (bool, error) {
-	if apiMoveCore.SweepStopped(ctx) {
-		return false, apiMoveCore.ErrSweepCutoff
+	if core.SweepStopped(ctx) {
+		return false, core.ErrSweepCutoff
 	}
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
 	}
@@ -191,8 +194,8 @@ func (s *Server) settleSupersededMention(ctx context.Context, attempt model.Comm
 }
 
 func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAttempt, bool, error) {
-	if apiMoveCore.SweepStopped(ctx) {
-		return nil, false, apiMoveCore.ErrSweepCutoff
+	if core.SweepStopped(ctx) {
+		return nil, false, core.ErrSweepCutoff
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
@@ -201,7 +204,7 @@ func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAt
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		order by d.created_at
 		limit $1
-	`, s.SweepBatchSize())
+	`, conversationkit.Of(s.Server).SweepBatchSize())
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
@@ -220,95 +223,108 @@ func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAt
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
-	return mentions, len(mentions) == s.SweepBatchSize(), nil
+	return mentions, len(mentions) == conversationkit.Of(s.Server).SweepBatchSize(), nil
 }
 
 func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable UndeliverableAttempt) (bool, error) {
 	if core.SweepStopped(ctx) {
 		return false, core.ErrSweepCutoff
 	}
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.beginDeliverySettlement(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,
-		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
-		return false, err
-	}
-	failed, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
-		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
-		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
-		returning `+inboxsql.CommentDeliveryColumns,
-		comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	receipt, err := s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
-	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	var settled bool
+	var receipt model.Event
+	err = s.runDeliverySettlement(ctx, comment.ID, commentDeliveryReceipt(comment, comment.Author,
+		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt},
+	), func(ctx context.Context, tx pgx.Tx) error {
+		failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
+			update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
+			where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
+			  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
+			  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, undeliverable.target, undeliverable.attempt, undeliverable.cause))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		settled = true
+		receipt, err = s.AppendEvent(ctx, tx, commentDeliveryReceipt(comment, comment.Author, failed))
+		return err
+	})
+	if err != nil || !settled {
 		return false, err
 	}
 	s.Publish(ctx, receipt)
 	return true, nil
 }
 
-func (s *Server) beginDeliverySettlement(ctx context.Context) (pgx.Tx, error) {
-	cutoff := apiMoveCore.SweepCutoffFrom(ctx)
-	if cutoff.Clock == nil {
-		return s.Begin(ctx)
-	}
-	if apiMoveCore.SweepStopped(ctx) {
-		return nil, apiMoveCore.ErrSweepCutoff
-	}
-	tx, err := s.Begin(ctx)
+func (s *Server) runDeliverySettlement(
+	ctx context.Context, commentID string, receipt model.Event, settle func(ctx context.Context, tx pgx.Tx) error,
+) error {
+	pool, err := s.ReadyPool()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &settlementTx{Tx: tx, cutoff: cutoff}, nil
+	cutoff := core.SweepCutoffFrom(ctx)
+	if cutoff.Clock != nil && core.SweepStopped(ctx) {
+		return core.ErrSweepCutoff
+	}
+	return pool.InBackground(ctx, store.BackgroundStep{
+		Name: "delivery-sweep", Subject: commentID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return s.Deps.Events.LockOwners(ctx, tx, receipt)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			if cutoff.Clock != nil {
+				tx = &settlementTx{Tx: tx, cutoff: cutoff}
+			}
+			defer tx.Rollback(ctx)
+			if err := settle(ctx, tx); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		},
+	})
 }
 
 func settlementBoundHit(ctx context.Context, err error) bool {
-	if apiMoveCore.SweepCutoffFrom(ctx).Clock == nil {
+	if core.SweepCutoffFrom(ctx).Clock == nil {
 		return false
 	}
-	if apiMoveCore.SweepPassError(ctx, err) == nil {
+	if core.SweepPassError(ctx, err) == nil {
 		return true
 	}
-	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled) && apiMoveCore.SweepStopped(ctx)
+	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled) && core.SweepStopped(ctx)
 }
 
 type settlementTx struct {
 	pgx.Tx
-	cutoff apiMoveCore.SweepCutoff
+	cutoff core.SweepCutoff
 }
 
 func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())
-	if left <= 0 || ctx.Err() != nil {
-		return apiMoveCore.ErrSweepCutoff
+	if left <= 0 {
+		return core.ErrSweepCutoff
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err
 	}
-	if !t.cutoff.Clock.Now().Before(t.cutoff.At) || ctx.Err() != nil {
-		return apiMoveCore.ErrSweepCutoff
+	if !t.cutoff.Clock.Now().Before(t.cutoff.At) {
+		return core.ErrSweepCutoff
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (t *settlementTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,9 +32,9 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 				}
 				return response
 			}
-			read := func(artifactID string) core.ArtifactTextForTest {
+			read := func(artifactID string) documentkit.ArtifactTextForTest {
 				t.Helper()
-				text := apitest.DecodeBody[core.ArtifactTextForTest](t, apitest.WantStatus(t, "read the document's text",
+				text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, apitest.WantStatus(t, "read the document's text",
 					apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice"), http.StatusOK))
 				if text.Token == "" {
 					t.Fatalf("the text of %s reads no token: %+v", artifactID, text)
@@ -44,7 +45,7 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 				t.Helper()
 				before := read(artifactID).Markdown
 				response := edit(artifactID, body)
-				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if response.Code != status || refusal.Code != code {
 					t.Fatalf("%s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), status, code)
 				}

@@ -1,6 +1,5 @@
 /** @stack real its claim is the number of embeddings the server asks the fake embedder for, counted
  *  on the server's own calls */
-import { LIVE_SOCKET_SILENT_MS } from "../web/src/api/live-socket";
 import {
   KEYSTROKE_DEBOUNCE_MS,
   MEANING_PAUSE_MS,
@@ -9,7 +8,7 @@ import { createIssue, createProject, search as searchByApi } from "./api";
 import { forgetEmbedCalls, queryEmbeddings, setEmbedMarkers } from "./fake-embedder-helpers";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
-import { pauseClock } from "./page-clock";
+import { CLOCK_LEAD_MS, pauseClock } from "./page-clock";
 import { isMeaning } from "./ref-picker";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
@@ -20,7 +19,6 @@ const meaningGroup = [query, "octant"];
 const MOST_KEYS_PER_CHANGE = 2;
 const SHORTEST_SEARCH = 2;
 const LETTER_MS = Math.floor((KEYSTROKE_DEBOUNCE_MS - 1) / MOST_KEYS_PER_CHANGE);
-const CLOCK_LEAD_MS = LIVE_SOCKET_SILENT_MS / 2;
 
 interface TiersFixture {
   readonly sightings: string;

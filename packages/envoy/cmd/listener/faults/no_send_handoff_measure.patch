@@ -1,10 +1,10 @@
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
-@@ -731,7 +731,6 @@
- 				var err error
- 				handed, duplicate, err = d.handoff.handOffForRequest(ctx, legionHandoffTarget{
+@@ -732,7 +732,6 @@
+ 				var answered bool
+ 				handed, stored, answered = d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
  					session: targetSession, stampSender: true,
 -					checkFinishedBody: d.stampedTooLarge,
  					optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
- 					hold: hold, unseen: target.unseen,
- 				}, record, sender, &item)
+ 					hold: hold, msgID: keyed, unseen: target.unseen,
+ 				})

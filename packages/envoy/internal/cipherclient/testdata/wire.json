@@ -84,6 +84,45 @@
       }
     },
     {
+      "name": "a workload trades the OIDC token its file holds",
+      "about": "A JWT that one of the broker's configured OIDC issuers signs, such as an actor's token (AGENT_SECRETS_MACHINE_IDENTITY=oidc), read from the file AGENT_SECRETS_MACHINE_TOKEN_FILE names and read again at every trade, since a refresher replaces it in place. Its subject_token_type is RFC 8693's own type for a JWT, which a broker provider of kind oidc verifies; the rest of the trade is a pod's.",
+      "subject": {
+        "kind": "oidc-token-file",
+        "token": "oidc.workload.token",
+        "token_type": "urn:ietf:params:oauth:token-type:jwt"
+      },
+      "session": "example-actor-session",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-for-the-workload>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 600
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-for-the-workload>",
+          "token_type": "DPoP",
+          "expires_in": 600,
+          "credential_id": ""
+        }
+      }
+    },
+    {
       "name": "a machine trades its Google identity token",
       "about": "A Compute Engine machine's own identity token, asked of its metadata server with format=full and fetched through no proxy. An entry that fixes the session leaves the client naming none.",
       "subject": {
@@ -616,6 +655,61 @@
           "credential_id": "cred-signin-2",
           "credential_expires_at": "2026-12-04T00:00:00Z"
         }
+      }
+    },
+    {
+      "name": "a restricted member's sign-in names no project",
+      "about": "The one answer that the two clients take differently. Its token has already ended, since a restricted member sees only the projects that name them, and projects_required says so. The launcher credential beside it is good. The Go client passes over the field, as every client from before it does. The TypeScript client, which trades for the token alone, fails for good and says which setting names the projects.",
+      "subject": {
+        "kind": "person-device-sign-in",
+        "token": "person.google.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:person-google-identity"
+      },
+      "actor": {
+        "kind": "google-metadata",
+        "token": "google.machine.identity.token",
+        "token_type": "urn:envoy:params:oauth:token-type:machine-google-identity"
+      },
+      "session": "ada-box-1",
+      "form": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "client_id": "dispatch-token-exchange",
+        "subject_token": "${subject_token}",
+        "subject_token_type": "urn:envoy:params:oauth:token-type:person-google-identity",
+        "actor_token": "${actor_token}",
+        "actor_token_type": "urn:envoy:params:oauth:token-type:machine-google-identity",
+        "session": "${session}"
+      },
+      "proof": {
+        "header": { "typ": "dpop+jwt", "alg": "ES256", "jwk": "${public_jwk}" },
+        "claims": { "jti": "${jti}", "htm": "POST", "htu": "${token_endpoint}", "iat": "${iat}" }
+      },
+      "answer": {
+        "status": 200,
+        "body": {
+          "access_token": "<broker-access-token-that-has-ended>",
+          "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-1",
+          "credential_expires_at": "2026-12-03T00:00:00Z",
+          "projects_required": true
+        }
+      },
+      "expect": {
+        "outcome": "accept",
+        "token": {
+          "access_token": "<broker-access-token-that-has-ended>",
+          "token_type": "DPoP",
+          "expires_in": 3600,
+          "credential_id": "cred-signin-1",
+          "credential_expires_at": "2026-12-03T00:00:00Z"
+        }
+      },
+      "expect_typescript": {
+        "outcome": "refuse",
+        "permanent": true,
+        "error_contains": "set AGENT_SECRETS_PROJECTS to those that this session works on"
       }
     },
     {

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -60,8 +61,10 @@ func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name
 }
 
+var retiredClaimFiles = []string{"legion_private_name_rules"}
+
 var claimFiles = func() []string {
-	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, OMPWorkerSettingsFile}
+	names := slices.Concat([]string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, OMPWorkerSettingsFile}, retiredClaimFiles)
 	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}
@@ -108,7 +111,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if !backend.Runs(spec.Role) {
+	if !backend.Runs(cmp.Or(spec.ServesAs, spec.Role)) {
 		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, backend.RunsWhat(), backend.Why)
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {

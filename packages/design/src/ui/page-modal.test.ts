@@ -46,6 +46,18 @@ test("a modal that stays in the page is all that is read until it closes", () =>
   ]);
 });
 
+test("only what the modal itself hid is marked as behind it, and nothing once it closes", () => {
+  document.body.innerHTML = PAGE;
+  const close = holdPageModal(byId("details"));
+  const marked = () =>
+    ["header", "article", "details", "footer"].filter((id) =>
+      byId(id).hasAttribute("data-behind-modal")
+    );
+  expect(marked()).toEqual(["header", "article"]);
+  close();
+  expect(marked()).toEqual([]);
+});
+
 test("the page's live notices and the modal's open popups are still read", () => {
   document.body.innerHTML = `${PAGE}
     <div id="corner"><div aria-live="polite" id="notice"></div><p id="beside-notice"></p></div>

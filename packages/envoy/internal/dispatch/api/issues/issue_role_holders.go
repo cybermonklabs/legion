@@ -13,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -41,44 +43,19 @@ type issueRoleHoldersInput struct {
 	Actor            *model.Actor       `json:"actor"`
 }
 
-func (in issueRoleHoldersInput) asSetInput() core.IssueRoleHolderSetInput {
+func (in issueRoleHoldersInput) asSetInput() legionkit.IssueRoleHolderSetInput {
 	if in.Holders == nil {
-		return core.IssueRoleHolderSetInput{Actor: in.Actor}
+		return legionkit.IssueRoleHolderSetInput{Actor: in.Actor}
 	}
-	holders := make([]core.IssueRoleHolderSetEntry, len(*in.Holders))
+	holders := make([]legionkit.IssueRoleHolderSetEntry, len(*in.Holders))
 	for index, holder := range *in.Holders {
-		holders[index] = core.IssueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session}
+		holders[index] = legionkit.IssueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session}
 	}
-	return core.IssueRoleHolderSetInput{Holders: &holders, Actor: in.Actor}
+	return legionkit.IssueRoleHolderSetInput{Holders: &holders, Actor: in.Actor}
 }
 
 type roleSession struct {
 	role, session string
-}
-
-func provesIssueDaemon(credential *model.Credential, key string) bool {
-	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == core.LegionDaemonSessionOf(key)
-}
-
-func readIssueRoleHolders(ctx context.Context, q core.Queryer, issueKey string) (issueRoleHolders, bool, error) {
-	set, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
-	if err != nil {
-		return issueRoleHolders{}, false, err
-	}
-	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders), Revision: revision}, found, nil
-}
-
-func readLegacyRoleHolders(ctx context.Context, q core.Queryer, issueKey string) ([]model.IssueRoleHolderRecord, error) {
-	rows, err := q.Query(ctx, `
-		select role, session, recorded_at
-		from issue_role_holders
-		where issue_key = $1
-		order by array_position($2::text[], role) nulls last, role collate "C", session collate "C"
-	`, issueKey, legionclaim.Roles)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.IssueRoleHolderRecord])
 }
 
 func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {
@@ -94,33 +71,24 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project, 
 
 const maxRoleHolderSessionBytes = 256
 
-func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, _ []core.IssueRoleHolderSetRecord) issueRoleHolders {
-	return issueRoleHolders{Issue: issue, Holders: storedV1, Revision: revision}
+func v1RoleHoldersAnswer(stored legionkit.IssueRoleHolderSet, revision int64) issueRoleHolders {
+	return issueRoleHolders{Issue: stored.Issue, Holders: foldRoleHolders(stored.Holders), Revision: revision}
 }
 
-func sessionRoleHoldersAnswer(issue string, _ int64, _ []model.IssueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) core.IssueRoleHolderSet {
-	return core.IssueRoleHolderSet{Issue: issue, Holders: storedSession}
+func sessionRoleHoldersAnswer(stored legionkit.IssueRoleHolderSet, _ int64) legionkit.IssueRoleHolderSet {
+	return stored
 }
 
 type roleHolderShape[A any] struct {
 	oneSessionPerRole bool
-	answer            func(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) A
+	answer            func(stored legionkit.IssueRoleHolderSet, revision int64) A
 }
 
 var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: true, answer: v1RoleHoldersAnswer}
 
-var sessionRoleHolderShape = roleHolderShape[core.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
+var sessionRoleHolderShape = roleHolderShape[legionkit.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
-func (s *Server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
-	var input issueRoleHoldersInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	putIssueRoleHoldersFrom(s.Server, w, r, input.asSetInput(), input.ExpectedRevision, v1RoleHolderShape, false)
-}
-
-func foldWins(a, b core.IssueRoleHolderSetRecord) bool {
+func foldWins(a, b legionkit.IssueRoleHolderSetRecord) bool {
 	if a.WorksStep != b.WorksStep {
 		return a.WorksStep
 	}
@@ -130,7 +98,7 @@ func foldWins(a, b core.IssueRoleHolderSetRecord) bool {
 	return a.Session > b.Session
 }
 
-func foldRoleHolders(records []core.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
+func foldRoleHolders(records []legionkit.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
 	winner := make(map[string]int, len(records))
 	for index, holder := range records {
 		if best, named := winner[holder.Role]; !named || foldWins(holder, records[best]) {
@@ -142,17 +110,16 @@ func foldRoleHolders(records []core.IssueRoleHolderSetRecord) []model.IssueRoleH
 		fold = append(fold, model.IssueRoleHolderRecord{Role: records[index].Role, Session: records[index].Session, RecordedAt: records[index].RecordedAt})
 	}
 	slices.SortFunc(fold, func(a, b model.IssueRoleHolderRecord) int {
-		return core.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+		return legionkit.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return fold
 }
 
 func putIssueRoleHoldersFrom[A any](
 	s *core.Server, w http.ResponseWriter, r *http.Request,
-	input core.IssueRoleHolderSetInput,
+	input legionkit.IssueRoleHolderSetInput,
 	expectedRevision *int64,
 	shape roleHolderShape[A],
-	checkUnchanged bool,
 ) {
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
@@ -173,7 +140,7 @@ func putIssueRoleHoldersFrom[A any](
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
-		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e core.IssueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
+		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
 			core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"%s is named twice. Name each role once.", holder.Role))
 			return
@@ -184,7 +151,7 @@ func putIssueRoleHoldersFrom[A any](
 					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", holder.Claim, key))
 				return
 			}
-			if slices.ContainsFunc(entries[:index], func(e core.IssueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
+			if slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
 				core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 					"claim %s is named twice. A claim holds one role of an issue.", holder.Claim))
 				return
@@ -205,7 +172,7 @@ func putIssueRoleHoldersFrom[A any](
 				holder.Role, maxRoleHolderSessionBytes))
 			return
 		}
-		if slices.ContainsFunc(entries[:index], func(e core.IssueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
+		if slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
 			core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"session %s is named twice. A session holds one role of an issue.", holder.Session))
 			return
@@ -217,7 +184,7 @@ func putIssueRoleHoldersFrom[A any](
 			*expectedRevision, key))
 		return
 	}
-	if checkUnchanged && expectedRevision == nil {
+	if expectedRevision == nil {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.Actor.Proven, shape)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -239,27 +206,22 @@ func putIssueRoleHoldersFrom[A any](
 					return
 				}
 			}
-			core.WriteJSON(w, http.StatusOK, stored)
+			routing.WriteJSON(w, http.StatusOK, stored)
 			return
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	err = lockFoundIssueAndRead(r.Context(), tx, key, `
-		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, &issue, &project, &provenSessions, &now)
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
+			return err
+		}
+		return lockFoundIssueAndRead(ctx, tx, key, `
+			select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
+		`, &issue, &project, &provenSessions, &now)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
@@ -268,11 +230,12 @@ func putIssueRoleHoldersFrom[A any](
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer tx.Rollback(r.Context())
 	if provenSessions && !writer.Actor.Proven {
 		writeRoleHoldersNotProven(w, r, project, key)
 		return
 	}
-	before, revision, _, err := core.ReadIssueRoleHolderSetRevised(r.Context(), tx, issue)
+	before, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(r.Context(), tx, issue)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -283,54 +246,37 @@ func putIssueRoleHoldersFrom[A any](
 			issue, revision, *expectedRevision))
 		return
 	}
-	previous := foldRoleHolders(before.Holders)
-	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
-	foldRoles := make([]string, len(storedV1))
-	foldSessions := make([]string, len(storedV1))
-	foldAts := make([]time.Time, len(storedV1))
-	for index, record := range storedV1 {
-		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
-	}
-	foldChanged := !sameRoleHolders(previous, storedV1)
+	records := roleHoldersToStore(entries, before.Holders, now)
+	previous, fold := foldRoleHolders(before.Holders), foldRoleHolders(records)
+	foldChanged := !sameRoleHolders(previous, fold)
 
 	if _, err := tx.Exec(r.Context(), `
-		with cleared_sessions as (
-			delete from issue_role_session_holders where issue_key = $1
-		), revised as (
+		with revised as (
 			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
-			select $1::text, 1, pg_current_xact_id() where $4::boolean
+			select $1::text, 1, pg_current_xact_id() where $2::boolean
 			on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
 				where r.xid <> excluded.xid
 		)
-		delete from issue_role_holders h
-		where h.issue_key = $1
-			and (h.role, h.session) not in (select f.role, f.session from unnest($2::text[], $3::text[]) as f(role, session))
-	`, issue, foldRoles, foldSessions, foldChanged); err != nil {
+		delete from issue_role_session_holders where issue_key = $1
+	`, issue, foldChanged); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(entries) > 0 {
-		sessRoles := make([]string, len(storedSession))
-		sessSessions := make([]string, len(storedSession))
-		sessClaims := make([]string, len(storedSession))
-		sessWorks := make([]bool, len(storedSession))
-		sessAts := make([]time.Time, len(storedSession))
-		for index, record := range storedSession {
-			sessRoles[index], sessSessions[index], sessClaims[index] = record.Role, record.Session, record.Claim
-			sessWorks[index], sessAts[index] = record.WorksStep, record.RecordedAt
+		roles := make([]string, len(records))
+		sessions := make([]string, len(records))
+		claims := make([]string, len(records))
+		works := make([]bool, len(records))
+		ats := make([]time.Time, len(records))
+		for index, record := range records {
+			roles[index], sessions[index], claims[index] = record.Role, record.Session, record.Claim
+			works[index], ats[index] = record.WorksStep, record.RecordedAt
 		}
 		if _, err := tx.Exec(r.Context(), `
-			with published as (
-				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
-				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean
-				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
-			)
-			insert into issue_role_holders as h (issue_key, role, session, recorded_at)
-			select $1::text, f.role, f.session, f.recorded_at
-			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
-			on conflict (issue_key, role) do update set recorded_at = excluded.recorded_at
-				where h.recorded_at is distinct from excluded.recorded_at
-		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.Actor.Proven); err != nil {
+			insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+			select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $7::boolean
+			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+		`, issue, roles, sessions, claims, works, ats, writer.Actor.Proven); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -340,7 +286,7 @@ func putIssueRoleHoldersFrom[A any](
 		revision++
 		event, err := s.AppendEvent(r.Context(), tx, model.IssueRoleHoldersChanged.New(
 			core.IssueOwner(issue).Event(writer.Actor), writer.Actor,
-			model.IssueRoleHoldersChangedEventPayload{Key: issue, Holders: storedV1, PreviousHolders: previous},
+			model.IssueRoleHoldersChangedEventPayload{Key: issue, Holders: fold, PreviousHolders: previous},
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -353,39 +299,39 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	s.Publish(r.Context(), changed...)
-	core.WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
+	routing.WriteJSON(w, http.StatusOK, shape.answer(legionkit.IssueRoleHolderSet{Issue: issue, Holders: records}, revision))
 }
 
-func roleHoldersToStore(entries []core.IssueRoleHolderSetEntry, before []core.IssueRoleHolderSetRecord, now time.Time) ([]core.IssueRoleHolderSetRecord, []model.IssueRoleHolderRecord) {
+func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []legionkit.IssueRoleHolderSetRecord, now time.Time) []legionkit.IssueRoleHolderSetRecord {
 	kept := make(map[roleSession]time.Time, len(before))
 	for _, holder := range before {
 		kept[roleSession{holder.Role, holder.Session}] = holder.RecordedAt
 	}
-	session := make([]core.IssueRoleHolderSetRecord, len(entries))
+	records := make([]legionkit.IssueRoleHolderSetRecord, len(entries))
 	for index, holder := range entries {
 		at, ok := kept[roleSession{holder.Role, holder.Session}]
 		if !ok {
 			at = now
 		}
-		session[index] = core.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
+		records[index] = legionkit.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
 	}
-	slices.SortFunc(session, func(a, b core.IssueRoleHolderSetRecord) int {
-		return core.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+	slices.SortFunc(records, func(a, b legionkit.IssueRoleHolderSetRecord) int {
+		return legionkit.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
-	return session, foldRoleHolders(session)
+	return records
 }
 
 func (s *Server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s.Server, w, r, readIssueRoleHolders)
+	getRoleHolders(s, w, r, v1RoleHolderShape)
 }
 
 func (s *Server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s.Server, w, r, core.ReadIssueRoleHolderSet)
+	getRoleHolders(s, w, r, sessionRoleHolderShape)
 }
 
-func getRoleHolders[A any](s *core.Server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q core.Queryer, key string) (A, bool, error)) {
-	key := r.PathValue("key")
-	set, found, err := read(r.Context(), s.Deps.Store.Pool, key)
+func getRoleHolders[A any](s *Server, w http.ResponseWriter, r *http.Request, shape roleHolderShape[A]) {
+	ctx, pool, key := r.Context(), s.Deps.Store.Pool, r.PathValue("key")
+	set, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -394,5 +340,21 @@ func getRoleHolders[A any](s *core.Server, w http.ResponseWriter, r *http.Reques
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	if set.Holders, err = s.seenRoleHolders(ctx, pool, set.Holders); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, shape.answer(set, revision))
+}
+
+func (s *Server) seenRoleHolders(ctx context.Context, q core.Queryer, holders []legionkit.IssueRoleHolderSetRecord) ([]legionkit.IssueRoleHolderSetRecord, error) {
+	sessions := make([]string, len(holders))
+	for index, holder := range holders {
+		sessions[index] = holder.Session
+	}
+	hidden, err := s.SessionHidden(ctx, q, sessions)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(holders, func(holder legionkit.IssueRoleHolderSetRecord) bool { return hidden(holder.Session) }), nil
 }

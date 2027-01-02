@@ -28,6 +28,7 @@ type issueSummaryResponse struct {
 	RankRevision      *int64            `json:"rank_revision"`
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
+	Needs             []string          `json:"needs"`
 	BlockedBy         []string          `json:"blocked_by"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
@@ -50,7 +51,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		CancelledCloseSeq: r.CancelledCloseSeq,
 		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
-		BlockedBy:         r.BlockedBy,
+		BlockedBy:         neededIssues(r.Needs, r.BlockedBy),
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
 	}
@@ -74,6 +75,7 @@ type issueResponse struct {
 	CancelledCloseSeq      int64             `json:"cancelled_close_seq"`
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
+	Needs                  []string          `json:"needs"`
 	BlockedBy              []string          `json:"blocked_by"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
@@ -98,12 +100,19 @@ func (r issueResponse) issue() Issue {
 		CancelledCloseSeq:      r.CancelledCloseSeq,
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
-		BlockedBy:              r.BlockedBy,
+		BlockedBy:              neededIssues(r.Needs, r.BlockedBy),
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
 	}
+}
+
+func neededIssues(needs, blockedBy []string) []string {
+	if needs != nil {
+		return needs
+	}
+	return blockedBy
 }
 
 type IssueCreationTime struct{ time.Time }
@@ -256,25 +265,6 @@ type askReadResponse struct {
 type actor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-}
-
-type daemonWrite struct {
-	Status           string   `json:"status,omitempty"`
-	Labels           []string `json:"labels,omitempty"`
-	LabelsAdd        []string `json:"labels_add,omitempty"`
-	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Actor            actor    `json:"actor"`
-}
-
-type artifactUpload struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Actor   actor  `json:"actor"`
-}
-
-type gatedStepsWrite struct {
-	Steps []string `json:"steps"`
-	Actor actor    `json:"actor"`
 }
 
 type designGatesWrite struct {

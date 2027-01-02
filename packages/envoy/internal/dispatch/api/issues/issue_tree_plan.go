@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -27,7 +28,7 @@ func (s *Server) WriteIssuePlan(w http.ResponseWriter, r *http.Request, key stri
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query TreeQuery, tx store.Queryer) (displaymodel.IssueTreeRead, error) {
@@ -52,7 +53,11 @@ func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, k
 	if err := source.PlanWords(ctx, plan.Nodes[start:end]); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
+	owed, err := source.PlanIndexOwed(ctx, plan.Nodes[start:end])
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}, IndexOwed: owed}
 	continuation := func(offset int) *string {
 		return (TreeCursor{Issue: key, View: "plan", Reader: query.Reader, Snapshot: snapshot, Offset: offset}).Encode(nil)
 	}

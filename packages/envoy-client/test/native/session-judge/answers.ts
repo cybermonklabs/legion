@@ -5,9 +5,11 @@ import { shownIn } from "./dropped";
 import { heardOf } from "./ending";
 import { type Asked, type Facts, GIVEN_UP_MS, UNREAD } from "./facts";
 import type { Seen } from "./judge";
+import { burstAfterRead, burstAfterTooLarge } from "./list-burst";
 import { namedBy } from "./lists";
 import { leadsElsewhere } from "./mailbox";
 import { NO_REFUSED_READS } from "./nothing";
+import { answeredRow } from "./overtaken";
 import { heardAs, isOfNoUse, lowerPlace } from "./page-place";
 import { lateFacts, pageFacts, wordsOf } from "./pages";
 import { refusedAlone } from "./refusals";
@@ -30,6 +32,11 @@ function isReplaced(facts: Facts, call: number, { request, verb }: SessionReques
   if (verb !== "list" || "end" in request) return false;
   return needsStart(facts) && (!request.start || (facts.startNeededAfter ?? 0) >= call);
 }
+
+/** @internal The tries of one receipt are one call, so the places in the answer to any of them end the pause of the others. A library may
+ * also wait that pause out. */
+const isSameReceipt = (one: SessionRequest, other: SessionRequest): boolean =>
+  one.verb === "receipt" && Bun.deepEquals(one, other);
 
 const signsIn = ({ request: { verb, request } }: Asked): boolean =>
   verb === "list" && !("end" in request) && request.start;
@@ -56,22 +63,25 @@ function pastAnswered(facts: Facts, call: number, answer: SessionAnswer, now: nu
  * `no_list` to a read from before a sign-in begin another one, and to an older try of a read that has its page the first one, an older try
  * of a refusal settle it, and `bad_request` to a receipt for a mailbox that was left stop the receipts. */
 export function answerFacts(
-  facts: Facts,
+  before: Facts,
   call: number,
   given: SessionAnswer,
   reads: readonly number[],
   seen: Seen,
   takesOlder = false
 ): Facts {
-  const asked = facts.ending?.isOut ? undefined : facts.open.get(call);
-  if (asked === undefined) return pastAnswered(facts, call, given, seen.now);
-  if (asked.id !== given.request_id || asked.link !== facts.link) return facts;
+  const asked = before.ending?.isOut ? undefined : before.open.get(call);
+  if (asked === undefined) return pastAnswered(before, call, given, seen.now);
+  if (asked.id !== given.request_id || asked.link !== before.link) return before;
   const request = asked.request;
   const key = callKey(request);
   const answer = heardAs(given, request);
+  const isMalformed = "refusal" in answer && answer.refusal.code === "bad_request";
+  const isListMalformed =
+    isMalformed && request.verb === "list" && isReplaced(before, call, request);
+  const facts = isListMalformed ? { ...before, isListMalformed } : before;
   const unread = { ...facts, open: new Map(facts.open).set(call, { ...asked, id: UNREAD }) };
   if (request.verb === "mail" && seen.now - asked.at >= GIVEN_UP_MS) return unread;
-  const isMalformed = "refusal" in answer && answer.refusal.code === "bad_request";
   if (isOfNoUse(answer, request) || (isMalformed && asked.isRepeated)) return unread;
   const isList = request.verb === "list" && !("end" in request.request);
   const saysList =
@@ -91,6 +101,7 @@ export function answerFacts(
   const endedCalls = new Set(ended.map(([id]) => id));
   let next: Facts = {
     ...facts,
+    ...(request.verb === "mail" ? { burst: burstAfterRead(facts.burst) } : {}),
     open: new Map([...facts.open].filter(([id]) => !endedCalls.has(id))),
     pastStarts: new Map([
       ...[...facts.pastStarts].filter(([, { until }]) => until > seen.now),
@@ -115,7 +126,8 @@ export function answerFacts(
     if ("refusal" in answer && answer.refusal.retry_after_ms !== undefined) {
       const ms = answer.refusal.retry_after_ms;
       const wait = { call, at: seen.now, ms };
-      return { ...next, waits: longestOf(next.waits, olderOf(key), wait) };
+      const isSure = request.verb === "receipt";
+      return { ...next, waits: longestOf(next.waits, isSure ? key : olderOf(key), wait) };
     }
     if (isList && (lastAnswered < call || signsIn(asked))) {
       const list = "result" in answer && "list" in answer.result ? answer.result.list : undefined;
@@ -139,11 +151,25 @@ export function answerFacts(
     (request.verb !== "receipt" && !["unavailable", "bad_request"].includes(answer.refusal.code));
   if (isSettled || (request.verb === "receipt" && otherStore !== undefined)) {
     const isPage = "result" in answer && call > next.invalidatedThrough;
-    const isNewer = (id: number) =>
-      request.verb === "mail" && (!isPage || call < facts.droppedThrough) && id > call;
-    const isOver = ([id, one]: readonly [number, Asked]) =>
-      one.id === UNREAD && !isObsolete && !isNewer(id) && callKey(one.request) === key;
-    next = { ...next, open: new Map([...next.open].filter((one) => !isOver(one))) };
+    const isKept =
+      request.verb === "mail"
+        ? !isPage || call < facts.droppedThrough
+        : request.verb === "receipt" || (request.verb === "list" && !isDefinite);
+    const isNewer = (id: number) => isKept && id > call;
+    const isPaused = ([, one]: readonly [number, Asked]) =>
+      one.id === UNREAD && !isObsolete && callKey(one.request) === key;
+    const isFreed = request.verb === "receipt" && "refusal" in answer;
+    const kept = [...next.open].filter((one) => isNewer(one[0]) || !isPaused(one));
+    next = {
+      ...next,
+      open: new Map(
+        kept.map((one) =>
+          isPaused(one) && (isFreed || isSameReceipt(one[1].request, request))
+            ? [one[0], { ...one[1], mayGoAgain: true as const }]
+            : one
+        )
+      ),
+    };
     if (request.verb !== "mail") next = { ...next, answeredCalls };
     if (request.verb === "mail" && "result" in answer && !isPage && call >= next.newestRead)
       next = { ...next, refusedReads: NO_REFUSED_READS };
@@ -172,6 +198,8 @@ export function answerFacts(
       const open = seen.host.changes.filter(({ id }) => asked.wishes.has(id));
       return {
         ...next,
+        overtaken: answeredRow(next.overtaken, seen.now),
+        burst: burstAfterTooLarge(next.burst, request.request),
         tooLarge: refusedIn(next.tooLarge, request.request, open),
         refusals: topic === undefined ? next.refusals : refusedAlone(next.refusals, topic, open),
         deferred: new Map([...next.deferred].filter(([one]) => one !== topic)),
@@ -211,7 +239,8 @@ export function answerFacts(
     }
     if (code === "no_list") return next;
     const mayCount = takesOlder && request.verb === "receipt";
-    if ((isObsolete && !mayCount) || isPaged) return next;
+    const isOfLeft = request.verb === "receipt" && request.request.mailbox_id !== next.store;
+    if (((isObsolete || isOfLeft) && !mayCount) || isPaged) return next;
     return isReplaced(next, call, request)
       ? { ...unread, progress: next.progress }
       : { ...next, bad: new Map(next.bad).set(key, Math.max(call, next.bad.get(key) ?? 0)) };

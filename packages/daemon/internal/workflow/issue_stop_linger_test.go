@@ -35,7 +35,7 @@ func newStopRig(t *testing.T, grandchildAt phase.Phase, grandchildStatus string,
 	t.Helper()
 	pool := migratedPool(t)
 	now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 		Clock: func() time.Time { return now }}, nil, testCore)
 	root, child := stopRoot, stopChild
 	seedAt(t, pool, record.Issue{Key: stopRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -172,6 +172,42 @@ func TestOnlyAPersonsOrTheControllersParkHoldsTheMembersBeneathIt(t *testing.T) 
 			if !released {
 				t.Fatalf("the ends of %s after the park = %+v, want its implementer's process released whoever wrote the park",
 					stopChild, superviseRowsOf(t, rig.pool, stopChild, "end_session"))
+			}
+		})
+	}
+}
+
+func TestARootThatLeavesEndsNoAgentOfAMemberThatHadClosed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status, person string
+		labelled             bool
+	}{
+		{"a person closes the root", record.DoneStatus, "smoke", true},
+		{"a person moves the root to backlog", "backlog", "smoke", true},
+		{"a park that names no person", "backlog", "", true},
+		{"a person removes the root's label", "in_progress", "smoke", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStopRig(t, phase.Done, record.DoneStatus, true)
+			rig.claimOf(stopChild, claim.RoleImplementer)
+			rig.claimOf(stopGrandchild, claim.RoleRetro)
+			kind := "issue.updated"
+			if tc.status == record.DoneStatus {
+				kind = "issue.closed"
+			}
+			rig.apply("root-leaves", intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: kind,
+				Status: tc.status, Title: "root", Rank: "U", HandedOver: tc.labelled, PersonActor: tc.person, StatusChanged: tc.labelled,
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}})
+			if root := issueRecord(t, rig.pool, stopRoot); !root.Lingers() {
+				t.Fatalf("premise: the root that left does not linger: %+v", root)
+			}
+			for issue, want := range map[string]bool{stopChild: true, stopGrandchild: false} {
+				ends := supervisesSince(t, rig.pool, issue, 0)
+				if suspensions := issueSuspensions(t, rig.pool, issue); (len(ends) != 0) != want || (len(suspensions) != 0) != want {
+					t.Errorf("the root's leave queued %d ends of agents and %d suspensions for %s, want some: %t", len(ends), len(suspensions), issue, want)
+				}
 			}
 		})
 	}

@@ -1,26 +1,28 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
+import type {
+  Agent,
+  ArtifactWithTrees,
+  DisplayTree,
+  GraphReferences,
+  IssueCollaborators,
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
+  SearchResult,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
-import type {
-  Agent,
-  ArchitectureTree,
-  ArtifactWithTrees,
-  DisplayTree,
-  GraphReferences,
-  IssueCollaborators,
-  SearchResult,
-  SearchResultsV2,
-} from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
+import * as readersScroll from "../doc/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -199,6 +201,7 @@ function Host({
   onRows?: (rows: readonly RefPickerRow[]) => void;
 }): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
+  const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRefPicker({ caret: draft.caret, extraRows, issueKey, text: draft.text });
   onRows?.(picker.rows);
   const write = (insertion: RefPickerInsertion) => {
@@ -218,9 +221,10 @@ function Host({
           event.preventDefault();
           if (result.action === "took") write(result.insertion);
         }}
+        ref={box}
         value={draft.text}
       />
-      <RefPickerList onTake={write} picker={picker} />
+      <RefPickerList field={box} onTake={write} picker={picker} />
     </>
   );
 }
@@ -643,21 +647,9 @@ function drawnIcons(): DrawnIcon[] {
     .getAllByRole("option")
     .map((option) => {
       const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      const icon = Array.from(option.children).find(
-        (child) => child.tagName.toLowerCase() === "svg"
-      );
-      const parts = Array.from(icon?.children ?? []);
-      const label = parts.find((part) => part.tagName.toLowerCase() === "title")?.textContent ?? "";
-      const glyph = parts
-        .filter((part) => part.tagName.toLowerCase() !== "title")
-        .map((shape) => {
-          const attributes = shape
-            .getAttributeNames()
-            .sort()
-            .map((name) => `${name}=${shape.getAttribute(name)}`);
-          return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
-        })
-        .join(" ");
+      const icon = option.querySelector("svg");
+      const glyph = icon?.querySelector("path")?.getAttribute("d") ?? "";
+      const label = icon?.parentElement?.getAttribute("title") ?? "";
       return { glyph, kind, label };
     });
 }
@@ -918,6 +910,106 @@ test("a kept active option scrolls when a preceding directory grows at the same 
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {
+    placed.mockRestore();
+  }
+});
+
+test("the first row of a search does not scroll the page once the reader has scrolled away from the empty list", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard("#relay");
+    await screen.findByRole("listbox", { name: "References" });
+    expect(drawnRows()).toEqual([]);
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(drawnRows()).toEqual(["Issues: Relay drops a reply"]));
+    expect(placed).not.toHaveBeenCalled();
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
+test("a row that comes above the highlighted one does not scroll the page once the reader has scrolled away, and an arrow key does", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  try {
+    const page = renderHost();
+    await user.click(await field());
+    await user.keyboard("@");
+    await waitFor(() => expect(drawnRows()).toHaveLength(6));
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Worker");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    const observer = {
+      ...worker,
+      last_seen: planner.last_seen + 1_000,
+      session_id: "observer-session",
+      title: "Observer",
+    };
+    page.listAgents.mockResolvedValue([planner, worker, observer]);
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["agents"] });
+    });
+    await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Observer"));
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Worker");
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowUp}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(screen.getByRole("option", { selected: true }), {
+      block: "nearest",
+    });
+  } finally {
+    scrolling.mockRestore();
+    placed.mockRestore();
+  }
+});
+
+test("an answer that comes late and takes the highlight to another row does not scroll the page once the reader has scrolled away", async () => {
+  const user = userOnFakeClock();
+  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const scrolling = spyOn(readersScroll, "theReaderIsScrolling").mockReturnValue(false);
+  const answer = Promise.withResolvers<void>();
+  try {
+    renderHost({
+      searchAnswer: async (query) => {
+        if (query === "relay") await answer.promise;
+        return answerSearch(query);
+      },
+    });
+    await user.click(await field());
+    await user.keyboard(`${BRACKETS}rela`);
+    await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
+    await user.keyboard("y");
+    const chosen = () => screen.getByRole("option", { selected: true });
+    expect(chosen()).toHaveTextContent("The relay");
+    placed.mockClear();
+
+    scrolling.mockReturnValue(true);
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(chosen()).toHaveTextContent("Relay drops a reply"));
+    expect(placed).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowDown}");
+    expect(placed).toHaveBeenCalledTimes(1);
+    expect(placed).toHaveBeenLastCalledWith(chosen(), { block: "nearest" });
+  } finally {
+    scrolling.mockRestore();
     placed.mockRestore();
   }
 });

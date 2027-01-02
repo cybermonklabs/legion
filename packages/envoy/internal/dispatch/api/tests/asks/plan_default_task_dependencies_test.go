@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -101,22 +103,17 @@ func TestPlanDependencyRefusesUnavailableDocumentlessTasks(t *testing.T) {
 	refuse("dispatch://" + source.Issue.Key + "/tasks/default/%77ork")
 	refuse("dispatch://" + documented.Issue.Key + "/tasks/default/work")
 	ctx := t.Context()
-	tx, err := tour.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	project := core.LegionProjectOfForTest(source.Issue.Key)
-	if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make "+project+" private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 	refuse("dispatch://" + source.Issue.Key + "/tasks/default/work")
 }
 
@@ -151,7 +148,7 @@ func TestPlanDependencyKeepsRemovedDocumentlessWait(t *testing.T) {
 		select count(*) from events e join delivery_intents d on d.event_id = e.id
 		where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
 		  and e.payload->>'body' like '%' || $3 || '%'
-	`, waiter.Issue.Key, "role:"+core.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), ref).Scan(&notices); err != nil || notices != 1 {
+	`, waiter.Issue.Key, "role:"+legionkit.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), ref).Scan(&notices); err != nil || notices != 1 {
 		t.Fatalf("durable notices for the removed default task = %d, err=%v, want 1", notices, err)
 	}
 }

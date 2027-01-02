@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+echo 'check_go_work_sum_held_module_test runs the checksum check on a held module outside the three workspace source trees and verifies that tidy keeps the requirement used by its source.'
 
 skeleton=$PWD/$1
 held=$2

@@ -413,8 +413,13 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 
 func (sh *renderShadow) write(t *testing.T, ops ...func(ctx context.Context) error) *liveWrite {
 	t.Helper()
+	return sh.writeIn(context.Background(), t, ops...)
+}
+
+func (sh *renderShadow) writeIn(ctx context.Context, t *testing.T, ops ...func(ctx context.Context) error) *liveWrite {
+	t.Helper()
 	var write *liveWrite
-	if err := joinedWrite(sh.service, func(ctx context.Context) error {
+	if err := joinedWriteContext(ctx, sh.service, func(ctx context.Context) error {
 		for _, run := range ops {
 			write = sh.op(t, ctx, run)
 		}
@@ -648,10 +653,13 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
-	m := sh.measure()
+	m, read := sh.measure(), service.renderPaths.noteBlockReads.Load()
 	write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 7 opens", With: "Paragraph 7 now opens"}))
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, noteReused: 1})
+	if again := service.renderPaths.noteBlockReads.Load() - read; again != 0 {
+		t.Errorf("the room read %d blocks of a write that gave it their tree, want none", again)
+	}
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
@@ -818,11 +826,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		}
 		repaired := false
 		service.afterLiveCommit = onFirst(artifactID, func() {
-			report := service.backfillBlockIDs(context.Background(), artifactID)
-			if report.Err != nil || report.Stamped == 0 {
-				t.Errorf("the backfill repaired nothing: %+v", report)
-				return
-			}
+			commitTheStampAlone(t, service, artifactID, nil)
 			repaired = true
 		})
 		defer func() { service.afterLiveCommit = nil }()
@@ -833,7 +837,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		if !repaired {
-			t.Fatal("the backfill never repaired the repeated block id")
+			t.Fatal("no settlement repaired the repeated block id")
 		}
 		waitForLandedAppends(t, service, artifactID)
 		sh.check(t)
@@ -1077,6 +1081,8 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	sh := watchRenders(t, taskA, artifactID)
 	seedServiceText(t, taskA, artifactID, renderReuseDocument())
+	closeDocumentRoom(t, taskA, artifactID)
+	loaded := loadBeforeLock(context.Background(), t, taskA, artifactID)
 	if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
 	}
@@ -1087,7 +1093,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	}
 	m := sh.measure()
 	cold := false
-	write := sh.write(t, func(ctx context.Context) error {
+	write := sh.writeIn(loaded, t, func(ctx context.Context) error {
 		if err := applyOps(taskA, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 26 opens the section with enough words"})(ctx); err != nil {
 			return err
 		}
@@ -1098,7 +1104,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
+	m.expect(t, renderPaths{beforeFromWrite: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }
 

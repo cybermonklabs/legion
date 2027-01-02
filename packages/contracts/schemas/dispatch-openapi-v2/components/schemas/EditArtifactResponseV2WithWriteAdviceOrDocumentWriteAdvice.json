@@ -1,0 +1,74 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "advice": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WriteAdvice"
+        },
+        {
+          "$ref": "#/components/schemas/DocumentWriteAdvice"
+        }
+      ]
+    },
+    "applied": {
+      "type": "integer"
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "lost_ops": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "token": {
+      "description": "The document's token after the edit. Absent unless the edit carried the document's token in precondition.document.",
+      "type": "string"
+    },
+    "unchanged_ops": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unguarded_blocks": {
+      "items": {
+        "$ref": "#/components/schemas/EditBlockPrecondition"
+      },
+      "type": "array"
+    },
+    "version": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Version"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    },
+    "written": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "applied",
+    "changed",
+    "lost_ops",
+    "unchanged_ops",
+    "version",
+    "written"
+  ],
+  "type": "object"
+}

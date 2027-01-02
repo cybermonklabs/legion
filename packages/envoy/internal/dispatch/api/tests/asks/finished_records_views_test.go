@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -51,24 +50,6 @@ func finishedRow(t *testing.T, response *httptest.ResponseRecorder, key string) 
 	return rows[index]
 }
 
-func seedFinishedAttempt(t *testing.T, db *store.Store, issue, plan, run, key, role, kind, verdict, check string, start, end int, rating *int, reason *string) {
-	t.Helper()
-	apitest.SeedExec(t, db, "create native task slot", `
-		insert into workflow_task_slots (issue_key, task_key, task_id)
-		values ($1, $2, $2)`, issue, key)
-	apitest.SeedExec(t, db, "record native attempt", `
-		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at, fix_check)
-		values ($1, $2::uuid, $3, $3, gen_random_uuid(), 'LEG', $4, 0, jsonb_build_object('id', $3::text, 'role', $5::text), $6, nullif($7, ''))`,
-		issue, run, key, plan, role, apitest.At(start), check)
-	apitest.SeedExec(t, db, "record native launch", `
-		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at)
-		values ($1, $2::uuid, 1, $3, $4, $5, 1, $6, gen_random_uuid(), $7)`,
-		issue, run, key, kind, map[string]int{"step": 1, "retro": 0}[kind], "fixture-session-"+run, apitest.At(end))
-	apitest.SeedExec(t, db, "record accepted native report", `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision, rating, rating_reason)
-		values ($1, $2::uuid, 1, 'Fixture result.', $3, '', '{}', $3, $4, $5)`, issue, run, verdict, rating, reason)
-}
-
 func testFinishedAttemptCounts(t *testing.T) {
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	issues := apitest.CreateListedIssues(t, handler, "LEG", 3)
@@ -78,18 +59,18 @@ func testFinishedAttemptCounts(t *testing.T) {
 		apitest.PutPlanRecordOK(t, handler, pair[0], pair[1], apitest.DefaultPlanBody(apitest.DaemonSessionOf("LEG"), 1))
 	}
 	retro := uuid.NewString()
-	seedFinishedAttempt(t, db, native, nativePlan, uuid.NewString(), "compile", "implementer", "step", "fail", "", 1, 4, nil, nil)
-	seedFinishedAttempt(t, db, native, nativePlan, uuid.NewString(), "fix", "implementer", "step", "pass", "compiler", 4, 7, nil, nil)
-	seedFinishedAttempt(t, db, native, nativePlan, retro, "generated/retro/1/compile", "retro", "retro", "pass", "", 7, 9, new(4), new("The plan made the retry clear."))
+	apitest.SeedFinishedAttempt(t, db, native, nativePlan, uuid.NewString(), "compile", "implementer", "step", "fail", "", 1, 4, nil, nil)
+	apitest.SeedFinishedAttempt(t, db, native, nativePlan, uuid.NewString(), "fix", "implementer", "step", "pass", "compiler", 4, 7, nil, nil)
+	apitest.SeedFinishedAttempt(t, db, native, nativePlan, retro, "generated/retro/1/compile", "retro", "retro", "pass", "", 7, 9, new(4), new("The plan made the retry clear."))
 	legacyFailed := apitest.RecordRuns(t, handler, "LEG", imported,
 		apitest.Run{Kind: "step", Role: "reviewer", Place: 4, Started: new(apitest.At(2)), Ended: new(apitest.At(5)), Result: "failed"})[0]
-	seedFinishedAttempt(t, db, imported, importPlan, legacyFailed, "imported-review", "reviewer", "step", "fail", "", 2, 5, nil, nil)
+	apitest.SeedFinishedAttempt(t, db, imported, importPlan, legacyFailed, "imported-review", "reviewer", "step", "fail", "", 2, 5, nil, nil)
 	legacyPassed := apitest.RecordRuns(t, handler, "LEG", mixed,
 		apitest.Run{Kind: "step", Role: "implementer", Place: 2, Started: new(apitest.At(3)), Ended: new(apitest.At(6)), Result: "passed"})[0]
-	seedFinishedAttempt(t, db, mixed, mixedPlan, legacyPassed, "imported-build", "implementer", "step", "pass", "", 3, 6, nil, nil)
-	seedFinishedAttempt(t, db, mixed, mixedPlan, uuid.NewString(), "new-check", "tester", "step", "fail", "integration", 8, 12, nil, nil)
+	apitest.SeedFinishedAttempt(t, db, mixed, mixedPlan, legacyPassed, "imported-build", "implementer", "step", "pass", "", 3, 6, nil, nil)
+	apitest.SeedFinishedAttempt(t, db, mixed, mixedPlan, uuid.NewString(), "new-check", "tester", "step", "fail", "integration", 8, 12, nil, nil)
 	for i, issue := range issues {
-		closeIssueAt(t, handler, db, issue, apitest.At(20+i))
+		apitest.CloseIssueAt(t, handler, db, issue, apitest.At(20+i))
 	}
 	for _, api := range []string{"v1", "v2"} {
 		t.Run(api, func(t *testing.T) {
@@ -132,7 +113,7 @@ func TestFinishedRecordsHideRunsOfARevokedTeam(t *testing.T) {
 	issues := apitest.CreateListedIssues(t, handler, "LEG", 3)
 	native, positional, local := issues[0], issues[1], issues[2]
 	nativeRun, positionalRun, localRun := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	seedFinishedAttempt(t, db, native, uuid.NewString(), nativeRun, "generated/retro/1/work", "retro", "retro", "pass", "", 1, 3, new(4), new(nativeReason))
+	apitest.SeedFinishedAttempt(t, db, native, uuid.NewString(), nativeRun, "generated/retro/1/work", "retro", "retro", "pass", "", 1, 3, new(4), new(nativeReason))
 	apitest.SeedExec(t, db, "assign the native run to its private executing team",
 		`update workflow_task_attempts set team_project = 'HID' where issue_key = $1 and id = $2`, native, nativeRun)
 	rateRetro(t, handler, "LEG", positional, positionalRun, 1, 3, positionalReason)
@@ -140,7 +121,7 @@ func TestFinishedRecordsHideRunsOfARevokedTeam(t *testing.T) {
 		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, positionalRun)
 	rateRetro(t, handler, "LEG", local, localRun, 1, 5, "Visible local retro.")
 	for i, key := range issues {
-		closeIssueAt(t, handler, db, key, apitest.At(20+i))
+		apitest.CloseIssueAt(t, handler, db, key, apitest.At(20+i))
 	}
 
 	read := func(t *testing.T, version, login string, filtered bool) (*httptest.ResponseRecorder, int) {
@@ -267,7 +248,7 @@ func testFinishedPlanVersionFields(t *testing.T) {
 	handler, db := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "LEG", "Historical plan fields")
 	planID, artifact, secondPlanID := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	write := func(id string, generation int64, version int, role *string, base *int, text string) {
+	write := func(id string, generation int64, version int, base *int, text string) {
 		t.Helper()
 		ctx := t.Context()
 		tx, err := db.Pool.Begin(ctx)
@@ -278,8 +259,8 @@ func testFinishedPlanVersionFields(t *testing.T) {
 		_, _, err = workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 			ID: id, Issue: issue, Generation: &generation, Source: new("owner"),
 			Document:            workflowstore.PlanDocument{ArtifactID: artifact, Version: version},
-			ProductionCheckRole: role, TextEditBaseVersion: base,
-			Tasks: []workflowstore.PlanTask{{ID: "build", Role: "implementer", Text: text}},
+			TextEditBaseVersion: base,
+			Tasks:               []workflowstore.PlanTask{{ID: "build", Role: "implementer", Text: text}},
 		}, model.Actor{Kind: "user", ID: "alice"}, apitest.At(int(generation)*10+version))
 		if err != nil {
 			t.Fatal(err)
@@ -288,11 +269,11 @@ func testFinishedPlanVersionFields(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(planID, 1, 1, nil, nil, "First selection")
-	write(planID, 1, 2, new("tester"), new(1), "Second selection")
-	write(planID, 1, 3, new(""), new(2), "Third selection")
-	write(planID, 1, 3, new(""), nil, "Third selection")
-	write(secondPlanID, 2, 1, new("tester"), nil, "Next generation")
+	write(planID, 1, 1, nil, "First selection")
+	write(planID, 1, 2, new(1), "Second selection")
+	write(planID, 1, 3, new(2), "Third selection")
+	write(planID, 1, 3, nil, "Third selection")
+	write(secondPlanID, 2, 1, nil, "Next generation")
 	apitest.CloseIssue(t, handler, issue)
 
 	for _, api := range []string{"v1", "v2"} {
@@ -302,20 +283,20 @@ func testFinishedPlanVersionFields(t *testing.T) {
 				t.Fatalf("finished response lost a generation or duplicated a repeated write: %s", apitest.AsJSON(t, row))
 			}
 			for i, want := range []struct {
-				id, role, text string
-				version        int
-				base           *int
+				id, text string
+				version  int
+				base     *int
 			}{
-				{secondPlanID, "tester", "Next generation", 1, nil},
-				{planID, "", "Third selection", 3, new(2)},
-				{planID, "tester", "Second selection", 2, new(1)},
-				{planID, "", "First selection", 1, nil},
+				{secondPlanID, "Next generation", 1, nil},
+				{planID, "Third selection", 3, new(2)},
+				{planID, "Second selection", 2, new(1)},
+				{planID, "First selection", 1, nil},
 			} {
 				plan := row.Plans[i]
-				if plan.ID != want.id || plan.Version == nil || *plan.Version != want.version || plan.ProductionCheckRole != want.role ||
+				if plan.ID != want.id || plan.Version == nil || *plan.Version != want.version ||
 					(plan.TextEditBaseVersion == nil) != (want.base == nil) || (want.base != nil && plan.TextEditBaseVersion != nil && *plan.TextEditBaseVersion != *want.base) ||
 					len(plan.Tasks) != 1 || plan.Tasks[0].Text != want.text {
-					t.Errorf("selection %d = %s, want version %d, role %q, base %v, text %q", i, apitest.AsJSON(t, plan), want.version, want.role, want.base, want.text)
+					t.Errorf("selection %d = %s, want version %d, base %v, text %q", i, apitest.AsJSON(t, plan), want.version, want.base, want.text)
 				}
 			}
 		})

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,7 +100,7 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 		apitest.RequireTaken(t, "search comments by meaning", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		api.ServerDetachedForTest(rig.Served).Wait()
-		if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+		if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Fatalf("the search of %s ran as %q, so no arm over meaning_vectors answered it", who, shape)
 		}
 		if len(answer.Results) != 1 || answer.Results[0].ID != person {
@@ -136,19 +137,19 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 	for _, form := range []struct {
 		name             string
 		walked, filtered bool
-		items            []core.MeaningItemKindForTest
+		items            []core.MeaningItemKind
 	}{
-		{"read exactly", false, false, []core.MeaningItemKindForTest{core.MeaningExactItemForTest}},
-		{"walked", true, false, []core.MeaningItemKindForTest{core.MeaningWalkItemForTest}},
-		{"counted and read by its codes", true, true, []core.MeaningItemKindForTest{core.MeaningPassItemForTest, core.MeaningCodeItemForTest}},
+		{"read exactly", false, false, []core.MeaningItemKind{searchkit.MeaningExactItemForTest}},
+		{"walked", true, false, []core.MeaningItemKind{searchkit.MeaningWalkItemForTest}},
+		{"counted and read by its codes", true, true, []core.MeaningItemKind{searchkit.MeaningPassItemForTest, searchkit.MeaningCodeItemForTest}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{words: apitest.QueryVector()}}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true, ForceMeaningVectorWalk: form.walked})
 			var mu sync.Mutex
-			var ran []core.MeaningItemKindForTest
-			rig.Served.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
+			var ran []core.MeaningItemKind
+			rig.Served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
 				mu.Lock()
 				defer mu.Unlock()
 				ran = append(ran, core.MeaningItemSeenKindForTest(&item))
@@ -156,7 +157,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 			}
 			bound := apitest.SharedWaitBound(t)
 			(*api.ServerSearchBoundForTest(rig.Served)) = bound
-			rig.Served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+			rig.Served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 				(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
 				return budget
 			}
@@ -194,7 +195,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 				mu.Unlock()
 				for _, kind := range form.items {
 					if !slices.Contains(items, kind) {
-						t.Fatalf("the search of %s ran no %s item, so it does not read what this holds", who, core.MeaningItemMarkerForTest[kind])
+						t.Fatalf("the search of %s ran no %s item, so it does not read what this holds", who, searchkit.MeaningItemMarkerForTest[kind])
 					}
 				}
 				var ids []string
@@ -273,7 +274,7 @@ func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	graphs(t, rig.Database)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
-	read, err := core.ServerSearchReadForTest(rig.Served.Server, t.Context(), rig.Database.Pool)
+	read, err := searchkit.ServerSearchReadForTest(rig.Served.Server, t.Context(), rig.Database.Pool)
 	if err != nil {
 		t.Fatalf("read how the server searches: %v", err)
 	}
@@ -290,7 +291,7 @@ func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
 			apitest.RequireTaken(t, "search comments", response, http.StatusOK)
 			answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", answer.SearchID).Shape; !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 				t.Fatalf("%s: the search of %s ran as %q, so no arm over meaning_vectors answered it", form.name, who, shape)
 			}
 			var ids []string

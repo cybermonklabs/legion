@@ -13,8 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func init() { addTourSteps("snippets", snippetsTourSteps) }
@@ -52,6 +53,24 @@ func snippetsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Name: apitest.TourSealedStep + " refuses it",
 			Status: http.StatusOK, Setup: readSealed(apitest.TourGitHubRefused),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/snippets", Name: "a repository no project names",
+			Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"repo": {"tour/named-by-no-project"}, "blob": {"main/main.go"}, "from": {"1"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/snippets", Name: "a project's default repository",
+			Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				owner, repo := tour.snippetRepository(t, "package main\n\nfunc main() {}\n")
+				return TourRequest{
+					Query: url.Values{"repo": {owner + "/" + repo}, "blob": {apitest.ShaOne + "/main.go"}, "from": {"1"}, "to": {"3"}},
+					As:    alice,
+				}
+			},
 		},
 	}
 }
@@ -109,13 +128,13 @@ func (tour *RouteTour) sealedRepository(t *testing.T) {
 func (tour *RouteTour) linkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := apitest.TourGitHubReaders[login]
-	connections := store.NewGitHubConnections(tour.Database.Pool, apitest.TestSigningKey)
-	if held, err := connections.Get(t.Context(), reader.Principal); err != nil {
+	connections := dispatchgithub.NewConnections(tour.Database.Pool, apitest.TestSigningKey)
+	if held, err := connections.Account(t.Context(), reader.Principal); err != nil {
 		t.Fatalf("read the GitHub account of %s: %v", login, err)
-	} else if held.State != store.GitHubUnlinked {
+	} else if held.State != dispatchgithub.Unlinked {
 		return
 	}
-	apitest.LinkGitHub(t, connections, login, reader.Principal, reader.User, githuboauth.Tokens{AccessToken: reader.Token, AccessExpiresIn: apitest.PastTheRun})
+	githubtest.Link(t, connections, reader.Principal, reader.User, githuboauth.Tokens{AccessToken: reader.Token, AccessExpiresIn: apitest.PastTheRun})
 }
 
 func (tour *RouteTour) snippetRepository(t *testing.T, content string) (owner, repo string) {

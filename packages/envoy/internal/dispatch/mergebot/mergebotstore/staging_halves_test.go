@@ -119,3 +119,60 @@ func TestSettleStageEraHalvesConsumesOnlyHalvesOfSplitsLandDidNotStart(t *testin
 		t.Fatalf("next half = %s %v %t %v; want the first half of the split land started", next.ID, half, ok, err)
 	}
 }
+
+// A split stands for its members at its base, so the same members are not staged there again,
+// until a later staging of one of them ends with no result, as a half does after three cancels.
+// Then the split is no result for them, and the members are staged again at the same base.
+func TestASplitIsNoResultOnceALaterStagingOfItsMembersEndedWithoutOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		later func(g mergebot.Group, split uuid.UUID) mergebot.Staging
+		again bool
+	}{
+		{"control: nothing ended after the split", nil, false},
+		{"control: a staging of another pull request ended after three cancels", func(g mergebot.Group, _ uuid.UUID) mergebot.Staging {
+			return mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: []mergebot.Member{{Number: 99, Head: "head-99"}}}
+		}, false},
+		{"a half ended after three cancels", func(g mergebot.Group, split uuid.UUID) mergebot.Staging {
+			return mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, HalfOf: split, BaseSHA: g.BaseSHA, Members: g.Members[:2]}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, p := openStore(t)
+			g := group(t, p, "acme/widgets", day)
+			record(t, s, g)
+			split := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members}
+			if ok, err := s.StartStaging(t.Context(), split, nil); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if ok, err := s.EndStaging(t.Context(), g.Repo, split.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{7, 8}, {9}}, mergebot.ModeStage); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			if tc.later != nil {
+				later := tc.later(g, split.ID)
+				if ok, err := s.StartStaging(t.Context(), later, nil); err != nil || !ok {
+					t.Fatalf("control: the later staging did not start: %v %v", ok, err)
+				}
+				if ok, err := s.EndStaging(t.Context(), g.Repo, later.ID, 0, 0, mergebot.StagingCancelledThrice, nil, nil, mergebot.ModeStage); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=ended_at-interval '1 hour' where repo=$1`, g.Repo); err != nil {
+				t.Fatal(err)
+			}
+			last, found, err := s.LastAuthoritativeStaging(t.Context(), g.Repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stands := found && last.ID == split.ID; stands == tc.again {
+				t.Errorf("the split is the last staging with a result: %t; want %t", stands, !tc.again)
+			}
+			again := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members}
+			if ok, err := s.StartStaging(t.Context(), again, nil); err != nil || ok != tc.again {
+				t.Errorf("staging the split's members again at its base = %v, %v; want %v", ok, err, tc.again)
+			}
+		})
+	}
+}

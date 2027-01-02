@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -19,7 +20,7 @@ var asOfCorpusDerived = []string{
 	"issue_sessions", "asks", "comments", "messages",
 }
 
-func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int64) {
+func deriveAsOfCorpus(t testing.TB, database *store.Store) (bool, map[string]int64) {
 	t.Helper()
 	var filled, copied bool
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from public.events), to_regclass('corpus.events') is not null`).Scan(&filled, &copied); err != nil {
@@ -34,7 +35,7 @@ func deriveAsOfCorpus(t *testing.T, database *store.Store) (bool, map[string]int
 	return true, countAsOfCorpus(t, database)
 }
 
-func asOfCorpusDerivation(t *testing.T) string {
+func asOfCorpusDerivation(t testing.TB) string {
 	t.Helper()
 	statements, err := os.ReadFile("../../testdata/asof_corpus_derive.test.sql")
 	if err != nil {
@@ -43,12 +44,12 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
-func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
+func deriveAsOfCorpusWith(t testing.TB, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
 	facts.LetRowsDiffer(t, database.Pool)
-	if _, err := database.Pool.Exec(ctx, statements); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
@@ -61,7 +62,7 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Logf("vacuumed the derived tables in %v", time.Since(started).Round(time.Millisecond))
 }
 
-func countAsOfCorpus(t *testing.T, database *store.Store) map[string]int64 {
+func countAsOfCorpus(t testing.TB, database *store.Store) map[string]int64 {
 	t.Helper()
 	counts := make(map[string]int64, len(asOfCorpusDerived))
 	lines := make([]string, 0, len(asOfCorpusDerived))

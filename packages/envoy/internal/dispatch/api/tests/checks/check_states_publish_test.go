@@ -19,14 +19,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -293,6 +296,41 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 	parseWithContractsSchema(t, events[0].Raw)
 }
 
+func TestAStateEventSaysWhereItsResultsWereRecordedOnceAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	apitest.CreateTestProject(t, rig.Handler, "VAULT")
+	child := apitest.CreateIssue(t, rig.Handler, map[string]any{
+		"project": "VAULT", "parent": rig.Issue, "title": "Runs the checks", "spec": "A spec\n", "force": true,
+	}, "alice").Key
+	record := func(verdict string) {
+		t.Helper()
+		testserver.EachHeadResult(t, rig.Handler, child, "dispatch://"+rig.Issue+"/artifact/verification-md#b-k1", "tester", verdict, apitest.EachHeadH1)
+	}
+	settled := func(results int) []contracts.DispatchCheckResultSource {
+		t.Helper()
+		events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k1", apitest.EachHeadH1)
+		if len(events) != 1 || len(events[0].Payload.Results) != results {
+			t.Fatalf("the settle published %v of k1, want one event with %d results of the child", apitest.EventLines(events), results)
+		}
+		return events[0].Payload.ResultSources
+	}
+	record("fail")
+	if sources := settled(1); sources != nil {
+		t.Errorf("while every project is public, the event says its result was recorded in %v, want nothing of it", sources)
+	}
+	record("pass")
+	apitest.AccessWrite(t, rig.Database, "make VAULT private", func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'VAULT'`)
+		return err
+	})
+	want := []contracts.DispatchCheckResultSource{{Project: "VAULT", Role: "tester"}, {Project: "VAULT", Role: "tester"}}
+	if sources := settled(2); !slices.Equal(sources, want) {
+		t.Errorf("once VAULT is private, the event says its results were recorded in %v, want %v", sources, want)
+	}
+}
+
 var publishContractsBun = sync.OnceValue(func() error {
 	install := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_INSTALL")
 	publisher := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_TOOL")
@@ -441,8 +479,8 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
+			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != checkkit.CiCaseNotCompletedForTest {
+				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), checkkit.CiCaseNotCompletedForTest)
 			}
 			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 			rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", ended.conclusion, apitest.CiRunCompletedAt)
@@ -462,8 +500,8 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "in_progress", "", start, "")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
+		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), checkkit.CiCaseNotCompletedForTest)
 		}
 		wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 		rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "completed", "success", start, "2026-11-12T09:55:00Z")
@@ -591,8 +629,8 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "in_progress", "", "")
 			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 			started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
+			if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != checkkit.CiCaseNotCompletedForTest {
+				t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), checkkit.CiCaseNotCompletedForTest)
 			}
 			wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 			rig.Listener.Webhook(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
@@ -614,8 +652,8 @@ func TestEachKindOfCIChangePublishesTheNewStateInLegacyMode(t *testing.T) {
 		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "in_progress", "", start, "")
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 		started := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1)
-		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != core.CiCaseNotCompletedForTest {
-			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), core.CiCaseNotCompletedForTest)
+		if len(started) != 1 || started[0].State() != "no" || started[0].Payload.CICase != checkkit.CiCaseNotCompletedForTest {
+			t.Fatalf("k3 at H1 while its run goes on: %v, want one event of no with ci_case %s", apitest.EventLines(started), checkkit.CiCaseNotCompletedForTest)
 		}
 		wantQuiet(t, "k3 at H1 while its run goes on", started, true)
 		rig.Listener.ActionsRun(owner, name, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, suite, "completed", "success", start, "2026-11-12T09:55:00Z")
@@ -891,51 +929,6 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 	}
 }
 
-func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	appeared := testserver.SettleOwed(t, rig)
-	apitest.WantEvents(t, "H1 appears", appeared, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-	wantContiguousSerials(t, appeared, 2)
-
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
-	rig.Exec(t, `update check_states set state = 'yes', reason = '' where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
-	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
-	if held := apitest.MarksOf(t, rig.Database, rig.Issue); held != 0 {
-		t.Fatalf("%s holds %d marks before the pass, want none: the pass must find it by its rows", rig.Issue, held)
-	}
-	after := apitest.LastEventID(t, rig.Database)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	published := apitest.CheckStateEventsAfter(t, rig.Database, after)
-	apitest.WantEvents(t, "the pass after H1's rows were stored with no event", published,
-		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-	if published[0].Payload.Serial != 3 || published[1].Payload.Serial != 4 {
-		t.Fatalf("the serials of the two events are %d and %d, want 3 and 4", published[0].Payload.Serial, published[1].Payload.Serial)
-	}
-	wantStoredSeqs(t, "after the pass", rig, apitest.EachHeadH1, map[string]int64{"k1": published[0].Seq, "k2": published[1].Seq, "": published[1].Seq})
-	if held := apitest.MarksOf(t, rig.Database, rig.Issue); held != 0 {
-		t.Fatalf("the pass left %d marks of %s, want none", held, rig.Issue)
-	}
-
-	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
-	after = apitest.LastEventID(t, rig.Database)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	set := apitest.CheckStateEventsAfter(t, rig.Database, after)
-	apitest.WantEvents(t, "the pass after H1's set alone was stored with no event", set, apitest.StateWant{Check: "", Head: apitest.EachHeadH1, State: "", Reason: ""})
-	if got := set[0].Payload; got.Serial != 5 || !slices.Equal(got.Checks, []string{"k1", "k2"}) {
-		t.Fatalf("the set form is %s, want the checks [k1 k2] and the serial 5", set[0].Raw)
-	}
-	wantStoredSeqs(t, "after the set form", rig, apitest.EachHeadH1, map[string]int64{"k1": published[0].Seq, "k2": published[1].Seq, "": set[0].Seq})
-
-	after = apitest.LastEventID(t, rig.Database)
-	delivery.CheckStatesSettlerPassForTest(rig.Settler, ctx)
-	if events := apitest.CheckStateEventsAfter(t, rig.Database, after); len(events) != 0 {
-		t.Fatalf("a pass with every row carried by an event published %v, want nothing", apitest.EventLines(events))
-	}
-}
-
 func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T) {
 	t.Parallel()
 	const check = "receipt"
@@ -1036,67 +1029,6 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 	}
 }
 
-func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	apitest.WantEvents(t, "H1 appears", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
-	apitest.WantEvents(t, "the implementer's pass of k1 at H1", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
-	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
-	started := rig.NewSettler(t, "a process that starts after a release that withheld the event")
-	if err := delivery.CheckStatesSettlerReadBacklogForTest(started, ctx); err != nil {
-		t.Fatalf("read the backlog at the start: %v", err)
-	}
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k2", "tester", "fail", apitest.EachHeadH1)
-	first := settleBy(t, rig, started)
-	apitest.WantEvents(t, "the first settle after the start", first,
-		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-	wantQuiet(t, "the first settle after the start", first, true, false)
-
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
-	again := settleBy(t, rig, started)
-	apitest.WantEvents(t, "the settle of k1 stored with no event after the start", again, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-	wantQuiet(t, "the settle of k1 stored with no event after the start", again, false)
-
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.Issue)
-	unread := settleBy(t, rig, rig.Settler)
-	apitest.WantEvents(t, "the settle of a process that read no backlog", unread, apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-	wantQuiet(t, "the settle of a process that read no backlog", unread, false)
-}
-
-// TestTheBacklogStaysQuietWhenItsFirstReadFails: a process starts with a state no event carried yet,
-// and its first read of CI fails. The settle that reads it again publishes the state quietly, as the
-// backlog it still is. It fails where the failed settle forgets the backlog.
-func TestTheBacklogStaysQuietWhenItsFirstReadFails(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("k3", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`"`, "CI builds the server at the head."))
-	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	wantCISuccess(t, "k3 at H1", testserver.SettleOwed(t, rig), apitest.EachHeadH1)
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
-	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
-
-	started := rig.NewSettler(t, "a process that starts while CI cannot be read")
-	if err := delivery.CheckStatesSettlerReadBacklogForTest(started, poolguard.WithTransactionTracking(t.Context())); err != nil {
-		t.Fatalf("read the backlog at the start: %v", err)
-	}
-	evidence := (*delivery.CheckStatesSettlerEvidenceForTest(started))
-	(*delivery.CheckStatesSettlerEvidenceForTest(started)) = failingCIReader{err: errors.New("the CI record's tables do not answer")}
-	rig.Owe(t, rig.Issue)
-	if events := testserver.SettleOwedBy(t, rig.Database, started); len(events) != 0 {
-		t.Fatalf("the settle whose CI read failed published %v, want nothing", apitest.EventLines(events))
-	}
-	(*delivery.CheckStatesSettlerEvidenceForTest(started)) = evidence
-	rig.Exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.Issue)
-	events := testserver.SettleOwedBy(t, rig.Database, started)
-	wantCISuccess(t, "the settle that reads CI again", events, apitest.EachHeadH1)
-	wantQuiet(t, "the settle that reads CI again", events, true)
-}
-
 // TestAHeadWhoseCICannotBeReadSilencesNoOtherHead: k3 passed at two heads. The read of H1's CI fails
 // in the settle that reads a failure of the job at H2. H2 publishes its one no, and H1 publishes
 // nothing and keeps its yes. It fails where a failed read counts for the check at every head.
@@ -1145,38 +1077,6 @@ func TestAReplacedHeadKeepsItsStateWhileCICannotBeRead(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 903, "completed", "failure", apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
 	oweNow()
 	apitest.WantEvents(t, "the settle that reads CI again", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
-}
-
-func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-	testserver.SettleOwed(t, rig)
-	testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
-	apitest.WantEvents(t, "the implementer's pass of k1 at H1", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""})
-	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1`, rig.Issue)
-	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
-	rig.Exec(t, `insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'a-build-that-withholds-the-event', '{fingerprint}', now() + interval '1 hour', $1)`, store.OwnerLockProtocol)
-	started := rig.NewSettler(t, "a process that starts while another build lives")
-	if err := delivery.CheckStatesSettlerReadBacklogForTest(started, ctx); err != nil {
-		t.Fatalf("read the backlog at the start: %v", err)
-	}
-	after := apitest.LastEventID(t, rig.Database)
-	delivery.CheckStatesSettlerPassForTest(started, ctx)
-	if held := apitest.CheckStateEventsAfter(t, rig.Database, after); len(held) != 0 {
-		t.Fatalf("a pass while a process of another build lives published %v, want nothing", apitest.EventLines(held))
-	}
-	if unpublished, err := delivery.HoldsCheckStatesToPublishForTest(ctx, rig.Database.Pool, rig.Issue); err != nil || !unpublished {
-		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.Issue, unpublished, err)
-	}
-	rig.Exec(t, `delete from server_processes where commit = 'a-build-that-withholds-the-event'`)
-	delivery.CheckStatesSettlerPassForTest(started, ctx)
-	published := apitest.CheckStateEventsAfter(t, rig.Database, after)
-	apitest.WantEvents(t, "the pass once every process serves this build", published,
-		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "yes", Reason: ""}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-	wantQuiet(t, "the pass once every process serves this build", published, true, true)
 }
 
 func wantQuiet(t *testing.T, what string, got []apitest.CheckStatesEvent, want ...bool) {

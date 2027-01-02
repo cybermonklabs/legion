@@ -4,10 +4,10 @@ import { Link } from "react-router-dom";
 
 import { artifactQueryOptions } from "../../api/queries";
 import type { Ask, AskApprovalDocument } from "../../api/types";
+import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { pageMutedText } from "../../theme/shell-classes";
 import { approvalDocuments } from "../doc/approval-documents";
 import { documentItemPath } from "../refs/routes";
-import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
@@ -17,23 +17,32 @@ interface DocumentPlace {
   readonly slug: string;
 }
 
+export type DocumentLinkLook = "line" | "record";
+
+const LINK_CLASS: Readonly<Record<DocumentLinkLook, string>> = {
+  line: "underline",
+  record: "inline-block max-w-full font-medium text-prose-link underline wrap-anywhere",
+};
+
 function DocumentLink({
   ask,
   document,
   failed = false,
+  look,
   marks,
   place,
 }: {
   ask: Ask;
   document: Pick<AskApprovalDocument, "name" | "version">;
   failed?: boolean;
+  look: DocumentLinkLook;
   marks: TextMarks | undefined;
   place: DocumentPlace | undefined;
 }): ReactNode {
   const words = (
     <>
       {authored(marks, document.name)}
-      {`, ${ASK_APPROVAL_WORDS.version} `}
+      {look === "record" ? "\u00a0v" : `, ${ASK_APPROVAL_WORDS.version} `}
       {authored(marks, document.version)}
     </>
   );
@@ -53,10 +62,11 @@ function DocumentLink({
       session_id: null,
       slug: place.slug,
     },
-    { id: ask.id, kind: "ask" }
+    { id: ask.id, kind: "ask" },
+    document.version
   );
   return (
-    <Link className="underline" to={route} {...marks?.pageChrome}>
+    <Link className={LINK_CLASS[look]} to={route} {...marks?.pageChrome}>
       {words}
     </Link>
   );
@@ -65,10 +75,12 @@ function DocumentLink({
 function CoveredDocumentLink({
   ask,
   document,
+  look,
   marks,
 }: {
   ask: Ask;
   document: AskApprovalDocument;
+  look: DocumentLinkLook;
   marks: TextMarks | undefined;
 }): ReactNode {
   const [near, nearRef] = useNearScreen();
@@ -79,6 +91,7 @@ function CoveredDocumentLink({
         ask={ask}
         document={document}
         failed={read.isLoadingError}
+        look={look}
         marks={marks}
         place={read.data}
       />
@@ -86,7 +99,15 @@ function CoveredDocumentLink({
   );
 }
 
-export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks }): ReactNode {
+export function AskApprovalLink({
+  ask,
+  look = "line",
+  marks,
+}: {
+  ask: Ask;
+  look?: DocumentLinkLook;
+  marks?: TextMarks;
+}): ReactNode {
   const { approval, approval_artifact: artifact } = ask;
   if (approval === undefined || artifact === undefined) {
     return null;
@@ -96,13 +117,13 @@ export function AskApprovalLink({ ask, marks }: { ask: Ask; marks?: TextMarks })
   );
   return (
     <>
-      <DocumentLink ask={ask} document={approval} marks={marks} place={artifact} />
+      <DocumentLink ask={ask} document={approval} look={look} marks={marks} place={artifact} />
       {others.map((document, index) => (
         <Fragment key={document.artifact_id}>
           <span className="whitespace-pre" {...marks?.pageChrome}>
             {index === others.length - 1 ? ` ${ASK_APPROVAL_WORDS.and} ` : ", "}
           </span>
-          <CoveredDocumentLink ask={ask} document={document} marks={marks} />
+          <CoveredDocumentLink ask={ask} document={document} look={look} marks={marks} />
         </Fragment>
       ))}
     </>

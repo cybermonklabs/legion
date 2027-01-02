@@ -127,24 +127,36 @@ const (
 	noLinkTime = `null::timestamptz`
 )
 
-var (
-	linksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime) })
-	linksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime) })
-	heldLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime) })
+const (
+	everyKind = ``
+	onPurpose = ` and r.kind <> 'mentions'`
+)
 
-	timedLinksOutQuery    = sync.OnceValue(func() string { return linksOut(linkTime) })
-	timedLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, linkTime) })
-	heldTimedLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, linkTime) })
+var onPurposeIndexed = []string{"refs", "comment_block_refs"}
+
+var (
+	linksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, everyKind) })
+	linksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, everyKind) })
+	heldLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime, everyKind) })
+
+	timedLinksOutQuery    = sync.OnceValue(func() string { return linksOut(linkTime, everyKind) })
+	timedLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, linkTime, everyKind) })
+	heldTimedLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, linkTime, everyKind) })
+
+	deliberateLinksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, onPurpose) })
+	deliberateLinksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, onPurpose) })
+	heldDeliberateLinksInQuery = sync.OnceValue(func() string { return linksIn(closureViewerParam, noLinkTime, onPurpose) })
 )
 
 type closureStatements struct{ out, in, heldIn func() string }
 
 var (
-	closureLinks      = closureStatements{linksOutQuery, linksInQuery, heldLinksInQuery}
-	timedClosureLinks = closureStatements{timedLinksOutQuery, timedLinksInQuery, heldTimedLinksInQuery}
+	closureLinks           = closureStatements{linksOutQuery, linksInQuery, heldLinksInQuery}
+	timedClosureLinks      = closureStatements{timedLinksOutQuery, timedLinksInQuery, heldTimedLinksInQuery}
+	deliberateClosureLinks = closureStatements{deliberateLinksOutQuery, deliberateLinksInQuery, heldDeliberateLinksInQuery}
 )
 
-func linksOut(created string) string {
+func linksOut(created, kinds string) string {
 	ownItems := make([]string, 0, len(itemKinds))
 	sources := []string{`select 'artifact', o.id::text from own_documents o where o.visible`}
 	blockLinks := []string{`select 'artifact', o.id::text, r.kind, r.to_kind, r.to_id, r.counts, r.created_at
@@ -153,7 +165,7 @@ func linksOut(created string) string {
 				select r.kind, r.to_kind, r.to_id,
 				       ` + blockRefLinked("r", blockPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + ` as counts, ` + created + ` as created_at
 				from block_refs r
-				where r.artifact_id = o.id
+				where r.artifact_id = o.id` + kinds + `
 				offset 0
 			) r
 			where o.visible`}
@@ -171,9 +183,9 @@ func linksOut(created string) string {
 			from `+own+` o
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id,
-				       `+itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+` as counts, `+created+` as created_at
-				from `+tables.refs+` r left join `+tables.blocks+` b on b.`+tables.item+` = r.`+tables.item+` and b.block_id = r.block_id
-				where r.`+tables.item+` = o.id
+				       `+unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)+` as counts, `+created+` as created_at
+				from `+tables.refs+` r
+				where r.`+tables.item+` = o.id`+kinds+`
 				offset 0
 			) r
 			where o.visible`)
@@ -204,13 +216,11 @@ func linksOut(created string) string {
 			from sources s
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id, ` + created + ` as created_at from refs r
-				where r.from_kind = s.kind and r.from_id = s.id
+				where r.from_kind = s.kind and r.from_id = s.id` + kinds + `
 				offset 0
 			) r
-			where not exists (
-				select 1 from block_links h
-				where r.kind = 'mentions' and h.from_kind = s.kind and h.from_id = s.id
-				  and h.to_kind = r.to_kind and h.to_id = r.to_id
+			where r.kind <> 'mentions' or (s.kind, s.id, r.to_kind, r.to_id) not in (
+				select h.from_kind, h.from_id, h.to_kind, h.to_id from block_links h
 			)
 			union all
 			select b.kind, b.to_kind, b.to_id, b.from_kind, b.from_id, b.created_at from block_links b where b.counts
@@ -228,20 +238,24 @@ func linksOut(created string) string {
 		)` + oneRowPerNode(`not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`, movedDocument)
 }
 
-func linksIn(viewer func() string, created string) string {
+func linksIn(viewer func() string, created, kinds string) string {
 	ownItems := make([]string, 0, len(itemKinds))
 	targets := []string{
 		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
-	byKeys := func(columns, from, names string) string {
+	byKeys := func(table, columns, from, names string) string {
+		id := `r.to_id`
+		if kinds == onPurpose && slices.Contains(onPurposeIndexed, table) {
+			id += ` collate "C"`
+		}
 		return `select r.*, r.to_kind, r.to_id
 			from keys k
 			cross join lateral (
 				select ` + columns + `
 				from ` + from + `
-				where r.to_kind = k.kind and r.to_id = any(k.ids)
+				where r.to_kind = k.kind and ` + id + ` = any(k.ids)` + kinds + `
 				offset 0
 			) r (` + names + `)`
 	}
@@ -252,7 +266,7 @@ func linksIn(viewer func() string, created string) string {
 				select ` + columns + `
 				from ` + from + `
 				where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
-				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high
+				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high` + kinds + `
 				offset 0
 			) r (` + names + `)`
 	}
@@ -260,7 +274,7 @@ func linksIn(viewer func() string, created string) string {
 	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
 	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
 					` + blockRefLinked("r", declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + `, ` + created
-	blockLinks := []string{byKeys(documentColumns, `block_refs r`, blockNames)}
+	blockLinks := []string{byKeys(`block_refs`, documentColumns, `block_refs r`, blockNames)}
 	rangeReads := []string{
 		byRange("refs", refsColumns+`, true, `+created, `refs r`, blockNames),
 		byRange("block_refs", documentColumns, `block_refs r`, blockNames),
@@ -274,9 +288,9 @@ func linksIn(viewer func() string, created string) string {
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
-					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
-		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
-		blockLinks = append(blockLinks, byKeys(columns, from, blockNames))
+					` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
+		from := tables.refs + ` r`
+		blockLinks = append(blockLinks, byKeys(tables.refs, columns, from, blockNames))
 		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
 	}
 	readable := ""
@@ -323,7 +337,7 @@ func linksIn(viewer func() string, created string) string {
 		links (from_kind, from_id, kind, via_kind, via_id, created_at) as (
 			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id, r.created_at
 			from (
-				` + byKeys(refsColumns+`, `+created, `refs r`, refsNames) + `
+				` + byKeys(`refs`, refsColumns+`, `+created, `refs r`, refsNames) + `
 				union all
 				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.via_kind, r.via_id from ranged r where r.link_table = 'refs'
 			) r (from_kind, from_id, kind, to_kind, to_id, created_at, via_kind, via_id)
@@ -376,7 +390,12 @@ func ownBlock(kindExpr, idExpr string) string {
 }
 
 func nodeIDRange(prefix string) string {
-	return prefix + ` || '#', ` + prefix + ` || '$'`
+	low, high := nodeIDBounds(prefix)
+	return low + `, ` + high
+}
+
+func nodeIDBounds(prefix string) (low, high string) {
+	return prefix + ` || '#'`, prefix + ` || '$'`
 }
 
 const ClosureTag = "/* refs.Closure */\n"

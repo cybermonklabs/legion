@@ -32,8 +32,8 @@ interface CommonOptions {
   readonly process: string;
   readonly capabilities: () => readonly string[];
   readonly log: (level: "info" | "warn" | "error", text: string) => void;
-  readonly clock?: NativeClock;
-  readonly random?: () => number;
+  readonly clock?: NativeClock | undefined;
+  readonly random?: (() => number) | undefined;
 }
 
 export type NativeMailOptions = CommonOptions &
@@ -57,7 +57,9 @@ export interface SessionMail {
   change(changes: readonly TopicChange[]): void;
   status(): MailStatus;
   close(withinMs?: number): Promise<void>;
-  end(withinMs?: number): Promise<Ended>;
+  /** With "replaced" the next session of this program names this one, and the end waits for no open call of the host. Where
+   * `handledBefore` has no answer yet, it can pass `withinMs`, until 16 seconds after the opening. */
+  end(withinMs?: number, why?: "replaced"): Promise<Ended>;
   sendFrame(frame: Uint8Array): boolean;
   onOrder(take: TakeOrder): void;
   want(role: RoleName, previous?: string): void;

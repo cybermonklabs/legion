@@ -1,10 +1,10 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
-import type { BroadcastCreated } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -23,15 +23,16 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   endedWithoutVerdict,
+  retryCanHelp,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
-  stoppedWriteNote,
+  stoppedNote,
   type Unseen,
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { EVERY_WRITE } from "../writes/write-groups";
-import { useWriteSelection, useWrites } from "../writes/write-store";
 import { DISCARD_LABEL, SEND_KIND_WORDS } from "../writes/write-words";
 import {
   type BroadcastSend,
@@ -116,14 +117,13 @@ function lateText(unseen: Unseen | undefined, count: string): string {
 }
 
 function endedReason(error: Error, count: string): string {
-  const refused = `Could not send to ${count}: ${error.message}`;
-  if (!endedWithoutVerdict(error)) return refused;
   const { made, what } = SEND_KIND_WORDS.message;
-  const note = stoppedWriteNote(what, made, { method: "POST", stopped: error });
-  if (error instanceof SendInterruptedError) return note;
-  if (error instanceof SendExpiredError) return `Sending to ${count} ended: ${note}`;
-  if (error instanceof SendStoppedError) return `Stopped sending to ${count}: ${note}`;
-  return `${refused}. ${note}`;
+  const doubted = stoppedNote({ error, method: "POST" }, what, made);
+  if (doubted === undefined) return `Could not send to ${count}: ${error.message}`;
+  if (error instanceof SendInterruptedError) return doubted;
+  return error instanceof SendStoppedError && !(error instanceof SendExpiredError)
+    ? `Stopped sending to ${count}: ${doubted}`
+    : `Sending to ${count} ended: ${doubted}`;
 }
 
 export function BroadcastSends({
@@ -147,7 +147,7 @@ export function BroadcastSends({
   return (
     <section
       aria-label="Sends"
-      className={`max-h-28 overflow-y-auto rounded-xl border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
+      className={`max-h-28 overflow-y-auto rounded-lg border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
     >
       <ul className={`space-y-1 ${pressClearanceStack}`}>
         {rows.map((row) => {
@@ -216,15 +216,17 @@ export function BroadcastSends({
               ) : null}
               {row.status === "failed" ? (
                 <>
-                  <Button
-                    onClick={(event) => {
-                      armHeldClick(event);
-                      onRetry(row);
-                    }}
-                    variant="secondary-compact"
-                  >
-                    Retry
-                  </Button>
+                  {retryCanHelp(row.error) ? (
+                    <Button
+                      onClick={(event) => {
+                        armHeldClick(event);
+                        onRetry(row);
+                      }}
+                      variant="secondary-compact"
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
                   <Button
                     onClick={(event) => {
                       armHeldClick(event);

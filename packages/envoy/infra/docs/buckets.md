@@ -200,9 +200,9 @@ A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them:
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
-`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
+More than one replica requires clustered NATS.
+Use `aws:NatsService` with three members or `gcp:ClusteredNatsHub`.
+On a single server, the listener stays unready and logs `start refused by the NATS cluster's state; retrying` with the requested replica count.
 
 The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
 Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
@@ -236,11 +236,13 @@ Missing required buckets affect startup, writes, and health checks.
 
 ## First deployment, replacement and restore
 
-- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` without `privateProjects`:** configure the
+- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` that allows the static
+  bucket operator:** configure the
   [bucket operator for the Pulumi update](../README.md#start-the-message-server-listener-and-dispatch-in-one-update).
   The update runs `envoy-infra buckets create` and waits for it to succeed before starting the listener.
-- **A first deployment with `privateProjects`:** once NATS is ready, run `envoy-infra buckets create`
-  with an operator credential that the hub admits. Follow the [cutover procedure](#until-the-cutover-create---break-glass)
+- **A private-project or held hub:** omit the static bucket job. Once NATS is ready, run
+  `envoy-infra buckets create` with an operator credential that the hub admits. Follow the
+  [cutover procedure](#until-the-cutover-create---break-glass)
   if the hub does not yet admit an operator identity. Start the listener after the buckets exist.
 - **Other first deployments:** run `envoy-infra buckets create` once the NATS server is up, with
   `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.
@@ -312,4 +314,5 @@ Each claim gets an epoch above its restored one, read from the clock of the mach
 So run it where the clock is right: behind the last holder change before the restore, it raises every claim, exits 0, and still leaves a claim below an epoch that a listener has answered.
 At any other exit keep the listeners at zero and run it again: a second run raises every claim once more, which is safe.
 For a failed claim it names the role and the cause, which you remove first.
+Where the server lists a claim and cannot read its record, the command raises no claim, prints no count, and names that claim's key on standard error; so does each later run until the record is readable or gone.
 For the claims that it left it gives the number alone: one that a write changed first means that something still writes to the bucket, and an unreadable one holds no claim that this release can decode.

@@ -6,20 +6,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration) string {
+func registerProcess(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var instance string
 	if err := pool.QueryRow(t.Context(), `
 		insert into server_processes (instance, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), now() - make_interval(secs => $1), $2)
+		values (gen_random_uuid(), now(), $1)
 		returning instance::text
-	`, heartbeatAge.Seconds(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, store.OwnerLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("register a server process: %v", err)
 	}
 	return instance
@@ -54,74 +54,55 @@ func rowCount(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-func recent(t *testing.T, pool *store.Pool) []PassRecord {
+type passRow struct {
+	id       int64
+	instance string
+	endedAt  *time.Time
+	outcome  PassState
+	counts   *passCounts
+}
+
+type passCounts struct{ heads, headsKnown int }
+
+func passRows(t *testing.T, pool *store.Pool) []passRow {
 	t.Helper()
-	passes, err := RecentPasses(t.Context(), pool, processes.LiveWindow)
+	rows, err := pool.Query(t.Context(), `
+		select id, instance::text, ended_at, outcome, heads, heads_known
+		from ci_reconcile_passes order by started_at desc, id desc`)
 	if err != nil {
-		t.Fatalf("read the recent passes: %v", err)
+		t.Fatalf("read the pass rows: %v", err)
+	}
+	passes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (passRow, error) {
+		var pass passRow
+		var outcome *PassState
+		var heads, headsKnown *int
+		if err := row.Scan(&pass.id, &pass.instance, &pass.endedAt, &outcome, &heads, &headsKnown); err != nil {
+			return passRow{}, err
+		}
+		if outcome != nil {
+			pass.outcome = *outcome
+		}
+		if heads != nil && headsKnown != nil {
+			pass.counts = &passCounts{heads: *heads, headsKnown: *headsKnown}
+		}
+		return pass, nil
+	})
+	if err != nil {
+		t.Fatalf("read the pass rows: %v", err)
 	}
 	return passes
 }
 
-func passOf(t *testing.T, passes []PassRecord, id int64) PassRecord {
+func passRowOf(t *testing.T, pool *store.Pool, id int64) passRow {
 	t.Helper()
+	passes := passRows(t, pool)
 	for _, pass := range passes {
-		if pass.ID == id {
+		if pass.id == id {
 			return pass
 		}
 	}
-	t.Fatalf("pass %d is not among the %d the read answered: %+v", id, len(passes), passes)
-	return PassRecord{}
-}
-
-func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (release func(), taken, finished <-chan struct{}) {
-	t.Helper()
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("the lease pool: %v", err)
-	}
-	leases, err := callers.For("CI reconcile test hold")
-	if err != nil {
-		t.Fatalf("reserve a caller of the lease pool: %v", err)
-	}
-	held := make(chan struct{})
-	ran := make(chan struct{})
-	let := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		duty.Exclusive(t.Context(), nil, leases, Lease, time.Time{}, 0, func(ctx context.Context) {
-			close(held)
-			if body != nil {
-				body(ctx)
-			}
-			close(ran)
-			<-let
-		})
-	}()
-	var once bool
-	release = func() {
-		if once {
-			return
-		}
-		once = true
-		close(let)
-		testwait.Receive(t, "the held lease's release", done)
-	}
-	t.Cleanup(release)
-	return release, held, ran
-}
-
-func waitForPass(t *testing.T, pool *store.Pool, id int64, want PassState) PassRecord {
-	t.Helper()
-	return testwait.Until(t, "the pass row in its expected state", func() (PassRecord, bool) {
-		for _, pass := range recent(t, pool) {
-			if pass.ID == id && pass.State == want {
-				return pass, true
-			}
-		}
-		return PassRecord{}, false
-	})
+	t.Fatalf("pass %d is not among the %d rows: %+v", id, len(passes), passes)
+	return passRow{}
 }
 
 func waitForRow(t *testing.T, pool *store.Pool, instance string) int64 {
@@ -137,11 +118,11 @@ func waitForRow(t *testing.T, pool *store.Pool, instance string) int64 {
 	})
 }
 
-func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
+func TestAPassHeldOpenRecordsNoEnd(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = 10 * time.Second
 	h.boundByTheTest()
@@ -150,19 +131,26 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	var once sync.Once
 	h.github.atStall(func() { once.Do(func() { close(stalled) }) })
 
-	_, _, finished := holdLease(t, h.pool, h.reconciler.Pass)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		h.pass()
+	}()
 	testwait.Receive(t, "GitHub holding the head's check runs open", stalled)
 	id := waitForRow(t, h.pool, instance)
 
-	running := waitForPass(t, h.pool, id, PassStateRunning)
-	if running.EndedAt != nil {
-		t.Errorf("a running pass has an end time of %v", running.EndedAt)
+	running := passRowOf(t, h.pool, id)
+	if running.outcome != "" {
+		t.Errorf("a running pass has the outcome %q", running.outcome)
 	}
-	if running.Counts != nil {
-		t.Errorf("a running pass carries counts %+v, want none until it ends", running.Counts)
+	if running.endedAt != nil {
+		t.Errorf("a running pass has an end time of %v", running.endedAt)
 	}
-	if running.Instance != instance {
-		t.Errorf("the row names instance %q, want this process's %q", running.Instance, instance)
+	if running.counts != nil {
+		t.Errorf("a running pass carries counts %+v, want none until it ends", running.counts)
+	}
+	if running.instance != instance {
+		t.Errorf("the row names instance %q, want this process's %q", running.instance, instance)
 	}
 	if row := newestPassRow(h, instance); row.readAt != nil || row.oldest != nil || row.undated != nil {
 		t.Errorf("a running pass's row reads %s, want all three owed columns null until it ends", row)
@@ -170,9 +158,9 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 
 	h.endBound()
 	testwait.Receive(t, "the end of the pass its bound cut short", finished)
-	ended := passOf(t, recent(t, h.pool), id)
-	if ended.State != outcomeDeadline {
-		t.Fatalf("the pass ended %q, want %q: %+v", ended.State, outcomeDeadline, ended)
+	ended := passRowOf(t, h.pool, id)
+	if ended.outcome != outcomeDeadline {
+		t.Fatalf("the pass ended %q, want %q: %+v", ended.outcome, outcomeDeadline, ended)
 	}
 	if row := newestPassRow(h, instance); row.readAt == nil || row.oldest == nil || !row.oldest.Equal(longAgo) || row.undated == nil || *row.undated != 0 {
 		t.Errorf("the ended pass's row reads %s, want its read recorded with the one head's event, %s, and no undated head", row, longAgo.Format(time.RFC3339))
@@ -185,7 +173,7 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	first, second := head(1), head(2)
 	h.github.setCheckRuns(gitHubRepository, first.sha, atHead(gitHubRepository, first.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 	h.listHeads(first, second)
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = Interval
 	h.boundEndsAtTheStall()
@@ -193,25 +181,25 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 
 	h.pass()
 
-	passes := recent(t, h.pool)
+	passes := passRows(t, h.pool)
 	if len(passes) != 1 {
-		t.Fatalf("the read answered %d passes, want the one this test ran: %+v", len(passes), passes)
+		t.Fatalf("the table holds %d passes, want the one this test ran: %+v", len(passes), passes)
 	}
 	pass := passes[0]
-	if pass.State != outcomeDeadline {
-		t.Fatalf("the pass ended %q, want %q: %+v", pass.State, outcomeDeadline, pass)
+	if pass.outcome != outcomeDeadline {
+		t.Fatalf("the pass ended %q, want %q: %+v", pass.outcome, outcomeDeadline, pass)
 	}
-	if pass.EndedAt == nil {
+	if pass.endedAt == nil {
 		t.Fatal("a pass its bound cut short has no end time, so nothing tells it from a pass whose process died")
 	}
-	if pass.Counts == nil {
+	if pass.counts == nil {
 		t.Fatal("a pass its bound cut short recorded no counts")
 	}
-	if pass.Counts.Heads != 1 || pass.Counts.HeadsKnown != 2 {
-		t.Errorf("the row records %d heads read of %d taken up, want 1 of 2: %+v", pass.Counts.Heads, pass.Counts.HeadsKnown, pass.Counts)
+	if pass.counts.heads != 1 || pass.counts.headsKnown != 2 {
+		t.Errorf("the row records %d heads read of %d taken up, want 1 of 2: %+v", pass.counts.heads, pass.counts.headsKnown, pass.counts)
 	}
-	if line := h.passLine(); line["heads"] != float64(pass.Counts.Heads) {
-		t.Errorf("the row records %d heads and the line %v: the row carries the count the line carries", pass.Counts.Heads, line["heads"])
+	if line := h.passLine(); line["heads"] != float64(pass.counts.heads) {
+		t.Errorf("the row records %d heads and the line %v: the row carries the count the line carries", pass.counts.heads, line["heads"])
 	}
 	if read := h.ciReadSHA(gitHubRepository, second.number); read != "" {
 		t.Errorf("the head the bound fell on is stamped read at %s, want it unread for the next pass", read)
@@ -225,7 +213,7 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = 0
 	h.github.stall(checkRunsPath)
@@ -240,14 +228,14 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	shutdown()
 	testwait.Receive(t, "the end of the pass its caller cancelled", ended)
 
-	pass := passOf(t, recent(t, h.pool), id)
-	if pass.State != outcomeCancelled {
-		t.Fatalf("the pass ended %q, want %q: its caller cancelled it, so it read nothing of what was left: %+v", pass.State, outcomeCancelled, pass)
+	pass := passRowOf(t, h.pool, id)
+	if pass.outcome != outcomeCancelled {
+		t.Fatalf("the pass ended %q, want %q: its caller cancelled it, so it read nothing of what was left: %+v", pass.outcome, outcomeCancelled, pass)
 	}
-	if pass.EndedAt == nil {
+	if pass.endedAt == nil {
 		t.Error("a cancelled pass has no end time, so nothing tells it from a pass whose process died in the middle of it")
 	}
-	if pass.Counts == nil {
+	if pass.counts == nil {
 		t.Error("a cancelled pass recorded no counts, and what it did before the shutdown is what the row is for")
 	}
 	if line := h.passLine(); line["deadline_reached"] != false {
@@ -258,26 +246,26 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 func TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 
 	shutting, shutdown := context.WithCancel(h.ctx)
 	shutdown()
 	h.reconciler.Pass(shutting)
 
-	passes := recent(t, h.pool)
+	passes := passRows(t, h.pool)
 	if len(passes) != 1 {
 		t.Fatalf("the pass left %d rows, want the one row a pass writes: a pass that holds no row's id records nothing of how it ended", len(passes))
 	}
 	pass := passes[0]
-	if pass.State != outcomeCancelled {
-		t.Errorf("the pass reads %q, want %q: its caller had cancelled it before it began: %+v", pass.State, outcomeCancelled, pass)
+	if pass.outcome != outcomeCancelled {
+		t.Errorf("the pass reads %q, want %q: its caller had cancelled it before it began: %+v", pass.outcome, outcomeCancelled, pass)
 	}
-	if pass.EndedAt == nil {
+	if pass.endedAt == nil {
 		t.Error("the pass has no end time, so nothing tells it from a pass whose process died in the middle of it")
 	}
-	if pass.Instance != instance {
-		t.Errorf("the row names instance %q, want this process's %q", pass.Instance, instance)
+	if pass.instance != instance {
+		t.Errorf("the row names instance %q, want this process's %q", pass.instance, instance)
 	}
 }
 
@@ -285,30 +273,30 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	before := registerProcess(t, h.pool, 0)
+	before := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return before }
 
 	h.pass()
 
 	deregisterProcess(t, h.pool, before)
-	after := registerProcess(t, h.pool, 0)
+	after := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return after }
 
 	h.pass()
 
-	passes := recent(t, h.pool)
+	passes := passRows(t, h.pool)
 	if len(passes) != 2 {
-		t.Fatalf("the read answered %d passes, want the two this test ran: %+v", len(passes), passes)
+		t.Fatalf("the table holds %d passes, want the two this test ran: %+v", len(passes), passes)
 	}
-	if passes[0].Instance != after || passes[1].Instance != before {
-		t.Fatalf("the passes read %q then %q, want the newest first: %q then %q", passes[0].Instance, passes[1].Instance, after, before)
+	if passes[0].instance != after || passes[1].instance != before {
+		t.Fatalf("the passes read %q then %q, want the newest first: %q then %q", passes[0].instance, passes[1].instance, after, before)
 	}
 	for _, pass := range passes {
-		if pass.State != outcomeComplete {
-			t.Errorf("the pass of %s ended %q, want %q", pass.Instance, pass.State, outcomeComplete)
+		if pass.outcome != outcomeComplete {
+			t.Errorf("the pass of %s ended %q, want %q", pass.instance, pass.outcome, outcomeComplete)
 		}
-		if pass.Counts == nil {
-			t.Errorf("the pass of %s records no counts", pass.Instance)
+		if pass.counts == nil {
+			t.Errorf("the pass of %s records no counts", pass.instance)
 		}
 	}
 }
@@ -317,7 +305,7 @@ func TestRowsPastTheRetentionArePrunedByThePassThatEnds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	instance := registerProcess(t, h.pool, 0)
+	instance := registerProcess(t, h.pool)
 	h.reconciler.Instance = func() string { return instance }
 	old := seedPass(t, h.pool, instance, PassRetention+time.Hour)
 	kept := seedPass(t, h.pool, instance, PassRetention-time.Hour)
@@ -345,30 +333,28 @@ func TestRowsPastTheRetentionArePrunedByThePassThatEnds(t *testing.T) {
 	}
 }
 
-func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease(t *testing.T) {
+func TestAPassLeavesTheOpenRowOfAKilledProcessAsItIs(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	killed := registerProcess(t, h.pool, 0)
+	killed := registerProcess(t, h.pool)
 	open := seedPass(t, h.pool, killed, time.Minute)
 
-	other := registerProcess(t, h.pool, 0)
+	other := registerProcess(t, h.pool)
 	replica := h.replica()
 	replica.Instance = func() string { return other }
-	release, _, finished := holdLease(t, h.pool, replica.Pass)
-	testwait.Receive(t, "the end of the other process's pass", finished)
-	defer release()
+	replica.Pass(h.ctx)
 
-	passes := recent(t, h.pool)
+	passes := passRows(t, h.pool)
 	if len(passes) != 2 {
-		t.Fatalf("the read answered %d passes, want the killed one and the other process's: %+v", len(passes), passes)
+		t.Fatalf("the table holds %d passes, want the killed one and the other process's: %+v", len(passes), passes)
 	}
-	if got := passOf(t, passes, open).State; got != PassStateAbandoned {
-		t.Errorf("the killed process's pass reads %q, want %q", got, PassStateAbandoned)
+	if left := passRowOf(t, h.pool, open); left.endedAt != nil || left.outcome != "" {
+		t.Errorf("the killed process's pass has the end %v and the outcome %q, want neither", left.endedAt, left.outcome)
 	}
 	newest := passes[0]
-	if newest.Instance != other || newest.State != outcomeComplete {
-		t.Errorf("the newest pass is %q %q, want the other process's completed one", newest.Instance, newest.State)
+	if newest.instance != other || newest.outcome != outcomeComplete {
+		t.Errorf("the newest pass is %q %q, want the other process's completed one", newest.instance, newest.outcome)
 	}
 	var live int
 	if err := h.pool.QueryRow(t.Context(), `select count(*) from server_processes where instance = $1`, killed).Scan(&live); err != nil {
@@ -376,37 +362,6 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 	}
 	if live != 1 {
 		t.Fatalf("the killed process's registry row is gone, so this case proves nothing")
-	}
-}
-
-func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-
-	stopped := processes.LiveWindow + 5*time.Second
-	killed := registerProcess(t, h.pool, stopped)
-	open := seedPass(t, h.pool, killed, time.Minute)
-	release, taken, _ := holdLease(t, h.pool, nil)
-	testwait.Receive(t, "the lease held by the stand-in process", taken)
-	defer release()
-
-	held, err := duty.LeaseHeld(t.Context(), h.pool, Lease)
-	if err != nil {
-		t.Fatalf("read whether the lease is held: %v", err)
-	}
-	if !held {
-		t.Fatal("the test does not hold the lease, so this case proves nothing")
-	}
-	passes := recent(t, h.pool)
-	if len(passes) != 1 {
-		t.Fatalf("the read answered %d passes, want the killed one alone: %+v", len(passes), passes)
-	}
-	if passes[0].ID != open {
-		t.Fatalf("the newest pass is %d, want the killed process's %d", passes[0].ID, open)
-	}
-	if passes[0].State != PassStateAbandoned {
-		t.Fatalf("the killed process's newest pass reads %q, want %q: its heartbeat is %s old and the live window is %s",
-			passes[0].State, PassStateAbandoned, stopped, processes.LiveWindow)
 	}
 }
 

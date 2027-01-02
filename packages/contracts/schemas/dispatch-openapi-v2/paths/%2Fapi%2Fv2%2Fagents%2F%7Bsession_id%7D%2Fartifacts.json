@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of, or whose conversation the caller may not read, answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does.",
+    "description": "List the files and images of an agent's conversation. sort=created_at, the default, lists the oldest first, and sort=-created_at the newest. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. A retired document's row carries retired: true, and any other row has no such member. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of, or whose conversation the caller may not read, answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED); the read of one file by its slug does not.",
     "operationId": "getApiV2AgentsBySessionIdArtifacts",
     "parameters": [
       {
@@ -34,6 +34,18 @@
         "name": "slug",
         "in": "query",
         "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "sort",
+        "in": "query",
+        "schema": {
+          "default": "created_at",
+          "enum": [
+            "created_at",
+            "-created_at"
+          ],
           "type": "string"
         }
       },
@@ -166,6 +178,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
@@ -258,7 +271,7 @@
                 "type": "string"
               },
               "upload_source": {
-                "description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
+                "description": "Only an upload to an agent's conversation uses this field, for access log attribution. Send exactly one value equal to `file-picker` to mark a file picker upload.",
                 "type": "string"
               }
             },
@@ -413,6 +426,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -423,7 +437,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "session"
   }

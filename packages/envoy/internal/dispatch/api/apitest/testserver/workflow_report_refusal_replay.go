@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -87,7 +89,7 @@ func prepareReportObservationReplayFixture(t *testing.T, number int, head string
 	t.Helper()
 	rig := NewTaskWorkflowRig(t)
 	route := rig.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
-	if !core.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
+	if !usecases.KeyedMethodForTest(route) || !route.RequiresRequestKey || !route.AnswerHoldsSecret || route.AuthorizeRequestKey == nil {
 		t.Fatal("the mounted report PUT must require a key, authorize its submitter, and keep its answer out of the ordinary key cache")
 	}
 	rig.ServeRepositoryRead(apitest.SettlementRepo)
@@ -210,11 +212,11 @@ func CheckTaskCheckResultDiscovery(t *testing.T, childRecords bool) {
 			core.WriteJSON(w, http.StatusOK, []any{})
 		})
 	}
-	checkTasks, err := core.RunsTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	checkTasks, err := legionkit.RunsTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
 	if err != nil || !checkTasks {
 		t.Fatalf("check issue %s runs as tasks=%t (%v), want true", f.Issue.Key, checkTasks, err)
 	}
-	recorderTasks, err := core.RunsTaskWorkflow(t.Context(), f.Database.Pool, recorder.Issue.Key)
+	recorderTasks, err := legionkit.RunsTaskWorkflow(t.Context(), f.Database.Pool, recorder.Issue.Key)
 	if err != nil || recorderTasks == childRecords {
 		t.Fatalf("recording issue %s runs as tasks=%t (%v), want %t", recorder.Issue.Key, recorderTasks, err, !childRecords)
 	}
@@ -371,7 +373,7 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 	pull := f.facts.PullRequest
 	owner, name, _ := strings.Cut(pull.Repository, "/")
 	_, natsURL := testnats.Start(t)
-	publisher, err := envoybustest.ConnectOwningStream([]string{natsURL}, envoybustest.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{natsURL}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -388,9 +390,10 @@ func (f *reportObservationReplayFixture) ObserveSignedPull(t *testing.T, reposit
 	}
 	deps := api.ServerDepsForTest(f.Served)
 	ctx, cancel := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool: f.Database.Pool, Leases: leases, GitHub: github, Broker: deps.Events, Attributor: deps.Attributor,
 	}, delivery.WithIntakeRepository(pull.Repository))

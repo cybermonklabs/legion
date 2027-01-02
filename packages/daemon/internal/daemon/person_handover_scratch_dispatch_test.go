@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -166,14 +167,6 @@ func (e scratchEvent) status() string {
 	return payload.Status
 }
 
-func (e scratchEvent) version() int {
-	var payload struct {
-		Version int `json:"version"`
-	}
-	_ = json.Unmarshal(e.Payload, &payload)
-	return payload.Version
-}
-
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
 
 func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
@@ -239,6 +232,7 @@ type personHandoverRig struct {
 	tune             func(*overrides)
 	experimentSource func(uint64) (uint64, error)
 	daemonLog        io.Writer
+	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
 type rigArchitect struct {
@@ -257,15 +251,6 @@ type heldHandover struct {
 	read       chan struct{}
 	once       sync.Once
 	row        int64
-}
-
-func (h *handoverHold) hold(issue string, generation uint64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.held == nil {
-		h.held = map[string]*heldHandover{}
-	}
-	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
 }
 
 func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) {
@@ -288,6 +273,23 @@ func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload
 	case <-held.read:
 	case <-ctx.Done():
 	}
+}
+
+func (e scratchEvent) version() int {
+	var payload struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(e.Payload, &payload)
+	return payload.Version
+}
+
+func (h *handoverHold) hold(issue string, generation uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held = map[string]*heldHandover{}
+	}
+	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
 }
 
 func (h *handoverHold) readOnce(issue string) {
@@ -441,6 +443,13 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 	if r.tune != nil {
 		r.tune(&o)
 	}
+	handOver := o.supervising
+	o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+		if handOver != nil {
+			handOver(sup, apply)
+		}
+	}
 	hearOwedPasses := o.owedPasses
 	o.owedPasses = func(timer *owedPassTimer) {
 		r.owedPasses = timer
@@ -579,46 +588,15 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 			Primary bool   `json:"primary"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": content}, &uploaded, asSession)
+	upload := map[string]any{"name": name, "content": content}
+	if token := r.documentToken(key, name); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
 	return uploaded.Artifact.ID
-}
-
-func (r *personHandoverRig) requestChanges(artifactID, reason string) scratchReview {
-	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
-		map[string]any{"state": "changes_requested", "reason": reason}, signedInAsThePerson)
-	var review scratchReview
-	if status == http.StatusCreated {
-		if err := json.Unmarshal(answer, &review); err != nil {
-			r.t.Fatalf("decode the changes request on %s from %s: %v", artifactID, answer, err)
-		}
-	}
-	if status != http.StatusCreated || review.State != "changes_requested" || review.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
-		r.t.Fatalf("the person's changes request on %s = %d %s; want 201 and a changes request in the person's name", artifactID, status, answer)
-	}
-	return review
-}
-
-func (r *personHandoverRig) requestApproval(artifactID, summary string) string {
-	r.t.Helper()
-	return r.approvalRequest(artifactID, map[string]any{"summary": summary})
-}
-
-func (r *personHandoverRig) approvalRequest(artifactID string, request map[string]any) string {
-	r.t.Helper()
-	var requested struct {
-		Ask *struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", request, &requested, asSession)
-	if requested.Ask == nil || requested.Ask.ID == "" {
-		r.t.Fatalf("Dispatch opened no ask for the approval request %v of %s", request, artifactID)
-	}
-	return requested.Ask.ID
 }
 
 func (r *personHandoverRig) writeDocument(key, name, content string) string {
@@ -684,19 +662,6 @@ func (r *personHandoverRig) documentToken(key, name string) string {
 	return ""
 }
 
-func specBlock(key, id string) string {
-	var encoded strings.Builder
-	for i := range len(id) {
-		c := id[i]
-		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' {
-			encoded.WriteByte(c)
-			continue
-		}
-		fmt.Fprintf(&encoded, "%%%02X", c)
-	}
-	return "dispatch://" + key + "/spec#b-" + encoded.String()
-}
-
 type scratchAsk struct {
 	ID      string  `json:"id"`
 	Kind    string  `json:"kind"`
@@ -709,29 +674,6 @@ func (r *personHandoverRig) asks(key string) []scratchAsk {
 	var asks []scratchAsk
 	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
 	return asks
-}
-
-func (r *personHandoverRig) daemonPosts(key string) []string {
-	r.t.Helper()
-	var bodies []string
-	for _, event := range r.issueEvents(key) {
-		if event.Type != "comment.created" || !strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix) {
-			continue
-		}
-		var payload struct {
-			Body string `json:"body"`
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			r.t.Fatalf("decode the comment event %+v of %s: %v", event, key, err)
-		}
-		bodies = append(bodies, payload.Body)
-	}
-	return bodies
-}
-
-func (r *personHandoverRig) notices(key, kind string) []record.Notice {
-	r.t.Helper()
-	return noticesOfKind(r.t, r.pool, key, record.NoticeKind(kind))
 }
 
 func (r *personHandoverRig) processed(source, id string) bool {
@@ -751,47 +693,6 @@ func (r *personHandoverRig) record(key string) record.Issue {
 	r.t.Helper()
 	return recordOf(r.t, r.pool, record.NewStore(), key)
 }
-
-func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.DesignGate {
-	r.t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
-	if err := store.Transact(r.t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-		var err error
-		gates, err = record.NewStore().GatesOf(r.t.Context(), tx, key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the design gates of %s: %v", key, err)
-	}
-	return gates
-}
-
-func (r *personHandoverRig) quiet(keys ...string) {
-	r.t.Helper()
-	for _, key := range keys {
-		events := r.issueEvents(key)
-		for i := len(events) - 1; i >= 0; i-- {
-			if factEvent(events[i].Type) {
-				r.applied(events[i])
-				break
-			}
-		}
-	}
-}
-
-func factEvent(kind string) bool {
-	switch kind {
-	case "issue.created", "issue.updated", "issue.closed", "artifact.approved", "artifact.changes_requested", "artifact.version",
-		"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back":
-		return true
-	}
-	return false
-}
-
-const (
-	personHandoverBlock   = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
-	personHandoverAnswer  = "Two"
-	personHandoverReading = "The answer reads as the two quietest regions first."
-)
 
 func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	r.t.Helper()
@@ -914,15 +815,14 @@ func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	if err != nil {
 		r.t.Fatalf("open the notification stream: %v", err)
 	}
-	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
-		testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
-			message, err := stream.GetLastMsgForSubject(ctx, subject)
-			var envelope struct {
-				EventID string `json:"event_id"`
-			}
-			return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
-		})
-	}
+	subject := dispatchSubject(r.cfg.Project+"."+key, event.Type)
+	testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		var envelope struct {
+			EventID string `json:"event_id"`
+		}
+		return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
+	})
 }
 
 func (r *personHandoverRig) mirrored(key string, seq int64) string {
@@ -1088,6 +988,12 @@ func (r *personHandoverRig) admit(key string) func() string {
 	t := r.t
 	t.Helper()
 	setDispatchStatus(t, r.baseURL, key, "todo")
+	return r.admitted(key)
+}
+
+func (r *personHandoverRig) admitted(key string) func() string {
+	t := r.t
+	t.Helper()
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
@@ -1139,13 +1045,15 @@ func (r *personHandoverRig) ready(key string) {
 	}
 }
 
-func (r *personHandoverRig) registerGate(key, artifactID string, grant func() string) {
+// registerGate applies the registration of version 1 of artifactID, key's primary document, to the
+// old phase engine's design gate through the daemon's own fact intake. The grant parameter stays
+// for composed_workflows_capture_test.go, which also compiles in the pinned producer release, where
+// this helper posts the registration as key's architect.
+func (r *personHandoverRig) registerGate(key, artifactID string, _ func() string) {
 	t := r.t
 	t.Helper()
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: key, ArtifactID: artifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", key, status, answer)
+	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, key, record.DesignStepSpec, artifactID, 1); err != nil {
+		t.Fatal(err)
 	}
 	state, body := settled(t, r.d, "record the design gate of "+key, func(s api.State) bool {
 		return s.Issues[key].DesignGate != nil
@@ -1153,6 +1061,47 @@ func (r *personHandoverRig) registerGate(key, artifactID string, grant func() st
 	if gate := state.Issues[key].DesignGate; gate.ApprovedVersion != nil {
 		t.Fatalf("the design gate of %s opened at its registration, approved at %d, though nobody approved its document\nstate %s", key, *gate.ApprovedVersion, body)
 	}
+}
+
+// registerGateFact applies intake.GateRegistered for version of artifactID, the document of issue's
+// step, through apply: the daemon's own fact intake, which its supervising override gives a test at
+// boot. No route of the daemon takes this fact now, but the old phase engine still keeps its design
+// gate on it. The fact holds the issue's last sequence and the review that Dispatch at base shows on
+// the document now, read with the daemon's bearer token.
+func registerGateFact(ctx context.Context, apply func(context.Context, string, string, intake.Fact) (intake.Result, error),
+	base, token, issue string, step record.DesignStep, artifactID string, version int) error {
+	if apply == nil {
+		return fmt.Errorf("the daemon gave the test no fact intake at its boot, so the registration of %s cannot apply", issue)
+	}
+	client := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	shown, err := client.IssueRow(ctx, issue)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's issue %s before the registration of %s: %w", issue, artifactID, err)
+	}
+	approval, err := client.Approval(ctx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's approval of %s: %w", artifactID, err)
+	}
+	read := intake.ReadApproval(approval, shown.LastSeq, time.Now().UTC(), false)
+	fact := intake.GateRegistered{Issue: issue, Step: step, ArtifactID: artifactID, Version: version, DispatchVersion: approval.LatestVersion,
+		Since: record.EventMark{Seq: shown.LastSeq}, ReviewedBy: read.Actor, RequestAsk: approval.AskID,
+		RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
+		DigestOwed:          read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256}
+	switch read.Kind {
+	case intake.DispatchArtifactApproved:
+		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
+	case intake.DispatchArtifactChangesRequested:
+		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
+	}
+	result, err := apply(ctx, "api", fmt.Sprintf("gate:%s:%s:%s:%d:%d", issue, step, artifactID, version, shown.LastSeq), fact)
+	switch {
+	case err != nil:
+		return fmt.Errorf("apply the registration of version %d of %s on %s: %w", version, artifactID, issue, err)
+	case result.Refusal != nil:
+		return fmt.Errorf("the daemon refused the registration of version %d of %s on %s: %s: %s",
+			version, artifactID, issue, result.Refusal.Code, result.Refusal.Message)
+	}
+	return nil
 }
 
 func (r *personHandoverRig) cleaned(key string) {

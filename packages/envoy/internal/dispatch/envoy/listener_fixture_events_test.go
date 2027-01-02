@@ -124,11 +124,26 @@ func projectFrames(t *testing.T) map[string]string {
 				Reason: new(reason), Cause: &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: named},
 			}), subject, "", "")
 		}
-		closed := frameIssueEvent("ALPHA", kind, model.IssueEventPayload{
-			Issue:     model.Issue{Key: "ALPHA-1", Title: "Public child", Status: "done", Parent: new("PRIV-2")},
-			Ancestors: []string{"PRIV-2"},
-			Reason:    new(reason), Cause: &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: "PRIV-2"},
-		})
+		signedIn := framePerson
+		signedIn.Proven = true
+		payload := model.IssueEventPayload{
+			Issue: model.Issue{
+				Key: "ALPHA-1", Project: "ALPHA", Number: 1, Title: "Public child", Status: "done", Rank: "U",
+				Labels: []string{}, Parent: new("PRIV-2"), BlockedBy: []string{}, Needs: []string{},
+				IssueEligibility: model.NewIssueEligibility(nil), Advances: []model.IssueAdvance{}, Assignee: &signedIn.ID,
+				Components: model.IssueComponents{Mode: "inherit", IDs: []string{}, Unknown: []string{}}, ExternalLinks: []model.ExternalLink{},
+				CreatedBy: &signedIn, CreatedAt: frameCreated, UpdatedAt: frameCreated, ClosedAt: &frameCreated,
+				PrimaryArtifactID: frameDocument, LastSeq: 7, RankRevision: new(int64(1)),
+			},
+			Changed: []string{}, Ancestors: []string{"PRIV-2"}, ClosedByPerson: true,
+			Reason: new(reason), Cause: &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: "PRIV-2"},
+		}
+		if kind == "issue.closed" {
+			payload.Changed = []string{"status", "closed_at"}
+			payload.Close = &model.IssueCloseMark{Disposition: model.IssueCloseOrdinary, Actor: signedIn}
+		}
+		closed := frameIssueEvent("ALPHA", kind, payload)
+		closed.Actor = signedIn
 		closed.ID += int64(number)
 		frames[kind+" on ALPHA-1, closed for a reason with its parent PRIV-2"] = numberedFrame(t, closed, subject)
 	}
@@ -195,15 +210,19 @@ func eventPayloadTypes() map[string]reflect.Type {
 		"ask.rewriting": reflect.TypeFor[model.AskRewriteEventPayload](), "ask.rewrite_failed": reflect.TypeFor[model.AskRewriteEventPayload](),
 		"block.invalid": reflect.TypeFor[model.BlockInvalidEventPayload](), "block.repaired": reflect.TypeFor[model.BlockRepairedEventPayload](),
 		"check.state_changed":      reflect.TypeFor[model.CheckStateChangedEventPayload](),
+		"check_in.changed":         reflect.TypeFor[model.CheckInChangedPayload](),
+		"check_in.reminded":        reflect.TypeFor[model.CheckInRemindedPayload](),
 		"comment.anchor_refreshed": comment, "comment.answered": comment, "comment.created": comment, "comment.deleted": comment, "comment.edited": comment,
 		"comment.reopened": comment, "comment.resolved": comment, "suggestion.accepted": comment, "suggestion.rejected": comment,
 		"comment.delivery": reflect.TypeFor[model.CommentDeliveryEventPayload](), "controller.feed": reflect.TypeFor[model.ControllerFeedEventPayload](),
 		"document.retired": reflect.TypeFor[model.DocumentRetiredEventPayload](), "github_repository.invalidated": reflect.TypeFor[wireevents.GitHubRepositoryInvalidatedEventPayload](),
 		"handoff.recorded": reflect.TypeFor[model.HandoffRecordedEventPayload](), "issue.claimed": reflect.TypeFor[model.IssueClaimEventPayload](),
 		"issue.closed": issue, "issue.created": issue, "issue.updated": issue, "issue.eligibility_changed": reflect.TypeFor[model.IssueEligibilityChangedEventPayload](),
-		"message.accepted": reflect.TypeFor[model.MessageAcceptedEventPayload](), "message.answered": message, "message.created": message, "message.deleted": message,
+		"issue.role_failed": reflect.TypeFor[model.IssueRoleFailedEventPayload](),
+		"message.accepted":  reflect.TypeFor[model.MessageAcceptedEventPayload](), "message.answered": message, "message.created": message, "message.deleted": message,
 		"message.delivery": reflect.TypeFor[model.MessageDeliveryEventPayload](), "message.edited": message, "message.withdrawn": reflect.TypeFor[model.MessageWithdrawnEventPayload](),
-		"plan.recorded": reflect.TypeFor[model.PlanRecordedEventPayload](), "priority.updated": reflect.TypeFor[model.PriorityEventPayload](),
+		model.MilestoneRecordedEventType: reflect.TypeFor[model.MilestoneRecordedEventPayload](),
+		"plan.recorded":                  reflect.TypeFor[model.PlanRecordedEventPayload](), "priority.updated": reflect.TypeFor[model.PriorityEventPayload](),
 		"project.access_changed": reflect.TypeFor[model.ProjectAccessEventPayload](), "project.created": reflect.TypeFor[model.ProjectCreatedPayload](),
 		"references.published": reflect.TypeFor[model.ReferencesPublishedEventPayload](), "result.recorded": reflect.TypeFor[model.CheckResultEventPayload](),
 		"result.retracted": reflect.TypeFor[model.CheckResultRetractedEventPayload](), "role.undelivered": reflect.TypeFor[model.RoleUndeliveredEventPayload](),

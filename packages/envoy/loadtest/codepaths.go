@@ -33,7 +33,6 @@ const outageBucketMinutes = 10
 const (
 	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
 	apiPkg          = dispatchPkg + "api."
-	apiCorePkg      = dispatchPkg + "api/core."
 	docsPkg         = dispatchPkg + "docs."
 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."
 )
@@ -75,8 +74,7 @@ var entryRules = []entryRule{
 	{entryRoomsOther, anyFrame(hasPrefix(ygoWebsocketPkg, docsPkg+"(*servicePersistenceAdapter).",
 		docsPkg+"(*roomSync).", docsPkg+"(*roomCatchUps)."))},
 	{entryOutbox, anyFrame(hasPrefix(dispatchPkg + "outbox."))},
-	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).",
-		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
+	{entrySSE, anyFrame(hasPrefix(dispatchPkg+"events.(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
 	{entryProfiling, anyFrame(hasPrefix("net/http/pprof.", "runtime/pprof."))},
 	{entryHTTPServer, anyFrame(isHTTPServerFrame)},
 	{entryScheduler, isSchedulerStack},
@@ -105,10 +103,12 @@ func entryPoint(stack []string) string {
 var closureName = regexp.MustCompile(`\.func\d+|\.gowrap\d+|-range\d+`)
 var isAPIFrame = hasPrefix(apiFramePrefixes()...)
 
-// apiSubpackages are the packages that the break-up of package api made (INFRA-7486): a frame in
+// apiSubpackages are the packages under api that hold its subjects and their shared core: a frame in
 // one of them is an API frame, and a frame in a test-support package beside them is not.
 var apiSubpackages = []string{"core", "github", "platform", "access", "search", "graph", "inbox",
-	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases", "asks",
+	"core/documentkit", "core/conversationkit", "core/legionkit", "core/checkkit", "core/requestkit",
+	"search/searchkit", "graph/graphkit", "issues/issuekit"}
 
 func apiFramePrefixes() []string {
 	prefixes := []string{apiPkg}
@@ -137,9 +137,6 @@ func handlerOf(stack []string) string {
 		}
 		name := strings.TrimSuffix(f, "-fm")
 		name = name[strings.LastIndexByte(name, '.')+1:]
-		if name == "streamEvents" {
-			return ""
-		}
 		return name
 	}
 	return ""
@@ -1045,7 +1042,7 @@ func cpuEntryMD(md *markdown, c *cpCPU) {
 		md.line("No CPU profile (see Inputs), so this table and the subsystem table have no rows.")
 		return
 	}
-	md.line("Every sample of `%s` (%s CPU s over a %s s profile) is assigned to exactly one row by its stack, in this precedence (the production profile's §2a rule): the HTTP handler named by the stack's handler frame (walking from the root, the first named function of Dispatch's API package below Go's HTTP server; the document websocket's handler is the docs service's ServeHTTP); the docs cold-read fold goroutine (`coldRead`'s singleflight closure, `foldDocument`); GC background mark workers (`runtime.gcBgMarkWorker`); GC sweep and scavenge (`runtime.bgsweep`, `runtime.bgscavenge`); the room observer (`docs.(*roomRendering)` or `docs.(*renderedReplica)`: the classification of a room's commits and the delivery of their classes), settlement (`settleRoom`, `settleLastPeer`, the settle timer, `RunSettlementResumption`) and compaction (`Compact`, `CompactAll`); the rest of the document room server (ygo's websocket provider, the persistence adapter, room sync and the rooms' catch-up); the outbox (package `outbox`); SSE `/api/v1/events` streams (`streamEvents`, the event stream relay); profiling (`net/http/pprof`, `runtime/pprof`: the CPU profile, heap profiles and memory statistics the harness reads from Dispatch during the window); Go's HTTP server outside a handler (middleware, the access log, reading requests); scheduler and netpoll (a runtime scheduling frame, or a stack of runtime frames only); other. %q, %q and %q are not rows of §2a; they keep those goroutines out of `other`. The rows sum to the profile's total.\n",
+	md.line("Every sample of `%s` (%s CPU s over a %s s profile) is assigned to exactly one row by its stack, in this precedence (the production profile's §2a rule): the HTTP handler named by the stack's handler frame (walking from the root, the first named function of Dispatch's API package below Go's HTTP server; the document websocket's handler is the docs service's ServeHTTP); the docs cold-read fold goroutine (`coldRead`'s singleflight closure, `foldDocument`); GC background mark workers (`runtime.gcBgMarkWorker`); GC sweep and scavenge (`runtime.bgsweep`, `runtime.bgscavenge`); the room observer (`docs.(*roomRendering)` or `docs.(*renderedReplica)`: the classification of a room's commits and the delivery of their classes), settlement (`settleRoom`, `settleLastPeer`, the settle timer, `RunSettlementResumption`) and compaction (`Compact`, `CompactAll`); the rest of the document room server (ygo's websocket provider, the persistence adapter, room sync and the rooms' catch-up); the outbox (package `outbox`); SSE `/api/v1/events` streams (the event stream relay); profiling (`net/http/pprof`, `runtime/pprof`: the CPU profile, heap profiles and memory statistics the harness reads from Dispatch during the window); Go's HTTP server outside a handler (middleware, the access log, reading requests); scheduler and netpoll (a runtime scheduling frame, or a stack of runtime frames only); other. %q, %q and %q are not rows of §2a; they keep those goroutines out of `other`. The rows sum to the profile's total.\n",
 		c.Profile, num(c.CPUS, 2), num(c.DurationS, 0), entryRoomsOther, entryProfiling, entryHTTPServer)
 	switch {
 	case c.CgroupCoresMean != nil && c.CgroupPods > 0:

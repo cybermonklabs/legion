@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,10 +36,11 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 }
 
 type Request struct {
-	Requester claim.Role
-	Text      string
-	Person    string
-	Recorded  bool
+	Requester      claim.Role
+	Text           string
+	Person         string
+	Recorded       bool
+	retainedChecks []int64
 }
 
 func RequestOf(fact intake.DispatchIssue) Request {
@@ -100,23 +102,25 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	}
 	now, next := e.now(), issue.Generation+1
 	ids := make([]int64, 0, len(open)+1)
-	keptRequest := false
+	hasReason := false
 	for _, defect := range open {
 		switch defect.Kind {
 		case record.DefectKindRequest:
 			ids = append(ids, defect.ID)
 			if (defect.Role == request.Requester && defect.Text == request.Text) || (request.Recorded && defect.CarriedBy == 0) {
-				keptRequest = true
+				hasReason = true
 			}
 		case record.DefectKindDefect:
 			ids = append(ids, defect.ID)
 		case record.DefectKindCheck:
 			if retainedClosedCheck(*issue, defect) {
 				ids = append(ids, defect.ID)
+				// A proved failed check already gives this reopening a reason.
+				hasReason = hasReason || slices.Contains(request.retainedChecks, defect.ID)
 			}
 		}
 	}
-	if !keptRequest {
+	if !hasReason {
 		id, err := e.store.PutDefect(ctx, tx, record.Defect{Issue: key, Generation: issue.Generation, Kind: record.DefectKindRequest,
 			Text: request.Text, Role: request.Requester, Person: request.Person, ReportedAt: now})
 		if err != nil {
@@ -156,6 +160,9 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		return nil, err
 	}
 	if err := e.EndOpenRetro(ctx, tx, started, record.RetroEndNextChange); err != nil {
+		return nil, err
+	}
+	if err := record.ForgetPodFailures(ctx, tx, key); err != nil {
 		return nil, err
 	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, key, issue.Generation); err != nil {

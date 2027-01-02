@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"maps"
@@ -15,9 +16,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -32,9 +35,6 @@ const strays = writer + `
 setsid /bin/sh -c "$write" "$XDG_STATE_HOME/session" </dev/null >/dev/null 2>&1 &
 /bin/sh -c 'setsid /bin/sh -c "$1" "$XDG_STATE_HOME/orphan" </dev/null >/dev/null 2>&1 &' sh "$write"
 exec "$@"`
-
-// writersStopWithin is INFRA-3570's limit for the writers of stopped work (R45).
-const writersStopWithin = 10 * time.Second
 
 type strayRig struct {
 	*agentLive
@@ -467,6 +467,116 @@ func TestALauncherToldToEndEndsWhatAStartLeftThatTheDiskHoldsUp(t *testing.T) {
 	a.endsInTime(t)
 	release()
 	a.launcherEnds(t)
+}
+
+// TestAProgramThatHasStartedGetsItsTimeBeforeTheSweep gives the order to end while the start is not answered yet, or
+// ends the launcher. If it regresses, Oh My Pi is killed while it still stores its conversation, or what a start
+// without a program left goes on for as long as Oh My Pi may take.
+func TestAProgramThatHasStartedGetsItsTimeBeforeTheSweep(t *testing.T) {
+	if !inAnAdopter(t) {
+		return
+	}
+	const (
+		installer = `setsid /bin/sh -c 'echo $$ >"$0.new"; mv "$0.new" "$0"; exec sleep 600' "$0" </dev/null >/dev/null 2>&1 &
+until [ -e "$0" ]; do sleep 0.01; done`
+		program = `trap 'sleep 0.3; kill -0 $(cat "$0") && : >"$1"; exit 0' INT
+echo ready; while :; do sleep 0.05; done`
+		beforeTheProgram, afterTheProgram = "before the program starts", "after the program started"
+	)
+	for _, tc := range []struct {
+		name, program  string
+		stop           bool
+		held           string
+		grace, atLeast time.Duration
+		stored         bool
+	}{
+		{name: "the launcher ends", program: shimwire.AgentProgramOhMyPi, grace: time.Minute, stored: true},
+		{name: "a stop", program: shimwire.AgentProgramOhMyPi, stop: true, grace: time.Minute, stored: true},
+		{name: "the disk holds the runner", program: shimwire.AgentProgramOhMyPi, held: afterTheProgram, grace: time.Second, atLeast: time.Second},
+		{name: "the disk holds the runner of a program that needs no time", program: shimwire.AgentProgramClaudeCode, held: afterTheProgram, grace: time.Minute},
+		{name: "control: the launcher ends before the program starts", program: shimwire.AgentProgramOhMyPi, held: beforeTheProgram, grace: time.Minute},
+		{name: "control: a stop before the program starts", program: shimwire.AgentProgramOhMyPi, stop: true, held: beforeTheProgram, grace: time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, command, env, dir, active := agentOrder(t)
+			command.Agent.Program = tc.program
+			env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage)
+			active.sessions = "postgres://unused"
+			m.cfg.ReapOrphans, m.cfg.StopGrace = true, tc.grace
+			if err := m.beginScope(command.Generation); err != nil {
+				t.Fatal(err)
+			}
+			installed, stored := filepath.Join(t.TempDir(), "installed"), filepath.Join(t.TempDir(), "stored")
+			reached, release := make(chan struct{}), make(chan struct{})
+			heldRunner(m, func(ctx context.Context, host agentrun.Host, _ agentrun.Daemon) error {
+				if err := host.Run(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", installer, installed}}); err != nil {
+					return err
+				}
+				if tc.held == beforeTheProgram {
+					close(reached)
+					<-release
+				}
+				process, err := host.Start(ctx, agentrun.Command{Argv: []string{"/bin/sh", "-c", program, installed, stored}})
+				if err != nil {
+					return err
+				}
+				_, err = bufio.NewReader(process).ReadString('\n')
+				if tc.held != beforeTheProgram {
+					close(reached)
+				}
+				<-ctx.Done()
+				if tc.held == afterTheProgram {
+					<-release
+				}
+				end, done := context.WithTimeout(context.Background(), 20*time.Second)
+				defer done()
+				return errors.Join(err, process.End(end), process.Close())
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			mark, started := startMark{stopped: make(chan struct{})}, make(chan error, 1)
+			go func() { started <- m.startAgentRun(ctx, command, env, dir, active, mark) }()
+			if tc.held != beforeTheProgram {
+				if err := testwait.Receive(t, "the answer to the start", started); err != nil {
+					t.Fatal(err)
+				}
+				go m.wait(active.cmd, active)
+			}
+			select {
+			case <-reached:
+			case err := <-started:
+				t.Fatalf("the start was answered before the runner was there: %v", err)
+			}
+			job := left(t, installed)
+
+			began := time.Now()
+			if tc.stop {
+				close(mark.stopped)
+			} else {
+				cancel()
+			}
+			if !testwait.Holds(ompEnds/2, testwait.Poll, func() bool { return job.gone() == "yes" }) {
+				t.Errorf("%s after the order to end, what the installer left still runs", ompEnds/2)
+			}
+			if took := time.Since(began); took < tc.atLeast {
+				t.Errorf("the sweep came %s after the order to end, want it after the %s that the program has", took, tc.atLeast)
+			}
+			if _, err := os.Stat(stored); (err == nil) != tc.stored {
+				t.Errorf("the program stored its conversation before the sweep = %t (%v), want %t", err == nil, err, tc.stored)
+			}
+			close(release)
+			testwait.Receive(t, "the end of the runner", active.runEnded)
+			if tc.held == beforeTheProgram {
+				if err := testwait.Receive(t, "the answer to the start", started); err == nil {
+					t.Error("a program started after the order to end")
+				}
+				active = nil
+			}
+			if err := m.end(active, command.Generation, tc.grace); err != nil {
+				t.Errorf("the end of the run: %v", err)
+			}
+		})
+	}
 }
 
 // installing gives the launcher a start whose installer leaves a writer in a session of its own. The

@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import { Y } from "@legion/proof-editor/sync-wire";
-
-import type { Artifact } from "../web/src/api/types";
 import type { DispatchProcess } from "./harness-processes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -110,7 +109,7 @@ export async function seedUnknownIssueEvent(
   return eventId;
 }
 
-function documentText(doc: Y.Doc): string {
+export function documentText(doc: Y.Doc): string {
   const textOf = (node: unknown): string => {
     if (node instanceof Y.XmlText) {
       const runs: { readonly insert: unknown }[] = node.toDelta();

@@ -281,13 +281,13 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     }
   });
 
-  test("a retry that has no answer goes again after five seconds", () => {
+  test("a retry that has no answer goes again after ten seconds", () => {
     const rig = followed();
     for (const ms of [0, 5_000, 10_000]) {
       changed(rig);
       rig.advance(rig.now + ms);
     }
-    waits(rig, 5_000);
+    waits(rig, 10_000);
   });
 
   test("lists that are only taken over leave no pause for a wish that comes later", () => {
@@ -372,7 +372,7 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     const sent = rig.calls("list").length;
     expect(hears(rig, []).calls("list")).toHaveLength(sent);
     expect(follows(rig, "D").calls("list")).toHaveLength(sent);
-    waits(rig, 5_000);
+    waits(rig, 10_000);
   });
 
   test("a wait that the service has named stays, though nothing is left to send", () => {
@@ -387,7 +387,8 @@ describe("rule 7: another program stores a list before each try of ours", () => 
   test("so does one that a newer try has heard before the older one was overtaken", () => {
     const rig = overtaken();
     const older = rig.last("list");
-    rig.advance(rig.now + 5_000);
+    rig.advance(rig.now + 10_000);
+    expect(rig.last("list").call).toBeGreaterThan(older.call);
     closes(rig);
     answerTo(rig, older, { result: newer() });
     saveAll(rig);
@@ -401,7 +402,8 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     const rig = followed();
     changed(rig);
     const older = rig.last("list");
-    rig.advance(rig.now + 5_000);
+    rig.advance(rig.now + 10_000);
+    expect(rig.last("list").call).toBeGreaterThan(older.call);
     closes(rig);
     answerTo(rig, older, { result: newer() });
     saveAll(rig);

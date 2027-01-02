@@ -3,11 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pick, rows, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
@@ -24,6 +24,7 @@ import type {
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { ProjectsSection } from "./ProjectsSection";
 
 beforeAll(async () => {
@@ -699,79 +700,91 @@ test("Retry after two stopped saves of the same default assignee makes the newer
   }
 });
 
-test("a new project the reader stopped says Retry makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const createProject = spyOn(api, "createProject").mockRejectedValue(
-    new NetworkError("/api/v1/projects", new TypeError("Failed to fetch"))
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ProjectsSection />
-      </QueryClientProvider>
+test.each(lateEndings)(
+  "a new project %s says Retry makes it again, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
+    const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
+    const createProject = spyOn(api, "createProject").mockRejectedValue(
+      new NetworkError("/api/v1/projects", new TypeError("Failed to fetch"))
     );
-    await screen.findByRole("cell", { name: "CORE" });
-    await user.click(screen.getByLabelText("Key"));
-    await user.paste("qa");
-    await user.click(screen.getByLabelText("Name"));
-    await user.paste("Quality");
-    await user.click(screen.getByRole("button", { name: "New project" }));
-    await stopTheLateWrite(queryClient);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the new project: it may have been made. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice."
-    );
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    listProjects.mockRestore();
-    listDefaults.mockRestore();
-    createProject.mockRestore();
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ProjectsSection />
+        </QueryClientProvider>
+      );
+      await screen.findByRole("cell", { name: "CORE" });
+      await user.click(screen.getByLabelText("Key"));
+      await user.paste("qa");
+      await user.click(screen.getByLabelText("Name"));
+      await user.paste("Quality");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      await end(queryClient, createProject);
+
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the new project", "made", {
+          method: "POST",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      listProjects.mockRestore();
+      listDefaults.mockRestore();
+      createProject.mockRestore();
+    }
   }
-});
+);
 
-test("a default assignee save the reader stopped says Retry makes it again, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-  const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
-    { assignee: "bob@example.com", project: "CORE" },
-  ]);
-  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
-  const patchProject = spyOn(api, "patchProject").mockRejectedValue(
-    new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
-  );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ProjectsSection />
-      </QueryClientProvider>
+test.each(lateEndings)(
+  "a default assignee save %s says Retry makes it again, not that it failed",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
+    const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([
+      { assignee: "bob@example.com", project: "CORE" },
+    ]);
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
+    const patchProject = spyOn(api, "patchProject").mockRejectedValue(
+      new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
     );
-    const control = await screen.findByLabelText("Default assignee of CORE");
-    await waitFor(() => expect(control).not.toBeDisabled());
-    await pick(user, "Default assignee of CORE", "alice@example.com");
-    await stopTheLateWrite(queryClient);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Dispatch has not confirmed the default assignee: it may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
-    );
-  } finally {
-    realClock();
-    cleanup();
-    queryClient.clear();
-    listProjects.mockRestore();
-    listDefaults.mockRestore();
-    listUsers.mockRestore();
-    patchProject.mockRestore();
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ProjectsSection />
+        </QueryClientProvider>
+      );
+      const control = await screen.findByLabelText("Default assignee of CORE");
+      await waitFor(() => expect(control).not.toBeDisabled());
+      await pick(user, "Default assignee of CORE", "alice@example.com");
+      await end(queryClient, patchProject);
+
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the default assignee", "saved", {
+          method: "PATCH",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      cleanup();
+      queryClient.clear();
+      listProjects.mockRestore();
+      listDefaults.mockRestore();
+      listUsers.mockRestore();
+      patchProject.mockRestore();
+    }
   }
-});
+);

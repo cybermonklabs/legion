@@ -2,13 +2,13 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -19,16 +19,9 @@ const documentAwarenessChannel = "dispatch_doc_awareness"
 const roomSyncLaneLimit = 1_024
 
 type roomSyncHandler struct {
-	channels   []roomSyncChannel
 	overflowed func()
 	nextWake   func() time.Duration
 	woke       func(ctx context.Context)
-	attach     func(lane *roomSyncLane)
-}
-
-type roomSyncChannel struct {
-	name     string
-	notified func(ctx context.Context, payload string)
 }
 
 type roomSync struct {
@@ -37,14 +30,7 @@ type roomSync struct {
 }
 
 func newRoomSync(service *Service) *roomSync {
-	return &roomSync{service: service, awareness: func(ctx context.Context, payload string) {
-		relay := service.awarenessRelay
-		var message awarenessMessage
-		if err := json.Unmarshal([]byte(payload), &message); err == nil && message.Room != "" && message.Sender != relay.host.relaySender() && message.Outage {
-			relay.hearOutage(message.Room)
-		}
-		relay.received(ctx, payload)
-	}}
+	return &roomSync{service: service, awareness: service.awarenessRelay.receivedOnPostgres}
 }
 
 func (s *Service) ProcessID() string {
@@ -55,16 +41,20 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 	return newRoomSync(s).register(hub)
 }
 
-func (r *roomSync) handlers() (handlers struct{ catchUps, awareness roomSyncHandler }) {
+func (r *roomSync) catchUpLane() *roomSyncLane {
 	catchUps := r.service.catchUps
-	handlers.catchUps = roomSyncHandler{
-		overflowed: r.service.Reread,
-		nextWake:   catchUps.wakeIn,
-		woke:       catchUps.woke,
-		attach:     catchUps.attach,
+	lane := newRoomSyncLane(roomSyncHandler{overflowed: r.service.Reread, nextWake: catchUps.wakeIn, woke: catchUps.woke})
+	catchUps.attach(lane)
+	return lane
+}
+
+func (r *roomSync) awarenessNotified(ctx context.Context, notification string) {
+	body, ok := openPostgresAwareness(r.service.roomSeal, notification, r.service.clock.Now())
+	if !ok {
+		r.service.log().Debug("dispatch: drop an awareness notification that no process of this deployment sealed within the last minute")
+		return
 	}
-	handlers.awareness = roomSyncHandler{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}}
-	return handlers
+	r.awareness(ctx, body)
 }
 
 func (r *roomSync) connected() {
@@ -72,29 +62,13 @@ func (r *roomSync) connected() {
 	r.service.Reread()
 }
 
-func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(payload string) {
-	return func(payload string) {
-		if r.service.roomFaults.DropsLegacy(channel.name) {
-			return
-		}
-		if !lane.push(func(ctx context.Context) { channel.notified(ctx, payload) }) {
-			r.service.dropRoomSync(channel.name, 1)
-		}
-	}
-}
-
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
-	handlers := r.handlers()
-	catchUps, awareness := newRoomSyncLane(handlers.catchUps), newRoomSyncLane(handlers.awareness)
-	for _, lane := range []*roomSyncLane{catchUps, awareness} {
-		handler := lane.handler
-		for _, channel := range handler.channels {
-			hub.Handle(channel.name, r.heard(lane, channel))
+	catchUps, awareness := r.catchUpLane(), newRoomSyncLane(roomSyncHandler{})
+	hub.Handle(documentAwarenessChannel, r.service.roomFaults.AroundLegacy(documentAwarenessChannel, func(payload string) {
+		if !awareness.push(func(ctx context.Context) { r.awarenessNotified(ctx, payload) }) {
+			r.service.dropRoomSync(documentAwarenessChannel, 1)
 		}
-		if handler.attach != nil {
-			handler.attach(lane)
-		}
-	}
+	}))
 	hub.OnConnected(r.connected)
 	reread := r.service.roomReread.start()
 	return func(ctx context.Context) {
@@ -117,24 +91,38 @@ func (r *roomSync) runRoomBus(ctx context.Context) {
 func (r *roomSync) watchRoomBus(ctx context.Context) {
 	bus := r.service.roomBus
 	changed := bus.ConnectionChanged()
+	connection := bus.Connection()
 	for {
-		var renewal <-chan time.Time
+		var again <-chan time.Time
 		stop := func() bool { return true }
-		if changed != nil && !bus.Connected() && r.service.awarenessOutageRenewalEnabled() {
-			timer := r.service.clock.NewTimer(awarenessOutageRenewal)
-			renewal, stop = timer.C(), timer.Stop
+		if wait := r.lookAgainAfter(connection); changed != nil && wait > 0 {
+			timer := r.service.clock.NewTimer(wait)
+			again, stop = timer.C(), timer.Stop
 		}
 		select {
 		case <-ctx.Done():
 		case <-changed:
-		case <-renewal:
+		case <-again:
 		}
 		stop()
 		if ctx.Err() != nil {
 			return
 		}
 		changed = bus.ConnectionChanged()
-		r.service.roomBusConnectionChanged()
+		if connection = bus.Connection(); connection != envoybus.RoomRenewing {
+			r.service.roomBusConnectionChanged()
+		}
+	}
+}
+
+func (r *roomSync) lookAgainAfter(connection envoybus.RoomConnection) time.Duration {
+	switch {
+	case connection == envoybus.RoomRenewing:
+		return envoybus.RoomRenewalLimit
+	case connection == envoybus.RoomCut:
+		return r.service.roomFaults.OutageRenewal(r.service.awarenessRelay.outageTimes.renewal)
+	default:
+		return 0
 	}
 }
 
@@ -221,12 +209,23 @@ func (l *roomSyncLane) run(ctx context.Context) {
 }
 
 const (
-	roomSyncPayloadLimit = 7_900
+	// roomSyncPayloadLimit is the longest payload that Postgres takes in a notification.
+	roomSyncPayloadLimit = 7_999
 	roomSyncSendTimeout  = 2 * time.Second
 )
 
-func (s *Service) notifyPostgresAwareness(ctx context.Context, payload string) error {
-	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, payload); err != nil {
+func (s *Service) notifyPostgresAwareness(ctx context.Context, body string) error {
+	if s.roomSeal == nil {
+		s.unsealed.Do(func() {
+			s.log().Warn("dispatch: no key seals the document rooms' awareness for Postgres, so none is sent there; the other processes show no cursor of this one while the room bus is down")
+		})
+		return nil
+	}
+	sealed, err := postgresAwareness(s.roomSeal, body, s.clock.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := s.store.Pool.Exec(ctx, `select pg_notify($1, $2)`, documentAwarenessChannel, sealed); err != nil {
 		return fmt.Errorf("notify %s: %w", documentAwarenessChannel, err)
 	}
 	s.metered.syncSends.Inc([2]string{"channel", documentAwarenessChannel})

@@ -143,7 +143,12 @@ const LateSlack = time.Second
 
 func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
-	end := time.Now()
+	return EndedOnTime(t, meter, what, start, time.Now(), deadline, slack)
+}
+
+// EndedOnTime is OnTimeWithin for something that ended at end, before the test came to look at it.
+func EndedOnTime(t *testing.T, meter *StallMeter, what string, start, end time.Time, deadline, slack time.Duration) time.Duration {
+	t.Helper()
 	took := end.Sub(start)
 	meter.mu.Lock()
 	held := meter.heldWithinLocked(start, end, time.Now())

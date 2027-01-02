@@ -914,6 +914,23 @@ describe("a relay socket", () => {
     ]);
   });
 
+  test("an err code with a surrogate pair at the 64-unit boundary is clipped without splitting the pair", async () => {
+    const server = standIn();
+    const logs: string[] = [];
+    await opened(server, "ses_b", { logs });
+    const code = `${"y".repeat(63)}${String.fromCodePoint(0x1f600)}z`;
+    server.sendRaw("ses_b", JSON.stringify({ op: "err", code }));
+    server.sendRaw("ses_b", JSON.stringify({ op: "err", code: "bad_frame" }));
+    await until(
+      () => logs.some((line) => line.includes("answered bad_frame")),
+      () => `the last err was never logged; the log holds ${JSON.stringify(logs)}`
+    );
+    const shown = logs[0] ?? "";
+    expect(shown).not.toMatch(/[\uD800-\uDFFF]/u);
+    expect(shown).toContain(`${"y".repeat(63)}…`);
+    expect(shown).not.toContain(String.fromCodePoint(0x1f600));
+  });
+
   test("drain unsubscribes every subscription, waits for the listener to take that, and closes", async () => {
     const server = standIn();
     const relay = await opened(server, "ses_a");

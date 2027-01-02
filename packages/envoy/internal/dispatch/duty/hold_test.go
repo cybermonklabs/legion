@@ -3,6 +3,7 @@ package duty_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -404,6 +405,49 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	}
 
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
+}
+
+func TestTheEndOfAPersonsHoldNamesNoPerson(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	listener := storetest.LoginWithNoRights(t, database)
+	if _, err := listener.Exec(ctx, `listen `+duty.HoldReleasedChannel); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	take := func(ctx context.Context, db duty.Holds) (*duty.Hold, error) {
+		return duty.TryHold(ctx, db, "short-card:thistledown", uuid.New(),
+			duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second})
+	}
+	ended := func(end func(*duty.Hold, context.Context) error) func() error {
+		return func() error {
+			hold, err := take(ctx, database.Pool)
+			if err != nil || hold == nil {
+				return fmt.Errorf("take the hold: %v, %w", hold, err)
+			}
+			return end(hold, ctx)
+		}
+	}
+	unanswered := func() error {
+		stopped, stop := context.WithCancel(ctx)
+		defer stop()
+		if hold, err := take(stopped, unansweredTake(t, database, stop)); err == nil {
+			return fmt.Errorf("control: the take without an answer returned %v and no error", hold)
+		}
+		return nil
+	}
+	for _, end := range []struct {
+		how string
+		end func() error
+	}{{"release", ended((*duty.Hold).Release)}, {"lapse", ended((*duty.Hold).Lapse)}, {"unanswered take", unanswered}} {
+		if err := end.end(); err != nil {
+			t.Fatalf("%s: %v", end.how, err)
+		}
+		notice, err := listener.WaitForNotification(ctx)
+		if err != nil || notice.Payload != "short-card" {
+			t.Errorf("the %s of a person's hold sends %+v (%v), want its fixed part, short-card", end.how, notice, err)
+		}
+	}
 }
 
 func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing.T) {

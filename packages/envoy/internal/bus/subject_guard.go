@@ -19,6 +19,25 @@ var ErrUnreadableSubject = errors.New("the stream's leader lists a message on th
 
 type UnreadableSubjectError struct {
 	Stream, Subject string
+	unreported      func()
+}
+
+// Report writes the ERROR line of the read that ended on e and counts it, where the read did not because
+// its caller asked for that (WithUnreadableUnreported). It does so once for each such read.
+func (e *UnreadableSubjectError) Report() {
+	if report := e.unreported; report != nil {
+		e.unreported = nil
+		report()
+	}
+}
+
+type unreportedKey struct{}
+
+// WithUnreadableUnreported makes a stored-message read under ctx that ends on ErrUnreadableSubject write
+// and count nothing, for a caller that finds out first what lies there and then reports it: with the
+// error's own Report, or with CountUnreadKept and a line of its own.
+func WithUnreadableUnreported(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unreportedKey{}, true)
 }
 
 func (e *UnreadableSubjectError) Error() string {
@@ -30,8 +49,8 @@ func (e *UnreadableSubjectError) Is(target error) bool { return target == ErrUnr
 // ErrNoLeaderAnswer is the guard's answer when its read's four leader requests are spent before
 // the stream's leader has answered each read it needs. A filtered STREAM.INFO answer counts as the
 // leader's only where it names a leader, its replicas list leaves that leader out, and, on a
-// stream of more than one copy, it carries leader_since; any other answer is asked again and
-// spends one request. The guard has written nothing, read the subject neither absent nor present
+// stream of more than one copy, it carries leader_since. That answer, or a message, which belongs to
+// another request (ErrOtherAnswer) counts no more. Either is asked again and spends one request. The guard has written nothing, read the subject neither absent nor present
 // and counted nothing, so the writer answers unavailable and a later attempt reads again.
 var ErrNoLeaderAnswer = errors.New("the stream's leader did not answer within the guard's four requests")
 
@@ -79,9 +98,9 @@ type Requester interface {
 }
 
 // JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
-// is given the store and last number of each index in which LastValue or ReadSubject looks a subject up,
-// since their answer that the subject holds nothing is true of that store at that number alone. The ID
-// is empty where the stream names none.
+// is given the store and last number of each index in which LastValue, ReadSubject or ReadSubjectIndex
+// looks a subject up, since their answer that the subject holds nothing is true of that store at that
+// number alone. The ID is empty where the stream names none.
 type JetStreamAPI struct {
 	Requests   Requester
 	Prefix     string
@@ -212,11 +231,14 @@ func (r *subjectReads) once(ctx context.Context) (StreamValue, error) {
 	if err != nil || !listed {
 		return StreamValue{}, err
 	}
-	if r.left == 0 {
-		return StreamValue{}, r.noLeaderAnswer()
+	for r.left > 0 {
+		r.left--
+		stored, err := lastStored(ctx, r.api, r.stream, r.subject)
+		if !errors.Is(err, ErrOtherAnswer) {
+			return stored, err
+		}
 	}
-	r.left--
-	return lastStored(ctx, r.api, r.stream, r.subject)
+	return StreamValue{}, r.noLeaderAnswer()
 }
 
 func (r *subjectReads) listed(ctx context.Context) (bool, error) {
@@ -230,7 +252,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
 		if r.api.Indexed != nil {
-			r.api.Indexed(StreamInfo{ID: info.Config.Metadata[StreamIDMetadataKey], Config: info.Config, State: info.State})
+			r.api.Indexed(info.StreamInfo())
 		}
 		return len(info.State.Subjects) > 0, nil
 	}

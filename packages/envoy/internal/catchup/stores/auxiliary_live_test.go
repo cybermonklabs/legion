@@ -8,10 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -90,54 +88,6 @@ func TestAllSixRecordKindsUseTheirOwnConditionalRevision(t *testing.T) {
 	cancel()
 	_, err = store.ReadRecord(ctx, "session.ses_a")
 	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
-	t.Parallel()
-	cluster, admin, _ := recordsCluster(t)
-	const stream = "KV_" + bus.PrivateProjectsBucket
-	const prefix = "$KV." + bus.PrivateProjectsBucket + "."
-	createStream(t, cluster, nats.StreamConfig{
-		Name: stream, Subjects: []string{prefix + ">"}, Storage: nats.FileStorage,
-		Replicas: 3, MaxMsgsPerSubject: 1,
-		Metadata: map[string]string{bus.StreamIDMetadataKey: "private-a"},
-	})
-	store := connectedStore(t, cluster.URL())
-	project, err := kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("123 preparing"))
-	require.NoError(t, err)
-	synced, err := kvpublish.Put(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, []byte("not a time"))
-	require.NoError(t, err)
-	got, err := store.ReadPrivateProjects(testnats.Context(t))
-	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
-	require.Equal(t, PrivateProjects{}, got)
-
-	synced, err = kvpublish.Update(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, []byte("not a time"), synced)
-	require.NoError(t, err)
-	got, err = store.ReadPrivateProjects(testnats.Context(t))
-	require.NoError(t, err)
-	require.Equal(t, []string{"PRJ"}, got.Projects)
-	require.Equal(t, synced, got.Synced.Seq)
-
-	require.NoError(t, kvpublish.Delete(testnats.Context(t), admin, prefix+"PRJ", project))
-	got, err = store.ReadPrivateProjects(testnats.Context(t))
-	require.NoError(t, err)
-	require.Empty(t, got.Projects)
-
-	_, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("124 committed"))
-	require.NoError(t, err)
-	require.NoError(t, kvpublish.Remove(testnats.Context(t), admin, prefix+"PRJ"))
-	got, err = store.ReadPrivateProjects(testnats.Context(t))
-	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
-	require.Equal(t, PrivateProjects{}, got)
-
-	project, err = kvpublish.Put(testnats.Context(t), admin, prefix+"PRJ", []byte("125 preparing []"))
-	require.NoError(t, err)
-	require.NoError(t, kvpublish.Delete(testnats.Context(t), admin, prefix+"PRJ", project))
-	_, err = kvpublish.UpdateHeaders(testnats.Context(t), admin, prefix+bus.PrivateProjectsSyncedKey, nil, map[string][]string{"Other": {"1"}}, synced)
-	require.NoError(t, err)
-	got, err = store.ReadPrivateProjects(testnats.Context(t))
-	require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
-	require.Equal(t, PrivateProjects{}, got)
 }
 
 func TestOneLostInfoAnswerLeavesAFiveSecondReadTimeToFinish(t *testing.T) {

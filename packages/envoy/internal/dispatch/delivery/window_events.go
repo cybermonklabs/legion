@@ -318,12 +318,7 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
 	var apps map[string][]int64
-	err := pool.QueryRow(ctx, `
-		select w.required_checks, w.required_check_apps from merge_window_repositories w
-		join pull_request_window_facts f on f.repo = w.repo
-		where w.repo = $1 and f.number = $2 and f.head_sha = $3
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		repo, number, head).Scan(&required, &apps)
+	err := pool.QueryRow(ctx, legacyWindowCheckRunQuery, repo, number, head).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

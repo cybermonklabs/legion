@@ -57,7 +57,7 @@ type GrantLogEvent struct {
 	// Kind is the audit row's kind, request.created and grant.revoked among them.
 	Kind string `json:"kind"`
 	// Actor is who the broker recorded as having done it: session:<enrollment id>,
-	// human:<login>, launcher:<credential id>, or the broker itself.
+	// human:<login>, operator:<account>, launcher:<credential id>, or the broker itself.
 	Actor string `json:"actor"`
 	// EnrollmentID is the enrollment the row names, empty for a row that names none (every
 	// launcher_credential.* kind).

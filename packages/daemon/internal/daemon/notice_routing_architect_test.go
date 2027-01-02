@@ -167,7 +167,7 @@ func TestAChildArchitectFailureNoticeFollowsTheCurrentParent(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.keptFirst {
-				first, err := json.Marshal(record.FirstPublish{Message: "m", Payload: `{}`, DedupeKey: record.OutboxPublishKey(source, queuedAt),
+				first, err := json.Marshal(record.FirstPublish{Message: "m", Payload: `{"kind":"worker-died","role":"architect"}`, DedupeKey: record.OutboxPublishKey(source, queuedAt),
 					Topic: architectTopic(t, parent)})
 				if err != nil {
 					t.Fatal(err)

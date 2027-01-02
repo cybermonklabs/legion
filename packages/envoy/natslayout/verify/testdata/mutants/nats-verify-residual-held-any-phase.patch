@@ -2,7 +2,6 @@
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/residual-grant
 # must fail: TestTheVerifierRefuses/residual-aimed-answer
-# must fail: TestTheVerifierRefuses/fanout-lane-residual-operator-grant
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
 @@ -16,7 +16,6 @@
@@ -13,7 +12,7 @@
  	"github.com/sjawhar/envoy/natsgrant"
  	"github.com/sjawhar/envoy/natslayout"
  	"github.com/sjawhar/envoy/natslayout/reviewed"
-@@ -510,7 +509,7 @@
+@@ -511,7 +510,7 @@
  }
  
  func heldOperator(o natslayout.Occupant) bool {

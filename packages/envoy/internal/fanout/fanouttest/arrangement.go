@@ -15,7 +15,8 @@ import (
 )
 
 // Arrangement is one load of the pace measurement: a window of the staged day, how often it is laid
-// over itself, whether it keeps the day's pace, and what it is judged by.
+// over itself, whether it keeps the day's pace, and what it is judged by. With OldBlocks it passes only where
+// the leader read at least half of the old blocks that its copies to quiet sessions need.
 type Arrangement struct {
 	Name         string        `json:"name"`
 	From         time.Duration `json:"from"`
@@ -29,6 +30,7 @@ type Arrangement struct {
 	Bars         Bars          `json:"bars"`
 	NoConditions bool          `json:"no_conditions"`
 	JudgeQuiet   bool          `json:"judge_quiet"`
+	OldBlocks    bool          `json:"old_blocks,omitempty"`
 	Short        bool          `json:"short,omitempty"`
 }
 
@@ -66,6 +68,7 @@ const Smoke = "smoke"
 var Arrangements = []Arrangement{
 	{Name: Smoke, Span: time.Minute, Sets: 1, Faults: true},
 	{Name: "busiest-15m", From: 3*time.Hour + 30*time.Minute, Span: 15 * time.Minute, Lead: lead, Sets: 10, Paced: true, ReadBar: SustainedMessagesASecond, Bars: CopyBars, NoConditions: true},
+	{Name: "busiest-15m-one-set", From: 3*time.Hour + 30*time.Minute, Span: 15 * time.Minute, Lead: lead, Sets: 1, Paced: true, Bars: CopyBars, NoConditions: true, JudgeQuiet: true, OldBlocks: true},
 	{Name: "busiest-2m", From: 6*time.Hour + 12*time.Minute, Span: 2 * time.Minute, Lead: lead, Sets: 16, Paced: true, ReadBar: BusiestMessagesASecond, Bars: CopyBars, NoConditions: true},
 	{Name: "burst", From: 23*time.Hour + 19*time.Minute + 15*time.Second, Span: 2 * time.Minute, Lead: lead, Sets: 10, Faults: true, Paced: true, Bars: BurstBars, NoConditions: true},
 	{Name: "burst-2306", From: 23*time.Hour + 6*time.Minute, Span: 2 * time.Minute, Lead: lead, Sets: 10, Faults: true, Paced: true, Bars: BurstBars, NoConditions: true},
@@ -155,6 +158,19 @@ func setSubject(subject string, set, sets int, session func(string) bool) (strin
 	}
 	tokens[at] = SetName(tokens[at], set, sets)
 	return strings.Join(tokens, "."), nil
+}
+
+// ListIn is a list entry of the day as its session has it in the set set of the window.
+func (w *Window) ListIn(set int, list ReplayList) (ReplayList, error) {
+	sets := w.Arrangement.Sets
+	of := ReplayList{Time: list.Time, Session: SetName(list.Session, set, sets), Kind: list.Kind, Topics: make([]string, len(list.Topics))}
+	for i, topic := range list.Topics {
+		var err error
+		if of.Topics[i], err = setSubject(topic, set, sets, func(token string) bool { return slices.Contains(w.Sessions, token) }); err != nil {
+			return of, fmt.Errorf("a topic of %s: %w", list.Session, err)
+		}
+	}
+	return of, nil
 }
 
 // WindowRecord is one record of a window: a list, or a message with, for each session of its To,

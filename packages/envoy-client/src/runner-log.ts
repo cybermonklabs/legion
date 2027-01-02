@@ -47,6 +47,10 @@ export function printableJson(json: string): string {
   return json.replace(JSON_ESCAPED, jsonEscape).replaceAll("##[", "##\\u005b");
 }
 
+export function visibleControls(text: string): string {
+  return text.replace(/(?![\t\n]|\r\n)\p{Cc}/gu, jsonEscape);
+}
+
 export function jsonEscape(character: string): string {
   return Array.from(
     { length: character.length },

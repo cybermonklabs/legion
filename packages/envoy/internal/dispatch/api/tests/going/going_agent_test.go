@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -243,7 +245,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	unread := testserver.CreateProjectIssue(t, mux, "LINK", "Rotate database credentials", "")
 	under := (*api.ServerAgentReadsForTest(served))
 	(*api.ServerAgentReadsForTest(served)) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v2/limit-set" {
+		if r.URL.Path == "/api/v2/schema" {
 			panic("test route panic")
 		}
 		under.ServeHTTP(w, r)
@@ -278,16 +280,62 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 	if _, err := client.Step(ctx, step); err != nil {
 		t.Fatal(err)
 	}
-	reply, _ := json.Marshal(map[string]string{"text": read + " was returned; " + unread + " was not; UTF-8 is not an issue."})
+	reply, _ := json.Marshal(map[string]string{"text": read + " was returned; " + unread + " was not; UTF-8 is not an issue.\n\n" +
+		"1. By status:\n   ```draw\n   {\"kind\":\"chart\"}\n\nThat is all of it."})
 	step.Step, step.Kind, step.Body = 2, agentwire.StepModel, json.RawMessage(`{}`)
 	step.Frames = []agentwire.Frame{{Name: "reply", Data: reply}}
 	if _, err := client.Step(ctx, step); err != nil {
 		t.Fatal(err)
 	}
 	var text string
-	want := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue."
-	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil || text != want {
-		t.Fatalf("stored reply = %q, %v; want %q", text, err, want)
+	if err := db.Pool.QueryRow(ctx, `select data->>'text' from going_run_events where run_id = $1 and name = 'reply'`, id).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	linked := "[" + read + "](dispatch://" + read + ") was returned; " + unread + " was not; UTF-8 is not an issue.\n\n"
+	if !strings.HasPrefix(text, linked) || strings.Contains(text, "dispatch://"+unread) {
+		t.Errorf("stored reply links an unread issue or loses the read issue: %q", text)
+	}
+	if strings.Contains(text, "```") || strings.Contains(text, `{"kind":`) {
+		t.Errorf("stored reply retains the drawn block: %q", text)
+	}
+	ranges := dispatchtext.CodeRanges(text)
+	for _, prose := range []string{"By status:", "That is all of it."} {
+		if at := strings.Index(text, prose); at < 0 || strings.Count(text, prose) != 1 || dispatchtext.InCode(ranges, at) {
+			t.Errorf("stored reply loses, repeats or makes code of %q: %q", prose, text)
+		}
+	}
+	const toolReply = `{"text":"Reading.\r\n> ~~~draw\r> ~~~\rX","tools":["read_progress"]}`
+	const otherFrame = `{"text":"> ~~~draw\r\n> ~~~\rX"}`
+	frames := []struct{ name, sent, stored string }{
+		{"reply", `{"text":"Open work:\r\n\r\n- Ask Ana first.\rThen wait.","note":"as\r\nsent\r"}`,
+			`{"text":"Open work:\n\n- Ask Ana first.\nThen wait.","note":"as\r\nsent\r"}`},
+		{"reply", `{"text":"` + read + ` was returned.\r\n` + unread + ` was not.\r"}`,
+			`{"text":"[` + read + `](dispatch://` + read + `) was returned.\n` + unread + ` was not.\n"}`},
+		{"reply", `{"text":"---\n` + read + ` and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`,
+			`{"text":"\n---\n[` + read + `](dispatch://` + read + `) and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`},
+		{"reply", `{"text":"\ufeff---\n` + read + ` and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`,
+			`{"text":"\ufeff\n---\n[` + read + `](dispatch://` + read + `) and \u0060` + read + `\u0060:\n~~~\n` + read + `\n~~~\n---\nEnd."}`},
+		{"reply", toolReply, toolReply},
+		{"text", otherFrame, otherFrame},
+	}
+	step.Step, step.Frames = 3, nil
+	for _, frame := range frames {
+		step.Frames = append(step.Frames, agentwire.Frame{Name: frame.name, Data: json.RawMessage(frame.sent)})
+	}
+	saved, err := client.Step(ctx, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, frame := range frames {
+		var name, data string
+		var same bool
+		if err := db.Pool.QueryRow(ctx, `select name, data::text, data = $3::text::jsonb from going_run_events where run_id = $1 and sequence = $2`,
+			id, saved.Sequence-int64(len(frames)-1-at), frame.stored).Scan(&name, &data, &same); err != nil {
+			t.Fatal(err)
+		}
+		if name != frame.name || !same {
+			t.Errorf("the %s frame %s is stored as %s %s, want %s", frame.name, frame.sent, name, data, frame.stored)
+		}
 	}
 }
 
@@ -859,7 +907,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 	}
 }
 
-func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, instance, state string) {
+func assertAgentClaimEnded(t *testing.T, listener *going.AgentListener, run, instance, state string) {
 	t.Helper()
 	ctx := t.Context()
 	var persisted string
@@ -875,7 +923,7 @@ func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, inst
 		t.Fatalf("refused claim persisted state=%q finished=%t released=%t end_frames=%d; want %q, finished, released, and one end frame",
 			persisted, finished, released, frames, state)
 	}
-	if got, err := core.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
+	if got, err := going.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
 		t.Fatalf("terminal run was reclaimable: %+v %v", got, err)
 	}
 }
@@ -1027,7 +1075,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
 		snapshot := read(t)
-		var initial core.GoingRosterForTest
+		var initial going.GoingRosterForTest
 		if err := json.Unmarshal([]byte(snapshot), &initial); err != nil || initial.Total != 51 || len(initial.Sessions) != 50 || !strings.Contains(snapshot, issue) {
 			t.Fatalf("initial capped roster: total=%d returned=%d contains claim=%t error=%v",
 				initial.Total, len(initial.Sessions), strings.Contains(snapshot, issue), err)
@@ -1046,7 +1094,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		rows[1] = newSecond
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
-		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents?limit=200", nil, "alice")
+		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents?limit=200&sort=-last_seen", nil, "alice")
 		var public core.PageForTest[core.AgentResponseForTest]
 		if err := json.Unmarshal(live.Body.Bytes(), &public); live.Code != http.StatusOK || err != nil ||
 			len(public.Items) != 51 || public.Items[49].SessionID != "ses-second" || public.Items[50].SessionID != "ses-first" {
@@ -1142,7 +1190,7 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				t.Fatalf("claim = %+v, %v", claim, err)
 			}
 			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
-			var told core.GoingRosterForTest
+			var told going.GoingRosterForTest
 			if err != nil || answer.Status != http.StatusOK || answer.Cut || json.Unmarshal(answer.Body, &told) != nil {
 				t.Fatalf("read roster = %d %s, %v", answer.Status, answer.Body, err)
 			}
@@ -1156,6 +1204,60 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				t.Fatalf("the roster counts %d sessions and tells of %s live with its claim %d times, want %d and once: %s", told.Total, last, live, want, answer.Body)
 			}
 		})
+	}
+}
+
+func TestTheCommandBarReadsNoPodAndNoAskCountInTheListOfAgents(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{
+		apitest.StatesSession("ses-a-older", apitest.StatesSeen), apitest.StatesSession("ses-b-newer", apitest.StatesSeen+1)})
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-a-older": {Pod: "example-pod-a"}}}
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader})
+	get := func(handler http.Handler, query string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice")
+	}
+	bar := *api.ServerAgentReadsForTest(served)
+	for _, query := range []string{"include=pod&ids=ses-a-older", "include=asks", "include=asks,pod&ids=ses-a-older", "include="} {
+		if code, _ := testserver.RefusalOf(t, get(bar, query)); code != apicode.InvalidQuery.Name() {
+			t.Errorf("the command bar reads GET /api/v2/agents?%s: %s, want INVALID_QUERY", query, get(bar, query).Body)
+		}
+	}
+	if response := get(bar, "ids=ses-a-older"); response.Code != http.StatusOK || strings.Contains(response.Body.String(), "example-pod-a") {
+		t.Errorf("the command bar reads the plain list as %d %s, want 200 without a pod", response.Code, response.Body)
+	}
+	if response := get(mux, "include=pod,asks&ids=ses-a-older"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "example-pod-a") {
+		t.Errorf("a person reads the pod as %d %s, want 200 with it, or the bar's refusal proves nothing", response.Code, response.Body)
+	}
+
+	var asked []string
+	*api.ServerAgentReadsForTest(served) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.RawQuery)
+		bar.ServeHTTP(w, r)
+	})
+	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	run := apitest.StartCommandBarRun(t, mux, "alice")
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "no-include"})
+	if err != nil || claim.Run == nil {
+		t.Fatalf("claim = %+v, %v", claim, err)
+	}
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute,
+		Tool: agentwire.ReadRoster, Arguments: json.RawMessage(`{"include":"pod"}`)})
+	var told going.GoingRosterForTest
+	if err != nil || json.Unmarshal(answer.Body, &told) != nil || len(told.Sessions) != 2 || told.Sessions[0].SessionID != "ses-b-newer" {
+		t.Errorf("the command bar is told %d %s, %v, want both sessions, the newest heartbeat first", answer.Status, answer.Body, err)
+	}
+	for _, query := range asked {
+		if strings.Contains(query, "include") {
+			t.Errorf("the command bar's roster asked for GET /api/v2/agents?%s, want no include", query)
+		}
+	}
+	if len(asked) == 0 {
+		t.Error("the command bar's roster read no list of agents, so its queries prove nothing")
 	}
 }
 
@@ -1256,7 +1358,7 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
 	t.Parallel()
 	for _, code := range []apicode.Code{apicode.AgentStaleLease, apicode.AgentGrantEnded, apicode.AgentCallRefused} {
-		if got, ok := core.AgentFrameCodesForTest[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
+		if got, ok := going.AgentFrameCodesForTest[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
 			t.Errorf("the refusal of %s reads back as %s (%t)", code, got, ok)
 		}
 	}

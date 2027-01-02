@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -41,7 +42,7 @@ type forgedAnswer struct{ subject, body string }
 
 type forger struct {
 	conn    *natsgo.Conn
-	answers func(t *testing.T, lane []string, reached, count int) (forged []forgedAnswer, checked []string)
+	answers func(t *testing.T, lane string, reached, count int) (forged []forgedAnswer, checked []string)
 
 	mu      sync.Mutex
 	refused map[string]bool
@@ -73,8 +74,8 @@ func forgedCommit(count int) string {
 	return fmt.Sprintf(`{"stream":%q,"seq":9999,"batch":"forged","count":%d}`, testnatsstream.NotificationsStream, count)
 }
 
-func hostForger(url, seed, name string) func(t *testing.T, lane []string) *forger {
-	return func(t *testing.T, _ []string) *forger {
+func hostForger(url, seed, name string) func(t *testing.T, lane string) *forger {
+	return func(t *testing.T, _ string) *forger {
 		t.Helper()
 		f := connectForger(t, url, seed, name)
 		sends, err := f.conn.SubscribeSync(envoybustest.NotificationTopicPrefix + ">")
@@ -88,7 +89,7 @@ func hostForger(url, seed, name string) func(t *testing.T, lane []string) *forge
 		if err := f.conn.Flush(); err != nil {
 			t.Fatalf("%s: flush its subscriptions: %v", name, err)
 		}
-		f.answers = func(t *testing.T, lane []string, reached, count int) ([]forgedAnswer, []string) {
+		f.answers = func(t *testing.T, lane string, reached, count int) ([]forgedAnswer, []string) {
 			t.Helper()
 			var replies, laneReplies []string
 			for seen := 0; seen < reached; {
@@ -102,7 +103,7 @@ func hostForger(url, seed, name string) func(t *testing.T, lane []string) *forge
 				if msg.Reply != "" {
 					replies = append(replies, msg.Reply)
 				}
-				if slices.Contains(lane, msg.Subject) && len(msg.Data) > 0 {
+				if msg.Subject == lane && len(msg.Data) > 0 {
 					seen++
 					laneReplies = append(laneReplies, msg.Reply)
 				}
@@ -139,20 +140,20 @@ func hostForger(url, seed, name string) func(t *testing.T, lane []string) *forge
 	}
 }
 
-func nativeSessionForger(url, adminURL, seed, sessionID string) func(t *testing.T, lane []string) *forger {
-	return func(t *testing.T, lane []string) *forger {
+func nativeSessionForger(url, adminURL, seed, sessionID string) func(t *testing.T, lane string) *forger {
+	return func(t *testing.T, lane string) *forger {
 		t.Helper()
 		f := connectForger(t, url, seed, "native session "+sessionID)
 		admin := testnats.Connect(t, adminURL)
 		t.Cleanup(admin.Close)
-		window, err := admin.SubscribeSync(lane[0])
+		window, err := admin.SubscribeSync(lane)
 		if err != nil {
-			t.Fatalf("the admin subscribes %s: %v", lane[0], err)
+			t.Fatalf("the admin subscribes %s: %v", lane, err)
 		}
 		if err := admin.Flush(); err != nil {
 			t.Fatalf("flush the admin's subscription: %v", err)
 		}
-		f.answers = func(t *testing.T, _ []string, _, count int) ([]forgedAnswer, []string) {
+		f.answers = func(t *testing.T, _ string, _, count int) ([]forgedAnswer, []string) {
 			t.Helper()
 			first, err := window.NextMsgWithContext(testnats.Context(t))
 			if err != nil {
@@ -173,7 +174,7 @@ func nativeSessionForger(url, adminURL, seed, sessionID string) func(t *testing.
 	}
 }
 
-func (f *forger) forge(t *testing.T, lane []string, reached, count int) []string {
+func (f *forger) forge(t *testing.T, lane string, reached, count int) []string {
 	t.Helper()
 	forged, checked := f.answers(t, lane, reached, count)
 	for _, answer := range forged {
@@ -193,11 +194,8 @@ func (f *forger) unrefused(subjects []string) []string {
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool { return f.refused[subject] })
 }
 
-func issueSubjectsOf(issue string) []string {
-	return []string{
-		contracts.LegacyDispatchIssueSubject(issue, "message.created"),
-		contracts.DispatchIssueSubject("TT", issue, "message.created"),
-	}
+func issueSubjectOf(issue string) string {
+	return contracts.DispatchIssueSubject("TT", issue, "message.created")
 }
 
 func publishedOf(t *testing.T, database *store.Store, written []model.Event) []int64 {
@@ -206,7 +204,7 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 	for i, event := range written {
 		ids[i] = event.ID
 	}
-	rows, err := database.Pool.Query(context.Background(), `select id from events where id = any($1) and published_at is not null order by id`, ids)
+	rows, err := database.Pool.Query(context.Background(), `select id from event_delivery where id = any($1) and published_at is not null order by id`, ids)
 	if err != nil {
 		t.Fatalf("read the lane's published marks: %v", err)
 	}
@@ -223,7 +221,10 @@ func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustes
 	serving := make(chan struct{})
 	close(serving)
 	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared,
-		database: database, broker: broker, met: metrics.New(), serving: serving}
+		database: database, broker: broker, met: metrics.New(), serving: serving, listenerHub: &pglisten.Hub{}}
+	startup.wakes.outboxEvents = startup.listenerHub.Wake(events.EventsChannel)
+	startup.configureLogWaker()
+	runInBackground(t, "the process's read of the event log", startup.logWaker.Run)
 	startup.startOutbox(startup.openOutboxPools())
 	t.Cleanup(func() {
 		cancel()
@@ -257,13 +258,13 @@ func publishedAndNotStored(t *testing.T, database *store.Store, adminURL, issue 
 	published := publishedOf(t, database, written)
 	stored := streamBySubject(t, adminURL)
 	return slices.DeleteFunc(published, func(id int64) bool {
-		return !slices.ContainsFunc(issueSubjectsOf(issue), func(subject string) bool { return !slices.Contains(stored[subject], fmt.Sprint(id)) })
+		return slices.Contains(stored[issueSubjectOf(issue)], fmt.Sprint(id))
 	}), stored
 }
 
-func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, database *store.Store, broker *events.Broker, start func(t *testing.T, lane []string) *forger, issue string, routedAt int) forgedWindow {
+func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, database *store.Store, broker *events.Broker, start func(t *testing.T, lane string) *forger, issue string, routedAt int) forgedWindow {
 	t.Helper()
-	lane := issueSubjectsOf(issue)
+	lane := issueSubjectOf(issue)
 	f := start(t, lane)
 	written := make([]model.Event, 20)
 	for i := range written {
@@ -277,12 +278,11 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 	held := proxy.WithholdFrom("", fmt.Sprintf("%s-forged-%02d-only", issue, len(written)))
 	t.Cleanup(held.Drop)
 	appendEvents(t, database, broker, written)
-	testwait.Until(t, issue+": both sends of the lane's last event, the batch's commit among them, held at the proxy", func() (int, bool) {
+	testwait.Until(t, issue+": the send of the lane's last event, the batch's commit, held at the proxy", func() (int, bool) {
 		count := held.Count()
-		return count, count >= 2
+		return count, count >= 1
 	})
-	sends := len(lane) * len(written)
-	forged := f.forge(t, lane, sends-2, sends)
+	forged := f.forge(t, lane, len(written)-1, len(written))
 	testwait.Until(t, issue+": the server's refusal of each answer forged on the batch's reply subjects, or an event of the lane counted published", func() ([]string, bool) {
 		missing := f.unrefused(forged)
 		return missing, len(missing) == 0 || len(publishedOf(t, database, written)) > 0
@@ -293,15 +293,15 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 
 // A session's forged commit answer counts no event of Dispatch's outbox published, on the reply
 // path dialOutbox makes, over Postgres and a NATS server that enforces natsgrant's grants. Twenty
-// events of one issue, committed in one transaction, go as one fast batch of their forty topic
-// sends, and a proxy holds the batch's last event's two sends, its commit among them, so the stream
-// holds thirty-eight and has not answered the commit. A session then forges the stream's answers to
+// events of one issue, committed in one transaction, go as one fast batch of their twenty topic
+// sends, and a proxy holds the last event's send, the batch's commit, so the stream holds nineteen
+// and has not answered the commit. A session then forges the stream's answers to
 // the batch: a native session's grant publishes a flow acknowledgement and then a whole-batch commit
 // answer under the outbox's inbox with its own session id (<the batch's inbox>.<session id>.<token>),
 // the inbox read from the admin's view of the batch's first message; a host's session, whose grant
 // subscribes notifications.> and _INBOX.>, publishes a whole-batch commit answer on every reply
 // subject it has seen. The server refuses each forged answer on the batch's reply subjects, and no
-// event is counted published that the stream does not hold. Once the proxy lets the two sends go,
+// event is counted published that the stream does not hold. Once the proxy lets the send go,
 // every event is published and the stream holds each once, in order. The tenth event, a person's
 // message on an issue routed to a role, is forwarded to the role's live holder on the same
 // connection, and answered on the outbox's inbox (natsgrant.DispatchOutboxInbox) by the stream's
@@ -309,14 +309,14 @@ func forgeOnALaneWindow(t *testing.T, adminURL string, proxy *testnats.Proxy, da
 // holder's copy once under the forward's Msg-Id, and the event is published. Each row's control is
 // a session of the same kind whose grant also publishes Dispatch's reply prefix (<prefix>.>): its
 // forged answers are taken, and the outbox counts the last event of that window published while the
-// stream holds none of its sends.
+// stream does not hold its send.
 func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 	t.Parallel()
 	const machine, host, role, holder = "outbox-forged-answer", "forged-answer-host", "reviewer", "forged-answer-holder"
 	for _, row := range []struct {
 		name    string
 		grant   func(t *testing.T, sessionID string) natsgrant.Permissions
-		forging func(url, adminURL, seed, sessionID string) func(t *testing.T, lane []string) *forger
+		forging func(url, adminURL, seed, sessionID string) func(t *testing.T, lane string) *forger
 	}{
 		{
 			name: "a native session's grant",
@@ -334,7 +334,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			grant: func(*testing.T, string) natsgrant.Permissions {
 				return natsgrant.FamilyDeny(natsgrant.Host(host), natsgrant.FamilyGrantHost)
 			},
-			forging: func(url, _, seed, sessionID string) func(t *testing.T, lane []string) *forger {
+			forging: func(url, _, seed, sessionID string) func(t *testing.T, lane string) *forger {
 				return hostForger(url, seed, sessionID)
 			},
 		},
@@ -410,12 +410,10 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			if routed := fmt.Sprint(window.written[9].ID); !slices.Equal(stored[agent], []string{routed}) {
 				t.Fatalf("%s holds %v, want event %s's role forward once", agent, stored[agent], routed)
 			}
-			for _, subject := range issueSubjectsOf("T-2") {
-				if !slices.Equal(stored[subject], []string{fmt.Sprint(earlier[0].ID)}) {
-					t.Fatalf("%s holds %v, want the earlier event %d alone", subject, stored[subject], earlier[0].ID)
-				}
+			if subject := issueSubjectOf("T-2"); !slices.Equal(stored[subject], []string{fmt.Sprint(earlier[0].ID)}) {
+				t.Fatalf("%s holds %v, want the earlier event %d alone", subject, stored[subject], earlier[0].ID)
 			}
-			if len(stored) != 5 {
+			if len(stored) != 3 {
 				t.Fatalf("the stream holds other subjects too: %v", stored)
 			}
 			forward, err := forwards.NextMsgWithContext(testnats.Context(t))
@@ -453,7 +451,7 @@ func (answeredAcknowledgements) WithTimeout(parent context.Context, _ time.Durat
 func recordedDestination(t *testing.T, database *store.Store, event model.Event, subject string) bool {
 	t.Helper()
 	var recorded bool
-	if err := database.Pool.QueryRow(context.Background(), `select $2 = any(published_destinations) from events where id = $1`, event.ID, subject).Scan(&recorded); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select $2 = any(published_destinations) from event_delivery where id = $1`, event.ID, subject).Scan(&recorded); err != nil {
 		t.Fatalf("read event %d's published destinations: %v", event.ID, err)
 	}
 	return recorded
@@ -481,7 +479,7 @@ func newestOutboxConnection(t *testing.T, server *testnats.Granted) uint64 {
 // make and none has left. The test then withholds every later send carrying the marker, withdraws
 // the reply path's row while the connection is kept, waits until the reply path reads the server's
 // refusal of its standing reply subscription, and only then lets the held answers go: the pass reads
-// them, each lane's first event records its first subject, and no later send of either lane reaches
+// them, each lane's first event records its subject, and no later send of either lane reaches
 // the proxy. Once the row is given back in the same life, the reply path connects again, on a
 // connection the server has not seen before the refusal, and the lanes' single publishes and the
 // role forward of the routed lane's second event are answered and stored once each, every event in
@@ -541,10 +539,10 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	for _, held := range firstAnswers {
 		held.Release()
 	}
-	testwait.Until(t, "each lane's first event recording its first subject once the pass read the held answers, or a later send of a lane reaching the proxy", func() (map[string]bool, bool) {
+	testwait.Until(t, "each lane's first event recording its subject once the pass read the held answers, or a later send of a lane reaching the proxy", func() (map[string]bool, bool) {
 		recorded := map[string]bool{}
 		for issue, written := range committed {
-			recorded[issue] = recordedDestination(t, database, written[0], issueSubjectsOf(issue)[0])
+			recorded[issue] = recordedDestination(t, database, written[0], issueSubjectOf(issue))
 		}
 		return recorded, recorded["T-1"] && recorded["T-2"] || later.Count() > 0
 	})
@@ -629,7 +627,7 @@ func TestAGrantWithdrawnInsideAnOpenBatchLosesAndRepeatsNoEvent(t *testing.T) {
 			if row.answered {
 				rest = proxy.WithholdFrom("", fmt.Sprintf("T-1-open-event-%02d", middle))
 				appendEvents(t, database, broker, lane)
-				restAtTheProxy(2 * (count - middle))
+				restAtTheProxy(count - middle)
 				withdraw()
 			} else {
 				answer := proxy.WithholdDelivery("", `"type":"ack"`)
@@ -639,7 +637,7 @@ func TestAGrantWithdrawnInsideAnOpenBatchLosesAndRepeatsNoEvent(t *testing.T) {
 				withdraw()
 				rest = proxy.Withhold("", "T-1-open-event-")
 				answer.Release()
-				restAtTheProxy(2*count - 1)
+				restAtTheProxy(count - 1)
 			}
 
 			if !row.lost {
@@ -647,7 +645,7 @@ func TestAGrantWithdrawnInsideAnOpenBatchLosesAndRepeatsNoEvent(t *testing.T) {
 				acknowledgements.Set(armed[len(armed)-1])
 				testwait.Until(t, "the pass backing off an event of the batch, which it records with the marks it makes", func() (int, bool) {
 					var backedOff int
-					if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where attempt_count > 0`).Scan(&backedOff); err != nil {
+					if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery where attempt_count > 0`).Scan(&backedOff); err != nil {
 						t.Fatalf("count the events backed off: %v", err)
 					}
 					return backedOff, backedOff > 0
@@ -662,7 +660,7 @@ func TestAGrantWithdrawnInsideAnOpenBatchLosesAndRepeatsNoEvent(t *testing.T) {
 				rest.Release()
 				testwait.Until(t, "the stream storing the rest of the batch while the grant is gone", func() (uint64, bool) {
 					head := streamHead(t, js)
-					return head, head == uint64(2*(len(earlier)+count))
+					return head, head == uint64(len(earlier)+count)
 				})
 			}
 

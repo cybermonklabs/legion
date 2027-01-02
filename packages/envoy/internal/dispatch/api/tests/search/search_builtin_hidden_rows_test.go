@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -340,8 +341,8 @@ func TestHiddenTitlesTakeNoBuiltinTitlePlace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve what %s reads: %v", login, err)
 		}
-		return idsListed(builtinReadAnswered(t, w.Database, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: hiddenRowsQuery, Limit: core.SearchDefaultLimitForTest,
-			Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer})), core.SearchListTitleForTest, "issue")
+		return idsListed(builtinReadAnswered(t, w.Database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: hiddenRowsQuery, Limit: searchkit.SearchDefaultLimit,
+			Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer})), searchkit.SearchListTitleForTest, "issue")
 	}
 	got := titles(apitest.UnlistedPerson)
 	if len(got) != readable || slices.ContainsFunc(got, func(key string) bool { return !strings.HasPrefix(key, apitest.BrokerTestProject+"-") }) {

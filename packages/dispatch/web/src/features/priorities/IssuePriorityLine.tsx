@@ -6,8 +6,7 @@ import { Link } from "react-router-dom";
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { dsGhostControl, dsHeight } from "../../components/design-controls";
+import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
@@ -16,12 +15,11 @@ import {
   pageInkText,
   pageMutedText,
   pageQuietText,
-  pressClearanceMore,
-  pressClearanceMoreAcross,
+  pressClearance,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
-import { stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
 import { priorityName } from "./priorities-model";
 import { priorityPath } from "./priority-routes";
@@ -46,9 +44,6 @@ export function savingPriorityTriggerName(
 ): string {
   return `${withoutEllipsis(words.ANSWER_LINES.saving_priorities)} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
 }
-
-const PRIORITY_TRIGGER_AFTER_CHIP =
-  "max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
 
 interface Draft {
   readonly ids: string[];
@@ -137,56 +132,61 @@ export function IssuePriorityLine({
   const failed = page === null ? dangerText : pageFailedText;
   const notSaved =
     page?.ANSWER_LINES.priorities_not_saved ?? "Could not save what this issue advances.";
-  const stopped = endedStopped(write);
-  const saveFailure = stopped
-    ? stoppedWriteNote("what this issue advances", "saved", {
-        anew: "It is read again, and adding or removing a priority sends a new write.",
-      })
-    : apiErrorMessage(write.error, notSaved);
-  const failureIsPageWords = stopped || saveFailure === notSaved;
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
+  const doubted = doubtedNote(
+    write.error,
+    "what this issue advances",
+    "saved",
+    "It is read again, and adding or removing a priority sends a new write."
+  );
+  const saveFailure = doubted ?? apiErrorMessage(write.error, notSaved);
+  const failureIsPageWords = doubted !== undefined || saveFailure === notSaved;
+  useDetailsRefusal(write.error === null ? null : saveFailure, write.error);
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
+  const followsChip = page === null && advances.length > 0 && advances.length <= LAYOUT_GROUP_MAX;
   const triggerName =
     savingWords === null
       ? priorityTriggerName(issue.key, addWords !== null)
       : savingPriorityTriggerName(issue.key, savingWords);
 
   const picker = (
-    <MultiSelect
-      ariaDisabled={saving}
-      chevron={false}
-      disabled={disabled}
-      emptyMessage={
-        priorities.isPending
-          ? (page?.ANSWER_LINES.loading_priorities ?? "Loading priorities…")
-          : "No priority to choose."
-      }
-      error={inputError}
-      label="Priorities"
-      onChange={changeDraft}
-      onOpenChange={setOpen}
-      open={open}
-      optionLabel={labelOf}
-      options={options}
-      searchLabel={page?.CONTROL_LABELS.priority_to_advance ?? "Priority to advance"}
-      selected={draft?.ids ?? own}
-      triggerAriaLabel={triggerName}
-      triggerClassName={
-        page === null
-          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
-          : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
-      }
+    <span
+      className={`inline-flex shrink-0 ${followsChip ? "max-md:not-any-pointer-coarse:-ml-3" : addWords === null ? "" : "-ml-2"}`}
     >
-      {page === null ? (
-        <span>+</span>
-      ) : (
-        <span {...page.pageChrome}>
-          {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
-        </span>
-      )}
-    </MultiSelect>
+      <MultiSelect
+        ariaDisabled={saving}
+        disabled={disabled}
+        emptyMessage={
+          priorities.isPending
+            ? (page?.ANSWER_LINES.loading_priorities ?? "Loading priorities…")
+            : "No priority to choose."
+        }
+        error={inputError}
+        label="Priorities"
+        onChange={changeDraft}
+        onOpenChange={setOpen}
+        open={open}
+        optionLabel={labelOf}
+        options={options}
+        searchLabel={page?.CONTROL_LABELS.priority_to_advance ?? "Priority to advance"}
+        selected={draft?.ids ?? own}
+        triggerAriaLabel={triggerName}
+        triggerLook="plain"
+      >
+        {page === null ? (
+          <span
+            className={followsChip ? "text-start max-md:not-any-pointer-coarse:w-5" : undefined}
+          >
+            +
+          </span>
+        ) : (
+          <span className={pageMutedText} {...page.pageChrome}>
+            {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
+          </span>
+        )}
+      </MultiSelect>
+    </span>
   );
   const refusals = (
     <>
@@ -216,7 +216,7 @@ export function IssuePriorityLine({
       // biome-ignore lint/a11y/useSemanticElements: the chips are links and a picker's trigger, which no form's fieldset holds; the group names them for a screen reader, since no word on the row does.
       <div
         aria-label="Advances"
-        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 any-pointer-coarse:gap-x-3 ${pressClearanceMore} ${pressClearanceMoreAcross}`}
+        className={`flex max-w-full flex-wrap items-center gap-1 max-md:gap-x-3 any-pointer-coarse:gap-x-6 md:any-pointer-coarse:gap-y-2 ${pressClearance}`}
         data-testid="issue-advances"
         role="group"
       >

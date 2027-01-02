@@ -339,7 +339,8 @@ func TestAWorkerStoppedAtItsLastFailedTryReadsTheMessageAtItsNextLaunch(t *testi
 }
 
 // A person stops the turn after the message came into the conversation. No turn starts by itself then, over a
-// compaction and a restart too. When the turn that the person starts fails for good, the message is as unread as before.
+// compaction, a failed turn that the program started itself and a restart too. When the turn that the person starts
+// fails for good, the message is as unread as before.
 func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) {
 	t.Parallel()
 	for name, fails := range map[string]bool{"the next turn answers": false, "the next turn fails": true} {
@@ -372,6 +373,8 @@ func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) 
 				pass(time.Hour)
 				r.compact()
 				pass(time.Hour)
+				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				pass(time.Hour)
 				v = afterRestart(t, r)
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", "/compact")
@@ -389,21 +392,23 @@ func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) 
 	}
 }
 
-// The result of a job is in the conversation, and the launcher dies before it finds it there. Nobody knows then whether
-// the model read it. The turn after it fails for good, and exactly one turn points to the result.
-func TestAResultInTheConversationThatADeadLauncherDidNotFindGetsOneTurn(t *testing.T) {
+// The launcher died before it found the line that the program had written. The next one finds it by its ID, also when no
+// client comes back, and the line is unread like each other one. It keeps its writer.
+func TestALineThatADeadLauncherDidNotFindGetsOneTurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		tries                    int
-		also, takes, lost, stops bool
-		want                     []string
+		tries                      int
+		client, also, stops, again bool
+		want                       []string
 	}{
-		"without a new try":                             {want: []string{"was interrupted", pointing}},
-		"with new tries":                                {tries: 2, want: []string{"was interrupted", newTry, newTry, pointing}},
-		"with an unread message of a client":            {also: true, want: []string{"was interrupted", pointing}},
-		"the next turn has the word on the lost result": {takes: true, want: []string{"was interrupted", pointing}},
-		"the one turn fails before its prompt is saved": {lost: true, want: []string{"was interrupted", pointing}},
-		"a person stops the next turn":                  {stops: true, want: []string{"was interrupted"}},
+		"a result, without a new try":            {want: []string{"was interrupted", pointing}},
+		"a result, with new tries":               {tries: 2, want: []string{"was interrupted", newTry, newTry, pointing}},
+		"a result, and an unread message before": {also: true, want: []string{"was interrupted", pointing}},
+		"a result, a person stops the next turn": {stops: true, want: []string{"was interrupted"}},
+		"a message of a client":                  {client: true, want: []string{"was interrupted", pointing}},
+		"a result, the launcher dies in its turn too": {
+			again: true, want: []string{"was interrupted", pointing, "was interrupted", pointing},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -412,10 +417,8 @@ func TestAResultInTheConversationThatADeadLauncherDidNotFindGetsOneTurn(t *testi
 				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, tc.tries
 				r.launch()
 				write := make(chan struct{})
+				var held atomic.Bool
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if tc.lost && strings.HasPrefix(turn.Text(), pointing) {
-						return agentruntest.Overloaded()
-					}
 					turn.Show()
 					switch {
 					case turn.Text() == "Do it.":
@@ -428,33 +431,41 @@ func TestAResultInTheConversationThatADeadLauncherDidNotFindGetsOneTurn(t *testi
 						return turn.Hold()
 					case turn.Text() == "And now?":
 						return agentruntest.Outcome{}
-					case tc.stops:
+					case tc.stops, tc.again && strings.Contains(turn.Text(), pointing) && held.CompareAndSwap(false, true):
 						return turn.Hold()
 					}
-					failed := agentruntest.Overloaded()
-					if tc.takes && len(r.prompts()) == 2 {
-						failed.Late = []string{<-turn.Steers()}
-					}
-					return failed
+					return agentruntest.Overloaded()
 				}
 				var marks []string
 				r.turn("m-1", "Do it.").next()
+				v := r.viewAs(ana, "write")
 				if tc.also {
 					marks = []string{"m-81"}
-					r.viewAs(ana, "write").steer("m-81", "Use main.", legionacp.OutcomeInjected)
+					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 					pass(time.Minute)
 				}
-				r.jobEnds("job:call_1", result)
+				line, text, writer := "job:call_1", result, legionacp.ActorLegion
+				if tc.client {
+					line, text, writer = "m-83", "Use the branch.", ana
+					v.steer(line, text, legionacp.OutcomeInjected)
+				} else {
+					r.jobEnds(line, text)
+				}
 				pass(10 * time.Minute)
 				close(write)
 				synctest.Wait()
-				wantShown(t, r, result, 1)
-				wantHeld(t, r, "job:call_1")
+				wantShown(t, r, text, 1)
 				wantMarks(t, r, marks...)
 				r.dies()
+				synctest.Wait()
+				wantHeld(t, r)
+				wantMarks(t, r, append([]string{line}, marks...)...)
 				pass(time.Minute)
 				if tc.stops {
 					r.viewAs(ana, "write").stop(r.running())
+				}
+				if tc.again {
+					r.dies()
 				}
 				pass(5 * time.Hour)
 				want := append([]string{"Do it."}, tc.want...)
@@ -462,14 +473,12 @@ func TestAResultInTheConversationThatADeadLauncherDidNotFindGetsOneTurn(t *testi
 				r.dies()
 				pass(5 * time.Hour)
 				wantPrompts(t, r, want...)
-				if !tc.stops && !tc.lost {
-					wantHeld(t, r)
-					r.viewAs(ana, "write").prompt("m-82", "And now?")
-					pass(5 * time.Hour)
-					wantPrompts(t, r, append(want, "And now?")...)
-				}
-				wantShown(t, r, result, 1)
+				r.viewAs(ana, "write").prompt("m-82", "And now?")
+				pass(5 * time.Hour)
+				wantPrompts(t, r, append(want, "And now?")...)
+				wantShown(t, r, text, 1)
 				wantMarks(t, r)
+				wantWriter(t, r, line, writer)
 			})
 		})
 	}
@@ -592,7 +601,7 @@ func TestAResultWithoutARowOfItsOwnTurnHoldsNoUnreadMessage(t *testing.T) {
 				turn.Show()
 				return agentruntest.Outcome{Late: []string{<-turn.Steers()}}
 			}
-			return agentruntest.Overloaded()
+			return agentruntest.Overloaded().WithoutRow()
 		}
 		v := r.viewAs(ana, "write")
 		r.turn("m-1", "Do it.").next()

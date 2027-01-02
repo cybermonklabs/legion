@@ -12,8 +12,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -44,7 +46,7 @@ func (s *Server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.shapeMyReviews(r.Context(), r, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
@@ -58,16 +60,16 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var reviews core.MyReviewsRead
+	var reviews MyReviewsRead
 	ctx := r.Context()
-	err = s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var viewer model.Viewer
 		if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 			return err
 		}
 		reviews, err = readMyReviews(ctx, tx, caller, viewer, filters, query.Limit, query.Offset)
 		if err == nil && len(reviews.Rows) == 0 && query.Offset > 0 {
-			var first core.MyReviewsRead
+			var first MyReviewsRead
 			first, err = readMyReviews(ctx, tx, caller, viewer, filters, 1, 0)
 			reviews.Total = first.Total
 		}
@@ -78,11 +80,10 @@ func (s *Server) listMyReviewsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.shapeMyReviews(ctx, r, reviews.Rows)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(reviews.Rows, reviews.Total, query.PageQuery))
 }
 
-// shapeMyReviews makes rows what the viewer that ctx holds may see of them.
-func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []core.MyReviewRead) {
+func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []MyReviewRead) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range rows {
 		row := &rows[index]
@@ -93,7 +94,7 @@ func (s *Server) shapeMyReviews(ctx context.Context, r *http.Request, rows []cor
 	reader.Resolve()
 }
 
-func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) (core.MyReviewsRead, error) {
+func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, viewer model.Viewer, filters ownhistory.Filters, limit, offset int) (MyReviewsRead, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	seen := ""
 	topIssue, under := refs.IssueWalks(viewer, "$4")
@@ -147,16 +148,16 @@ func readMyReviews(ctx context.Context, q core.Queryer, caller model.Actor, view
  order by review.created_at desc, e.id desc nulls last, review.id desc
  limit $2 offset $3 - (select count(*) from mine where created_at > (select newest from page))`, args...)
 	if err != nil {
-		return core.MyReviewsRead{}, err
+		return MyReviewsRead{}, err
 	}
 	return collectMyReviews(rows, limit, offset)
 }
 
-func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, error) {
+func collectMyReviews(rows pgx.Rows, limit, offset int) (MyReviewsRead, error) {
 	defer rows.Close()
-	response := core.MyReviewsRead{Rows: []core.MyReviewRead{}, Limit: limit, Offset: offset}
+	response := MyReviewsRead{Rows: []MyReviewRead{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var row core.MyReviewRead
+		var row MyReviewRead
 		var actor []byte
 		var issue, root *string
 		if err := rows.Scan(&row.ID, &row.ArtifactID, &row.Version, &row.State, &row.Kind, &row.CarriesVersion,
@@ -181,4 +182,19 @@ func collectMyReviews(rows pgx.Rows, limit, offset int) (core.MyReviewsRead, err
 		response.Rows = append(response.Rows, row)
 	}
 	return response, rows.Err()
+}
+
+type MyReviewRead struct {
+	documentkit.ArtifactReviewRead `dispatch:"private"`
+	Document                       model.MyReviewDocument `json:"document"`
+	Ref                            string                 `json:"ref"`
+	Project                        string                 `json:"project,omitempty"`
+	Root                           string                 `json:"root,omitempty"`
+}
+
+type MyReviewsRead struct {
+	Rows   []MyReviewRead `json:"rows"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
 }

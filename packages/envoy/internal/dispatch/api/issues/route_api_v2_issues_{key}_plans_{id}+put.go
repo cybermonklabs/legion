@@ -5,17 +5,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: core.CallerRule{Kind: core.CallerIssuePlanForAPI, Record: "a plan"}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, OwnerRules: []store.OwnerRule{store.OwnerAttributesTaskPulls},
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, FullMembersOnly: true, OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
-			core.QualifiedNeedText +
+			legionkit.QualifiedNeedText +
 			"A task's child_issue binds the existing child named in the plan document. " +
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
 			"A task's latest producing report can name a commit that is not yet delivered. To remove such a task, transfer its original " +
@@ -24,6 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"archive while the task's current producing attempt has no report and its latest launch is confirmed, bound to a worker " +
 			"session and a placement. An older launch of that attempt does not count. Whenever that attempt's latest launch is so " +
 			"confirmed, the archive must also be in that launch's repository. " +
+			"An undelivered bound pull also needs an archive. The tag must reach both the recorded and current heads of that pull. " +
+			"When there is no undelivered producing report, the archive must name an exact current bound head. " +
 			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
 			"To select new text for an imported positional plan, write under the selected plan's id. Send the selected previous_version, " +
 			"a higher version and an empty tasks list, with the selected plan's artifact_id, generation and plan_group, and source owner. " +
@@ -52,16 +58,26 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and archives for removed work. Until a take records the issue's plan task, only the proven daemon of the issue's project " +
 			"can select this form. After that, only the plan task's current holder can, through its team's proven daemon or its " +
 			"architect's own proven session. " +
+			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
+			"Dispatch returns 400 PLAN_INPUT and names any work with no check. The architect-only experiment is exempt. " +
+			"An explicit cancellation of a running checker can remove the attestation for unchanged work. The merge still needs a qualifying pass. " +
+			"To cancel all remaining tasks in an authored plan, send an empty tasks list and a cancellation with a reason for " +
+			"each removed task. Use the selected plan's id and generation and a newer version of the same document. " +
+			"The new document contains no plan_task blocks. Dispatch returns 409 RUN_REPORT_CONFLICT if the selected plan changed " +
+			"while the cancellation was being written. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
 			DependencyConflictText +
 			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
-			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
+			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise, or " +
+			"403 ACTOR_SESSION_MISMATCH where the token proves another session). Before " +
 			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
-			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
+			"is refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the " +
+			"scope person names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. " +
+			"A broker token that proves the session of the issue's " +
 			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a " +
 			"cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
 			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
@@ -73,22 +89,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that Dispatch stores, an id whose plan is another issue's is 409 PLAN_OTHER_ISSUE. An issue that does not exist is " +
 			"404 ISSUE_NOT_FOUND, once its rule admits the writer.",
 		Handler:  (&Server{Server: s}).putIssuePlanV2,
-		Resource: "plans", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.PlanRecordInput{}},
+		Resource: "plans", Kind: routing.KindItem, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.PlanRecordInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.PlanRecord{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
 			return core.KeyedRoute{Unkeyed: true}, core.V2Body[core.PlanRecordInput](r).PreviousVersion != nil
 		},
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredPlanEdit,
-		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
-		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
-			core.RunReportForbiddenRefusal, core.RunReportConflictRefusal, core.GraphMovedRefusal,
+		IDs:                    &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+		Refusals: core.DocumentRefusals([]apicode.Refusal{
+			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepWriterRefusal,
+			legionkit.RunReportForbiddenRefusal, legionkit.RunReportConflictRefusal, GraphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
-			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
-		},
-		RefusalForm: core.RefusalProblem,
+		}...),
 	}
 })

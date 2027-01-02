@@ -1,22 +1,26 @@
 // Package ends holds the records that have ended and whose connections at the NATS hub have to go, in the
 // login's own database (internal/cipher/logindb), and the pods and accounts that the operator ended.
 //
-// The transaction that ends a record writes a row with Write. The row is open until each server of the hub
-// has answered that it holds none of the record's connections, however long that takes. Each end is a
-// row of its own, also of a record whose last row is still open, since a connection can begin between two
-// ends. A kind is spelled as natscallout spells it on a connection's label, and nothing here asks the hub.
+// The transaction that ends a record writes a row with Write. A token, a credential and a binding stand in
+// the broker's own database, so a look of the broker writes theirs with WriteAll. The row is open until each
+// server of the hub has answered that it holds none of the record's connections, however long that takes.
+// Each end is a row of its own, also of a record whose last row is still open, since a connection can
+// begin between two ends. A kind is spelled as natscallout spells it on a connection's label, and nothing
+// here asks the hub.
 package ends
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -33,6 +37,29 @@ const (
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
+	// OtherServers says that the auth service also lets logins in on servers that no look asks. The answer of
+	// the servers that are asked is then written down, and finishes nothing: the row stays open until each login
+	// from before its end is over there too, and no look asks about it again.
+	OtherServers bool
+}
+
+// LastsElsewhere is how long an ended record can still have a connection on a server that no look asks: the
+// longest login that the auth service gives, and a reserve.
+const LastsElsewhere = natsgrant.CalloutUserLife + time.Minute
+
+var lastsElsewhereBuild string
+
+var lastsElsewhere = spanElsewhere(lastsElsewhereBuild)
+
+func spanElsewhere(build string) time.Duration {
+	if build == "" {
+		return LastsElsewhere
+	}
+	span, err := time.ParseDuration(build)
+	if err != nil || span <= 0 {
+		panic("ends.lastsElsewhereBuild is " + strconv.Quote(build) + ", which is no positive duration")
+	}
+	return span
 }
 
 // Row is one open row. Age is the time since a look first found it, by the database's clock.
@@ -40,7 +67,13 @@ type Row struct {
 	Number              int64
 	Kind, Record, Cause string
 	Age                 time.Duration
+	// Answered is whether a Store with OtherServers has written down that the servers that it asked hold no
+	// connection of the record. Only a Store without OtherServers reads such a row.
+	Answered bool
 }
+
+// End is one record that ends, as WriteAll takes it: what Write takes for each.
+type End struct{ Kind, Record, Cause string }
 
 // Ended is one end that the operator asked for: the time that it counts from, by the database's clock, and
 // the number of the row that has its connections cut.
@@ -55,6 +88,19 @@ func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}
 // alone.
 func (s Store) Write(ctx context.Context, tx pgx.Tx, kind, record, cause string) (number int64, err error) {
 	return s.write(ctx, tx, kind, record, cause, nil)
+}
+
+// WriteAll writes the row of each of ends in tx with one statement, however many there are.
+func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
+	kinds, records, causes := make([]string, len(ends)), make([]string, len(ends)), make([]string, len(ends))
+	for i, end := range ends {
+		kinds[i], records[i], causes[i] = end.Kind, end.Record, end.Cause
+	}
+	if _, err := tx.Exec(ctx, `insert into `+s.table("nats_cuts")+` (kind, record, cause)
+		select kind, record, cause from unnest($1::text[], $2::text[], $3::text[]) as ended (kind, record, cause)`, kinds, records, causes); err != nil {
+		return fmt.Errorf("ends: write the rows of %d ends: %w", len(ends), err)
+	}
+	return nil
 }
 
 // WritePath is Write for a link of session's path that is replaced. The row names the session for
@@ -84,19 +130,29 @@ func (s Store) PathIsCut(session, number string) string {
 //
 // Of two processes the first one's time of the find stands. It is the clock's time in a statement that
 // reads the row, so it is later than the commit of the end.
+//
+// With OtherServers it finishes the answered rows whose time is over, and leaves out the others.
 func (s Store) Open(ctx context.Context) ([]Row, error) {
+	asked := ""
+	if s.OtherServers {
+		if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
+			where finished_at is null and answered_at is not null and found_at <= clock_timestamp() - $1::interval`, lastsElsewhere); err != nil {
+			return nil, fmt.Errorf("ends: finish the answered rows: %w", err)
+		}
+		asked = " and answered_at is null"
+	}
 	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set found_at = clock_timestamp()
 		where finished_at is null and found_at is null`); err != nil {
 		return nil, fmt.Errorf("ends: find the new rows: %w", err)
 	}
-	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at from `+s.table("nats_cuts")+`
-		where finished_at is null and found_at is not null order by number`)
+	rows, err := s.Pool.Query(ctx, `select number, kind, record, cause, clock_timestamp() - found_at, answered_at is not null from `+s.table("nats_cuts")+`
+		where finished_at is null and found_at is not null`+asked+` order by number`)
 	if err != nil {
 		return nil, fmt.Errorf("ends: read the open rows: %w", err)
 	}
 	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Row, error) {
 		var r Row
-		err := row.Scan(&r.Number, &r.Kind, &r.Record, &r.Cause, &r.Age)
+		err := row.Scan(&r.Number, &r.Kind, &r.Record, &r.Cause, &r.Age, &r.Answered)
 		return r, err
 	})
 	if err != nil {
@@ -105,9 +161,13 @@ func (s Store) Open(ctx context.Context) ([]Row, error) {
 	return open, nil
 }
 
-// Finish closes those of the rows that are open.
+// Finish closes those of the rows that are open. With OtherServers it writes down that they are answered.
 func (s Store) Finish(ctx context.Context, numbers []int64) error {
-	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set finished_at = clock_timestamp()
+	done := "finished_at"
+	if s.OtherServers {
+		done = "answered_at"
+	}
+	if _, err := s.Pool.Exec(ctx, `update `+s.table("nats_cuts")+` set `+done+` = clock_timestamp()
 		where number = any($1) and finished_at is null`, numbers); err != nil {
 		return fmt.Errorf("ends: finish the rows without a connection: %w", err)
 	}
@@ -184,9 +244,15 @@ func (s Store) end(ctx context.Context, kind, record, reason, by, cause string) 
 	return ended, nil
 }
 
+type token struct {
+	pod, account string
+	issued       time.Time
+}
+
 func (s Store) selectIsEnded() string {
-	return `select exists (select from ` + s.table("nats_ended") + ` where kind = 'pod' and record = $1)
-		or exists (select from ` + s.table("nats_ended") + ` where kind = 'service' and record = $2 and ended_at >= $3)`
+	return `select coalesce((select true from ` + s.table("nats_ended") + ` where kind = 'pod' and record = asked.pod), false)
+		or coalesce((select ended_at >= asked.issued from ` + s.table("nats_ended") + ` where kind = 'service' and record = asked.account), false)
+		from unnest($1::text[], $2::text[], $3::timestamptz[]) with ordinality as asked (pod, account, issued, place) order by place`
 }
 
 // PrepareIsEnded prepares the statement of IsEnded on conn, so that a login waits for one answer on it: pgx
@@ -202,9 +268,38 @@ func (s Store) PrepareIsEnded(ctx context.Context, conn *pgx.Conn) error {
 // IsEnded says whether a service's token is refused: one of an ended pod whenever it was made, and one of
 // an ended account that was made at or before the account's end.
 func (s Store) IsEnded(ctx context.Context, pod, account string, issued time.Time) (bool, error) {
-	var ended bool
-	if err := s.Pool.QueryRow(ctx, s.selectIsEnded(), pod, account, issued).Scan(&ended); err != nil {
-		return false, fmt.Errorf("ends: read whether a pod or an account has ended: %w", err)
+	ended, err := s.areEnded(ctx, s.Pool, []token{{pod, account, issued}})
+	if err != nil {
+		return false, err
+	}
+	return ended[0], nil
+}
+
+// IsEndedTogether is IsEnded for the logins of one process: those that ask at the same moment share one
+// read (logindb.Together), and at most atOnce reads are under way at a time.
+func (s Store) IsEndedTogether(atOnce int) func(ctx context.Context, pod, account string, issued time.Time) (bool, error) {
+	tokens := logindb.NewTogether(s.Pool, atOnce, func(ctx context.Context, conn *pgxpool.Conn, tokens []token) ([]bool, error) {
+		return s.areEnded(ctx, conn, tokens)
+	})
+	return func(ctx context.Context, pod, account string, issued time.Time) (bool, error) {
+		return tokens.Ask(ctx, token{pod, account, issued})
+	}
+}
+
+func (s Store) areEnded(ctx context.Context, from interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, tokens []token) ([]bool, error) {
+	pods, accounts, issued := make([]string, len(tokens)), make([]string, len(tokens)), make([]time.Time, len(tokens))
+	for i, one := range tokens {
+		pods[i], accounts[i], issued[i] = one.pod, one.account, one.issued
+	}
+	rows, err := from.Query(ctx, s.selectIsEnded(), pods, accounts, issued)
+	if err != nil {
+		return nil, fmt.Errorf("ends: read whether a pod or an account has ended: %w", err)
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return nil, fmt.Errorf("ends: read whether a pod or an account has ended: %w", err)
 	}
 	return ended, nil
 }

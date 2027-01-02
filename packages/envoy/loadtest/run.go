@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,7 @@ type runConfig struct {
 	ep                               endpoints
 	allowForeign                     bool
 	name, out                        string
+	commandRoot                      string
 	seedPath                         string
 	loopSeedPath                     string
 	loop                             *loopSeed
@@ -103,6 +105,28 @@ type runConfig struct {
 	recoveryRefP99 *float64
 	copyMeta       json.RawMessage
 	replay         *replaySetup
+}
+
+func (c runConfig) root() string {
+	if c.commandRoot != "" {
+		return c.commandRoot
+	}
+	return loadtestRoot()
+}
+
+func resolveCommandRoot() (string, error) {
+	cmd := exec.Command("bash", "-c", `root=${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}; root=$(cd -- "$root" && pwd -P) || exit; printf '\0%s\0' "$root"`)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("-restart-at: resolve command root: %w", err)
+	}
+	framed, ok := bytes.CutSuffix(out, []byte{0})
+	if i := bytes.LastIndexByte(framed, 0); ok && i >= 0 {
+		if root := string(framed[i+1:]); filepath.IsAbs(root) {
+			return root, nil
+		}
+	}
+	return "", fmt.Errorf("-restart-at: resolve command root: the shell's answer %q ends in no root frame", out)
 }
 
 func (c runConfig) sourceName() string {
@@ -203,6 +227,17 @@ func runLoad(args []string) error {
 			baselineOnly = append(baselineOnly, "-"+name)
 		}
 	}
+	commandRoot, inputRoot := "", loadtestRoot()
+	if *restartAt > 0 && !ef.allowForeign {
+		root, err := resolveCommandRoot()
+		if err != nil {
+			return err
+		}
+		commandRoot, inputRoot = root, root
+		if ef.stack == "" {
+			ef.stack = filepath.Join(commandRoot, "stack.json")
+		}
+	}
 	ep, err := ef.resolve()
 	if err != nil {
 		return err
@@ -222,8 +257,8 @@ func runLoad(args []string) error {
 		return err
 	}
 	if *preflightMix != "" {
-		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay {
-			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix and a single seed.json population")
+		if !validSubscriberMode(*preflightMix) || *routeFlag == "" || *loopSeedPath != "" || replay || *restartAt > 0 {
+			return errors.New("-preflight-mix needs judged or reported, an explicit -route-mix, a single seed.json population and no -restart-at")
 		}
 		return preflightRouteMix(ep, routes, *seedPath, *readersPath, *preflightMix, *rngSeed)
 	}
@@ -348,6 +383,28 @@ func runLoad(args []string) error {
 	if *restartAt > 0 && (ef.allowForeign || stackSh == "") {
 		return fmt.Errorf("-restart-at restarts the local stack's Dispatch through stack.sh: run loadgen under `stack.sh loadgen` (it sets LOADTEST_STACK_SH), without -allow-foreign")
 	}
+	if *restartAt > 0 {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("-restart-at: get working directory: %w", err)
+		}
+		cwd, err = filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve working directory: %w", err)
+		}
+		selected := ep.stack
+		if !filepath.IsAbs(selected) {
+			selected = cwd + string(os.PathSeparator) + selected
+		}
+		selected, err = filepath.EvalSymlinks(selected)
+		if err != nil {
+			return fmt.Errorf("-restart-at: resolve -stack %q: %w", ep.stack, err)
+		}
+		expected := filepath.Join(commandRoot, "stack.json")
+		if selected != expected {
+			return fmt.Errorf("-restart-at requires -stack to identify the command root's stack.json: %q resolves to %q, want %q", ep.stack, selected, expected)
+		}
+	}
 	if *out == "" {
 		return fmt.Errorf("-out is required")
 	}
@@ -405,7 +462,7 @@ func runLoad(args []string) error {
 		}
 		if *loopSeedPath == "" || bothSeeds {
 			if *seedPath == "" {
-				*seedPath = filepath.Join(loadtestRoot(), "seed.json")
+				*seedPath = filepath.Join(inputRoot, "seed.json")
 			}
 			if sf, err = readSeed(*seedPath); err != nil {
 				return err
@@ -421,7 +478,7 @@ func runLoad(args []string) error {
 			}
 			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
 				if *pollsSeedPath == "" {
-					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
+					*pollsSeedPath = filepath.Join(inputRoot, "polls-seed.json")
 				}
 				if polls, err = readPollsSeed(*pollsSeedPath); err != nil {
 					return err
@@ -437,6 +494,9 @@ func runLoad(args []string) error {
 	}
 	var tokens personTokens
 	if routesUse(identityToken, routes, baselineRoutes) {
+		if *tokensPath == "" && commandRoot != "" {
+			*tokensPath = filepath.Join(commandRoot, tokensFileName)
+		}
 		if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
 			return err
 		}
@@ -446,7 +506,7 @@ func runLoad(args []string) error {
 	}
 	if routesUseIssueList(routes, baselineRoutes) {
 		if *issueListCorpusPath == "" {
-			*issueListCorpusPath = filepath.Join(loadtestRoot(), issueListCorpusFileName)
+			*issueListCorpusPath = filepath.Join(inputRoot, issueListCorpusFileName)
 		}
 		corpus, err := readIssueListCorpus(*issueListCorpusPath)
 		if err != nil {
@@ -475,6 +535,7 @@ func runLoad(args []string) error {
 	}
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		commandRoot:  commandRoot,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
@@ -615,6 +676,7 @@ type routeSummary struct {
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
 	Whole              *wholeSummary           `json:"whole,omitempty"`
+	LaterPages         *int                    `json:"later_pages,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
@@ -680,33 +742,33 @@ type sessionsSummary struct {
 }
 
 type summary struct {
-	Config          summaryConfig        `json:"config"`
-	Events          eventsSummary        `json:"events"`
-	Requests        requestsSummary      `json:"requests"`
-	Populations     []populationSummary  `json:"populations,omitempty"`
-	Resources       *resourcesSummary    `json:"resources"`
-	CommitOrderLock lockSummary          `json:"commit_order_lock"`
-	XIDHolds        *xactSummary         `json:"xid_holds"`
-	UngrantedLocks  ungrantedSummary     `json:"ungranted_locks"`
-	Sessions        sessionsSummary      `json:"sessions"`
-	BoxBusyBefore   *float64             `json:"box_busy_before"`
-	BoxBusyGate     *float64             `json:"box_busy_gate"`
-	LoopSessions    *loopSessionsSummary `json:"loop_sessions,omitempty"`
-	Live            liveSummary          `json:"live"`
-	LiveBytes       int64                `json:"live_bytes"`
-	Metrics         metricsSummary       `json:"metrics"`
-	Recovery        *recoverySummary     `json:"recovery,omitempty"`
-	LiveReconnects  *reconnectSummary    `json:"live_reconnects"`
-	Restart         *restartSummary      `json:"restart"`
-	CommentMentions *mentionSummary      `json:"comment_mentions"`
-	Editors         *editorsSummary      `json:"editors"`
-	Rooms           *roomsSummary        `json:"rooms"`
-	StackExits      []stackExit          `json:"stack_exits,omitempty"`
-	Pacing          *pacingSummary       `json:"pacing"`
-	SetAside        *setAsideSummary     `json:"set_aside,omitempty"`
-	Accept          *acceptSummary       `json:"accept"`
-	Replay          *replayRecord        `json:"replay,omitempty"`
-	Loop            *loopRun             `json:"loop,omitempty"`
+	Config          summaryConfig                `json:"config"`
+	Events          eventsSummary                `json:"events"`
+	Requests        requestsSummary              `json:"requests"`
+	Populations     []populationSummary          `json:"populations,omitempty"`
+	Resources       *resourcesSummary            `json:"resources"`
+	AdvisoryLocks   map[string]advisoryLockTimes `json:"advisory_locks,omitempty"`
+	XIDHolds        *xactSummary                 `json:"xid_holds"`
+	UngrantedLocks  ungrantedSummary             `json:"ungranted_locks"`
+	Sessions        sessionsSummary              `json:"sessions"`
+	BoxBusyBefore   *float64                     `json:"box_busy_before"`
+	BoxBusyGate     *float64                     `json:"box_busy_gate"`
+	LoopSessions    *loopSessionsSummary         `json:"loop_sessions,omitempty"`
+	Live            liveSummary                  `json:"live"`
+	LiveBytes       int64                        `json:"live_bytes"`
+	Metrics         metricsSummary               `json:"metrics"`
+	Recovery        *recoverySummary             `json:"recovery,omitempty"`
+	LiveReconnects  *reconnectSummary            `json:"live_reconnects"`
+	Restart         *restartSummary              `json:"restart"`
+	CommentMentions *mentionSummary              `json:"comment_mentions"`
+	Editors         *editorsSummary              `json:"editors"`
+	Rooms           *roomsSummary                `json:"rooms"`
+	StackExits      []stackExit                  `json:"stack_exits,omitempty"`
+	Pacing          *pacingSummary               `json:"pacing"`
+	SetAside        *setAsideSummary             `json:"set_aside,omitempty"`
+	Accept          *acceptSummary               `json:"accept"`
+	Replay          *replayRecord                `json:"replay,omitempty"`
+	Loop            *loopRun                     `json:"loop,omitempty"`
 }
 
 type populationSummary struct {
@@ -822,6 +884,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	if err := st.readLaterPages(ctx, a); err != nil {
+		return err
+	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -1025,7 +1090,7 @@ func checkPreflightMix(m routeMix) error {
 			return fmt.Errorf("route mix %s: %s reads with a person's own token, which the preflight does not load", m.Source, rt.Name)
 		}
 		for _, hole := range rt.holes {
-			if !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
+			if hole != laterPageHole && !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which the preflight does not fill", m.Source, rt.Name, hole)
 			}
 		}
@@ -1065,6 +1130,9 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 }
 
 func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
+	if err := routes.readLaterPages(ctx, a, sf.Issues); err != nil {
+		return err
+	}
 	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng, "")
@@ -1091,13 +1159,8 @@ func reportedSubscriberRefusal(template, mode string, res callResult) bool {
 		}
 		return "{id}"
 	})
-	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
-		return false
-	}
-	if strings.HasPrefix(route, "/api/v1/") {
-		return res.code == apicode.EnvoyUnavailable.V1Name() || res.code == apicode.EnvoyRefilling.V1Name()
-	}
-	return res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name()
+	return reportOnly("GET "+route, mode) && res.status == http.StatusServiceUnavailable &&
+		(res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name())
 }
 
 type step struct {
@@ -1232,7 +1295,7 @@ func (st *step) openWindow(start time.Time) {
 	st.winEnd = st.winStart.Add(st.cfg.duration)
 	st.groups = groupSpans(st.cfg.routes.groupCount(), st.winStart, st.winEnd, st.cfg.groupWarmup)
 	if st.cfg.restartAt > 0 {
-		st.restart = &restarter{stackSh: st.cfg.stackSh, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
+		st.restart = &restarter{stackSh: st.cfg.stackSh, stackPath: st.cfg.ep.stack, at: st.winStart.Add(st.cfg.restartAt), done: make(chan struct{}),
 			sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
 	}
 }
@@ -1646,7 +1709,6 @@ func (st *step) requestPath(p *population, r *rand.Rand, group int) (*route, str
 type probes struct {
 	smp                        *sampler
 	smpDone                    chan struct{}
-	lp                         *lockProbe
 	ls                         *lockSampler
 	acc                        *acceptSampler
 	xs                         *xactSampler
@@ -1659,7 +1721,7 @@ type probes struct {
 }
 
 func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
-	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), lp: &lockProbe{}, ls: &lockSampler{},
+	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
 	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
@@ -1673,7 +1735,6 @@ func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
 		lockFrom = st.winStart
 	}
 	pg := st.cfg.ep.pg
-	p.wg.Go(func() { p.lp.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	p.wg.Go(func() { p.ls.loop(ctx, pg, lockFrom, st.winEnd, st.lg) })
 	if st.cfg.xactInterval > 0 {
 		p.wg.Go(func() { p.xs.loop(ctx, pg, "dispatch", st.winStart, st.winEnd, st.lg) })
@@ -1785,15 +1846,14 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
+		Requests: st.summarizeSent(reqs, dropped, durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
 		},
-		CommitOrderLock: summarizeLock(pr.lp.samples, pr.lp.errors),
-		UngrantedLocks:  summarizeUngranted(pr.ls.samples, pr.ls.errors),
-		Live:            summarizeLive(frames, ws, commits),
-		LiveBytes:       live.sockets.bytes.Load(),
+		UngrantedLocks: summarizeUngranted(pr.ls.samples, pr.ls.errors),
+		Live:           summarizeLive(frames, ws, commits),
+		LiveBytes:      live.sockets.bytes.Load(),
 	}
 	if cfg.liveResume {
 		recs := live.sockets.reconnects()
@@ -1854,7 +1914,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			sum.Resources.DispatchCPUSPerOp = nil
 		}
 	}
-	sum.Metrics = summarizeMetrics(ss, sum.Requests.Answered+sum.Events.Answered)
+	increase := counterIncreases(ss)
+	sum.Metrics = summarizeMetrics(ss, increase, sum.Requests.Answered+sum.Events.Answered)
+	sum.AdvisoryLocks = summarizeAdvisoryLocks(increase)
 	if len(cfg.schedule) >= 2 {
 		sum.Recovery = computeRecovery(cfg.schedule, st.winStart, st.winEnd, reqs, ws, commits, cfg.recoveryRefP99)
 	}
@@ -1931,11 +1993,13 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			join.windows = windows
 		}
 		events, _ := join.join()
+		requests := summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS)
+		requests.countLaterPages(p)
 		out = append(out, populationSummary{
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS),
+			Requests: requests,
 		})
 	}
 	return out
@@ -1984,6 +2048,12 @@ func errStreamConsumers(s sessionsSummary) error {
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
 		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
+}
+
+func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
+	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
+	out.countLaterPages(st.pops...)
+	return out
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
@@ -2172,13 +2242,14 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	logPGClock(lg, "start", start)
 	m.PGClock = &pgClocks{Start: &start}
 	m.Copy = cfg.copyMeta
-	if b, err := os.ReadFile(filepath.Join(loadtestRoot(), "seed.meta.json")); err == nil && json.Valid(b) {
+	root := cfg.root()
+	if b, err := os.ReadFile(filepath.Join(root, "seed.meta.json")); err == nil && json.Valid(b) {
 		m.SeedMeta = b
 	}
-	if bld, ok := readDispatchBuild(loadtestRoot()); ok {
+	if bld, ok := readDispatchBuild(root); ok {
 		m.DispatchCommit, m.DispatchBinarySHA256, m.DispatchBuild = bld.commit, bld.binarySHA256, bld.raw
 	} else {
-		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch.json"))
+		lg.Printf("meta: no Dispatch build record at %s", filepath.Join(root, "bin", "envoy-dispatch.json"))
 	}
 	return m
 }

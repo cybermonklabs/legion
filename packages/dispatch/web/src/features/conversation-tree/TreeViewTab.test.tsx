@@ -9,18 +9,25 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as assemble from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import TreeViewTab from "./TreeViewTab";
 import { conversationPage, KEY, treeNode } from "./tree-fixtures";
 import { TREE_WORDS } from "./tree-words";
 import type { TreeViewName } from "./views/TreeView";
 import * as views from "./views/tree-views";
-import { VIEW_IDS, viewNodes } from "./views/view-fixtures";
+import { stepHref, VIEW_IDS, viewNodes, viewStep } from "./views/view-fixtures";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const VIEWS: readonly TreeViewName[] = ["spec", "verification", "decisions"];
+const VIEWS: readonly TreeViewName[] = ["spec", "verification", "plan", "decisions"];
+
+const PLAN = {
+  hrefOf: stepHref,
+  onOpen: () => {},
+  steps: [viewStep("t1", "Draw the rows.", [VIEW_IDS.r1])],
+};
 
 test("a hidden view draws nothing when the tree changes, the tree is assembled once for all views, and a view is up to date and in its place the moment it is shown", async () => {
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
@@ -37,6 +44,7 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
   const counts = {
     assembled: spyOn(assemble, "assembleTree"),
     decisions: spyOn(views, "decisionEntries"),
+    plan: spyOn(views, "planEntries"),
     spec: spyOn(views, "specGroups"),
     verification: spyOn(views, "verificationEntries"),
   };
@@ -54,6 +62,7 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
           issueKey={KEY}
           key={view}
           onOpen={() => {}}
+          plan={view === "plan" ? PLAN : undefined}
           view={view}
           visible={view === shown}
         />
@@ -77,7 +86,7 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
       },
       question
     );
-    const addedRow = assemble.rowIdOf("requirement", added.id);
+    const addedRow = rowIdOf("requirement", added.id);
     clear();
     await act(async () => {
       seed([...nodes, added]);
@@ -88,6 +97,7 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
     expect(calls(), "what one change of the tree assembled and drew").toEqual({
       assembled: 1,
       decisions: 0,
+      plan: 0,
       spec: counts.spec.mock.calls.length,
       verification: 0,
     });
@@ -108,6 +118,7 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
     expect(calls(), "what showing Verification assembled and drew").toEqual({
       assembled: 0,
       decisions: 0,
+      plan: 0,
       spec: 0,
       verification: counts.verification.mock.calls.length,
     });
@@ -238,13 +249,12 @@ test("a later read that fails keeps the view and says so in one line with Retry 
     expect(drawn.view()).toBe(view);
     expect(view?.querySelector("[data-view-requirement]")).toBe(first);
     expect(
-      view?.querySelector("[data-view-group]")?.previousElementSibling,
-      "the first group no longer stands first, so its top line shows under the line"
+      first?.parentElement?.previousElementSibling,
+      "the first requirement no longer stands first, so a group's top line shows under the line"
     ).toBeNull();
-    const group = view?.querySelector("[data-view-group]");
     expect(
-      group != null &&
-        (line.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      first != null &&
+        (line.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       "the line does not stand above the view"
     ).toBe(true);
     const reads = drawn.reads();

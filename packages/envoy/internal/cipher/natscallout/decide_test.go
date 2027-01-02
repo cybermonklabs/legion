@@ -92,6 +92,15 @@ func (s *session) authorize(t testing.TB, authority native.TokenAnswer) {
 	require.NoError(t, err)
 }
 
+func (s *session) saysMember(t testing.TB, word string) *session {
+	t.Helper()
+	stated, err := native.DecodeTokenAnswer(s.answer.Authority)
+	require.NoError(t, err)
+	stated.Member = word
+	s.authorize(t, stated)
+	return s
+}
+
 const jobService = "system:serviceaccount:example-ns:example-job"
 
 func newJobSession(t testing.TB, id string, life time.Duration, scope string, projects ...string) *session {
@@ -479,12 +488,13 @@ func TestProofFrontierGuardRefusesInvalidProgrammaticScopes(t *testing.T) {
 
 // No answer of the auth service whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is on can make,
 // change or remove a stream, but the topology service's, which keeps the create and update of its
-// table's streams and nothing else: a session's and every other service kind's grant holds no
-// publish entry that reaches a stream create, update, delete or restore, by nats-server's own
-// reading of two subjects (server.SubjectsCollide), except that the two audit drills keep the delete
-// of audit/drill, a stream that cannot exist. A create or an update carries a configuration of the
-// caller's choosing, and a source or a republish in it reads every stream of the account. The
-// operator's answer is TestTheOperatorsAnswerKeepsItsStreamCalls'.
+// table's streams, the update of the log, the delete of the leftover one and nothing else: a
+// session's and every other service kind's grant holds no publish entry that reaches a stream
+// create, update, delete or restore, by nats-server's own reading of two subjects
+// (server.SubjectsCollide), except that the two audit drills keep the delete of audit/drill, a
+// stream that cannot exist. A create or an update carries a configuration of the caller's choosing,
+// and a source or a republish in it reads every stream of the account. The operator's answer is
+// TestTheOperatorsAnswerKeepsItsStreamCalls'.
 func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	const topologyAccount = "system:serviceaccount:example-ns:example-topology"
@@ -539,7 +549,10 @@ func TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream(t *testing.T) {
 			}
 		}
 	}
-	var kept []string
+	kept := []string{
+		"topology/" + topologyAccount + ": $JS.API.STREAM.UPDATE." + bus.Stream,
+		"topology/" + topologyAccount + ": $JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS",
+	}
 	for _, store := range topology.Declared() {
 		for _, verb := range []string{"CREATE", "UPDATE"} {
 			kept = append(kept, "topology/"+topologyAccount+": $JS.API.STREAM."+verb+"."+store.Name())
@@ -941,6 +954,51 @@ func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Families: natsgrant.FamilyGrantSessionMove, Expires: expires, Drawn: true}, decision)
 }
 
+// The session watch is answered with natsgrant.SessionWatch, its owner and nothing broader: from a
+// server of each step this release carries, in CLIENTS, where the step places it; from a server that
+// names no step, in the account that BROKER_NATS_ACCOUNT names, as the other services there are.
+// The protected list takes none of the watch's calls away from it at any of them.
+func TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	services, err := config.ParseNATSServices("session-watch/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"watch-token": {account: account, issued: now, expiry: expires},
+	})}
+	_, userKey := testnats.User(t)
+	inventory := protectedInventory(t, []string{"INFRA", "AB2"}, []string{"example-machine"})
+	steps := map[string][]string{"no-step": nil}
+	for step, tag := range stepTags {
+		steps[step] = []string{tag}
+	}
+	for step, tags := range steps {
+		t.Run(step, func(t *testing.T) {
+			req := serviceRequest("watch-token")
+			req.ServerTags = tags
+			placed, audience := natslayout.ClientsAccount, natslayout.ClientsAccount
+			if tags == nil {
+				placed, audience = "", config.GlobalNATSAccount
+			}
+			decision, err := Decide(t.Context(), deps, services, req)
+			require.NoError(t, err)
+			require.Equal(t, Decision{Name: "session-watch/" + account, Grant: natsgrant.SessionWatch(), Owner: natsgrant.SessionWatchOwner(), Expires: expires, Drawn: true, Account: placed}, decision)
+
+			signed := req
+			signed.UserNkey, signed.Received = userKey, now
+			user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), signed, decision, nil, now, nil)
+			require.Nil(t, refused)
+			require.Equal(t, audience, user.Audience)
+			require.Equal(t, natsgrant.SessionWatch().Publish, []string(user.Pub.Allow))
+			require.Equal(t, natsgrant.SessionWatch().Subscribe, []string(user.Sub.Allow))
+			require.Empty(t, user.Pub.Deny, "the protected list takes none of the watch's calls away from it")
+			require.Empty(t, user.Sub.Deny)
+		})
+	}
+}
+
 func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -1090,7 +1148,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
+	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

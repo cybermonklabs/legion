@@ -91,6 +91,7 @@ A step of a series skips steps 1 to 3.
 ### Before and after across commits
 
 Run both builds on one seed with one `loadgen`: keep `LOADTEST_SRC` on this checkout and name the other Dispatch in `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`.
+Each build must serve the `/api/v2` routes that the run sends, since `loadgen` calls an old address only for the issue list's `/api/v1` forms, for the event stream of a build with no `GET /ws/live`, and in `replay-seed`.
 `stack.sh seed` builds nothing, so `setup` with the seeding checkout comes first.
 
 Dispatch no longer runs ten one-time fills of earlier releases.
@@ -141,6 +142,9 @@ Seed in this order:
 6. `seed-finish -pg <url>` waits until Dispatch has indexed both.
    It waits for meaning search only with `-url` and `-token-file` as well.
 
+`stack.sh seed` gives the baseline issues lists of more than one page with `seed-refs`, which these steps leave out.
+So two rows of its mix, 5.7 of 120.7 requests, read first pages that no reader asks for: such a step is close to one with those lists, and not equal to it.
+
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:
 
@@ -168,7 +172,8 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 `trees` asks for display trees (`Dispatch-Trees: 1`).
 `whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
-`{roster_middle}` and `{roster_end}` page the agents list from 45 s and about 415 s before each request.
+`{later_page}` is the offset of a page after the first of `{key}`'s or `{key_ref}`'s list: a run that sends the mix counts the pages of each of the step's issues before the load, unmeasured, and each request reads one of them.
+Where none of those issues has one, and for the loop seed's issues, the row reads the first page; `TABLES.md` shows the count beside the row.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 
@@ -232,6 +237,8 @@ sleep $(($(date -d "$start" +%s) + 120 - $(date +%s)))
 The step itself fails by design, since its listener exits; the script accepts that failure alone.
 
 `run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
+A direct `loadgen run -restart-at` takes its default `-stack` and its default inputs from the root that the restart command resolves, Bash's `cd` and `pwd -P` of `${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}`.
+It refuses a `-stack` that is not that root's `stack.json` before it reads its seed or writes its step directory, and it refuses `-preflight-mix`, which restarts nothing.
 
 ### The series
 
@@ -269,18 +276,20 @@ Give each commit a `LOADTEST_ROOT` of its own.
 ### The comparison of a new question
 
 `dispatch ask` can compare a new question with the answered ones before it creates it, and `loadgen ask-comparison` measures what that costs the person who asks, between any two builds of Dispatch.
-A block asks questions of one Dispatch at a steady rate: at the head it starts a comparison, reads it every 500 ms for at most 15 seconds and then creates the question, and at the merge base and the negative control it sends the same creates alone.
+A block asks questions of one Dispatch at a steady rate: at the head it first tries each question with `?dry_run=true`, for at most 15.5 seconds, and then creates it, and at the merge base and the negative control it sends the same creates alone.
 It refuses a database where an answered question has no vector of the embedder in use, or where a server would find vectors to make.
-The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`.
-A read that Dispatch does not answer within those 15 seconds counts with the time of its line, whose status is 499.
+The times are those of Dispatch's own request lines, so each block needs a Dispatch, and a log, of its own; the time of a create without its search for similar items is the line's time less that search's `total_ms` in `related_checks`, and the server's own work in a try is the line's time less its `embed_ms`, `search_ms` and `model_ms`.
+A try that Dispatch does not answer within those 15.5 seconds counts as a comparison not made, with the time of its line, whose status is 499.
+The report gives the embedder, the search and the model each the times of the tries that began that step, and says how many did; a try's wait for its turn to search counts as its search, also where no turn came.
 `report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
+With `-margin` it decides nothing, and exits 5, where the head lies within that many ms of that bound: more blocks must then decide.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
 
 ### Reading the server's time
 
 - `loadgen server-latency` reduces Dispatch's request lines by route and judges each at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx in 1,000; with `summary.json` it holds each listed route's 200s to its schedule, and with `window-requests.txt` it reads the step's own requests alone and counts a 429 as an error.
 
-- `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass ([fixtures](testdata/route-cost/README.md)).
+- `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass, and `not_read` counts the request lines of each route that it does not read.
 
 - `loadgen accesslog` reports each route against what the generator offered; `-judge` holds each to p95 ≤ 300 ms, p99 ≤ 1,000 ms, one 5xx in 1,000 and 95% of its offer completed, and fails a route that served nothing or refused a request.
   `-v1-forms` judges a mix of `whole` lines rule by rule.
@@ -300,7 +309,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.
-  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build with `-tags testhooks`.
+  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build of `legion-envoy-v51.5.9` or later with `-tags testhooks`.
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
@@ -341,9 +350,9 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Generator pacing and accept backlog | What the generators sent against their schedule, and the accept queue. |
 | Write latency by kind | Each kind's latency from arrival to the end of its answer. |
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
-| Pools and admission | Dispatch's pool metrics, empty on the local stack for a Dispatch that serves `/metrics` on its HTTP port rather than `LOADTEST_METRICS_PORT`. |
+| Pools and admission | Dispatch's pool and admission metrics from its `/metrics` on the API port; this tree's Dispatch serves `dispatch_db_pool_in_use_conns` and `envoy_dispatch_db_pool_acquire_seconds` of them, so the other metric columns read `-`. Its maxima are over the scrapes that answered in the window, and its counts are the counters' increase over those scrapes, with a restarted Dispatch's counters counted from 0, as in Advisory locks. |
 | Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
-| Commit-order lock | An advisory lock that this tree's Dispatch does not take, so 0. |
+| Advisory locks | The waits and holds of each advisory lock that Dispatch's Go code takes through the registry, by registry row, from the lock timers of its `/metrics`, over the scrapes that answered in the window; a row per step and lock. A lock taken in SQL, by a Go caller that still sends `pg_advisory_*` itself, or through store's helpers (`store.LockAdvisory`, `ExecLockWait`, `QueueLockWait`) has no series. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
 | Ungranted locks, Transaction ids, Transaction-id holds | Postgres lock waits, transaction ids a second, and how long Dispatch holds one. |
 | Live reconnects, Restart, Comment mentions | The restart scenario. |
@@ -355,11 +364,12 @@ Its floors (editors under 90% of their rate, under 1,000 paired markers, no stor
 
 Delivery latency times a write's first event to each session that gets it: from the client's send, from its arrival in Dispatch's socket (so the queue before the commit counts), and from its commit (`pg_xact_commit_timestamp`), which needs `loadgen` and Postgres on one clock; `clock_anomalies` above 0 says they disagree.
 A write that timed out but committed counts as committed.
-Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank.
+Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank, and a histogram's percentile (Pools and admission, Advisory locks) is the upper bound of the bucket that holds the nearest rank.
 
 ## Replay
 
 `loadgen run -source replay` sends a bundle's logged writes in place of all generated load: the LINUX project's write log of 2026-10-26, 22:55:00Z to 23:34:00Z, re-sent at its offsets as the dispatch CLI sends each write, with read actions before each write at a stated assumption, since no read was logged.
+A read of an issue that a session holds reads every page of the agents list, four at the 762 sessions of `-replay-roster`; the comments of a document and the references are read by their first page of 200.
 It runs on a database that holds the restored replay seed, whose `public.loadtest_replay_ids` maps each logged id to its local one.
 
 [The replay manifest](replay-2026-10-26.json) names the bundle's and the seed dump's parts, each a file artifact of a Dispatch issue, with their sizes and SHA-256, and names no issue.
@@ -379,7 +389,7 @@ To make a seed that a current build takes:
 1. On a separate stack with a Dispatch from before the ten creating migrations, run `replay-get` with the default manifest.
 
 2. Migrate a disposable restored copy with `legion-envoy-v45.3.0`, or a later release that still runs the fills, until the query under "Migrations" in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0.
-   Start a current build on it only then: that build drops the fills' tables, and no release can finish a fill after that.
+   Run `legion-envoy-v91.0.0` on it only then, until the three queries of step 5 there show that its work is done, and then a current build: `legion-envoy-v91.0.0` drops the fills' tables, and no release can finish a fill after that.
    On the 2026-10-26 dump, migration `20261111210103_projects_default_assignee_not_null` first needs `update projects set default_assignee = (select lower(email) from people order by email limit 1) where default_assignee is null;` after migration `0116_project_default_assignee`.
 
 3. Move an id map held as `loadtest.replay_ids` and `loadtest.replay_anchors` into `public` as `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`; `replay-prepare` does it in its template alone.
@@ -411,7 +421,7 @@ The copy takes no production credential, and no credential is an argument of a p
 - On the worker, the tools that `cluster.sh --help` names at its end.
 
 - An image of the Dispatch commit (`ghcr.io/cybermonklabs/legion/envoy:<full sha>` or `envoy:test-<full sha>`).
-  To publish a test image, select a commit that contains the loadtest code and meets the rollback requirement for [manual test image publication](../../../docs/deployment.md).
+  To publish a test image, select a commit that contains the loadtest code and descends from the latest published daemon release on `main`: `release.yaml` checks rollback compatibility against that release (`.github/scripts/release-check-daemon-rollback.sh`).
   Run `gh workflow run release.yaml --ref main -f source_commit=<full sha>` with that commit.
 
 - The Dispatch commit, and those `up` builds the stored-order checker and `browsertype` from, in this checkout's git store; `LOADTEST_CLUSTER_LOADGEN`, `_CHECKER` and `_FIXTUREBUCKETS` may name those binaries prebuilt.
@@ -455,7 +465,7 @@ It needs a copy brought up with a `browsertype` commit, and typed steps stay out
 `loadgen open-docs` holds a multiple of production's peak of open documents on one Dispatch, each at its row's size with its row's sockets, every socket typing once a minute.
 The peak is [open-docs-2026-11-30.json](open-docs-2026-11-30.json), which `loadgen` carries and `loadgen open-docs-day` makes from a production day.
 `loadgen open-docs-series` turns a run into each Dispatch process's working set and the documents open every 15 s, and `loadgen open-docs-judge` fails an ended process (a day's inferred rollout passes), a missing reading, a working set at 80% of its limit, a socket with no access line, or documents under 95% of the target.
-By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a quarter of its memory limit.
+By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a third of its memory limit.
 It closes a socket past either limit with 4503, which `open-docs.json` counts under `closes`.
 `cluster.sh open-docs` runs the drive in the Job of [cluster/manifests/drive.yaml](cluster/manifests/drive.yaml), and `step` and `replay` can run it beside their load; elsewhere, sample `cgroup.jsonl` from 15 s before the drive until its end.
 [testdata/opendocs](testdata/opendocs/README.md) holds the capture fixtures.
@@ -481,7 +491,7 @@ Three measures go with `open-docs`:
   It judges neither figure.
   If the command is killed with SIGKILL in its outage, NATS stays stopped: `kubectl -n <ns> scale statefulset nats --replicas 3` starts it.
 
-- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channels, and reads `pg_stat_statements`.
+- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channel, `dispatch_doc_awareness`, and reads `pg_stat_statements`.
   `cluster.sh` refuses it beside `--nats-down`: the count is of a run with NATS up.
   A roll that the count is meant to cover must fall inside the count's time, which `notifications.json` gives as `began` and `ended`.
   Its `pg_stat_statements_dealloc` above 0 says that PostgreSQL dropped statements in the count, so their calls are a lower bound.

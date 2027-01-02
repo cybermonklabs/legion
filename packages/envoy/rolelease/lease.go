@@ -22,7 +22,7 @@ type Visibility struct {
 
 // Holder is the session that holds a role. Principal is the last one that a claim of it named, as Claim
 // writes it. Context is the one that claimed last, where a push goes, and Sees is what it sees. If Sees is
-// not known, no push and no wake is held back.
+// not known, no push and no wake is held back, except of mail that no login may read.
 type Holder struct {
 	Session      string
 	Process      string

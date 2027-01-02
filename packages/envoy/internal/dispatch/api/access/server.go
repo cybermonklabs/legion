@@ -12,7 +12,7 @@ import (
 )
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
-// (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
+// (DefaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
 // live socket and document socket close later: the answer each check reuses holds until its
 // introspection's send plus the validity the broker stated, of which at most six seconds count
 // (ciphertoken.ValidFor), and that send comes no later than the revoke. The check at that answer's end asks the
@@ -20,8 +20,8 @@ import (
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
 // which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
 // the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
-// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
-// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
+// of the live socket that waits for its viewer read is checked so too, since its checks run
+// from its resolution on, beside that read (liveSocketViewer): the wait adds nothing to
 // either figure.
 const DefaultCredentialCheck = time.Second
 
@@ -43,13 +43,13 @@ func (s *Server) RefusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	return true
 }
 
-// socketCheckEndKey carries, on the request whileCallerResolves hands its handler, the
+// socketCheckEndKey carries, on the request WhileCallerResolves hands its handler, the
 // *socketCheckEnd of that request's socket.
 type SocketCheckEndKey struct{}
 
-// socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
+// socketCheckEnd is the error of the check that closed a socket (WhileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// Both sockets' sight gates read it through writeSocketRefusal, serveLiveSocket through
+// Both sockets' viewer reads (CarryViewer) read it through WriteSocketRefusal, serveLiveSocket through
 // refusedBySocketCheck after retiredBuild, and seenDocumentSocket through refusedBySocketCheck
 // after its room reads and before handing the socket on. A check that closes the socket while any
 // of those reads waits cancels that read, and the upgrade answers the check.
@@ -77,7 +77,7 @@ func socketCheckEndOf(r *http.Request) error {
 }
 
 // errCheckPastBound is startBoundedCheck's answer for a check that did not answer within
-// socketCheckBound, on which whileCallerResolves closes the socket for a reopen.
+// socketCheckBound, on which WhileCallerResolves closes the socket for a reopen.
 var ErrCheckPastBound = errors.New("the socket's check did not answer within its bound")
 
 const SelectNowQuery = "select now()"

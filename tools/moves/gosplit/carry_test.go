@@ -246,3 +246,64 @@ func TestCarryAcrossDoclessWholeBlocks(t *testing.T) {
 		"pkg/model/model_tasks.go": "package model\n\nvar (\n\tB = 2\n)\n\n// The task codes.\nvar (\n\tE = 5\n\tF = 6\n)\n",
 	})
 }
+
+const (
+	askDecl  = "// Ask is one ask.\ntype Ask struct {\n\tTitle string\n}\n"
+	taskDecl = "// Task is one task.\ntype Task struct {\n\tName string\n}\n"
+	roomDecl = "// Room is one room.\ntype Room struct {\n\tName string\n}\n"
+)
+
+func constraintBranch(t *testing.T, afterMove map[string]string) string {
+	t.Helper()
+	const src = "//go:build !plan9\n\npackage model\n\n" + askDecl + "\n" + taskDecl
+	dir := testrepo.Init(t, map[string]string{modelFile: src})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	testrepo.Commit(t, dir, map[string]string{modelFile: src + "\n" + roomDecl}, nil, "main adds a declaration")
+	commitMove(t, dir, "model_asks.go Ask\nmodel_tasks.go Task\nmodel_rooms.go Room\n")
+	if len(afterMove) > 0 {
+		testrepo.Commit(t, dir, afterMove, nil, "main changes a part")
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	testrepo.Commit(t, dir, map[string]string{
+		modelFile: strings.Replace(src, "//go:build !plan9\n", "//go:build !plan9 && !js\n", 1),
+	}, nil, "the branch changes the build constraint")
+	return dir
+}
+
+func TestCarryGivesEachPartTheBuildConstraintOfTheBranch(t *testing.T) {
+	t.Parallel()
+	dir := constraintBranch(t, nil)
+	stdout := carryClean(t, dir)
+	testrepo.Contains(t, "the carry's report", stdout, "legion-carry: PARTS APART: map "+moveID+": the joiner of map "+moveID)
+	testrepo.Contains(t, "the carry's report", stdout, "part pkg/model/model_rooms.go: line 1 is not")
+	testrepo.Contains(t, "the carry's report", stdout, "legion-carry: MERGED WHOLE [clean]: map "+moveID+": "+modelFile+": base lines 1-13\n")
+	const header = "//go:build !plan9 && !js\n\npackage model\n\n"
+	carried(t, dir, map[string]string{
+		modelFile:                  header + "//carry:part model_asks.go\n\n//carry:part model_tasks.go\n\n//carry:part model_rooms.go\n",
+		"pkg/model/model_asks.go":  header + askDecl,
+		"pkg/model/model_tasks.go": header + taskDecl,
+		"pkg/model/model_rooms.go": header + roomDecl,
+	})
+}
+
+func TestCarryRefusesPartsThatDoNotJoinWhereTheWholeFileCannotBeMerged(t *testing.T) {
+	t.Parallel()
+	dir := constraintBranch(t, map[string]string{
+		"pkg/model/model_tasks.go": "//go:build !plan9\n\npackage model\n\nimport (\n\t_ \"time/tzdata\"\n)\n\n" + taskDecl,
+	})
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	var stdout, printed bytes.Buffer
+	_, err := carry.Run(testrepo.Context(t.Context()), carry.Options{Dir: dir, Target: "main"}, &stdout)
+	if code := refuse.Print(&printed, err); code != 1 {
+		t.Fatalf("the carry ended with %d, want the refusal's 1\nstdout:\n%s\nerror:\n%s", code, stdout.String(), printed.String())
+	}
+	for _, reason := range []string{"REFUSED [parts-apart]", "part pkg/model/model_rooms.go: line 1 is not", "does not give the target back"} {
+		testrepo.Contains(t, "the refusal", printed.String(), reason)
+	}
+	if now := testrepo.Git(t, dir, "rev-parse", "HEAD"); now != head {
+		t.Fatalf("the refused carry moved the branch from %s to %s", head, now)
+	}
+	if status := testrepo.Git(t, dir, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Fatalf("the refused carry changed the tree:\n%s", status)
+	}
+}

@@ -29,10 +29,11 @@ In that plan, link to the spec version you used.
   - Omit `agent` for a fresh agent. Give the same `agent` to tasks that reuse a session. Explain the choice in the task text and choose independent checkers.
   - Leave the architect's task block in place. Tell the architect which runnable tasks to add or change. The architect selects the version that runs.
 - **Input revisions.** Inspect the listed commits in the issue's working copy.
-  Plan one pull request per implementation task unless the plan explicitly groups work under a join.
-  An implementation that needs another implementation starts from `main` after that input merges.
+  Plan one pull request per slice that lands alone.
+  A dependent change stacks on its input and lands with it.
   A test, review or explicit join can use a reported input before it merges.
   Let the agent that produces the work create its task branch and pull request.
-- **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
+- **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it. <!-- task_by_command: no -->
+- **An open question to the architect.** Send it to the architect's role with Envoy, then end your turn. The answer wakes you. <!-- task_by_command: yes -->
 
 Ask the architect before crossing a Design boundary or changing scope.

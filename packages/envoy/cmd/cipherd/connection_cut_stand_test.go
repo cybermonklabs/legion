@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/testpool"
@@ -42,6 +43,7 @@ const (
 	cutBound         = 10 * time.Second
 	soon             = 30 * time.Second
 	hubClockAhead    = 6 * time.Second
+	listsLate        = 5 * time.Second
 	serverThatIsLate = "n3"
 )
 
@@ -51,28 +53,31 @@ func cutMachine(name string) string {
 
 type heldSignIn struct{ judged, goOn chan struct{} }
 
-// hubDoor is the one address of the hub's servers, as a Kubernetes Service is. It gives each connection a
+type doorServer struct{ name, url string }
+
+// hubDoor is the one address of a set's servers, as a Kubernetes Service is. It gives each connection a
 // server by chance, shows the auth processes the clock of one server ahead of the others, and can hold the
-// auth service's next answer to a sign-in.
+// auth service's next answer to a sign-in and have each list of one server come late.
 type hubDoor struct {
-	url   string
-	hubs  []*testnats.HubProcess
-	ended chan struct{}
+	url     string
+	servers []doorServer
+	ended   chan struct{}
 
 	mu        sync.Mutex
 	next      *heldSignIn
 	listOf    string
 	firstList chan time.Time
+	late      string
 	conns     map[net.Conn]struct{}
 }
 
-func startHubDoor(t *testing.T, hubs []*testnats.HubProcess) *hubDoor {
+func startHubDoor(t *testing.T, servers ...doorServer) *hubDoor {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &hubDoor{url: "nats://" + listener.Addr().String(), hubs: hubs, ended: make(chan struct{}), conns: map[net.Conn]struct{}{}}
+	d := &hubDoor{url: "nats://" + listener.Addr().String(), servers: servers, ended: make(chan struct{}), conns: map[net.Conn]struct{}{}}
 	var passing sync.WaitGroup
 	passing.Go(func() {
 		for {
@@ -118,8 +123,8 @@ func (d *hubDoor) opened(conns ...net.Conn) (closeAll func()) {
 }
 
 func (d *hubDoor) pass(client net.Conn) {
-	hub := d.hubs[rand.IntN(len(d.hubs))]
-	server, err := net.Dial("tcp", strings.TrimPrefix(hub.URL(), "nats://"))
+	to := d.servers[rand.IntN(len(d.servers))]
+	server, err := net.Dial("tcp", strings.TrimPrefix(to.url, "nats://"))
 	if err != nil {
 		_ = client.Close()
 		return
@@ -130,7 +135,7 @@ func (d *hubDoor) pass(client net.Conn) {
 	defer answers.Wait()
 	answers.Go(func() {
 		defer closeAll()
-		d.passAnswers(hub.Name(), server, client)
+		d.passAnswers(to.name, server, client)
 	})
 	defer closeAll()
 	var writing sync.Mutex
@@ -184,24 +189,60 @@ func (d *hubDoor) holdNextAnswer() *heldSignIn {
 	return held
 }
 
+func (d *hubDoor) delayListsOf(server string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.late = server
+}
+
+func (d *hubDoor) isLate(list []byte) bool {
+	var from struct {
+		Server struct {
+			Name string `json:"name"`
+		} `json:"server"`
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.late != "" && json.Unmarshal(list, &from) == nil && from.Server.Name == d.late
+}
+
 func (d *hubDoor) passAnswers(name string, server, client net.Conn) {
+	var writing sync.Mutex
+	write := func(message []byte) error {
+		writing.Lock()
+		defer writing.Unlock()
+		_, err := client.Write(message)
+		return err
+	}
+	var held sync.WaitGroup
+	defer held.Wait()
 	lines := bufio.NewReader(server)
 	for {
 		line, payload, fields, err := testnats.ReadMessage(lines, "MSG", "HMSG")
 		if err != nil {
 			return
 		}
+		comesLate := false
 		if fields[0] == "MSG" {
 			late, isList := withClockAhead(payload)
 			if isList {
 				d.noteList(name)
+				comesLate = d.isLate(payload)
 			}
 			if isList && name == serverThatIsLate {
 				fields[len(fields)-1] = strconv.Itoa(len(late))
 				line, payload = []byte(strings.Join(fields, " ")+"\r\n"), append(late, "\r\n"...)
 			}
 		}
-		if _, err := client.Write(append(line, payload...)); err != nil {
+		message := append(line, payload...)
+		if comesLate {
+			held.Go(func() {
+				testwait.Within(d.ended, listsLate)
+				_ = write(message)
+			})
+			continue
+		}
+		if write(message) != nil {
 			return
 		}
 	}
@@ -258,6 +299,8 @@ type cutStand struct {
 	mailSeed  string
 	db        *pgxpool.Pool
 	moves     atomic.Int64
+	login     time.Duration
+	uncut     bool
 }
 
 // newCutStand has the hub keep a session for its ten minutes, so nothing but a cut ends a connection.
@@ -272,10 +315,17 @@ func frozenBuild() cmdtest.Command {
 
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
-	return newCutStandOn(t, nativeBuild(""), machines...)
+	return newCutStandOn(t, deployedTimesBuild(), machines...)
 }
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
+	t.Helper()
+	s := newStoppedCutStand(t, build, machines...)
+	s.startCutting(t, []string{offersNative}, []string{offersNative})
+	return s
+}
+
+func newStoppedCutStand(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	mailSeed, mailKey := testnats.User(t)
@@ -288,11 +338,18 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 		routes.route(address)
 		return strings.TrimPrefix(routes.url, "http://")
 	}, testnats.StaticUser{NKey: mailKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	var behind []doorServer
+	for _, hub := range hubs {
+		behind = append(behind, doorServer{hub.Name(), hub.URL()})
+	}
 	databaseURL := storetest.URL(t)
 	google, github := oidctest.New(t), oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	github.PublishKey(t, "github-key")
-	s := &cutStand{hubs: hubs, door: startHubDoor(t, hubs), routes: routes, google: google, googleKey: googleKey}
+	s := &cutStand{hubs: hubs, door: startHubDoor(t, behind...), routes: routes, google: google, googleKey: googleKey, login: 10 * time.Minute}
+	if slices.Equal(build.Flags, frozenBuild().Flags) {
+		s.login = frozenLogin
+	}
 	s.pathStand = newPathStandAt(t, databaseURL, build, keys, s.door.url)
 	db, err := testpool.NewPool(t.Context(), databaseURL)
 	if err != nil {
@@ -310,20 +367,49 @@ func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cut
 	s.env = append(append(s.env, googleExchangeEnv(t, databaseURL, s.cluster, github, google, longAccessSeconds)...), services,
 		"BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle, "BROKER_NATS_SERVER_NAMES=n1,n2,n3",
 		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")))
-	s.startCutting(t, []string{offersNative}, []string{offersNative})
 	t.Logf("each client is nats.go %s", nats.Version)
 	return s
 }
 
+// withoutTheCut has the copies run as a stack without the cut runs them: BROKER_NATS_SERVICES lists no
+// connection-cut entry, and neither BROKER_NATS_SERVER_NAMES nor the cut's own login token is set. No copy
+// then cuts a connection, and one whose right ended stays until its login at the hub ends.
+func (s *cutStand) withoutTheCut() {
+	s.env = slices.DeleteFunc(s.env, func(setting string) bool {
+		return strings.HasPrefix(setting, "BROKER_NATS_SERVER_NAMES=") || strings.HasPrefix(setting, natscred.ServiceTokenFileEnvVar+"=")
+	})
+	for i, setting := range s.env {
+		if entries, ok := strings.CutPrefix(setting, "BROKER_NATS_SERVICES="); ok {
+			s.env[i] = "BROKER_NATS_SERVICES=" + strings.Join(slices.DeleteFunc(strings.Fields(entries), func(entry string) bool {
+				return strings.HasPrefix(entry, "connection-cut/")
+			}), " ")
+		}
+	}
+	s.uncut = true
+}
+
+// startCutting starts the copies and waits until each signs in at each server to cut connections, or, at a
+// stand withoutTheCut, until each says that it cuts none.
 func (s *cutStand) startCutting(t *testing.T, settings ...[]string) {
 	t.Helper()
 	s.start(t, settings...)
-	for _, broker := range s.brokers {
-		for _, hub := range s.hubs {
-			testwait.WithinPolling(t, time.Minute, 50*time.Millisecond, "an auth process to sign in at "+hub.Name()+" to cut connections", func() bool {
-				return len(recordsWith(broker.Log(), cutSignedIn, map[string]any{"server": hub.Name()})) > 0
-			})
+	if s.uncut {
+		for _, broker := range s.brokers {
+			broker.AwaitRecord(t, "NATS connection cut", map[string]any{"state": "off"})
 		}
+		return
+	}
+	for _, hub := range s.hubs {
+		s.awaitCutsAt(t, hub.Name())
+	}
+}
+
+func (s *cutStand) awaitCutsAt(t *testing.T, server string) {
+	t.Helper()
+	for _, broker := range s.brokers {
+		testwait.WithinPolling(t, time.Minute, 50*time.Millisecond, "an auth process to sign in at "+server+" to cut connections", func() bool {
+			return len(recordsWith(broker.Log(), cutSignedIn, map[string]any{"server": server})) > 0
+		})
 	}
 }
 
@@ -348,18 +434,36 @@ func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.H
 	return nil, nil
 }
 
-type nativeMail struct{ to, from *mail }
+// sessionMail is mail that runs to and from one connection of a session, on whichever path it is.
+type sessionMail struct{ to, from *mail }
 
-func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
+func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from string) {
 	t.Helper()
-	subject := "test.native." + p.name
-	return nativeMail{
-		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
-		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+	contextID, err := p.contextAt(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := native.SessionServiceReplyPrefix(p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answers + ".mail", heartbeat
+}
+
+func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) sessionMail {
+	t.Helper()
+	to, from := p.nativeSubjects(t, conn)
+	return sessionMail{
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", to, s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", from, conn, s.outsider),
 	}
 }
 
-func (m nativeMail) requireFlows(t *testing.T, whose string) {
+func (m sessionMail) requireFlows(t *testing.T, whose string) {
 	t.Helper()
 	to, from := m.to.sent.Load(), m.from.sent.Load()
 	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "mail to and from "+whose, func() bool {
@@ -373,10 +477,10 @@ func (s *cutStand) requireStays(t *testing.T, conn *nats.Conn, signedIn time.Tim
 	if err == nil {
 		return
 	}
-	if took := time.Since(signedIn); took >= frozenLogin {
-		t.Fatalf("UNKNOWN: the new connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
+	if took := time.Since(signedIn); took >= s.login {
+		t.Fatalf("UNKNOWN: the connection of %s was looked at %s after it signed in, when its own login is over", whose, took)
 	}
-	t.Errorf("the new connection of %s ended with the old one: %v (%v)", whose, err, conn.LastError())
+	t.Errorf("the connection of %s ended with another one: %v (%v)", whose, err, conn.LastError())
 }
 
 func onEachTransport(t *testing.T, hub *testnats.HubProcess, run func(t *testing.T, transport, url string)) {
@@ -435,7 +539,7 @@ func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int
 	if status != http.StatusOK || answer["from_path_ended"] != false {
 		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
 	}
-	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1`, session)
+	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }
 
 // Sent counts also the messages that the sender had no connection for any more.
@@ -496,14 +600,15 @@ func requireCutInTime(t *testing.T, conn *nats.Conn, since time.Time, whose stri
 	t.Logf("the connection of %s was cut %s after its right ended", whose, time.Since(since).Round(time.Millisecond))
 }
 
-func (s *cutStand) requireLogged(t *testing.T, user, cause, server string) {
+func (s *cutStand) requireLogged(t *testing.T, user, cause, server string, ends ...int64) {
 	t.Helper()
 	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log that it cut %s at %s for %s", user, server, cause), func() bool {
 		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
 			return slices.ContainsFunc(recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
 				_, numbered := line["connection"].(float64)
 				_, sized := line["pending_bytes"].(float64)
-				return numbered && sized
+				of, _ := line["ends"].([]any)
+				return numbered && sized && !slices.ContainsFunc(ends, func(end int64) bool { return !slices.Contains(of, any(float64(end))) })
 			})
 		})
 	})
@@ -554,7 +659,7 @@ func (s *cutStand) endMeanwhile(t *testing.T, body map[string]any) <-chan endAns
 	return stored
 }
 
-func (s *cutStand) podToken(t *testing.T, pod string) string {
+func (s *pathStand) podToken(t *testing.T, pod string) string {
 	t.Helper()
 	claims := s.cluster.Claims(cutReader, pathHubAudience)
 	claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(10*time.Minute).Unix()

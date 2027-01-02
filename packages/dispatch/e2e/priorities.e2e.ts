@@ -26,7 +26,7 @@ import {
 } from "./api";
 import { actionBar, expectParagraphReadings, placeCaretAtEnd, placeCaretIn } from "./editor";
 import { barAction, controlRow } from "./filters";
-import { expectStillOnBody, scrollOffsets } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { pendingWrites } from "./keyed-writes";
@@ -64,7 +64,6 @@ const BACKLOG_COLUMNS = ["Advances", "Moved there"] as const;
 const HIDDEN_COLUMNS = [
   "Priority",
   "Queue",
-  "Epic",
   "Assignee",
   "Created by",
   "Labels",
@@ -2234,6 +2233,73 @@ test("on a phone 360 px wide the status strip under a priority's work draws ever
   }
 });
 
+const WORK_WINDOWS = Array.from({ length: 76 }, (_, at) => 680 - at * 4);
+
+// SLOW(>=2s): four page loads, each taken through 76 window widths.
+test("a priority's page answers in every window from 680 to 380 px, and the table of its work takes the form for a phone once", async ({
+  browser,
+}) => {
+  test.slow();
+  await createProject({ key: "CORE", name: "Core" });
+  const idle = await createPriority({ owner: "alice", title: "No work yet" });
+  const worked = await createPriority({ owner: "alice", title: "Work in three statuses" });
+  const statuses = ["todo", "in_progress", "needs_review"] as const;
+  for (const status of statuses) {
+    const issue = await createIssue({ project: "CORE", title: `Work that stands in ${status}` });
+    await patchIssue(issue.key, { advances: [worked.id], status });
+  }
+  for (const hasTouch of [true, false]) {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      const page = await context.newPage();
+      for (const { id, rows } of [
+        { id: idle.id, rows: 0 },
+        { id: worked.id, rows: statuses.length },
+      ]) {
+        const read = `${hasTouch ? "by touch" : "with a mouse"}, over ${rows} issues`;
+        await page.setViewportSize({ height: PHONE.height, width: WORK_WINDOWS[0] ?? 0 });
+        await page.goto(`/priorities/${id}`);
+        const work = page.getByRole("region", { name: "Work advancing this priority" });
+        await expect(
+          rows === 0
+            ? work.getByText("No open issue advances this priority.")
+            : work.locator("tr[data-issue-row]")
+        ).toHaveCount(Math.max(1, rows));
+        const forms = await work
+          .locator('th[data-column="key"] > span')
+          .first()
+          .evaluateHandle((heading) => {
+            const seen = { changes: 0 };
+            new MutationObserver((drawn) => {
+              seen.changes += drawn.length;
+            }).observe(heading, { attributeFilter: ["class"] });
+            return seen;
+          });
+        let changes = 0;
+        for (const width of WORK_WINDOWS) {
+          await page.setViewportSize({ height: PHONE.height, width });
+          const before = changes;
+          await expect
+            .poll(
+              async () => {
+                await nextFrames(page);
+                changes = await forms.evaluate((seen) => seen.changes);
+                return changes - before;
+              },
+              {
+                message: `${read}, in a window of ${width} px: how often the table changed its form`,
+              }
+            )
+            .toBeLessThanOrEqual(1);
+        }
+        expect(changes, `${read}: how often the table changed its form on the whole way`).toBe(1);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // SLOW(>=2s): the seed, two reloads, and two writes read back from the server.
 // If this test fails because it is brittle, delete it.
 test("what a reader types into a priority survives a reload made before the typing rests", async ({
@@ -2635,10 +2701,13 @@ test("an issue's header names the priorities it advances and links to each", asy
         const gap = await line.evaluate((element) => {
           const chips = element.querySelectorAll('[data-layout-group="advances"] > a > span');
           const chip = chips.item(chips.length - 1)?.getBoundingClientRect();
-          const square = element
-            .querySelector('button[aria-label="Edit priorities"] > span')
-            ?.getBoundingClientRect();
-          return chip === undefined || square === undefined ? null : square.left - chip.right;
+          const edit = element.querySelector('button[aria-label="Edit priorities"]');
+          if (chip === undefined || edit === null) return null;
+          const words = document.createTreeWalker(edit, NodeFilter.SHOW_TEXT).nextNode();
+          if (words === null) return null;
+          const sign = document.createRange();
+          sign.selectNodeContents(words);
+          return sign.getBoundingClientRect().left - chip.right;
         });
         expect(gap).not.toBeNull();
         expect(Math.abs((gap ?? Number.NaN) - 8)).toBeLessThanOrEqual(1);

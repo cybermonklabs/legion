@@ -242,7 +242,7 @@ func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun 
 	}
 	fmt.Printf("   runtime %s; services at %s; issues on %s at %s (%s); evidence %s\n", kind, r.host, r.repo, r.branch, r.head, r.evidence)
 	if r.control != "" {
-		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/docs/role-profile-tmux.md)\n", r.control)
+		fmt.Printf("   negative control %q\n", r.control)
 	}
 
 	r.dsn = testDSN(t)
@@ -1756,7 +1756,7 @@ func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if err != nil {
 		l.run.t.Fatal(err)
 	}
-	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", "", nil)
+	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, false, ghrepo.Repository{}, "", "", nil)
 }
 
 func (l *roleProfileLeg) composed(paths []string) string {

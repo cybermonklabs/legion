@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
@@ -29,7 +30,10 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	endedTaskProcess := state == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
-	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess {
+	// An over claim (supervise.ClaimOver) runs no process either: a stop, an own exit or the daemon's end of the
+	// session leaves it so on a done issue, and reports it (supervise's endReportsOver).
+	over := state == supervise.StateQueued && c.Over
+	if supervise.IsGone(state) || state == supervise.StateReady || state == supervise.StateIdle || endedTaskProcess || over {
 		if exact {
 			go w.wakeTaskClaimSlot(ctx, c)
 		} else if w.taskIssues != nil {
@@ -43,13 +47,16 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 }
 
 func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {
+	w.wakeTaskClaimStart(ctx, c, func() {})
+}
+
+func (w *workflowRuntime) wakeTaskClaimStart(ctx context.Context, c supervise.Claim, passed func()) {
 	launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
-		return
 	}
 	seen := map[string]bool{c.Issue: true}
-	w.wakeTaskObservation(ctx, c.Issue)
+	w.wakeTaskIssueThen(ctx, c.Issue, passed)
 	for _, launch := range launches {
 		if !seen[launch.Issue] {
 			seen[launch.Issue] = true
@@ -59,10 +66,14 @@ func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) wakeTaskObservation(ctx context.Context, issue string) {
+	w.wakeTaskIssueThen(ctx, issue, func() {})
+}
+
+func (w *workflowRuntime) wakeTaskIssueThen(ctx context.Context, issue string, passed func()) {
 	if w.taskIssues == nil || ctx.Err() != nil {
 		return
 	}
-	if err := w.wakeTaskIssue(ctx, issue); err != nil && ctx.Err() == nil {
+	if err := w.wakeTaskIssue(ctx, issue, passed); err != nil && ctx.Err() == nil {
 		w.log.Warn("reconcile a task launch observation", "issue", issue, "error", err)
 	}
 }
@@ -70,19 +81,35 @@ func (w *workflowRuntime) wakeTaskObservation(ctx context.Context, issue string)
 func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch) error {
 	fact := intake.ClaimFailedOf(c, w.limits)
 	notice := record.Notice{Kind: "worker-died", Role: c.Role,
-		Reason: fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch),
-		Failure: &record.NoticeFailure{
+		Reason: fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch)}
+	// A claim a daemon failed before the claims kept their failure sentence (0050_claim_failure) keeps
+	// none, and 20261111212544_claim_failure_cause gave a cause only to a failure with a sentence. Such
+	// a claim names no cause, so its notice names no failure, as the workflow's noticeFailure does: a
+	// notice that names a failure names its cause (record's validateNoticeFailure).
+	if fact.Cause != "" {
+		notice.Failure = &record.NoticeFailure{
 			Cause: string(fact.Cause), Detail: fact.Reason, Death: fact.Death, StartFailure: fact.StartFailure,
 			LaunchFailures: record.FailureBudget{Count: fact.Budgets.LaunchFailures, Limit: fact.Limits.LaunchFailures},
 			Deaths:         record.FailureBudget{Count: fact.Budgets.Deaths, Limit: fact.Limits.LaunchFailures},
 			PromptFailures: record.FailureBudget{Count: fact.Budgets.PromptFailures, Limit: fact.Limits.PromptFailures},
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
-		},
+		}
 	}
 	if c.Role == claim.RoleArchitect {
 		notice.Claim = fact.Claim
 	}
-	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-launch-failed", notice)
+	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-launch-failed", launch.BindingID, notice)
+}
+
+func (w *workflowRuntime) noticeTaskPlacementRefused(ctx context.Context, role claim.Role, launch store.SavedTaskLaunch, refusal error) error {
+	reason := storetext.FarSideError(refusal.Error())
+	notice := record.Notice{Kind: "worker-died", Role: role,
+		Reason: fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch),
+		Failure: &record.NoticeFailure{Cause: string(supervise.CauseLaunchRefused),
+			Detail: reason, StartFailure: reason},
+	}
+	key := fmt.Sprintf("%s/%x", launch.BindingID, sha256.Sum256([]byte(refusal.Error())))
+	return w.noticeTaskLaunchOnce(ctx, launch.Issue, "task-launch-placement-refused", key, notice)
 }
 
 // unprovedEndNoticeAfter is how long the end of a start stays unproved before the architect hears of it.
@@ -101,7 +128,7 @@ func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, launch stor
 	if err != nil || !found {
 		return errors.Join(err, fmt.Errorf("the architect cannot be told of launch %d of %s task %s: its claim %s is not read", launch.Launch, launch.Issue, launch.Task, launch.Claim))
 	}
-	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-end-unproved", record.Notice{Kind: "worker-died", Role: c.Role,
+	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-end-unproved", launch.BindingID, record.Notice{Kind: "worker-died", Role: c.Role,
 		Reason: fmt.Sprintf("Task %s of %s, attempt %s, launch %d: Legion has asked since %s what became of this start, and nothing proves that it left no process. "+
 			"Nothing takes its place before that proof, and Legion goes on asking.%s The last try: %s",
 			launch.Task, launch.Issue, launch.Attempt, launch.Launch, since.UTC().Format(time.RFC3339), deletePodToGoOn(launch.ProcessLocator),
@@ -119,13 +146,13 @@ func deletePodToGoOn(loc *runtime.Locator) string {
 		loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
 }
 
-func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch, source string, notice record.Notice) error {
-	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
+func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, issue, source, key string, notice record.Notice) error {
+	row, err := record.NewOutboxRow(issue, notice, w.clockNow())
 	if err != nil {
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, launch.BindingID)
+		tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, key)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
@@ -133,6 +160,6 @@ func (w *workflowRuntime) noticeTaskLaunchOnce(ctx context.Context, c supervise.
 	}); err != nil {
 		return err
 	}
-	w.wakeOutbox(c.Issue, row.Kind)
+	w.wakeOutbox(issue, row.Kind)
 	return nil
 }

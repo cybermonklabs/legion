@@ -18,7 +18,7 @@ func TestTheReportNamesWhatWaitsAndWhy(t *testing.T) {
 		{"replaced", ReportFacts{ListKnown: true, ListKind: "handover", HandoverTo: "b"}, []string{"replaced"}},
 		{"old path", ReportFacts{MoveKnown: true, OnOldPath: true}, []string{"old_path"}},
 		{"moving", ReportFacts{MoveKnown: true, Moving: true}, []string{"moving"}},
-		{"unknown move", ReportFacts{MoveKnown: true, MoveUnknown: true}, []string{"move_unknown"}},
+		{"unknown move", ReportFacts{MoveUnknown: true}, []string{"move_unknown"}},
 		{"no list", ReportFacts{ListKnown: true}, []string{"no_list"}},
 		{"own end", ReportFacts{ListKnown: true, ListKind: "session_end"}, []string{"no_list"}},
 		{"writing", ReportFacts{ListKnown: true, ListKind: "list", ListWriting: true}, []string{"list_writing"}},
@@ -26,23 +26,24 @@ func TestTheReportNamesWhatWaitsAndWhy(t *testing.T) {
 		{"fanout still", ReportFacts{Now: 60000, FanoutKnown: true, LogLast: 10, FanoutPassed: 9}, []string{"fanout_still"}},
 		{"fanout stopped", ReportFacts{FanoutKnown: true, FanoutStopped: true, FanoutWhy: "loss_look"}, []string{"fanout_still"}},
 		{"caught up", ReportFacts{Now: 60000, FanoutKnown: true, LogLast: 9, FanoutPassed: 9}, nil},
-		{"behind", ReportFacts{FanoutKnown: true, FanoutLagMS: 60001}, []string{"fanout_behind"}},
-		{"boundary", ReportFacts{FanoutKnown: true, FanoutLagMS: 60000}, nil},
+		{"behind", ReportFacts{FanoutKnown: true, FanoutLagMS: new(int64(60001))}, []string{"fanout_behind"}},
+		{"an age that was not read", ReportFacts{FanoutKnown: true}, nil},
+		{"boundary", ReportFacts{FanoutKnown: true, FanoutLagMS: new(int64(60000))}, nil},
 		{"session behind", ReportFacts{LogID: "l", SessionLogID: "l", SessionBehindKnown: true, SessionBehind: true, SessionFrom: 9}, []string{"session_behind"}},
-		{"newest absent", ReportFacts{NewestKnown: true, NewestNotThere: true}, []string{"newest_not_there"}},
-		{"right unread", ReportFacts{NextKnown: true, RightUnread: true}, []string{"right_unread"}},
-		{"copy unread", ReportFacts{NextKnown: true, CopyUnread: true, Now: 599999}, []string{"copy_unread"}},
-		{"copy wait ended", ReportFacts{NextKnown: true, CopyUnread: true, Now: 600000}, nil},
-		{"copy young", ReportFacts{NextKnown: true, CopyTooYoung: true}, []string{"copy_too_young"}},
+		{"newest absent", ReportFacts{NewestNotThere: true}, []string{"newest_not_there"}},
+		{"right unread", ReportFacts{RightUnread: true}, []string{"right_unread"}},
+		{"copy unread", ReportFacts{CopyUnread: true, Now: 599999}, []string{"copy_unread"}},
+		{"copy wait ended", ReportFacts{CopyUnread: true, Now: 600000}, nil},
+		{"copy young", ReportFacts{CopyTooYoung: true}, []string{"copy_too_young"}},
 		{"hidden", ReportFacts{WaitingKnown: true, Waiting: 2, AllWaitingHidden: true}, []string{"hidden_by_rights"}},
 		{"no mail program", ReportFacts{ProgramsKnown: true, ProgramRunning: true}, []string{"no_mail_program"}},
-		{"no connection end", ReportFacts{ConnectionKnown: true, NoConnectionEnd: true}, []string{"no_connection_end"}},
-		{"old mail", ReportFacts{NextKnown: true, OldMail: true, ReaderKnown: true, ReaderRunning: true, ConsumerPresent: true}, []string{"old_mail"}},
-		{"reader silent", ReportFacts{NextKnown: true, OldMail: true, ReaderKnown: true}, []string{"old_mail", "reader_silent"}},
+		{"no connection end", ReportFacts{NoConnectionEnd: true}, []string{"no_connection_end"}},
+		{"old mail", ReportFacts{OldMail: true, ReaderKnown: true, ReaderRunning: true, ConsumerPresent: true}, []string{"old_mail"}},
+		{"reader silent", ReportFacts{OldMail: true, ReaderKnown: true}, []string{"old_mail", "reader_silent"}},
 		{"host busy", ReportFacts{WaitingKnown: true, Waiting: 2, EveryProgramHasAll: true}, []string{"host_busy"}},
 		{"no waiting", ReportFacts{WaitingKnown: true, EveryProgramHasAll: true}, nil},
-		{"place", ReportFacts{PlaceKnown: true, PlaceWrong: true}, []string{"place_wrong"}},
-		{"service", ReportFacts{BuildKnown: true, BuildRefused: true, SettingsKnown: true, StoreSettings: true}, []string{"build_refused", "store_settings"}},
+		{"place", ReportFacts{PlaceWrong: true}, []string{"place_wrong"}},
+		{"service", ReportFacts{BuildRefused: true, StoreSettings: true}, []string{"build_refused", "store_settings"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ReportReasons(tc.facts)
@@ -60,6 +61,10 @@ func TestTheReportNamesWhatWaitsAndWhy(t *testing.T) {
 		if len(got) != 1 || got[0].Since != nil {
 			t.Fatalf("invalid heartbeat time disclosed: %+v", got)
 		}
+	}
+	moves := ReportReasons(ReportFacts{MoveKnown: true, OnOldPath: true, Move: 7, Moving: true, MoveSince: 5, MovingChange: 8})
+	if len(moves) != 2 || *moves[0].Change != 7 || *moves[1].Change != 8 || *moves[1].Since != 5 {
+		t.Fatalf("each move has its own number: %+v", moves)
 	}
 	got := ReportReasons(ReportFacts{ListKnown: true, ListKind: "handover", HandoverTo: "b", HandoverSince: 123})
 	if got[0].By != "b" || got[0].Since == nil || *got[0].Since != 123 {
@@ -98,10 +103,10 @@ func TestSetPlaceRequiresAgreementWithTheMailbox(t *testing.T) {
 		status   string
 		seq, log uint64
 	}{
-		{"wrong", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, RowNewest: 9, MailboxNewest: 9, RowCopy: "present", MailboxFirst: 3, LogFirst: 5}, "set", 2, 4},
-		{"quiet expired", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, RowNewest: 9, MailboxNewest: 9, RowCopy: "expired", MailboxFirst: 20, LogFirst: 5}, "right", 12, 0},
-		{"row missing", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, RowNewest: 9, MailboxNewest: 9, RowCopy: "missing", MailboxFirst: 3, LogFirst: 5}, "not_there", 0, 0},
-		{"no agreement", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, RowNewest: 9, MailboxNewest: 10, RowCopy: "present", MailboxFirst: 3, LogFirst: 5}, "right", 12, 0},
+		{"wrong", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, Wrong: true, RowNewest: 9, RowCopy: "present", MailboxFirst: 3, LogFirst: 5}, "set", 2, 4},
+		{"quiet expired", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, RowNewest: 9, RowCopy: "expired", MailboxFirst: 20, LogFirst: 5}, "right", 12, 0},
+		{"row missing", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, Wrong: true, RowNewest: 9, RowCopy: "missing", MailboxFirst: 3, LogFirst: 5}, "not_there", 0, 0},
+		{"a place that is right", SetPlaceFacts{Known: true, Place: Position{Seq: 12}, RowNewest: 9, RowCopy: "present", MailboxFirst: 3, LogFirst: 5}, "right", 12, 0},
 		{"unknown", SetPlaceFacts{Known: true, NotKnownHere: true}, "not_known_here", 0, 0},
 		{"unread", SetPlaceFacts{}, "unavailable", 0, 0},
 	} {
@@ -112,7 +117,7 @@ func TestSetPlaceRequiresAgreementWithTheMailbox(t *testing.T) {
 			}
 		})
 	}
-	got := SetPlace(SetPlaceFacts{Known: true, Replaced: true, Place: Position{Seq: 10}, OthersPlace: Position{Seq: 12}, RowNewest: 9, MailboxNewest: 9, RowCopy: "present", MailboxFirst: 3, LogFirst: 5})
+	got := SetPlace(SetPlaceFacts{Known: true, Replaced: true, Place: Position{Seq: 10}, OthersPlace: Position{Seq: 12}, Wrong: true, RowNewest: 9, RowCopy: "present", MailboxFirst: 3, LogFirst: 5})
 	if got.Status != "set" || got.Place.Seq != 2 || got.OthersPlace.Seq != 2 || !got.Gap {
 		t.Fatalf("both places not repaired: %+v", got)
 	}
@@ -150,11 +155,14 @@ func TestSessionBehindNumbersNeedTheCurrentLogIdentity(t *testing.T) {
 		{"unknown log", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ReportReasons(ReportFacts{LogID: "l", SessionLogID: tc.logID, SessionBehindKnown: true, SessionBehind: true, SessionFrom: 9, SessionLagMS: 100, SessionSince: 7})
+			got := ReportReasons(ReportFacts{LogID: "l", SessionLogID: tc.logID, SessionBehindKnown: true, SessionBehind: true, SessionFrom: 9, SessionLagMS: new(int64(100)), SessionSince: 7})
 			if len(got) != 1 || got[0].Code != "session_behind" || got[0].Since == nil || *got[0].Since != 7 {
 				t.Fatalf("behind reason lost its time: %+v", got)
 			}
 			reason := got[0]
+			if unread := ReportReasons(ReportFacts{LogID: "l", SessionLogID: tc.logID, SessionBehindKnown: true, SessionBehind: true, SessionFrom: 9}); len(unread) != 1 || unread[0].LagMS != nil {
+				t.Fatalf("an age that was not read is told: %+v", unread)
+			}
 			if tc.numbers {
 				if reason.LogSeq == nil || *reason.LogSeq != 9 || reason.LagMS == nil || *reason.LagMS != 100 {
 					t.Fatalf("current-log numbers omitted: %+v", reason)
@@ -167,12 +175,24 @@ func TestSessionBehindNumbersNeedTheCurrentLogIdentity(t *testing.T) {
 }
 
 func TestSetPlaceBeforeTheFirstMailboxCopyStartsAtZero(t *testing.T) {
-	got := SetPlace(SetPlaceFacts{Known: true, Replaced: true, Place: Position{9, "l", 9}, OthersPlace: Position{10, "l", 10}, RowNewest: 3, MailboxNewest: 3, RowCopy: "present", MailboxFirst: 1, LogFirst: 5, LogID: "l"})
+	got := SetPlace(SetPlaceFacts{Known: true, Replaced: true, Place: Position{9, "l", 9}, OthersPlace: Position{10, "l", 10}, Wrong: true, RowNewest: 3, RowCopy: "present", MailboxFirst: 1, LogFirst: 5, LogID: "l"})
 	want := Position{LogID: "l"}
 	if got.Status != "set" || got.Place != want || got.OthersPlace != want || !got.Gap {
 		t.Fatalf("first-copy repair: %+v", got)
 	}
 	if _, err := NewStretch("a", "m", 0, got.Place, got.Place, nil, StretchComplete, nil, nil); err != nil {
 		t.Fatalf("repaired place cannot be read: %v", err)
+	}
+}
+
+func TestASessionIsKnownByAnyTraceOfIt(t *testing.T) {
+	t.Parallel()
+	if KnownHere(SessionTraces{}) {
+		t.Fatal("a session without a trace is known")
+	}
+	for _, traces := range []SessionTraces{{Entry: true}, {Copy: true}, {Record: true}, {Row: true}, {Behind: true}, {Moved: true}, {Heard: true}, {Look: true}} {
+		if !KnownHere(traces) {
+			t.Fatalf("a session is not known by %+v", traces)
+		}
 	}
 }

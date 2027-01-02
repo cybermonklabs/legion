@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -152,7 +153,7 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 // A listener that cannot answer whether a session lives is not a listener saying that session
 // ended. The per-session read answers 503 here, as it does while the message bus is silent, and
 // what the attempt records must be the listener's own reason: "no live session " is the prefix a
-// mention's session pin is kept or dropped by (resolveMentionTarget in comment_delivery.go) and
+// mention's session pin is kept or dropped by (resolveMentionTarget in mention_target.go) and
 // the text the dashboard prints, so wording an unanswered read that way would un-name a
 // recipient that never went anywhere and tell a person to stop waiting on it.
 //
@@ -258,6 +259,16 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	}
 }
 
+// strandUntried leaves the intents of comment as a relay does that stopped after it had read the target and
+// before it marked its try.
+func strandUntried(t *testing.T, database *store.Store, comment string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = null where post_id = $1`, comment); err != nil {
+		t.Fatalf("take the mark of the try back: %v", err)
+	}
+	apitest.StrandIntentsOf(t, database, comment)
+}
+
 // A resend of a pending role mention's attempt keeps the holder its create-time resolution pinned:
 // the relay rechecks that pinned session alone when it sends (mentionResolutionFor) - never the role
 // again, so a holder that changed meanwhile is not sent that attempt.
@@ -285,7 +296,7 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 		`, comment.ID); err != nil {
 			t.Fatalf("restore the pending role delivery: %v", err)
 		}
-		apitest.StrandIntentsOf(t, database, comment.ID)
+		strandUntried(t, database, comment.ID)
 	}
 
 	registry.update(func(state *roleMentionRegistry) { state.holder, state.sent, state.sessionReads = "s2", nil, 0 })
@@ -578,7 +589,7 @@ func TestAResentUnresolvedMentionKeepsTheOriginalError(t *testing.T) {
 	}
 	roleAvailable = true
 	sends = 0
-	apitest.StrandIntentsOf(t, database, comment.ID)
+	strandUntried(t, database, comment.ID)
 	settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
 		t.Fatalf("the comment's attempts = %#v, want its one", settled)

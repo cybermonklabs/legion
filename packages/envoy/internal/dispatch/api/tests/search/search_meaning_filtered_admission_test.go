@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,10 +24,10 @@ const filteredSmall = "FSMALL"
 
 type filteredAdmissionKey struct{}
 
-type filteredAdmissionHook func(ctx context.Context, seen core.MeaningItemSeenForTest) []string
+type filteredAdmissionHook func(ctx context.Context, seen core.MeaningItemSeen) []string
 
 type filteredGate struct {
-	arrived chan core.MeaningItemSeenForTest
+	arrived chan core.MeaningItemSeen
 	holding chan struct{}
 	ended   chan struct{}
 	proceed chan struct{}
@@ -37,14 +38,14 @@ type filteredGate struct {
 
 func newFilteredGate(t *testing.T) *filteredGate {
 	t.Helper()
-	g := &filteredGate{arrived: make(chan core.MeaningItemSeenForTest, 1), holding: make(chan struct{}), ended: make(chan struct{}), proceed: make(chan struct{})}
+	g := &filteredGate{arrived: make(chan core.MeaningItemSeen, 1), holding: make(chan struct{}), ended: make(chan struct{}), proceed: make(chan struct{})}
 	g.open = sync.OnceFunc(func() { close(g.proceed) })
 	g.end = sync.OnceFunc(func() { close(g.ended) })
 	testcleanup.Add(t, g.open)
 	return g
 }
 
-func (g *filteredGate) hold(ctx context.Context, seen core.MeaningItemSeenForTest) {
+func (g *filteredGate) hold(ctx context.Context, seen core.MeaningItemSeen) {
 	first := false
 	g.taken.Do(func() { first = true })
 	if !first {
@@ -70,11 +71,11 @@ func (g *filteredGate) awaitHolding() {
 }
 
 func filteredCleanupHook(gate *filteredGate, injected string) filteredAdmissionHook {
-	return func(ctx context.Context, seen core.MeaningItemSeenForTest) []string {
-		if core.MeaningItemSeenFilteredForTest(&seen) != core.MeaningFilteredCodeForTest {
+	return func(ctx context.Context, seen core.MeaningItemSeen) []string {
+		if core.MeaningItemSeenFilteredForTest(&seen) != searchkit.MeaningFilteredCodeForTest {
 			return nil
 		}
-		if core.MeaningItemSeenRoleForTest(&seen) != core.MeaningConn0ForTest {
+		if core.MeaningItemSeenRoleForTest(&seen) != searchkit.MeaningConn0ForTest {
 			gate.hold(ctx, seen)
 			return nil
 		}
@@ -96,17 +97,17 @@ func filteredCleanupHook(gate *filteredGate, injected string) filteredAdmissionH
 func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 	t.Parallel()
 	w := newFilteredWorld(t)
-	w.served.MeaningQueueHelpers = 1
+	w.served.Hooks.MeaningQueueHelpers = 1
 	w.served.MeaningArmsAcquire = time.Minute
 	var passEnds atomic.Int64
-	recorded := w.served.MeaningFilteredSeen
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
-		if core.MeaningFilteredEventPathForTest(&event) == core.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
+	recorded := w.served.Hooks.MeaningFilteredSeen
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEvent) {
+		if core.MeaningFilteredEventPathForTest(&event) == searchkit.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
 			passEnds.Add(1)
 		}
 		recorded(event)
 	}
-	w.served.BeforeMeaningItem = func(ctx context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(ctx context.Context, seen core.MeaningItemSeen) []string {
 		if hook, ok := ctx.Value(filteredAdmissionKey{}).(filteredAdmissionHook); ok {
 			return hook(ctx, seen)
 		}
@@ -127,7 +128,7 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 		t.Helper()
 		got := w.search(t, every("document"))
 		w.requireAnswer(t, got, w.exactCodeAnswer("document", "", author), "")
-		requireFilteredPass(t, got, "document", core.MeaningFilteredCompleteForTest)
+		requireFilteredPass(t, got, "document", core.MeaningFilteredComplete)
 	}
 	await := func(t *testing.T, running *filteredRunning) filteredRan {
 		t.Helper()
@@ -136,9 +137,9 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 	if !t.Run("held across document and comment slices until it completes", func(t *testing.T) {
 		documents, comments := newFilteredGate(t), newFilteredGate(t)
 		first := w.prepare(t, every("document+comment"))
-		w.launch(context.WithValue(t.Context(), filteredAdmissionKey{}, filteredAdmissionHook(func(ctx context.Context, seen core.MeaningItemSeenForTest) []string {
+		w.launch(context.WithValue(t.Context(), filteredAdmissionKey{}, filteredAdmissionHook(func(ctx context.Context, seen core.MeaningItemSeen) []string {
 			switch {
-			case core.MeaningItemSeenFilteredForTest(&seen) != core.MeaningFilteredCodeForTest:
+			case core.MeaningItemSeenFilteredForTest(&seen) != searchkit.MeaningFilteredCodeForTest:
 			case core.MeaningItemSeenGraphForTest(&seen) == "document":
 				documents.hold(ctx, seen)
 			case core.MeaningItemSeenGraphForTest(&seen) == "comment":
@@ -168,11 +169,11 @@ func TestFilteredSearchAdmissionCoversBothKindsAndReleases(t *testing.T) {
 		for _, kind := range filteredKinds {
 			var ended []string
 			for _, step := range got.record.Steps {
-				if step.Name == core.SearchStepFilteredPassForTest && step.Path == kind {
+				if step.Name == searchkit.SearchStepFilteredPassForTest && step.Path == kind {
 					ended = append(ended, step.Outcome)
 				}
 			}
-			if core.Deref(got.record.Degraded) != "" || !slices.Equal(ended, []string{core.MeaningFilteredCompleteForTest.String()}) {
+			if core.Deref(got.record.Degraded) != "" || !slices.Equal(ended, []string{core.MeaningFilteredComplete.String()}) {
 				t.Errorf("%s's record holds degraded %q and the %s passes %v, want no mark and one complete pass", got.what, core.Deref(got.record.Degraded), kind, ended)
 			}
 		}
@@ -244,14 +245,14 @@ func requireFilteredRefused(t *testing.T, w *filteredWorld, passEnds *atomic.Int
 		if want := w.walkAnswer(of.kind, of.project, of.filter); !slices.Equal(got.named, want) {
 			t.Errorf("%s beside the holder answered\n  %v\nwant its first-search walks'\n  %v", got.what, got.named, want)
 		}
-		passed := slices.ContainsFunc(got.record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepFilteredPassForTest })
+		passed := slices.ContainsFunc(got.record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepFilteredPassForTest })
 		if got.answer.Degraded != contracts.SearchDegradedMeaningPartial || core.Deref(got.record.Degraded) != contracts.SearchDegradedMeaningPartial ||
-			core.Deref(got.record.DegradedCause) != core.SearchCauseFilterBudget || passed {
+			core.Deref(got.record.DegradedCause) != searchkit.SearchCauseFilterBudget || passed {
 			t.Errorf("%s beside the holder answered degraded %q, its record %q with cause %q and a filtered_pass step %t; want meaning_partial, filter_budget and none",
 				got.what, got.answer.Degraded, core.Deref(got.record.Degraded), core.Deref(got.record.DegradedCause), passed)
 		}
 	}
-	requireSearchDegradedCountChange(t, w.registry, before, contracts.SearchDegradedMeaningPartial, core.SearchCauseFilterBudget, int64(len(ofs)))
+	requireSearchDegradedCountChange(t, w.registry, before, contracts.SearchDegradedMeaningPartial, searchkit.SearchCauseFilterBudget, int64(len(ofs)))
 }
 
 func writeFilteredSmall(t *testing.T, w *filteredWorld) model.Viewer {

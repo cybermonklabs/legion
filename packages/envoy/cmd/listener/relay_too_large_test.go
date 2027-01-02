@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -225,7 +226,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		requireFrames(t, standIn.receive(t, 1), fence)
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
+		previous := rig.ownerOf(t, sessionID)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+		awaitEnded(t, previous)
 		after, _ := rig.storeEvent(t, agent)
 
 		requireEventuallyDelivered(t, standIn, after, listenerWaitBound(t))
@@ -337,9 +340,10 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 // A notice of a message with a holder epoch names it on every send, a redelivery included, until an
 // edge socket answers that the notice is not the one it builds (notice_not_canonical): from then on,
 // after a restart of the relay too, it sends the message's notice as a build before the epoch makes
-// it. A session's own nak and
-// an edge that could not read the stream each have it sent again with its epoch. Control: a relay
-// that leaves the epoch out on each delivery after the first fails those two rows.
+// it. A session's own nak and an edge that could not read the stream each have it sent again with its epoch, and so does a
+// session's own nak that carries the edge's marks, since only a reply on the edge's subjects is an
+// edge's answer (relayAnswerOf). Controls: a relay that leaves the epoch out on each delivery after
+// the first fails those three rows, and one that reads the marks on any reply subject the last.
 func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 	t.Parallel()
 	const epoch = 7
@@ -357,22 +361,30 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 	for _, row := range []struct {
 		name, sessionID string
 		refuse          func(*sessionStandIn, relayedFrame)
-		older           bool
+		edge, older     bool
 		role, scope     string
 	}{
 		{"a session's nak", "ses_notice_epoch_naked",
 			func(standIn *sessionStandIn, frame relayedFrame) {
 				standIn.reply(frame, bus.RelayReplyNak)
-			}, false, "", ""},
-		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), false, "", ""},
-		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true, "", ""},
-		{"such an edge, and a role frame whose role and origin name a project", "ses_notice_epoch_refused_role", edgeAnswers(withheldNoticeNotCanonical), true, "PRIV.notice-epoch", ""},
-		{"such an edge, and a role frame whose origin alone names a project", "ses_notice_epoch_refused_scope", edgeAnswers(withheldNoticeNotCanonical), true, "notice-epoch", contracts.RoleTopicPrefix + "PRIV.notice-epoch"},
+			}, false, false, "", ""},
+		{"a session's nak with that edge's marks", "ses_notice_epoch_marked", edgeAnswers(withheldNoticeNotCanonical), false, false, "", ""},
+		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), true, false, "", ""},
+		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true, true, "", ""},
+		{"such an edge, and a role frame whose role and origin name a project", "ses_notice_epoch_refused_role", edgeAnswers(withheldNoticeNotCanonical), true, true, "PRIV.notice-epoch", ""},
+		{"such an edge, and a role frame whose origin alone names a project", "ses_notice_epoch_refused_scope", edgeAnswers(withheldNoticeNotCanonical), true, true, "notice-epoch", contracts.RoleTopicPrefix + "PRIV.notice-epoch"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			window := newNoticeAckWindow(t)
-			rig, _ := newRelayRigOnFakeClock(t, window.configure, shortenEdgeNakLadder)
+			var grant *edgeGrant
+			if row.edge {
+				grant = testEdgeGrant(t, metrics.New())
+			}
+			rig, _ := newRelayRigUnownedOnFakeClockAs(t, grant)
+			window.configure(rig.relays)
+			shortenEdgeNakLadder(rig.relays)
+			rig.relays.setOwned(endlessTerm())
 			agent := contracts.LegacyAgentSubject(row.sessionID)
 			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
 			rig.subscribe(t, consumerRegistration(row.sessionID, "epoch-1"))
@@ -445,7 +457,7 @@ func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
 	first := standIn.receive(t, 1)[0]
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	requireWholeRelayHandOver(t, rig, sessionID, 1)
 	pull := openNextOwnerPull(t, rig.consumers, sessionID)
 	defer pull.Stop()
@@ -454,8 +466,9 @@ func TestAHandedOverNoticeNamesItsHolderEpoch(t *testing.T) {
 	if err != nil || msg.StreamSeq != first.seq || msg.Delivered != 2 {
 		t.Fatalf("UNKNOWN: the next relay was delivered sequence %d (delivery %d), %v; want %d as delivery 2, so the test tests nothing", msg.StreamSeq, msg.Delivered, err, first.seq)
 	}
-	frame := &relayFrame{reply: bus.SessionReplySubject(rig.relays.inbox, sessionID), streamID: rig.streamID(t)}
-	if err := rig.relays.sendFrame(ctx, &relayRun{sessionID: sessionID}, msg, frame); err != nil {
+	run := &relayRun{sessionID: sessionID}
+	frame := &relayFrame{run: run, reply: bus.SessionReplySubject(rig.relays.inbox, sessionID), streamID: rig.streamID(t), whole: &relayToken{}}
+	if _, err := rig.relays.sendFrame(ctx, run, msg, frame, nil); err != nil {
 		t.Fatalf("send the handed-over message: %v", err)
 	}
 	again := standIn.receive(t, 1)[0]
@@ -474,7 +487,7 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	const sessionID = "ses_too_large_unsendable"
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
@@ -527,10 +540,246 @@ func TestANoticeThatCannotBeSentLeavesTheMessageUnacknowledged(t *testing.T) {
 		Subject: bus.DeliverSubject(sessionID),
 		Header:  natsgo.Header{bus.RelayHeaderStreamSeq: []string{"0"}},
 		Data:    marshalListenerEnvelope(t, marker),
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("publish the marker on the relay's own connection: %v", err)
 	}
 	standIn.noneBefore(t, marker)
+}
+
+type unmarkedNoticeRig struct {
+	*outcomeRig
+	standIn   *sessionStandIn
+	sessionID string
+	seq       uint64
+	first     relayedFrame
+}
+
+func newUnmarkedNoticeRig(t *testing.T, sessionID string) unmarkedNoticeRig {
+	t.Helper()
+	agent := contracts.LegacyAgentSubject(sessionID)
+	item := listenerTestEnvelope(agent, "relay-too-large-"+id.New())
+	item.PayloadSummary = strings.Repeat("s", 4096)
+	data := marshalListenerEnvelope(t, item)
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	streamID, next := nextStreamSeq(t, client)
+	plainWidest, markedNarrowest := frameHeaderBounds(agent, next, streamID)
+	var limit int64
+	for range 2 {
+		bare, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: next, Subject: agent, Data: data}, streamID, int64(len(data))+plainWidest, limit, relayNoticeTestIssuedAt).bareNotice()
+		if err != nil {
+			t.Fatalf("build the message's bare notice: %v", err)
+		}
+		limit = int64(len(bare.data)) + (plainWidest+markedNarrowest)/2
+	}
+	rig := cappedNoticeRig(t, client, url, limit)
+	rig.relays.setOwned(endlessTerm())
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.register(t, sessionID)
+
+	seq, plain, marked := storeFramed(t, client, agent, streamID, data)
+	msg := bus.SessionMessage{StreamSeq: seq, Subject: agent, Data: data}
+	_, _, plainErr := newTooLargeMessage(msg, streamID, int64(len(data))+plain, limit, relayNoticeTestIssuedAt).fitting(limit - plain)
+	_, _, markedErr := newTooLargeMessage(msg, streamID, int64(len(data))+marked, limit, relayNoticeTestIssuedAt).fitting(limit - marked)
+	if int64(len(data))+plain <= limit || plainErr != nil || !errors.Is(markedErr, errRelayNoticeTooLarge) {
+		t.Fatalf("UNKNOWN: against %d bytes the message's %d bytes under %d header bytes, or %d with the gap mark, have a notice whose unmarked frame says %v and marked frame %v: want the message's frame too large, its notice fitting unmarked and not marked",
+			limit, len(data), plain, marked, plainErr, markedErr)
+	}
+	first := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{first}, noticeEventOf(t, rig.relayRig, seq))
+	return unmarkedNoticeRig{outcomeRig: rig, standIn: standIn, sessionID: sessionID, seq: seq, first: first}
+}
+
+func (r unmarkedNoticeRig) requireLateDoneCounted(t *testing.T) {
+	t.Helper()
+	fenceID := r.sessionID + "_fence"
+	r.standIn.reply(r.first, bus.RelayReplyDone)
+	fenceIn := startSessionStandInOn(t, r.standIn.conn, fenceID, nil)
+	r.register(t, fenceID)
+	fenceItem, fenceSeq := r.storeEvent(t, contracts.LegacyAgentSubject(fenceID))
+	fence := fenceIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{fence}, fenceItem)
+	fenceIn.reply(fence, bus.RelayReplyDone)
+	awaitAcked(t, r.consumers, fenceID, fenceSeq)
+	requireCounts(t, r.met, outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1, doneOutcome: 1})
+	if view, _ := r.relayOf(r.sessionID); slices.Contains(view.identities, r.seq) {
+		t.Fatalf("after the done to the earlier notice the relay's record holds the message at %d among %v, want it settled", r.seq, view.identities)
+	}
+}
+
+// Notices that cannot be sent leave the reply tokens of an earlier notice the session holds among
+// the four a forget keeps of a message (relayForgottenTokensKept): a failed publish keeps neither
+// its frame's token nor its notice's (framePublishFailed marks the frame unsent, noticeUnsent), so
+// after four failed notices the session's done to the earlier one counts the message's refusal
+// under too_large once and settles the message in the relay's record. Four, because the earlier
+// frame's token and its notice's are the oldest two kept: keeping each failed frame's token would
+// push out the notice's at the fourth failure, and keeping each failed frame's and notice's tokens
+// at the second.
+//
+// The relay's connection takes frames of up to limit bytes, which leaves the message's bare notice
+// room in a frame without a gap mark, whatever the width of the stored time the frame carries, and
+// none in a frame with a repository gap mark. The first notice goes out unmarked, and the session
+// answers it received. The relay then owes the session a repository gap mark (owedRepositoryGap),
+// and a registration of a new delivery epoch hands the run over, which forgets the notice's two
+// tokens; the next run meets the message under the mark, so its notice does not fit, nor do those
+// of its three retries. A second session's frame, answered done on the same connection after the
+// late done, shows the relay read that done; that session registers only then, so no deadline of
+// its registration is among the controlled clock's timers the row waits for.
+func TestAnEarlierNoticesLateDoneCountsAfterFourNoticesThatCannotBeSent(t *testing.T) {
+	t.Parallel()
+	r := newUnmarkedNoticeRig(t, "ses_too_large_failed_notices")
+	r.standIn.reply(r.first, bus.RelayReplyReceived)
+
+	oweRepositoryGap(r.relays, r.sessionID)
+	r.subscribe(t, consumerRegistration(r.sessionID, "epoch-2"))
+	retry := relayRetryFirst
+	for failed := 1; failed <= 4; failed++ {
+		awaitNoticeRefusals(t, r.relayRig, r.sessionID, failed)
+		at := r.fake.Now().Add(retry)
+		r.fake.AwaitArmedAt(t, fmt.Sprintf("the relay's retry after failed publish %d", failed), at)
+		if failed < 4 {
+			r.fake.Set(at)
+		}
+		retry *= 2
+	}
+	r.requireLateDoneCounted(t)
+}
+
+// A pause probe whose notice cannot be sent keeps the reply token of the earlier notice the
+// session holds: that notice reached the session, so sendFrame drops a notice token at the failure
+// only where it registered that token for the probe's own copy (noticeUnsent, fresh), and the
+// forget of the rewind that follows keeps the earlier notice's token, through which the session's
+// late done counts the message's refusal under too_large once and settles the message.
+//
+// The relay's connection is the row above's. The first notice goes out unmarked, and the session
+// leaves it unanswered, so the relay pauses on it. The relay then owes the session a repository gap
+// mark, and the probe at the end of the pause backoff resends the message under the mark
+// (probeNATS): neither its frame nor its notice fits, so the probe rewinds (relayRewindSendFailed).
+// The pass after the rewind fails the same way and waits out its retry. The second session of the
+// row above registers after the late done here too. Control: a failed notice that drops its frame's
+// notice token whether or not it registered it.
+func TestAProbeWhoseNoticeCannotBeSentKeepsTheTokenOfTheNoticeTheSessionHolds(t *testing.T) {
+	t.Parallel()
+	r := newUnmarkedNoticeRig(t, "ses_too_large_probe_held_notice")
+	awaitSessionConsumerStored(t, r.harness.client.Conn, r.sessionID)
+	expireReceiptWait(t, r.fake)
+	backoff := r.fake.Now().Add(relayPauseFirst)
+	r.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	oweRepositoryGap(r.relays, r.sessionID)
+	r.fake.Set(backoff)
+	awaitNoticeRefusals(t, r.relayRig, r.sessionID, 1)
+	r.fake.AwaitArmedAt(t, "the relay's retry after the pass after the rewind failed", r.fake.Now().Add(relayRetryFirst))
+	requireRewinds(t, r.relayRig, r.sessionID, relayRewindSendFailed.String())
+	r.requireLateDoneCounted(t)
+}
+
+// A pause probe whose notice cannot be sent leaves no reply token of that notice kept: the notice
+// reached no session, so sendFrame drops the token it registered for it when its publish fails
+// (noticeUnsent), and the forget of the rewind that follows keeps the token of the whole frame
+// the session did receive and none of the notice's.
+//
+// The session leaves the message's whole frame unanswered, so the relay pauses on it. The server's
+// max payload then falls below the notice's headers, and the probe at the end of the pause backoff
+// resends the message (probeNATS): neither its frame nor its notice fits, so the probe rewinds
+// (relayRewindSendFailed), and the rewind's forget names the message. The pass after the rewind
+// fails the same way and waits out its retry, so the relay's token maps hold still when the row
+// reads them.
+func TestAProbeWhoseNoticeCannotBeSentKeepsNoTokenOfTheNotice(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_too_large_probe_notice"
+	rig := newNoticeOutcomeRig(t, newNoticeAckWindow(t), nil)
+	limit := limitFrames(rig.relays)
+	_, lines := withRelayLog(t, rig)
+	rig.relays.setOwned(endlessTerm())
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.register(t, sessionID)
+
+	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	whole := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{whole}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	expireReceiptWait(t, rig.fake)
+	backoff := rig.fake.Now().Add(relayPauseFirst)
+	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	limit.Store(1)
+	rig.fake.Set(backoff)
+
+	forgets := awaitRelayRecords(t, lines, relayEventForget, map[string]any{"session_id": sessionID}, 1)
+	if forgets[0]["cause"] != string(relayForgetPause) || !slices.Equal(recordSeqs(t, forgets[0]), []uint64{seq}) {
+		t.Fatalf("the rewind wrote the forget record %v, want cause pause naming %d", forgets[0], seq)
+	}
+	awaitNoticeRefusals(t, rig.relayRig, sessionID, 1)
+	rig.fake.AwaitArmedAt(t, "the relay's retry after the pass after the rewind failed", rig.fake.Now().Add(relayRetryFirst))
+	requireRewinds(t, rig.relayRig, sessionID, relayRewindSendFailed.String())
+	if live, kept := rig.tokenHeld(whole); live || !kept {
+		t.Fatalf("after the rewind the whole frame's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+	}
+	rig.relays.framesMu.Lock()
+	var kept, mapped []string
+	for token, receipt := range rig.relays.forgotten {
+		if receipt.notice && receipt.identity != nil && receipt.identity.key.seq == seq {
+			kept = append(kept, token)
+		}
+	}
+	for notice, frameToken := range rig.relays.noticeFrames {
+		if frame := rig.relays.frames[frameToken]; frame == nil || frame.streamSeq == seq {
+			mapped = append(mapped, notice)
+		}
+	}
+	rig.relays.framesMu.Unlock()
+	if len(kept) != 0 || len(mapped) != 0 {
+		t.Fatalf("after the rewind the relay keeps the notice tokens %v of the message at %d and maps the notice tokens %v to frames of it, want none: the probe's notice reached no session", kept, seq, mapped)
+	}
+}
+
+func frameHeaderBytes(subject string, seq uint64, streamID string, storedAt time.Time, marked bool) int64 {
+	return int64(bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, seq, streamID, 1, storedAt, marked, bus.RelayGapRepositoryWithheld)}))
+}
+
+func frameHeaderBounds(subject string, seq uint64, streamID string) (plainWidest, markedNarrowest int64) {
+	return frameHeaderBytes(subject, seq, streamID, time.Date(2026, time.January, 1, 0, 0, 0, 123456789, time.UTC), false),
+		frameHeaderBytes(subject, seq, streamID, time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
+}
+
+func nextStreamSeq(t *testing.T, client *bus.Client) (string, uint64) {
+	t.Helper()
+	streamID, last, err := client.StreamIDAndLastSequence(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	return streamID, last + 1
+}
+
+func cappedNoticeRig(t *testing.T, client *bus.Client, url string, limit int64) *outcomeRig {
+	t.Helper()
+	consumers := newSessionConsumerRigWithConnections(t, client, url, url, nil, []bus.ConnectOption{bus.WithMaxPayloadCap(limit)})
+	rig := outcomeRigOver(relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))
+	newNoticeAckWindow(t).configure(rig.relays)
+	return rig
+}
+
+func storeFramed(t *testing.T, client *bus.Client, subject, streamID string, data []byte) (seq uint64, plain, marked int64) {
+	t.Helper()
+	ack, err := client.JS().Publish(subject, data)
+	if err != nil {
+		t.Fatalf("store the message on %s: %v", subject, err)
+	}
+	stored, err := client.JS().GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		t.Fatalf("read the message at stream sequence %d: %v", ack.Sequence, err)
+	}
+	return ack.Sequence, frameHeaderBytes(subject, ack.Sequence, streamID, stored.Time, false), frameHeaderBytes(subject, ack.Sequence, streamID, stored.Time, true)
+}
+
+func awaitNoticeRefusals(t *testing.T, rig *relayRig, sessionID string, n int) {
+	t.Helper()
+	lines := testwait.Until(t, fmt.Sprintf("the relay to fail its publish of the message %d times", n), func() ([]map[string]any, bool) {
+		lines := rig.logLines(t, "session relay could not publish a frame; restarting at the ack floor", sessionID)
+		return lines, len(lines) >= n
+	})
+	if text, _ := lines[n-1]["error"].(string); !strings.Contains(text, errRelayNoticeTooLarge.Error()) {
+		t.Fatalf("failed publish %d of the message says %q, want the refusal of its notice under the gap mark (%q)", n, text, errRelayNoticeTooLarge)
+	}
 }
 
 func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T) {
@@ -566,7 +815,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		registerPastItsStart(t, rig, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 		banded, bandSeq := storeSized(t, rig, agent, maxPayload)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 		first, _ := rig.storeEvent(t, agent)
 		second, lastSeq := rig.storeEvent(t, agent)
 
@@ -589,7 +838,12 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 
 func registerPastItsStart(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
-	start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	registerPastItsStartAs(t, rig, consumerRegistration(sessionID, "epoch-1"))
+}
+
+func registerPastItsStartAs(t *testing.T, rig *relayRig, registration string) {
+	t.Helper()
+	start := rig.subscribe(t, registration)
 	if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
 		t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
 	}
@@ -773,6 +1027,35 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 		t.Fatalf("a role send one byte past that: status %d, want 413 naming the relay frame and the server's max payload; body %.300s", refused.Code, refused.Body.String())
 	}
 	rig.noneThroughMarker(t, standIn, holder)
+}
+
+// A frame whose publish failed reached no session, so the relay keeps none of its reply tokens
+// (framePublishFailed), but it still holds the message the consumer delivered for it: a hand-over
+// that follows, as when the run's cancellation is what failed the publish, gives that message back
+// with the run's other frames (release), so the next owner does not wait out the acknowledgement
+// wait for it. Control: a failed publish that drops the frame from the run's outstanding frames
+// gives nothing back.
+func TestAFrameWhosePublishFailedIsGivenBackAtTheHandOver(t *testing.T) {
+	t.Parallel()
+	const token, seq = "failed", 7
+	rig := newFloorRig(time.Unix(1, 0))
+	acker := &countingAcker{}
+	frame := &relayFrame{run: rig.run, acker: acker, streamID: floorStream, streamSeq: seq, relay: rig.run.relay, whole: &relayToken{name: token}}
+	rig.relays.framesMu.Lock()
+	rig.relays.frames = map[string]*relayFrame{token: frame}
+	rig.run.outstanding = map[string]*relayFrame{token: frame}
+	rig.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
+	rig.relays.framesMu.Unlock()
+
+	rig.relays.framePublishFailed(frame)
+	left := rig.relays.takeLeft(rig.run)
+	returned, err := rig.relays.release(rig.run.sessionID, rig.relays.forget(rig.run, relayForgetHandOver), left)
+	if err != nil || returned != 1 || acker.naks.Load() != 1 {
+		t.Fatalf("the hand-over after the failed publish gave back %d messages (%d naks, error %v), want the failed frame's message", returned, acker.naks.Load(), err)
+	}
+	if _, kept := rig.relays.forgotten[token]; kept {
+		t.Fatalf("the relay kept the reply token %s of a frame that reached no session", token)
+	}
 }
 
 // A role frame too large to publish reaches its holder as the relay's notice, and the notice

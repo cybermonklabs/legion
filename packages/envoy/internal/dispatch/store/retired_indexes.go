@@ -21,9 +21,11 @@ type retiredIndex struct {
 	replacementDefinition string
 	definition            string
 	build                 string
-	droppedBy             string
 	meaningGraph          bool
+	olderUpkeep           bool
 }
+
+const graphTuplesRepeatKey = `CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (source_event, ((md5((((((((((((((((octet_length(from_kind))::text || ' '::text) || (octet_length(from_id))::text) || ' '::text) || (octet_length(kind))::text) || ' '::text) || (octet_length(to_kind))::text) || ' '::text) || (asserted)::text) || ' '::text) || from_kind) || from_id) || kind) || to_kind) || to_id)))::uuid)) WHERE (source_event <> 0)`
 
 var retiredIndexes = []retiredIndex{{
 	schema:     "public",
@@ -37,28 +39,24 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_window_embedded",
 	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
 	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
-	droppedBy:  "20261124011837_drop_embeddings_window_embedded",
 }, {
 	schema:     "public",
 	table:      "embeddings",
 	name:       "embeddings_window_unembedded",
 	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
 	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
-	droppedBy:  "20261124011838_drop_embeddings_window_unembedded",
 }, {
 	schema:     "public",
 	table:      "delivery_run_jobs",
 	name:       "delivery_run_jobs_failed",
 	definition: "CREATE INDEX %I ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text)",
 	build:      "(repo, run_id) where conclusion = 'failure'",
-	droppedBy:  "20261211125128_drop_delivery_run_jobs_failed",
 }, {
 	schema:     "public",
 	table:      "issues",
 	name:       "issues_in_flight",
 	definition: "CREATE INDEX %I ON public.issues USING btree (key) WHERE ((closed_at IS NULL) AND (status = ANY (ARRAY['in_progress'::text, 'testing'::text, 'needs_review'::text, 'retro'::text])))",
 	build:      "(key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')",
-	droppedBy:  "20261207080201_drop_issues_in_flight",
 }, {
 	schema:                "public",
 	table:                 "user_threads",
@@ -75,6 +73,58 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)",
 	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
 	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
+}, {
+	schema:                "public",
+	table:                 "issues",
+	name:                  "issues_rank_order",
+	replacement:           "issues_rank_list_order",
+	replacementDefinition: `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C") INCLUDE (project_key, status)`,
+	definition:            `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C")`,
+	build:                 `(rank, created_at, key collate "C")`,
+}, {
+	schema:                "public",
+	table:                 "graph_tuples",
+	name:                  "graph_tuples_once",
+	replacement:           "graph_tuples_repeat_key",
+	replacementDefinition: graphTuplesRepeatKey,
+	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, source_event, asserted) WHERE ((to_kind <> 'value'::text) AND (source_event <> 0))",
+	build:                 "(from_kind, from_id, kind, to_kind, to_id, source_event, asserted) where to_kind <> 'value' and source_event <> 0",
+}, {
+	schema:                "public",
+	table:                 "graph_tuples",
+	name:                  "graph_tuples_value_once",
+	replacement:           "graph_tuples_repeat_key",
+	replacementDefinition: graphTuplesRepeatKey,
+	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, md5(to_id), source_event, asserted) WHERE ((to_kind = 'value'::text) AND (source_event <> 0))",
+	build:                 "(from_kind, from_id, kind, md5(to_id), source_event, asserted) where to_kind = 'value' and source_event <> 0",
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_pending",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (next_attempt_at, kind, id) WHERE ((embedded_hash IS DISTINCT FROM content_hash) AND (NOT dead))",
+	build:       "(next_attempt_at, kind, id) where embedded_hash is distinct from content_hash and not dead",
+	olderUpkeep: true,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_window_unembedded_since",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
+	build:       "(kind, dead, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
+	olderUpkeep: true,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_window_embedded_since",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, model, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
+	build:       "(kind, dead, model, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
+	olderUpkeep: true,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_dead_model",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (dead_model) WHERE ((kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text])) AND dead)",
+	build:       "(dead_model) where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead",
+	olderUpkeep: true,
 }}
 
 type retiredPartitionIndex struct {
@@ -135,6 +185,10 @@ func RetiredIndexes() []string {
 	return names
 }
 
+func retiredUpkeepIndexes() []retiredIndex {
+	return slices.DeleteFunc(slices.Clone(retiredIndexes), func(index retiredIndex) bool { return !index.olderUpkeep })
+}
+
 func IndexRetired(qualifiedName string) bool {
 	if slices.Contains(RetiredIndexes(), qualifiedName) {
 		return true
@@ -158,22 +212,26 @@ var ErrIndexRetirementHeld = errors.New("another session holds the index retirem
 
 var ErrIndexRetirementDeferred = errors.New("the retirement of an index is deferred to a later try")
 
-// ErrIndexRetirementBehindBuild is the ErrIndexRetirementDeferred of a retirement that waits for a
-// session holding another index build's key. That wait ends with the build, which can take hours, so
-// it needs no one's attention; the other deferrals can.
+// ErrIndexRetirementBehindBuild is the ErrIndexRetirementDeferred of a retirement that waits for an
+// index build alone: a session holds another index build's key, or the build of a replacement is
+// declared in index_build_declarations and no other index stands under its name. That wait ends with
+// the build, which can take hours, so it needs no one's attention; the other deferrals can.
 var ErrIndexRetirementBehindBuild = fmt.Errorf("%w, after another index build", ErrIndexRetirementDeferred)
 
 const deleteRetiredDeclarationsSQL = `delete from public.index_build_declarations d
 	using unnest($1::text[], $2::text[]) r (schema, index_name)
 	where d.schema = r.schema and d.index_name = r.index_name`
 
-func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(retiredIndexes) }
+func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(slices.Clone(retiredIndexes)) }
 
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
 // (RetiredIndexes), keyed by each one's schema and name, and then drops each of
 // those indexes that stands, with the leftovers of its concurrent rebuilds, under
-// IndexRetirementLockKey (store/README.md, "Retired indexes"). It answers each index it dropped, as
-// schema.name.
+// IndexRetirementLockKey (store/README.md, "Retired indexes"). An index that waits for its
+// replacement holds back no other, and the error at the end names each such wait; every other
+// deferral ends the round, and hides no wait that a build does not end. It answers each index it
+// dropped, as schema.name. It leaves the older search upkeep's indexes, which coverage reads until
+// the database switches, to RetireSearchUpkeep.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
 	retired := s.retiredIndexes()
 	schemas, names := make([]string, len(retired)), make([]string, len(retired))
@@ -183,7 +241,8 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	if _, err := s.Pool.Exec(ctx, deleteRetiredDeclarationsSQL, schemas, names); err != nil {
 		return nil, fmt.Errorf("delete the declarations of the retired indexes: %w", err)
 	}
-	owed, err := s.indexRetirementOwed(ctx)
+	retired = slices.DeleteFunc(retired, func(index retiredIndex) bool { return index.olderUpkeep })
+	owed, err := s.indexRetirementOwed(ctx, retired)
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -194,25 +253,69 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	defer func() {
 		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
 	}()
-	conn := pooled.Conn()
-	locking := s.locking
-	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
-	retiring := s.retiredIndexes()
 	for _, index := range retiredPartitionIndexes {
-		owed, err := index.owed(ctx, conn.Query)
+		owed, err := index.owed(ctx, pooled.Conn().Query)
 		if err != nil {
 			return nil, err
 		}
-		retiring = append(retiring, owed...)
+		retired = append(retired, owed...)
 	}
-	for _, index := range retiring {
+	return s.retireIndexesOn(ctx, pooled.Conn(), retired)
+}
+
+func (s *Store) retireIndexesOn(ctx context.Context, conn *pgx.Conn, retired []retiredIndex) (dropped []string, err error) {
+	locking := s.locking
+	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
+	var waits replacementWaits
+	for _, index := range retired {
 		gone, err := s.retireIndex(ctx, conn, locking, index)
 		dropped = append(dropped, gone...)
+		var wait replacementWait
+		if errors.As(err, &wait) {
+			waits = append(waits, wait)
+			continue
+		}
+		if len(waits) != 0 && errors.Is(err, ErrIndexRetirementBehindBuild) && !errors.Is(waits, ErrIndexRetirementBehindBuild) {
+			return dropped, fmt.Errorf("%w; %v", waits, err)
+		}
 		if err != nil {
 			return dropped, backgroundGiveWay(err)
 		}
 	}
+	if len(waits) != 0 {
+		return dropped, waits
+	}
 	return dropped, nil
+}
+
+type replacementWait struct {
+	index, replacement string
+	owed               bool
+}
+
+func (w replacementWait) Error() string { return replacementWaits{w}.Error() }
+
+func (w replacementWait) Unwrap() error { return replacementWaits{w}.Unwrap() }
+
+type replacementWaits []replacementWait
+
+func (w replacementWaits) Error() string {
+	each := make([]string, len(w))
+	for i, wait := range w {
+		until := "to match its definition and be valid, ready and live"
+		if wait.owed {
+			until = "whose build is owed"
+		}
+		each[i] = fmt.Sprintf("%s waits for its replacement %s %s", wait.index, wait.replacement, until)
+	}
+	return fmt.Sprintf("%v: %s", w.Unwrap(), strings.Join(each, "; "))
+}
+
+func (w replacementWaits) Unwrap() error {
+	if slices.ContainsFunc(w, func(wait replacementWait) bool { return !wait.owed }) {
+		return ErrIndexRetirementDeferred
+	}
+	return ErrIndexRetirementBehindBuild
 }
 
 const indexRetirementOwedSQL = `select exists (
@@ -221,8 +324,8 @@ const indexRetirementOwedSQL = `select exists (
 	  and (c.relname = $2
 	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
 
-func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
-	for _, index := range s.retiredIndexes() {
+func (s *Store) indexRetirementOwed(ctx context.Context, retired []retiredIndex) (bool, error) {
+	for _, index := range retired {
 		var owed bool
 		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
@@ -292,6 +395,7 @@ type retirementDrop struct{ name, what string }
 type retirementState struct {
 	stands, readable  bool
 	replacementUsable bool
+	replacementOwed   bool
 	leftovers         []string
 	builds            []string
 }
@@ -300,8 +404,7 @@ func (state retirementState) checkReplacement(index retiredIndex) error {
 	if state.replacementUsable {
 		return nil
 	}
-	return fmt.Errorf("%w: %s waits for its replacement %s to match its definition and be valid, ready and live",
-		ErrIndexRetirementDeferred, index.qualified(index.name), index.qualified(index.replacement))
+	return replacementWait{index: index.qualified(index.name), replacement: index.qualified(index.replacement), owed: state.replacementOwed}
 }
 
 func (state retirementState) owed(index retiredIndex) []retirementDrop {
@@ -345,12 +448,15 @@ const readRetirementStateSQL = `select
 	$4::text = '' or exists (
 		select from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass($1) and c.relname = $4 and ` + searchIndexReadable + `
-		  and pg_get_indexdef(i.indexrelid) = format($5, c.relname))`
+		  and pg_get_indexdef(i.indexrelid) = format($5, c.relname)),
+	exists (select from ` + declarationsTable + ` where schema = $6 and index_name = $4)
+		and not exists (select from pg_class c join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname = $6 and c.relname = $4 and pg_get_indexdef(c.oid) is distinct from format($5, c.relname))`
 
 func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex) (retirementState, error) {
 	var state retirementState
-	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition, index.replacement, index.replacementDefinition).
-		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds, &state.replacementUsable); err != nil {
+	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition, index.replacement, index.replacementDefinition, index.schema).
+		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds, &state.replacementUsable, &state.replacementOwed); err != nil {
 		return retirementState{}, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
 	}
 	return state, nil
@@ -383,7 +489,7 @@ func (s *Store) dropRetiredIndex(ctx context.Context, conn *pgx.Conn, locking pg
 			slog.Info(indexRetirementDropLine, "index", qualified, "as", next.what)
 			return nil
 		}}
-	if err := locking.ExecIndexDrop(ctx, conn, drop, nil); err != nil {
+	if err := locking.ExecIndexDrop(ctx, conn, drop); err != nil {
 		if notOwed != nil && errors.Is(err, notOwed) {
 			return true, nil
 		}

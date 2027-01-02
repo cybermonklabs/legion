@@ -40,7 +40,7 @@ beforeEach(() => {
 const READ_ONLY_REFUSAL = {
   code: DISPATCH_READ_ONLY_TOKEN,
   error:
-    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran",
+    "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran",
 };
 
 interface Presented {
@@ -89,9 +89,9 @@ const READS: Readonly<Record<string, unknown>> = {
     offset: 0,
   },
   "/api/v1/issues/DSP-1": issue,
+  "/api/v2/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
-  "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
   "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,
@@ -99,7 +99,7 @@ const READS: Readonly<Record<string, unknown>> = {
     requirements: [],
     gaps: [],
   },
-  "/api/v1/references": { node: { kind: "issue", id: "DSP-1" }, edges: [] },
+  "/api/v2/references": { node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 },
 };
 
 function dispatchAnswer(call: FakeDispatchCall): Response {
@@ -611,7 +611,7 @@ describe("the dispatch command's token files", () => {
     expect(read.stdout).toContain("Token files");
     const reads = dispatch.presented.splice(0);
     expect(reads.map(({ method, url }) => `${method} ${url.pathname}`)).toContain(
-      "GET /api/v1/issues/DSP-1"
+      "GET /api/v2/issues/DSP-1"
     );
     for (const presented of reads)
       expectFileCredential(presented, copy.token, copy.key, dispatch.url);
@@ -629,7 +629,7 @@ describe("the dispatch command's token files", () => {
 
     const config = activeDispatchSettings(
       (
-        await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
+        await sessionDispatchSettings({ path: env["ENVOY_CONFIG_FILE"] ?? "", error: null }, env, {
           cwd: copy.dir,
           tokenFiles: true,
         })
@@ -669,7 +669,7 @@ describe("the dispatch command's token files", () => {
         cwd: copy.dir,
         nearestAncestorNamed: () => undefined,
       });
-      expect([env.DISPATCH_HOST, code, stderr]).toEqual([env.DISPATCH_HOST, 0, ""]);
+      expect([env["DISPATCH_HOST"], code, stderr]).toEqual([env["DISPATCH_HOST"], 0, ""]);
       expect(JSON.parse(stdout)).toEqual(issue);
       const presented = dispatch.presented.splice(0);
       expect(presented.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
@@ -811,7 +811,7 @@ describe("the dispatch command's token files", () => {
     const env = commandEnvironment(copy, dispatch.url);
     const config = activeDispatchSettings(
       (
-        await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
+        await sessionDispatchSettings({ path: env["ENVOY_CONFIG_FILE"] ?? "", error: null }, env, {
           cwd: copy.dir,
           tokenFiles: true,
         })
@@ -958,7 +958,7 @@ describe("the dispatch command's token files", () => {
     const copy = copyFiles();
     const url = "https://dispatch.example";
     const env = commandEnvironment(copy, url);
-    const chosen = { path: env.ENVOY_CONFIG_FILE ?? "", error: null } as const;
+    const chosen = { path: env["ENVOY_CONFIG_FILE"] ?? "", error: null } as const;
     for (const [label, set, named] of [
       ["both files", env, [TOKEN_FILE, KEY_FILE]],
       ["the token file alone", { ...env, [KEY_FILE]: undefined }, [TOKEN_FILE]],
@@ -1018,10 +1018,14 @@ describe("the dispatch command's token files", () => {
         // The credential the command resolves for these settings, asked for each URL it refuses.
         const config = activeDispatchSettings(
           (
-            await sessionDispatchSettings({ path: env.ENVOY_CONFIG_FILE ?? "", error: null }, env, {
-              cwd: copy.dir,
-              tokenFiles: true,
-            })
+            await sessionDispatchSettings(
+              { path: env["ENVOY_CONFIG_FILE"] ?? "", error: null },
+              env,
+              {
+                cwd: copy.dir,
+                tokenFiles: true,
+              }
+            )
           ).dispatch
         );
         seen.push(`${row} presents ${config?.credential.scheme ?? "nothing: Dispatch is off"}`);
@@ -1071,7 +1075,7 @@ describe("the dispatch command's token files", () => {
       const proofOrigin = fill(holds.proofOrigin);
       const noteRequests = (as: string, sent: readonly Presented[]): void => {
         for (const one of sent) {
-          const htu = one.dpop === null ? "no proof" : proofOf(one.dpop).claims.htu;
+          const htu = one.dpop === null ? "no proof" : proofOf(one.dpop).claims["htu"];
           seen.push(`${as} ${shownOf(one)} goes to ${one.url.origin}, its proof naming ${htu}`);
           wanted.push(
             `${as} ${shownOf(one)} goes to ${origin}, its proof naming ${proofOrigin}${one.url.pathname}`
@@ -1079,7 +1083,7 @@ describe("the dispatch command's token files", () => {
         }
       };
       const reads = asked.splice(0);
-      const issueRead = `GET ${mount}/api/v1/issues/DSP-1`;
+      const issueRead = `GET ${mount}/api/v2/issues/DSP-1`;
       seen.push(
         `${row} exits ${read.code}`,
         ...(reads.some((one) => routeOf(one) === issueRead) ? [`${row} asks for ${issueRead}`] : [])

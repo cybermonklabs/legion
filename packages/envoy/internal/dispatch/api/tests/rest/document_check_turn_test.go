@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -26,7 +28,7 @@ func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
 	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{
 		DocumentClock: clocktest.Held(), Rooms: roombus.None(),
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	turnProject(t, process.handler, "TEST")
 	return process, turnIssue(t, process.handler, "TEST", "Checked", spec)
@@ -34,12 +36,23 @@ func openHungDocument(t *testing.T, spec string) (*turnProcess, model.Issue) {
 
 func (p *turnProcess) sendWhileReadsHang(t *testing.T, document string, write turnRequest, stored string) (check *turnCall, release func()) {
 	t.Helper()
+	if err := p.documents.ArmLiveWritePause(document, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("arm the pause after the commit of %s: %v", write.name, err)
+	}
+	resume := func() (bool, error) { return p.documents.ReleaseLiveWritePause(document, docs.PauseAfterCommit) }
+	testcleanup.Add(t, func() { _, _ = resume() })
+	check = p.send(t, write)
+	if err := p.documents.AwaitLiveWriteParked(testwait.Context(t), document, docs.PauseAfterCommit); err != nil {
+		t.Fatalf("%s never committed: %v", write.name, err)
+	}
 	release, err := p.documents.HoldRoomReadForTest(testwait.Context(t), document)
 	if err != nil {
 		t.Fatalf("hold the room as another read does: %v", err)
 	}
 	testcleanup.Add(t, release)
-	check = p.send(t, write)
+	if _, err := resume(); err != nil {
+		t.Fatalf("let %s check its text: %v", write.name, err)
+	}
 	testwait.Until(t, write.name+" to be stored", func() (string, bool) {
 		markdown := testserver.DocumentMarkdown(t, p.handler, document)
 		return markdown, strings.Contains(markdown, stored)
@@ -159,7 +172,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 			body: map[string]any{"selected": []string{"Two"}, "expected_edited_at": nil}},
 		{name: "the rewording of an ask of the document", method: http.MethodPatch, target: blockAsk,
 			body: map[string]any{"question": "How many regions?"}},
-		turnUpload("/api/v1/issues/"+issue.Key, "spec", "uploaded\n"),
+		turnReplacement(t, process.handler, "/api/v1/issues/"+issue.Key, "spec", "uploaded\n"),
 		turnRebuild(document, "the rebuild"),
 		{name: "the removal", method: http.MethodDelete, target: "/api/v1/artifacts/" + removed},
 	}
@@ -172,7 +185,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	for _, write := range []turnRequest{
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},
-		{name: "the start of a rewrite of an ask of the document", method: http.MethodPost, target: blockAsk + "/rewrites"},
+		{name: "the start of a rewrite of an ask of the document", method: http.MethodPut, target: strings.Replace(blockAsk, "/api/v1/", "/api/v2/", 1) + "/rewrite"},
 		onComment("the resolve of a reply", http.MethodPost, replied, "/resolve", map[string]any{}),
 	} {
 		process.requireAnswered(t, process.send(t, write), "while they wait")

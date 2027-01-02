@@ -6,7 +6,7 @@ import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { expectTimeout } from "./expect-timeout";
-import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
+import { listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import {
@@ -21,6 +21,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { expectClearPresses } from "./press-areas";
 import {
   expectBoxIsNamedStop,
   expectNoUnnamedScrollStop,
@@ -29,6 +30,7 @@ import {
 } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
+import { pickBoardLabel } from "./table-controls";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";
 import { asUser } from "./users";
@@ -206,6 +208,15 @@ test("v toggles List and Board; Shift+J/K rank a focused card through the one mo
     await expect(page.getByRole("button", { name: "Board" })).toHaveCount(0);
     await page.getByRole("tab", { name: "Issues" }).click();
     await page.locator("body").focus();
+    await page.keyboard.press("v");
+    await expect(boardButton).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Show lanes" }).focus();
+    await page.keyboard.press("v");
+    await expect(listButton).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.locator("main :focus"),
+      "the focus after the List took Show lanes away"
+    ).toBeVisible();
     await page.keyboard.press("v");
     await expect(boardButton).toHaveAttribute("aria-pressed", "true");
 
@@ -784,7 +795,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page.getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
 
-    await controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" }).click();
+    await pickBoardLabel(page, "frontend");
     await expect(board.getByRole("article")).toHaveCount(3);
     await expect(page).not.toHaveURL(/[?&]label=/);
   } finally {
@@ -829,7 +840,7 @@ test("a filtered drag names the visible neighbours and the hidden card interleav
     });
     await expect(todo.getByRole("article")).toHaveText([/Alpha/, /Delta/, /Charlie/]);
 
-    await controlRow(page).getByRole("button", { name: "Remove Label: keep filter" }).click();
+    await pickBoardLabel(page, "keep");
     await expect(todo.getByRole("article")).toHaveCount(4);
     await expect(todo.getByRole("article").first()).toHaveText(/Alpha/);
     await expect(todo.getByRole("article").last()).toHaveText(/Charlie/);
@@ -918,26 +929,46 @@ test("the board groups into priority swimlanes on a toggle that persists per sig
   }
 });
 
-test("the board's view, lanes and edge toggles keep touch-sized targets @phone @phone-only", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Toggle card" });
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto("/projects/CORE");
-    const boardToggle = page.getByRole("button", { name: "Board" });
-    await expect(boardToggle).toHaveCSS("min-height", "44px");
-    await boardToggle.click();
-    for (const name of ["Show lanes", "Show Icebox and Done"]) {
-      await expect(page.getByRole("button", { name })).toHaveCSS("min-height", "44px");
+for (const width of [1280, 800, 390]) {
+  // SLOW(>=2s): a sign-in on a touch screen, and the project opened as a list and as a Board.
+  test(`by touch at ${width} px, List, Board and the two choices of the Board each take a 44 px press that covers no words and meets no other control${width === 390 ? " @phone" : ""}`, async ({
+    browser,
+  }) => {
+    await createProject({
+      key: "CORE",
+      name: "A project whose long name leaves its tabs and its views no room on one line",
+    });
+    await createIssue({ project: "CORE", title: "Toggle card" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/issues");
+      const view = page.getByRole("group", { exact: true, name: "Issue view" });
+      const choices = page.getByRole("button", { name: /^(Show|Hide) (lanes|Icebox and Done)$/ });
+      const expectClear = async (count: number, where: string) => {
+        const controls = view.getByRole("button").or(choices);
+        await expect(controls, where).toHaveCount(count);
+        await expectClearPresses(controls, where);
+      };
+      await expectClear(2, "beside the list");
+      await view.getByRole("button", { name: "Board" }).tap();
+      await expectClear(4, "beside the Board");
+      for (const name of ["Show Icebox and Done", "Show lanes"]) {
+        await page.getByRole("button", { exact: true, name }).tap();
+      }
+      await expect(choices.and(page.locator("[aria-pressed=true]"))).toHaveText([
+        "Hide Icebox and Done",
+        "Hide lanes",
+      ]);
+      await expectClear(4, "with both choices on");
+    } finally {
+      await context.close();
     }
-  } finally {
-    await context.close();
-  }
-});
+  });
+}
 
 async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
   await createProject({ key: "CORE", name: "Core" });

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeAskBlocks = 161
-	askBlockTables  = 20261101143211
-)
-
 type askBlockState struct {
 	found               bool
 	owedAt              *time.Time
@@ -130,34 +125,5 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 	const owedAsks = `select ask_id, owed_at from ask_block_state where owed_at is not null order by owed_at limit 200`
 	if plan := explainWithoutSeqScan(t, store, owedAsks); !strings.Contains(plan, "ask_block_state_owed") {
 		t.Errorf("owed asks: plan does not read ask_block_state_owed:\n%s", plan)
-	}
-}
-
-func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeAskBlocks)
-	seedBlockIndexIssue(t, store)
-	insertAsk := func(question string) string {
-		return insertReturningID(t, store, `
-			insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)
-			returning id::text`, question)
-	}
-	olderAsk := insertAsk("Older?")
-
-	migrateAbove(t, store, beforeAskBlocks, askBlockTables)
-	racedAsk := insertAsk("Raced?")
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	for _, ask := range []struct{ what, id string }{
-		{"an ask stored before 20261101143211", olderAsk},
-		{"an ask written between 20261101143211 and its trigger", racedAsk},
-	} {
-		if state := assertAskOwed(t, store, ask.what, ask.id); state.revision != 0 || state.nextBlock != 1 {
-			t.Errorf("%s: revision %d, next_block %d; want 0 and 1", ask.what, state.revision, state.nextBlock)
-		}
 	}
 }

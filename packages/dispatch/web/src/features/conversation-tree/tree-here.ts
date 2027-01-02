@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser, IssueDetails } from "../../api/types";
+import { useUserPreference } from "../../hooks/userPreference";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
   conversationAskedOf,
@@ -13,11 +15,24 @@ import {
   threadsTabOn,
   unknownToShell,
 } from "../refs/page-routes";
-import { useUserPreference } from "../shell/userPreference";
+import { rowIdOf } from "./row-id";
+import { holdsUnsavedLine } from "./unsaved-line";
 import { type ConversationPages, conversationTreeQuery } from "./useConversationTree";
 
 export function holdsNodes(read: ConversationPages): boolean {
   return read.pages.some((page) => page.nodes.length > 0);
+}
+
+export function treeRowHolding(
+  read: ConversationPages,
+  kind: string | undefined,
+  id: string | undefined
+): string | undefined {
+  if (kind === undefined || id === undefined) return undefined;
+  const held = read.pages.some(({ nodes }) =>
+    nodes.some((node) => node.kind === kind && node.id === id)
+  );
+  return held ? rowIdOf(kind, id) : undefined;
 }
 
 export function treeDrawn(
@@ -35,7 +50,9 @@ export function holdsSpecDocument(spec: Artifact | undefined): boolean {
   for (const version of spec?.versions ?? []) {
     if (newest === undefined || version.number > newest.number) newest = version;
   }
-  return newest !== undefined && (newest.size === undefined || newest.size > 0);
+  return (
+    newest !== undefined && (newest.number > 1 || newest.size === undefined || newest.size > 0)
+  );
 }
 
 export function holdsRequirement(read: ConversationPages): boolean {
@@ -101,6 +118,23 @@ export type TreeIssue = Pick<IssueDetails, "closed_at" | "conversation_nodes" | 
 
 export function worksInTree(issue: TreeIssue | undefined, shown: boolean | undefined): boolean {
   return issue?.conversation_nodes === true || shown === true;
+}
+
+function loginOf(user: AuthenticatedUser): string {
+  return user.login;
+}
+
+function onOtherTabs(listener: () => void): () => void {
+  window.addEventListener("storage", listener);
+  return () => window.removeEventListener("storage", listener);
+}
+
+export function useUnsavedLine(issueKey: string | undefined): boolean {
+  const login = useQuery({ ...whoAmIQuery(), enabled: false, select: loginOf }).data;
+  return useSyncExternalStore(
+    onOtherTabs,
+    () => login !== undefined && issueKey !== undefined && holdsUnsavedLine(login, issueKey)
+  );
 }
 
 export function conversationTreeDrawn(
@@ -212,14 +246,16 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
     enabled: false,
     select: treeHere,
   }).data;
+  const unsaved = useUnsavedLine(key);
   if (route === undefined) return undefined;
   const works = worksInTree(issue, tree?.works);
-  const drawn = conversationTreeDrawn(asked, issue, works, tree?.filled);
+  const stands = works || unsaved;
+  const drawn = conversationTreeDrawn(asked, issue, stands, tree?.filled);
   const threads = threadsShown(search, drawn);
   const answered =
     issue === undefined
       ? undefined
-      : conversationTreeAnswered(asked, issue, works, tree?.filled, false);
+      : conversationTreeAnswered(asked, issue, stands, tree?.filled, false);
   return {
     asked,
     drawn,

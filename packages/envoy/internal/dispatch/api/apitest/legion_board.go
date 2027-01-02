@@ -60,6 +60,15 @@ func SeedLegionRead(t *testing.T, database *store.Store, project string, at time
 		values ($1, $2, $3, $4, 1024)`, project, at, failure == "", message)
 }
 
+// AnnounceLegionRead announces the project's newest legion_reads row as the intake does, and
+// nothing where the project has none.
+func AnnounceLegionRead(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	LegionExec(t, database, `
+		select pg_notify($2, newest.id::text)
+		from (select id from legion_reads where project = $1 order by id desc limit 1) newest`, project, legion.StateChannel)
+}
+
 func SeedLegionBoard(t *testing.T, database *store.Store, project string, now time.Time) {
 	t.Helper()
 	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }
@@ -159,4 +168,13 @@ func LegionStateOf(project, issues string) string {
 	return fmt.Sprintf(`{"daemon":{"project":%q,"stateSeq":1,"stateId":"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47"},
 		"settings":{"dispatch_url":"http://dispatch.internal.example"},
 		"issues":{%s}}`, project, issues)
+}
+
+func SeedLegionBoards(t *testing.T, handler http.Handler, database *store.Store, now time.Time, projects ...string) {
+	t.Helper()
+	SeedLegionProjects(t, handler, projects...)
+	for _, project := range projects {
+		NameLegionDaemon(t, handler, project, "http://legion-hub.invalid:13370")
+		SeedLegionBoard(t, database, project, now)
+	}
 }

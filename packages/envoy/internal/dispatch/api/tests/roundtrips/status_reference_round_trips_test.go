@@ -14,7 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -63,7 +64,7 @@ func TestTheReferencesOfStatusCommentsLoadTheirFarEndsInOneRoundTripForOneAndMan
 				response := rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
 				apitest.RequireTaken(t, "read the references without the private project", response, http.StatusOK)
 				excerpts := 0
-				for _, edge := range apitest.DecodeBody[core.GraphReferencesRead](t, response).Edges {
+				for _, edge := range apitest.DecodeBody[graph.GraphReferencesRead](t, response).Edges {
 					if !slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(edge.Node.ID, id) }) {
 						continue
 					}

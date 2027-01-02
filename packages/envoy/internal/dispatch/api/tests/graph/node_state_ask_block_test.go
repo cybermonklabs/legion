@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -50,12 +51,14 @@ func theStateRouteRefusesAnAskBlockAndWritesTheAskOn(t *testing.T, routes apites
 	}
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
-		apitest.RequireRefusedNaming(t, state+" on the ask block by its dispatch address", routes.WriteStateAs(t, handler, issue.Key, block, state, "alice"),
-			http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
+		response := routes.WriteStateAs(t, handler, issue.Key, block, state, "alice")
+		t.Run(state+" on the ask block by its dispatch address", func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
+		})
 	}
-	apitest.RequireRefusedNaming(t, "proposed on the ask block by its store address", routes.WriteStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
+	apitest.RequireRefused(t, routes.WriteStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
 		http.StatusConflict, apicode.AskHoldsState.V1Name(), ask)
-	apitest.RequireRefusedNaming(t, "the settle of the ask block",
+	apitest.RequireRefused(t,
 		routes.SettleAs(t, handler, issue.Key, block, "alice"),
 		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
 	if after := testserver.StoredStateOf(t, database, block); after != blockBefore {
@@ -154,7 +157,7 @@ func uploadAskBlockCopy(t *testing.T, title string) askBlockCopy {
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the record copy: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
-	copied := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
+	copied := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, uploaded).Artifact
 	return askBlockCopy{
 		handler: handler, database: database,
 		issue: issue.Key, askID: askID, ask: "dispatch://" + issue.Key + "/ask/" + askID,
@@ -168,9 +171,9 @@ func (c askBlockCopy) requireStateRefused(t *testing.T, routes apitest.NodeRoute
 	blockBefore := testserver.StoredStateOf(t, c.database, block)
 	askBefore := testserver.StoredStateOf(t, c.database, c.ask)
 
-	apitest.RequireRefusedNaming(t, "proposed on "+name, routes.WriteStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
+	apitest.RequireRefused(t, routes.WriteStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
 		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
-	apitest.RequireRefusedNaming(t, "the settle of "+name, routes.SettleAs(t, c.handler, c.issue, block, "alice"),
+	apitest.RequireRefused(t, routes.SettleAs(t, c.handler, c.issue, block, "alice"),
 		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
 	if after := testserver.StoredStateOf(t, c.database, block); after != blockBefore {
 		t.Fatalf("the refused write moved the copied block %s from %+v to %+v", block, blockBefore, after)

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
@@ -508,9 +509,9 @@ test("Plan puts reused task IDs with the document that ran them", async () => {
     expect(planned.getByText("implementer").parentElement?.textContent).toContain("passed");
     expect(planned.getAllByText("passed", { exact: true })).toHaveLength(4);
 
-    const summary = screen.getByText("Other task runs", { exact: true });
-    await user.click(summary);
-    const history = within(summary.parentElement as HTMLElement);
+    const fold = screen.getByRole("button", { name: "Other task runs" });
+    await user.click(fold);
+    const history = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
     const otherRuns = within(await history.findByRole("table", { name: "Steps of task t1" }));
     const foreign = within(otherRuns.getByRole("row", { name: /foreignAgent/ }));
     expect(foreign.getByText("Other plan v7", { exact: true })).toBeDefined();
@@ -619,12 +620,15 @@ test.each([
           },
         ],
       });
-      const summary = screen.getByText("Other task runs", { exact: true });
-      const history = within(summary.parentElement as HTMLElement);
+      const fold = screen.getByRole("button", { name: "Other task runs" });
+      const history = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
       const table = within(await history.findByRole("table", { name: "Steps of task t1" }));
       expect(table.getByRole("cell", { name: "historicalAgent" })).toBeDefined();
       expect(table.queryByRole("cell", { name: "boundAgent" })).toBeNull();
-      expect(card.querySelector("details")?.open).toBe(false);
+      expect(within(card).getByRole("button", { name: "Steps and runs" })).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
       if (movesAway) {
         expect(landings).toHaveLength(beforeRead);
       } else {
@@ -641,6 +645,34 @@ test.each([
     }
   }
 );
+
+test("Back from another page to a step's address opens the step's runs and does not scroll to them", async () => {
+  const leave = comeBackFromAnotherPage();
+  const steps = Promise.withResolvers<IssueSteps>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    renderTab(publishedPlan, blocks, "/issues/CORE-1/plan?task=t1");
+    await within(await screen.findByTestId("plan-task")).findByText("Loading steps…");
+    steps.resolve({
+      issue: "CORE-1",
+      tasks: [
+        {
+          ...defaultFlow,
+          document: currentDocument,
+          steps: [stepRecord({ id: "bound", plan_document: currentDocument, task: "t1" })],
+          task: "t1",
+        },
+      ],
+    });
+    await screen.findByRole("table", { name: "Steps of task t1" });
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    scroll.mockRestore();
+    listSteps.mockRestore();
+    leave();
+  }
+});
 
 test("a warm Steps refresh opens the current card without moving the reader", async () => {
   const historical = stepRecord({ agent: "historyAgent", id: "history", task: "t1" });
@@ -869,9 +901,9 @@ test("the Other task runs empty state is scoped when Plan cards have run history
     renderTab(publishedPlan, blocks, "/issues/CORE-1/plan");
     await user.click(await screen.findByText("Steps and runs", { exact: true }));
     const history = await screen.findByRole("table", { name: "Steps of task t1" });
-    const summary = screen.getByText("Other task runs", { exact: true });
-    await user.click(summary);
-    const other = within(summary.closest("details") as HTMLElement);
+    const fold = screen.getByRole("button", { name: "Other task runs" });
+    await user.click(fold);
+    const other = within(fold.closest<HTMLElement>('[data-testid="plan-runs"]') as HTMLElement);
     expect(other.getByRole("region", { name: "Other task runs empty state" })).toBeDefined();
     expect(other.queryByRole("table")).toBeNull();
     expect(history.isConnected).toBe(true);

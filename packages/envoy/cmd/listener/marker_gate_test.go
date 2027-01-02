@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +42,7 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			ctx := testwait.Context(t)
 			srv, uri := testnats.Start(t)
 			admin := testnats.Connect(t, uri)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -86,11 +88,11 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 			if row.held && !info.Created.Equal(created) {
 				t.Fatalf("the durable of %v was replaced by one of %v", created, info.Created)
 			}
-			refusal := rig.refusedSubscribe(t, consumerRegistration("ses_marker_refused", "epoch-1"))
-			refusal.requireRefused(t, http.StatusServiceUnavailable, string(refusedConsumerError))
+			refused := rig.refusedSubscribe(t, consumerRegistration("ses_marker_refused", "epoch-1"))
+			refused.requireRefused(t, http.StatusServiceUnavailable, refusal.ConsumerError.String())
 			rig.requireNothingWritten(t, "ses_marker_refused")
-			if !strings.Contains(refusal.Error, consumernames.SentinelKey) {
-				t.Fatalf("registration refusal %s does not name the marker", refusal.raw)
+			if !strings.Contains(refused.Error, consumernames.SentinelKey) {
+				t.Fatalf("registration refusal %s does not name the marker", refused.raw)
 			}
 			if row.converted {
 				if err := testwait.Receive(t, "the sessions' connection to report the converted store", converted); !errors.Is(err, bus.ErrConvertedStore) {
@@ -107,7 +109,7 @@ func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testi
 	ctx := testwait.Context(t)
 	srv, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(ctx, admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -171,14 +173,14 @@ func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testi
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 	t.Parallel()
 	delivery := &sessionDelivery{logger: logging.NewWithWriter("test", io.Discard), now: time.Now}
-	refusal := delivery.refused("ses_gated", fmt.Errorf("bus: create: %w", bus.ErrMarkerUnread))
-	if refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError ||
-		!strings.Contains(refusal.Error, consumernames.SentinelKey) || !strings.Contains(refusal.Error, consumernames.SessionBucket) {
-		t.Fatalf("the gate's refusal = %d %s %q; want 503 %s naming %s of %s", refusal.status, refusal.Reason, refusal.Error, refusedConsumerError, consumernames.SentinelKey, consumernames.SessionBucket)
+	gated := delivery.refused("ses_gated", fmt.Errorf("bus: create: %w", bus.ErrMarkerUnread))
+	if gated.status != http.StatusServiceUnavailable || gated.Reason != refusal.ConsumerError ||
+		!strings.Contains(gated.Error, consumernames.SentinelKey) || !strings.Contains(gated.Error, consumernames.SessionBucket) {
+		t.Fatalf("the gate's refusal = %d %s %q; want 503 %s naming %s of %s", gated.status, gated.Reason, gated.Error, refusal.ConsumerError, consumernames.SentinelKey, consumernames.SessionBucket)
 	}
 	control := delivery.refused("ses_gated", errors.New("bus: create: the server did not answer"))
-	if control.Reason != refusedConsumerError || strings.Contains(control.Error, consumernames.SentinelKey) {
-		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusedConsumerError)
+	if control.Reason != refusal.ConsumerError || strings.Contains(control.Error, consumernames.SentinelKey) {
+		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusal.ConsumerError)
 	}
 }
 
@@ -188,7 +190,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 	ctx := testwait.Context(t)
-	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bustest.ConnRequester{Conn: conn})
 	testwait.Until(t, "the stored answer to make the sentinel unreadable", func() (string, bool) {
 		_, err := store.State(ctx)
 		return fmt.Sprintf("the read answered %v", err), errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
@@ -210,7 +212,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bustest.ConnRequester{Conn: conn})
 	state, err := store.State(ctx)
 	if err != nil {
 		t.Fatal(err)
