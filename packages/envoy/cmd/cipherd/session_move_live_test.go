@@ -328,7 +328,7 @@ func (m *realMover) consumer(t *testing.T) (found *nats.ConsumerInfo) {
 	t.Helper()
 	for info := range m.js.Consumers(bus.Stream, nats.Context(testwait.Context(t))) {
 		if info.Config.Durable != "" && slices.Contains(info.Config.FilterSubjects, m.follows) {
-			if found != nil {
+			if found != nil && found.Name != info.Name {
 				t.Errorf("%s has two consumers, %s and %s", m.id, found.Name, info.Name)
 			}
 			found = info
