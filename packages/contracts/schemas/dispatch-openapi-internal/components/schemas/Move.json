@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "description": "For a legacy move, the recorded generation in UTC.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "legacy_source_sandbox_uid": {
+      "description": "For a legacy move, the source Sandbox.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "person": {
+      "description": "The full login of the session's owner.",
+      "type": "string"
+    },
+    "prior_registration": {
+      "$ref": "#/components/schemas/PriorRegistration",
+      "description": "For a legacy move of a keyed legacy service alone."
+    },
+    "sandbox_uid": {
+      "description": "For a legacy move, the Sandbox that the session moved onto.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "session_id",
+    "person"
+  ],
+  "type": "object"
+}
