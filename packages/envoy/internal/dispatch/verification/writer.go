@@ -679,7 +679,7 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 		if _, err := q.Exec(ctx, `
 			delete from verification_owed o
 			using unnest($1::bigint[], $2::bigint[]) v (id, gen)
-			where (o.id, o.gen) = (v.id, v.gen)`, doneIDs, doneGens); err != nil {
+			where o.id = v.id`, doneIDs, doneGens); err != nil {
 			return fmt.Errorf("delete the served marks: %w", err)
 		}
 	}
