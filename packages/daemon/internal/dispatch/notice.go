@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -75,15 +76,27 @@ type ProjectUpgradeQuestionWriter interface {
 
 const projectUpgradeAskBlock = "legion-merge-read-upgrade"
 
+// preconditionFailed is Dispatch's code for a write whose precondition does not hold.
+const preconditionFailed = "PRECONDITION_FAILED"
+
 var errProjectUpgradeAskUnconfirmed = errors.New("Dispatch saved the project document but could not confirm the project upgrade question")
 
+// projectDocumentUpload is a project document upload that creates the document only if its name is free.
+type projectDocumentUpload struct {
+	documents.ArtifactUpload
+	Actor        actor `json:"actor"`
+	Precondition struct {
+		Document string `json:"document"`
+	} `json:"precondition"`
+}
+
 func (c *HTTPClient) PostProjectUpgradeQuestion(ctx context.Context, project, body, idempotencyKey string) error {
-	input := artifactUpload{
-		Name:         "legion-merge-read-upgrade-20261228153512.md",
-		Content:      ":::ask{#" + projectUpgradeAskBlock + "}\n" + body + "\n:::\n",
-		Actor:        c.actor(project),
-		Precondition: &uploadPrecondition{Document: dispatchbody.AbsentDocument},
+	content := ":::ask{#" + projectUpgradeAskBlock + "}\n" + body + "\n:::\n"
+	input := projectDocumentUpload{
+		ArtifactUpload: documents.ArtifactUpload{Name: "legion-merge-read-upgrade-20261228153512.md", Content: &content},
+		Actor:          c.actor(project),
 	}
+	input.Precondition.Document = dispatchbody.AbsentDocument
 	var answer struct {
 		Artifact struct {
 			ID string `json:"id"`

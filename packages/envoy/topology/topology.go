@@ -253,8 +253,7 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-9487",
-			Source: "cmd/listener/exact_session_task.go, the claim and answer of each exact-session task",
+			Source: "dispatch://INFRA-9487; cmd/listener/exact_session_task.go, the claim and answer of each exact-session task",
 		},
 		{
 			Stream: &nats.StreamConfig{
