@@ -91,9 +91,11 @@ its named assertion; the same test passes without any fault.
 - 9.2: D's session gets no notice when A fails.
 - 10.2: D's running attempt is repointed to A's new attempt.
 - 2.2: a daemon-side change. The return of A runs as a fresh agent in a new session, not in A's own.
-Not shown on the joined test: fault 11. The original fault 11 patch fails earlier, at J's rerun,
-not at D's old report, and a narrower change that keeps only an unchecked dependent's pass did not
-fail the test.
+- 11.2: a dependent with one unchecked input keeps its old output as current after that input
+  returns. Dispatch marks such a report stale when it arrives, so the patch skips that decision in
+  both places that make it and keeps the pass standing; D's old report then stands. The original
+  fault 11 patch changes only the standing of every task with unchecked inputs, so it fails
+  earlier, at J's rerun.
 
 ## Scratch Dispatch scenarios for cases 4 to 7
 Three tests in packages/envoy/internal/dispatch/api/tests/workflow/workflow_task_attest_scenarios_test.go
