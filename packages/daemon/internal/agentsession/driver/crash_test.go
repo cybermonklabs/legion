@@ -100,6 +100,55 @@ func (l dyingLog) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoc
 	return l.Log.RecordAgentDefinition(ctx, sid, epoch, origin, digest)
 }
 
+func (l dyingLog) ReserveAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, w sessionlog.AutomaticWindow) (sessionlog.AutomaticReservation, error) {
+	if err := l.gone(); err != nil {
+		return sessionlog.AutomaticReservation{}, err
+	}
+	return l.Log.ReserveAutomaticCompaction(ctx, sid, epoch, w)
+}
+
+func (l dyingLog) CommitAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, id uuid.UUID, ev event.Event) (int64, error) {
+	if err := l.gone(); err != nil {
+		return 0, err
+	}
+	return l.Log.CommitAutomaticCompaction(ctx, sid, epoch, id, ev)
+}
+
+func (l dyingLog) AbandonAutomaticCompaction(ctx context.Context, sid uuid.UUID, epoch int64, id uuid.UUID) (int64, error) {
+	if err := l.gone(); err != nil {
+		return 0, err
+	}
+	return l.Log.AbandonAutomaticCompaction(ctx, sid, epoch, id)
+}
+
+func (l dyingLog) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
+	return l.Log.WriteChunks(ctx, sid, epoch, callID, from, chunks)
+}
+
+func (l dyingLog) ReleaseUnreadable(ctx context.Context, sid uuid.UUID, epoch int64, reason string) error {
+	if err := l.gone(); err != nil {
+		return err
+	}
+	return l.Log.ReleaseUnreadable(ctx, sid, epoch, reason)
+}
+
+func (l dyingLog) CreateTaskChild(ctx context.Context, s sessionlog.SessionSpec, parentEpoch int64, task string) (uuid.UUID, error) {
+	if err := l.gone(); err != nil {
+		return uuid.Nil, err
+	}
+	return l.Log.CreateTaskChild(ctx, s, parentEpoch, task)
+}
+
+func (l dyingLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	if err := l.gone(); err != nil {
+		return nil, err
+	}
+	return l.Log.AppendResult(ctx, sid, evs...)
+}
+
 type crashLog struct {
 	t    *testing.T
 	pool *pgxpool.Pool

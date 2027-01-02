@@ -422,7 +422,21 @@ var testOwner = event.Person("test-owner@example.com")
 
 func (r *rig) session(spec sessionlog.SessionSpec) uuid.UUID {
 	r.t.Helper()
-	sid, err := r.log.Create(testwait.Context(r.t), testOwner, spec)
+	ctx := testwait.Context(r.t)
+	var opts sessionlog.CreateOpts
+	if spec.Parent != nil {
+		epoch, err := r.log.Acquire(ctx, *spec.Parent, "test-parent")
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		opts.ParentEpoch = &epoch
+	}
+	sid, err := r.log.CreateWithOpts(ctx, testOwner, spec, opts)
+	if spec.Parent != nil {
+		if rerr := r.log.Release(ctx, *spec.Parent, *opts.ParentEpoch); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
 	if err != nil {
 		r.t.Fatal(err)
 	}
