@@ -12,7 +12,8 @@ After `launch_failure_limit` failed starts, and not before, the agent's owner mu
 |`child-architect-fails`|The architect of a child issue|The architect of the parent|At most once for each `launch_failure_limit` starts|
 
 Nobody else may get one.
-The architect of the issue can order its worker again after the notice, and the daemon then tells it again when those starts fail too.
+The architect of the issue can order its worker again after the notice.
+That order lifts the limit of the hour, so the daemon starts the worker again, and tells the architect again when those starts fail too.
 The controller may get no other message about the issue, whatever its kind, except a request of an architect to it (`architect-escalation`).
 In `architect-fails` the daemon also writes one to the architect itself, which cannot read it, and the script lets that pass.
 In `child-architect-fails` the script makes the child when the architect of the parent runs, and cleans it up before the parent.
