@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type CommentListBasis struct {
@@ -310,7 +311,7 @@ func (s *Server) hydrateComments(ctx context.Context, q core.Queryer, who model.
 	for index := range comments {
 		replies[index] = &comments[index]
 	}
-	if err := HydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
+	if err := HydrateCommentReplyBlocks(ctx, q, who, s.Deps.Origins, replies...); err != nil {
 		return nil, nil, err
 	}
 	ProjectStatusComments(ctx, comments)
@@ -417,10 +418,10 @@ func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRow
 	return scopes
 }
 
-func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
+func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, origins text.Origins, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, scopeFor, comments)
 	applyTimes := queueCommentAttemptTimes(ctx, b, comments)
-	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
+	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, origins, comments)
 	if err != nil {
 		return nil, err
 	}

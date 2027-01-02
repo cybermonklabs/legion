@@ -184,7 +184,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		var second pgx.Batch
 		var err error
-		if applySides, err = conversationkit.QueueCommentSideTables(ctx, &second, who, &who, comments); err != nil {
+		if applySides, err = conversationkit.QueueCommentSideTables(ctx, &second, who, s.Deps.Origins, &who, comments); err != nil {
 			return err
 		}
 		applyCut = conversationkit.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {

@@ -456,14 +456,14 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 		who  model.Actor
 		held bool
 	}{{privateReader, false}, {privateAuthor, true}} {
-		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply}, nil)
+		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply}, nil, testOrigins)
 		if err != nil {
 			t.Fatalf("read the reply's block as %s: %v", read.who.ID, err)
 		}
 		if block, answered := blocks[reply]; answered != read.held || answered && block.Text != privateText {
 			t.Errorf("the reply's block read as %s = %#v; want answered %t", read.who.ID, block, read.held)
 		}
-		named, excerpt, found, err := CurrentItemBlock(ctx, tx, read.who, ItemComment, parent, "b1")
+		named, excerpt, found, err := CurrentItemBlock(ctx, tx, read.who, ItemComment, parent, "b1", testOrigins)
 		if err != nil {
 			t.Fatalf("read the parent's block as %s: %v", read.who.ID, err)
 		}

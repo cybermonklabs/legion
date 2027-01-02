@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type NamedBlock struct {
@@ -103,7 +104,7 @@ func (s *Server) PlanReplyBlock(
 	node, excerpt, found := "", "", false
 	if repair.Owed() {
 		node, excerpt, found = repair.Block(blockID)
-	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, itemID, blockID); err != nil {
+	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, itemID, blockID, s.Deps.Origins); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
@@ -187,7 +188,7 @@ func QueueReplyParentMessageLock(b *store.WriteBatch, id string) {
 	b.QueueLockWait("", `select 1 from messages where id = $1 for no key update`, id)
 }
 
-func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, comments ...*model.Comment) error {
+func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, origins text.Origins, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
@@ -198,7 +199,7 @@ func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Ac
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
+		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject, origins)
 		if err != nil {
 			return err
 		}
@@ -219,7 +220,7 @@ func statusProjectSight(ctx context.Context) func(string) bool {
 	return nil
 }
 
-func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, origins text.Origins, comments []model.Comment) (func(), error) {
 	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
 	var ids [len(kinds)][]string
 	for index := range comments {
@@ -237,7 +238,7 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	var blocks [len(kinds)]map[string]*model.ReplyBlock
 	seesStatusProject := statusProjectSight(ctx)
 	for index, kind := range kinds {
-		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {
+		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, origins, &blocks[index]); err != nil {
 			return nil, err
 		}
 	}

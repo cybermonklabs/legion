@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -359,6 +360,7 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	}
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Heads up.\n\n"+long)
 
+	refstest.EmptyOldPartTables(t, tx)
 	if at, err := BlockTextAt(ctx, tx, artifact, "plan", 1); err != nil || at.Text == nil || *at.Text != "Ship it on Monday." {
 		t.Fatalf("block plan of the document at version 1 = %+v, %v; want its first text on record", at, err)
 	}
@@ -446,7 +448,7 @@ type itemBlockReads struct {
 }
 
 func (r *itemBlockReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if strings.Contains(sql, "from comment_blocks b") {
+	if strings.Contains(sql, "with present_words") {
 		r.sent = append(r.sent, sql)
 		r.args = append(r.args, args)
 	}

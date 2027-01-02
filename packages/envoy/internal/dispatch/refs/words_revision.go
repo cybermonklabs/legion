@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func itemRevisionSQL(tables itemTables, item string) string {
-	return `coalesce((select s.revision from ` + tables.state + ` s where s.` + tables.item + ` = ` + item + `), 0)`
-}
-
 // WordsRevisionSQL is the SQL expression of the revision of the words of the comment or the ask
 // whose uuid the expression item gives, as text: the count of its indexed revisions (IndexItem),
 // which each write of its words raises in its own transaction, and 0 where no index has counted
@@ -22,7 +18,7 @@ func WordsRevisionSQL(kind ItemKind, item string) string {
 	if err != nil || !tables.revisions() {
 		return `null::text`
 	}
-	return itemRevisionSQL(tables, item) + `::text`
+	return presentEditionSQL(tables, item) + `::text`
 }
 
 // WordsRevision is the revision of the words of the comment or the ask itemID (WordsRevisionSQL).

@@ -51,7 +51,7 @@ const SearchTook = "how long the search ran, which each read times on its own cl
 
 const SearchRecorded = "the id of the search's own record, which each search makes afresh"
 
-const PostHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
+const PostHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s*\(\s*select\b`
 
 var ProjectControllerReadStatement = StatementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 

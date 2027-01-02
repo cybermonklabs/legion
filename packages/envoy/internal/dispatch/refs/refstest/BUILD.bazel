@@ -10,6 +10,7 @@ go_library(
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
         "main_c38ec898_loaders.go",
+        "old_part_tables.go",
     ],
     embedsrcs = [
         "main-16d6d3e2-backlink-count/ask-many.sql",
@@ -36,5 +37,6 @@ go_library(
         "//packages/envoy/internal/explaintest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

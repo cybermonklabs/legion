@@ -136,12 +136,19 @@ func searchSnippetLaterals(texts string, seen int) string {
            source_start.window_start
   offset 0) src on true
 %[3]s
-%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
-  -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
-  -- block texts are kept per version or revision, the latest being the current text. A message
-  -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
-  -- block is ranked on the excerpt its row holds, the block's head as refs.BlockExcerpt cuts it,
-  -- which an edit of the message rewrites with the block it changed.
+%[4]s  -- The words of a comment's present edition, which text_edition_words sums at each call: one call
+  -- a row, and not one for each block it covers.
+  left join lateral (
+    select e.part_ids, e.part_from, e.part_to, text_edition_words(e) as words
+      from text_editions e
+     where e.comment_id = case when r.kind = 'comment' and r.covers is not null then r.id::uuid end
+       and e.words_in = 'item'
+  offset 0) standing on true
+  -- The block of r.covers that matched, if the row carries a window. A document's block texts are
+  -- kept per version, the latest being the current text, and a comment's and an ask's stand in
+  -- their present edition. A message records no revisions, so its block is ranked on the excerpt
+  -- its row holds, the block's head as refs.BlockExcerpt cuts it, which an edit of the message
+  -- rewrites with the block it changed.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -150,12 +157,12 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'document' then (select x.text from document_block_history x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
-          when 'comment' then (select x.text from comment_block_texts x
-                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
-          when 'ask' then (select x.text from ask_block_texts x
-                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
-                                 order by x.revision desc limit 1)
+          when 'comment' then (select substr(standing.words, standing.part_from[at.place] + 1,
+                                             standing.part_to[at.place] - standing.part_from[at.place])
+                                 from (select array_position(standing.part_ids, covered.block_id) as place) at)
+          when 'ask' then (select text_edition_part_words(x, array_position(x.part_ids, covered.block_id))
+                                 from text_editions x
+                                 where x.ask_id = r.id::uuid and x.words_in = 'item')
           when 'message' then (select x.excerpt from message_blocks x
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text

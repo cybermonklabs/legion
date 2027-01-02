@@ -490,8 +490,8 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 			if err := store.LockOwner(ctx, save, store.IssueOwner(issue.Key)); err != nil {
 				t.Fatalf("take the comment's owner lock: %v", err)
 			}
-			if _, err := save.Exec(ctx, `lock table comment_block_state in access exclusive mode`); err != nil {
-				t.Fatalf("lock comment_block_state: %v", err)
+			if _, err := save.Exec(ctx, `lock table text_editions in access exclusive mode`); err != nil {
+				t.Fatalf("lock text_editions: %v", err)
 			}
 			var editedAt time.Time
 			if err := save.QueryRow(ctx, `update comments set body = $2, edited_at = now() where id = $1 returning edited_at`,
@@ -504,7 +504,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 
 			answered := apitest.StartRead(t, handler, path)
 			var early *httptest.ResponseRecorder
-			testwait.Until(t, "the read's blocks statement to wait on comment_block_state, or the read to answer (the count waiting)", func() (int, bool) {
+			testwait.Until(t, "the read's blocks statement to wait on text_editions, or the read to answer (the count waiting)", func() (int, bool) {
 				select {
 				case early = <-answered:
 					return 0, true
@@ -520,7 +520,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				return waiting, waiting > 0
 			})
 			if early != nil {
-				t.Fatalf("the read answered %d %s while the save held comment_block_state", early.Code, early.Body.String())
+				t.Fatalf("the read answered %d %s while the save held text_editions", early.Code, early.Body.String())
 			}
 			if err := save.Commit(ctx); err != nil {
 				t.Fatalf("commit the save: %v", err)

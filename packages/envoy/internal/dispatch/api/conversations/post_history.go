@@ -327,16 +327,22 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 	if window.oldestFirst {
 		order = "edited_at asc, id asc"
 	}
+	corrections := `(select id, body, edited_by, edited_at from post_body_history where ` + column + ` = p.id) corrections`
+	if kind == refs.ItemComment {
+		corrections = `(
+				select e.correction_id as id, text_edition_words(e) as body, e.replaced_by as edited_by, e.replaced_at as edited_at
+				from text_editions e where e.comment_id = p.id and e.correction_id is not null
+			) corrections`
+	}
 	bounded := `($2::timestamptz is null or (edited_at, id) < ($2::timestamptz, coalesce($3::bigint, 0)))` +
 		` and ($4::timestamptz is null or (edited_at, id) > ($4::timestamptz, $5::bigint))`
 	page := `
 			select id, body, edited_by, edited_at
-			from post_body_history
-			where ` + column + ` = p.id and ` + bounded + `
+			from ` + corrections + `
+			where ` + bounded + `
 			order by ` + order + `
 			limit $6 offset $7`
-	tallyRows := `post_body_history
-			where ` + column + ` = p.id`
+	tallyRows := corrections
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		rowsAtCut := asof.CommentHistoryRowsAtCut
 		if kind == refs.ItemMessage {
@@ -346,8 +352,7 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 				select id, body, edited_by, edited_at
 				from (
 					select id, body, edited_by, edited_at, row_number() over (order by edited_at, id) as place
-					from post_body_history
-					where ` + column + ` = p.id
+					from ` + corrections + `
 				) numbered
 				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
 			) kept`
@@ -407,6 +412,9 @@ func (s *Server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 		}
 		if editedAt == nil {
 			continue
+		}
+		if body == nil {
+			return postHistoryRead{}, postHistoryTally{}, fmt.Errorf("read the body history of %s %s: nobody knows the words of correction %d", kind, id, *rowID)
 		}
 		entry := postHistoryEntry{Body: *body, EditedAt: editedAt.UTC(), id: *rowID}
 		if err := json.Unmarshal(editedBy, &entry.EditedBy); err != nil {

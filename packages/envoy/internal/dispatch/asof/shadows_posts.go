@@ -218,6 +218,15 @@ func anchorBlocksNotGiven(table string, events func(id string) string) string {
 		and coalesce(n.cleared, nullif((case when n.type is null then x.anchor else n.anchor end)->>'block_id', '')) is not null`
 }
 
+const (
+	commentHistory = `select public.text_edition_words(h) from public.text_editions h
+				where h.comment_id = c.id and h.correction_id is not null
+				order by h.replaced_at, h.correction_id`
+	messageHistory = `select h.body from public.post_body_history h
+				where h.message_id = m.id
+				order by h.edited_at, h.id`
+)
+
 // CommentHistoryRowsAtCut and MessageHistoryRowsAtCut are SQL expressions for the history read of
 // one post at the cut cut (a timestamptz literal or parameter; decision 17). Each is the number of
 // post_body_history rows that the post had at the cut, for the post whose row the alias p names:
@@ -307,7 +316,7 @@ func commentsShadow(cut string) string {
 		order by r.id desc limit 1
 	) p
 	left join lateral (` + rewriteAfterCut("c", commentStateList, commentRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
+	cross join lateral (select ` + postBodyAtCut("c", commentHistory, "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
@@ -359,7 +368,7 @@ func messagesShadow(cut string) string {
 		order by r.id desc limit 1
 	) p on true
 	left join lateral (` + rewriteAfterCut("m", messageStateList, messageRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b
+	cross join lateral (select ` + postBodyAtCut("m", messageHistory, "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b
 	where m.created_at <= ` + cut
 }
 

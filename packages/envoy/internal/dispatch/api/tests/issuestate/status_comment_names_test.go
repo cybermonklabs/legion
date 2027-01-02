@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -71,6 +72,7 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 		}
 	}
 	rig.MakePrivate(t)
+	refstest.EmptyOldPartTables(t, rig.Database.Pool)
 	origins := api.ServerDepsForTest(rig.Served).Origins
 
 	for _, reader := range []struct {
@@ -247,6 +249,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 		t.Fatalf("name another maker on the node of comment %s: %v, %v", ids[1], held, err)
 	}
 	rig.MakePrivate(t)
+	refstest.EmptyOldPartTables(t, rig.Database.Pool)
 	origins := api.ServerDepsForTest(rig.Served).Origins
 	whole := func(body string) string { return body }
 	firstLine := func(body string) string { line, _ := refs.FirstLine(body, origins); return line }
@@ -331,6 +334,7 @@ func TestAStatusCommentInAThreadIsReadAsItsReaderSeesIt(t *testing.T) {
 		}
 	}
 	rig.MakePrivate(t)
+	refstest.EmptyOldPartTables(t, rig.Database.Pool)
 
 	for _, reader := range []string{owner, colleague} {
 		shown, _ := contracts.RedactDispatchStatusComment(body, func(project string) bool {
