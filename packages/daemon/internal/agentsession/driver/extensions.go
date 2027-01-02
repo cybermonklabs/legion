@@ -3,6 +3,8 @@ package driver
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
@@ -107,6 +109,8 @@ func (s *session) childHooks() (json.RawMessage, error) {
 		switch h.Source.Kind {
 		case hooks.SourceDefinition:
 			h.Source.Kind, h.Source.Name = inheritedHookSource, s.id.String()
+		case hooks.SourceBundle:
+			h.Source.Kind = inheritedHookSource
 		case inheritedHookSource:
 		default:
 			continue
@@ -130,7 +134,18 @@ func (s *session) resolveExtensions() error {
 		s.bundleSkills, s.bundleAgents = nil, nil
 		return err
 	}
-	s.extensionHooks = append(resolved.Hooks, s.inheritedHooks...)
+	s.extensionHooks = resolved.Hooks
+	for _, inherited := range s.inheritedHooks {
+		// If the child selected the same bundle, run an identical handler only once.
+		// Keep a captured restriction when the installed handler has changed.
+		local := inherited
+		local.Source.Kind = hooks.SourceBundle
+		if !slices.ContainsFunc(resolved.Hooks, func(h hooks.Spec) bool {
+			return h.Source.Kind == hooks.SourceBundle && h.ID == local.ID && reflect.DeepEqual(h, local)
+		}) {
+			s.extensionHooks = append(s.extensionHooks, inherited)
+		}
+	}
 	s.extensionServers = resolved.MCPServers
 	s.bundleSkills, s.bundleAgents = resolved.Skills, resolved.Agents
 	if err := s.addClientMCPServers(); err != nil {

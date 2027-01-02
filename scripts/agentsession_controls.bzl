@@ -15,6 +15,7 @@ _E2E_RUNS = [
     "control_e2e_child_mcp_offers_unnarrowed_tools_run",
     "control_e2e_driver_cost_grows_with_history_run",
     "control_e2e_driver_cost_grows_with_history_split_run",
+    "control_e2e_driver_drops_bundle_hooks_run",
     "control_e2e_driver_drops_inherited_hooks_run",
     "control_e2e_driver_ignores_gone_executors_run",
     "control_e2e_driver_ignores_hook_deny_run",

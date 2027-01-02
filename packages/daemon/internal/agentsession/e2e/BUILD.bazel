@@ -176,6 +176,11 @@ EXTENSION_PARTS = [
         ["TestMCPToolListAtWindowBoundary"],
         "",
     ),
+    (
+        "hook_fresh_child",
+        ["TestFreshChildKeepsBundleHooks"],
+        "",
+    ),
     ("definition_reload", ["TestDefinitionReloadPublishesItsOwnAuthority"], ""),
     ("definition_reload_recovery", ["TestDefinitionReloadRecoveryKeepsHookHistory"], ""),
     ("definition_trust", ["TestBusyLegacyWindowDoesNotRecordDefinition", "TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority"], ""),
@@ -232,6 +237,10 @@ E2E_WITNESSES = {
     "driver-cost-grows-with-history": [
         "TestStepOverheadDeepRun\ta step must cost no more as the history grows",
         "TestStepOverheadDeepSplit\ta step must cost no more as the history grows",
+    ],
+    "driver-drops-bundle-hooks": [
+        "TestFreshChildKeepsBundleHooks/run/no_bundle\tthe worker bypassed the bundle guard",
+        "TestFreshChildKeepsBundleHooks/split/no_bundle\tthe worker bypassed the bundle guard",
     ],
     "driver-drops-inherited-hooks": [
         "TestChildKeepsParentHooks/run\tguarded/x.txt exists",
@@ -786,6 +795,14 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_driver_drops_bundle_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-drops-bundle-hooks.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_driver_drops_inherited_hooks",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
@@ -1293,6 +1310,7 @@ _EXTENSION_CONTROLS = [
     ("bash-interceptor-checks-piped-stdin", "hooks/bashintercept", "bash_interceptor", "TestBashInterceptorInSession", ""),
     ("child-mcp-ignores-subset", "tools", "mcp_children", "TestChildMCPNarrowing", ""),
     ("child-mcp-offers-unnarrowed-tools", "driver", "mcp_children", "TestChildMCPNarrowing", ""),
+    ("driver-drops-bundle-hooks", "driver", "hook_fresh_child", "TestFreshChildKeepsBundleHooks", "/^no_bundle$"),
     ("driver-drops-inherited-hooks", "driver", "hook_recovery", "TestChildKeepsParentHooks", ""),
     ("driver-ignores-hook-deny", "driver", "hook_refusal", "TestHookBlocks", "/^(run|split)$/^deny-path$"),
     ("driver-ignores-mcp-ends-turn-wildcard", "driver", "mcp_request", "TestMCPDefinitionEndsTurn", "/^mcp-stdio$"),

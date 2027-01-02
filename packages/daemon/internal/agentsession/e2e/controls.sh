@@ -17,6 +17,7 @@ declare -A runs=(
 	[child-mcp-ignores-subset]='^TestChildMCPNarrowing$'
 	[child-mcp-offers-unnarrowed-tools]='^TestChildMCPNarrowing$'
 	[driver-cost-grows-with-history]='^TestStepOverheadDeep(Run|Split)$'
+	[driver-drops-bundle-hooks]='^TestFreshChildKeepsBundleHooks$/^(run|split)$/^no_bundle$'
 	[driver-drops-inherited-hooks]='^TestChildKeepsParentHooks$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
 	[driver-ignores-hook-deny]='^TestHookBlocks$/^(run|split)$/^deny-path$'
@@ -135,6 +136,8 @@ witnesses() {
 			for layout in Run Split; do
 				witness "TestStepOverheadDeep$layout" "$diagnostic"
 			done ;;
+		driver-drops-bundle-hooks)
+			both_layouts TestFreshChildKeepsBundleHooks/%/no_bundle 'the worker bypassed the bundle guard' ;;
 		driver-drops-inherited-hooks)
 			both_layouts TestChildKeepsParentHooks/% 'guarded/x.txt exists' ;;
 		driver-ignores-gone-executors)

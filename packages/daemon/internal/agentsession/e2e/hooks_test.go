@@ -464,6 +464,63 @@ func TestChildKeepsParentHooks(t *testing.T) {
 	})
 }
 
+// A fresh task child keeps the bundle guard its parent ran under. A child whose definition
+// selects no bundle inherits it; a child that selects the same bundle runs each handler once.
+func TestFreshChildKeepsBundleHooks(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		for _, tc := range []struct{ name, bundles, source string }{
+			{"no_bundle", "[]", "inherited"},
+			{"same_bundle", "[guard]", hooks.SourceBundle},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := newRigWithScenario(t, m, "hooks.yaml")
+				guarded := r.mkdir("work/guarded")
+				plugin := r.mkdir("guard/.claude-plugin")
+				r.mkdir("guard/hooks")
+				r.file("guard/.claude-plugin/plugin.json", `{"name":"guard"}`)
+				guard := hookGroups{
+					"PreToolUse":  {{"Write|Edit", []hookCommand{r.hook("deny-path", guarded)}}},
+					"PostToolUse": {{"Bash", []hookCommand{r.hook("context", "bundle-post")}}},
+				}
+				r.file("guard/hooks/hooks.json", hookJSON(t, map[string]hookGroups{"hooks": guard}))
+				r.hookConfig(hookGroups{}, fmt.Sprintf("    bundles: [%q]\n", filepath.Dir(plugin)))
+				r.hookAgent("lead", nil)
+				workerHook := hookGroups{"PostToolUse": {{"Bash", []hookCommand{r.hook("context", "worker-hook")}}}}
+				r.file("agents/worker.md", fmt.Sprintf("---\nname: worker\ndescription: Hook test agent.\nmodel: mock/mock-model\nbundles: %s\nhooks: %s\n---\nFollow the test script.\n",
+					tc.bundles, hookJSON(t, workerHook)))
+				r.startAll()
+				c := r.dial()
+				parent := r.hookSession(c, "lead")
+				c.prompt(parent, "hook-parent", "")
+				child := r.child(parent)
+				r.waitEvent(child, "the worker's post-tool fact", event.KindHookRan, func(ev event.Event) bool {
+					return decode[event.HookRan](t, ev).Context == "worker-hook"
+				})
+				r.waitTurnEnd(child, 1)
+				if _, err := os.Stat(filepath.Join(r.workDir, "guarded", "x.txt")); !os.IsNotExist(err) {
+					t.Fatalf("%s: the worker bypassed the bundle guard: %v", t.Name(), err)
+				}
+				for _, file := range []string{"x.txt", "y.txt"} {
+					checkHookDenied(t, r, child, file, "which this hook guards", 0)
+				}
+				var posts int
+				for _, ev := range ofKind(r.events(child), event.KindHookRan) {
+					h := decode[event.HookRan](t, ev)
+					if h.Event == string(hooks.PreToolUse) && (h.Source.Kind != tc.source || h.Source.Name != "guard") {
+						t.Errorf("bundle guard provenance in the child: %+v, want %s guard", h.Source, tc.source)
+					}
+					if h.Event == string(hooks.PostToolUse) && h.Context == "bundle-post" {
+						posts++
+					}
+				}
+				if posts != 1 {
+					t.Fatalf("the bundle's post-tool hook ran %d times in the child, want once", posts)
+				}
+			})
+		}
+	})
+}
+
 func TestHookInputCannotForgeInheritance(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
 		r := newRigWithScenario(t, m, "hooks.yaml")
