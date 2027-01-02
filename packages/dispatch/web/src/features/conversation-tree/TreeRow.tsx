@@ -30,6 +30,7 @@ import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeDecided } from "./TreeDecided";
+import { TreeFarWords } from "./TreeFarWords";
 import { TreeMentionFailures } from "./TreeMentionFailures";
 import { ACT_BOX, closedKind, TreeRowLabel } from "./TreeRowLabel";
 import { kindsUnder } from "./tree-lines";
@@ -368,7 +369,7 @@ function Words({
         {near ? (
           <TreeRowMarkdown issueKey={issueKey} row={row} />
         ) : (
-          <span className="whitespace-pre-wrap">{row.text}</span>
+          <TreeFarWords text={row.text} />
         )}
       </div>
     </QuotableText>

@@ -735,7 +735,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
   On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
   A start that the wake pacing holds says at that moment whether it is the issue's own retro (`supervise.TaskStart`), and a close before its turn then leaves its machine in memory until the turn is spent.
-  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds (`keepWaitingRetro` in `internal/daemon/task_launch.go`).
+  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds, or as soon as a read shows the retro withdrawn (`keepWaitingRetro` and `letWithdrawnRetrosGo` in `internal/daemon/task_launch.go`).
+  That read takes the over mark of the withdrawn retro's claim again, because a close that could not read it leaves the claim counted among those that wait for the issue's pod.
   Whichever launch builds the issue's next pod gives a slot to each retro whose launch is open then, so one round serves them all (`OpenRetroClaims` in `internal/store/tree_lifecycle.go`).
   The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
 
@@ -786,6 +787,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
   The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
   The answer engine runs no role: it names its one file with `--config`.
+
+- The store holds each open decision about a conversation that is not saved (`internal/daemon/unsaved_conversation.go`).
+  The daemon waits once after a failed save, so that it can tell the controller of many failures together, and then decides once whom to tell.
+  The count that starts the wait commits the failure with its run, its time and its error, so the decision needs no later report from a launcher.
+  They are in the key of a `processed_events` row, and PostgreSQL limits the size of a key, so the error is redacted and cut.
+  The row ends in the transaction of its decision, or of the save that makes the decision needless; a failure that the hour between two notices holds back stays open.
+  A daemon that starts takes up the open decisions of its project before it reads what the launchers told it, so a failure that is also reported again waits once.
+  It waits longer than a launcher's longest pause between two tries to connect (`shimwire.LauncherReconnectCap`), since a launcher can still tell of a save.
+  A run that no launcher has reported since the start can have ended after a save that nobody told, so the notice about it says only what the daemon knew before the restart.
 
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
