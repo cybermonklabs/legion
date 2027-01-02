@@ -37,7 +37,7 @@ import { issueProject } from "../lib/issue-key";
 import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
 import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
-import { issueQueryListKey } from "./issue-query";
+import { issueQueryListKey, issuesAcrossKey, issuesAcrossRowsKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
@@ -106,6 +106,9 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
         ];
   }
   return [
+    ...(issue !== undefined && field(raw, "type") === "issue.deleted"
+      ? [{ queryKey: issuesAcrossKey }]
+      : []),
     {
       queryKey: [],
       when: (_data, query) =>
@@ -225,6 +228,10 @@ function pinnedRow(key: string): RefreshTarget {
     queryKey: pinnedKey,
     when: (data) => rowsOf<IssueSummary>(data).some((issue) => issue.key === key),
   };
+}
+
+function acrossRowsOf(key: string): RefreshTarget {
+  return { queryKey: [...issuesAcrossRowsKey, key] };
 }
 
 function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
@@ -955,6 +962,17 @@ function issueWriteTargets(
   ) {
     targets.push(documentIssueQueries);
   }
+  const staysClosed =
+    !created &&
+    !closed &&
+    typeof payloadValue(event, "closed_at") === "string" &&
+    !moved("closed_at") &&
+    !moved("status");
+  if (!staysClosed && (created || closed || ["rank", "closed_at"].some(moved))) {
+    targets.push({ queryKey: issuesAcrossKey });
+  } else if (["parent", "title", "labels", "assignee", "claim", "route", "status"].some(moved)) {
+    targets.push(acrossRowsOf(key));
+  }
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -1478,6 +1496,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
+  { queryKey: issuesAcrossKey, discardData: true },
   {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",
@@ -1766,6 +1785,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.role_failed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
+      targets.push(acrossRowsOf(key));
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
         ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
@@ -1880,6 +1900,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         ? inboxRowsOf(key)
         : inboxAskEventTarget(event);
     targets.push(inbox, ASK_COUNTS);
+    if (
+      event.type === "ask.opened" ||
+      event.type === "ask.answered" ||
+      event.type === "ask.resolved"
+    ) {
+      targets.push(acrossRowsOf(key));
+    }
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -1962,11 +1989,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (event.type === "child.added" || event.type === "child.removed") {
-    targets.push(...referencePanel(issueReference));
+    targets.push(acrossRowsOf(key), ...referencePanel(issueReference));
+    return targets;
+  }
+  if (event.type === "child.status") {
+    targets.push(acrossRowsOf(key));
     return targets;
   }
   if (
-    event.type === "child.status" ||
     event.type === "workflow.report.accepted" ||
     event.type === "issue.eligibility_changed" ||
     event.type === "workflow.task.changed" ||

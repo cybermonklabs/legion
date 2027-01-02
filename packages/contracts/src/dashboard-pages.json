@@ -12,6 +12,7 @@
     "/credentials",
     "/credentials/machine",
     "/delivery",
+    "/issues",
     "/issues/{key}",
     "/issues/{key}/activity",
     "/issues/{key}/artifact/{slug}",

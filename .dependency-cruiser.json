@@ -351,6 +351,7 @@
           "^packages/dispatch/web/src/features/project/board-lanes\\.ts$",
           "^packages/dispatch/web/src/features/project/board-model\\.ts$",
           "^packages/dispatch/web/src/features/project/board-moves\\.ts$",
+          "^packages/dispatch/web/src/features/project/issues-table-columns\\.tsx$",
           "^packages/dispatch/web/src/features/project/issues-table-data\\.ts$",
           "^packages/dispatch/web/src/features/project/issues-table-model\\.ts$",
           "^packages/dispatch/web/src/features/project/issues-table-recovery\\.ts$",

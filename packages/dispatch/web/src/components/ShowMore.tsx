@@ -74,13 +74,17 @@ export function ShowMoreLabel({
 }
 
 export function ShowMore({
+  controlRef,
   fetching,
   hasMore,
   onFetch,
+  onPagePress,
 }: {
+  controlRef?: Ref<HTMLButtonElement> | undefined;
   fetching: boolean;
   hasMore: boolean;
   onFetch: () => Promise<unknown>;
+  onPagePress?: ((control: HTMLButtonElement) => void) | undefined;
 }): ReactNode {
   const { onClick } = useReadPress(fetching, onFetch);
   if (!hasMore) {
@@ -88,7 +92,14 @@ export function ShowMore({
   }
   return (
     <div className="mt-4">
-      <Button onClick={onClick} pending={fetching}>
+      <Button
+        onClick={(event) => {
+          if (!fetching) onPagePress?.(event.currentTarget);
+          onClick(event);
+        }}
+        pending={fetching}
+        ref={controlRef}
+      >
         {fetching ? "Loading…" : "Show more"}
       </Button>
     </div>

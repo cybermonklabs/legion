@@ -15,6 +15,7 @@ export const expectedNavigationTooltips = [
   "inbox",
   "peek",
   "agents",
+  "issues",
   "priorities",
   "settings",
   "project",

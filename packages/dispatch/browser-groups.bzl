@@ -378,10 +378,14 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 221,
         "specs": [
             "e2e/attribution-move.e2e.ts",
             "e2e/inbox-pane-scroll.e2e.ts",
+            "e2e/issues-list-access.e2e.ts",
+            "e2e/issues-list-idle.e2e.ts",
+            "e2e/issues-list-paging.e2e.ts",
+            "e2e/issues-list.e2e.ts",
         ],
     },
     {

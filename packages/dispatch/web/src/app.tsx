@@ -26,6 +26,7 @@ import {
 import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
+import { issuesAcrossKey } from "./api/issue-query";
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
@@ -1039,8 +1040,19 @@ function followingSignIns(queryClient: QueryClient): (login: string | null) => v
   let asked: string | null | undefined;
   return (login) => {
     if (login === asked) return;
-    const same = asked === undefined && login === shownLogin(queryClient);
+    const shown = shownLogin(queryClient);
+    const same = asked === undefined && login === shown;
     asked = login;
+    if (typeof shown === "string" && typeof login === "string" && login !== shown) {
+      const queryKey = whoAmIQuery().queryKey;
+      void queryClient.cancelQueries({ exact: true, queryKey });
+      queryClient.getQueryCache().find({ exact: true, queryKey })?.setState({
+        data: undefined,
+        dataUpdatedAt: 0,
+        status: "pending",
+      });
+      queryClient.removeQueries({ queryKey: issuesAcrossKey });
+    }
     const ask = () => askSignInAgain(queryClient);
     void (same ? readingAs(backgroundRead(), ask) : ask()).finally(() => {
       if (asked === login) asked = undefined;

@@ -34,6 +34,14 @@ export type FocusRow = (
 
 const NOTHING_PENDING = (): void => undefined;
 
+export function focusedTableRow(
+  scroller: HTMLElement | null,
+  rowAttribute: string
+): HTMLElement | null {
+  const row = closestMatching(document.activeElement, `[${rowAttribute}]`);
+  return row !== null && scroller?.contains(row) === true ? row : null;
+}
+
 export function useRowKeymap<TData>({
   displayRows,
   keymap,
@@ -64,10 +72,7 @@ export function useRowKeymap<TData>({
     acted?: AbortController;
   } | null>(null);
   useLayoutEffect(() => () => pendingFocus.current?.cancel(), []);
-  const focusedRow = () => {
-    const row = closestMatching(document.activeElement, `[${rowAttribute}]`);
-    return row !== null && scrollRef.current?.contains(row) === true ? row : null;
-  };
+  const focusedRow = () => focusedTableRow(scrollRef.current, rowAttribute);
   const rowElement = (key: string) =>
     scrollRef.current?.querySelector<HTMLElement>(`[${rowAttribute}="${CSS.escape(key)}"]`);
   const focusRow: FocusRow = (key, selector, placement, onLand) => {

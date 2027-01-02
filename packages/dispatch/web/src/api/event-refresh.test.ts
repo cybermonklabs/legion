@@ -12,7 +12,13 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
-import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
+import {
+  accessChangeReads,
+  eventRefreshTargets,
+  lostConnectionReads,
+  unknownEventTargets,
+} from "./event-refresh";
+import { issuesAcrossKey, issuesAcrossRowsKey } from "./issue-query";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -307,4 +313,104 @@ test("a reconnect gap and an access change drop each issue's milestones with its
     expect(client.getQueryData(["issue", "CORE-1", "milestones"])).toBeUndefined();
     client.clear();
   }
+});
+
+test.each([
+  ["issue.claimed", {}],
+  ["issue.released", {}],
+  ["issue.updated", { changed: ["parent"], parent: "CORE-2" }],
+  ["child.added", { child_key: "CORE-2" }],
+  ["child.removed", { child_key: "CORE-2" }],
+  ["child.status", { child_key: "CORE-2" }],
+  ["ask.opened", { kind: "question" }],
+  ["ask.resolved", { kind: "question" }],
+] as const)("%s refreshes visible issue row details", (type, payload) => {
+  const client = new QueryClient();
+  const visible = [...issuesAcrossRowsKey, "CORE-1", VIEWER];
+  client.setQueryData(visible, null);
+  expect(
+    refreshes(
+      client,
+      eventRefreshTargets(eventOf(type, { ...PAYLOAD_BASE, ...payload }), VIEWER),
+      visible
+    )
+  ).toBe(true);
+  client.clear();
+});
+
+test.each(["route", "title", "labels", "assignee", "parent", "claim", "status"])(
+  "a %s change refreshes a loaded ranked row only",
+  (change) => {
+    const client = new QueryClient();
+    const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+    const targets = eventRefreshTargets(
+      eventOf("issue.updated", { ...PAYLOAD_BASE, changed: [change] }),
+      VIEWER
+    );
+    const changedRow = [...issuesAcrossRowsKey, "CORE-1", VIEWER];
+    const otherRow = [...issuesAcrossRowsKey, "CORE-2", VIEWER];
+    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-1" }, { key: "CORE-2" }] }] });
+    client.setQueryData(changedRow, null);
+    client.setQueryData(otherRow, null);
+    expect(refreshes(client, targets, queryKey)).toBe(false);
+    expect(refreshes(client, targets, otherRow)).toBe(false);
+    expect(refreshes(client, targets, changedRow)).toBe(true);
+    client.clear();
+  }
+);
+
+test.each(["rank", "closed_at", "status,closed_at"])(
+  "a %s change can reorder the list beyond loaded rows",
+  (change) => {
+    const client = new QueryClient();
+    const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+    const targets = eventRefreshTargets(
+      eventOf("issue.updated", { ...PAYLOAD_BASE, changed: change.split(",") }),
+      VIEWER
+    );
+    expect(refreshes(client, targets, queryKey)).toBe(true);
+    client.clear();
+  }
+);
+
+test("a rank move of a closed issue leaves the open list alone", () => {
+  const client = new QueryClient();
+  const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+  client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+  const closed = eventRefreshTargets(
+    eventOf("issue.updated", {
+      ...PAYLOAD_BASE,
+      changed: ["rank"],
+      closed_at: "2027-01-02T09:00:00Z",
+      status: "done",
+    }),
+    VIEWER
+  );
+  expect(refreshes(client, closed, queryKey)).toBe(false);
+  const open = eventRefreshTargets(
+    eventOf("issue.updated", { ...PAYLOAD_BASE, changed: ["rank"], closed_at: null }),
+    VIEWER
+  );
+  expect(refreshes(client, open, queryKey)).toBe(true);
+  const reopened = eventRefreshTargets(
+    eventOf("issue.updated", {
+      ...PAYLOAD_BASE,
+      changed: ["rank", "closed_at"],
+      closed_at: null,
+    }),
+    VIEWER
+  );
+  expect(refreshes(client, reopened, queryKey)).toBe(true);
+  client.clear();
+});
+
+test("an issue deletion event invalidates the ranked list even for a row that is not loaded", () => {
+  const client = new QueryClient();
+  const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+  client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+  expect(
+    refreshes(client, unknownEventTargets({ type: "issue.deleted", issue_key: "CORE-1" }), queryKey)
+  ).toBe(true);
+  client.clear();
 });

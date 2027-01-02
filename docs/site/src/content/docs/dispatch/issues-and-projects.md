@@ -186,6 +186,17 @@ A move can place an issue between issues of any project you may see, with
 `dispatch issue-update --issue <KEY> --after <KEY> --before <KEY>` or the API's `rank: {after, before}`.
 `GET /api/v1/issues?order=rank` and `GET /api/v2/issues?sort=rank` list every project's issues in that order.
 
+**Issues**, in the sidebar, opens `/issues`: the open issues of every project you may see, in the board order, a page of 100 at a time as you scroll.
+Legion reads this order to choose which issue to start and merge next.
+Work that comes back to Legion, and rank an issue inherits, can still put another issue first.
+Drag a row to another place in the list, also past issues of another project.
+To move it past the next issue in the list, press its up or down arrow, or press `Shift+J` or `Shift+K` on a focused row.
+On a phone, press and hold a row before you drag it.
+The move names the one issue it now stands next to, so issues the page does not show, closed ones and those of projects you may not see, keep their places.
+At the end of the loaded rows, the down arrow or `Shift+J` reads the next page first, and the next press moves the issue past the row it now shows.
+If Dispatch refuses the move, the page shows Dispatch's reason and reads the list again: it puts the issue back, or, where the refusal can mean that you lost access, it clears the rows until the new answer comes.
+The page reads the list page by page from one kept order, so an issue that someone moves while you scroll is not skipped or shown twice.
+
 ![The Board, with a column per status and cards showing priority, labels, and open asks](/legion/media/dispatch/board.png)
 
 ### Open and Done

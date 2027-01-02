@@ -14,12 +14,7 @@ import {
 import { errorWorthRetry } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import {
-  DataTable,
-  type DataTableNames,
-  type RowNoun,
-  useDataTable,
-} from "../../components/DataTable";
+import { DataTable, useDataTable } from "../../components/DataTable";
 import type { RemoveField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
@@ -28,7 +23,7 @@ import {
   useFocusPlace,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { IssueRow } from "../../components/list/IssueRow";
+import { IssueRow, StartNextAction } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -83,10 +78,10 @@ import {
   compareGroups,
   facetCounts,
   groupValue,
-  ISSUE_GROUP_ATTRIBUTE,
-  ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
   ISSUE_ROWS_WAIT,
+  ISSUE_TABLE_NAMES,
+  ISSUE_TABLE_NOUN,
   type Item,
   matchesSearch,
   NOBODY_FACET,
@@ -126,32 +121,6 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
 const ROW_CHECKBOX = '[role="checkbox"]';
-
-/** The List's own words, which the table core reads and never invents: the attributes its rows
- *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
- *  and labels the palette and the shortcut help have always shown. */
-const ISSUE_TABLE_NAMES: DataTableNames = {
-  groupAttribute: ISSUE_GROUP_ATTRIBUTE,
-  keymap: {
-    next: { id: "list-next", keys: "j", label: "Next issue" },
-    open: { id: "list-open", keys: "o", label: "Open issue" },
-    openOnEnter: { id: "list-open-enter", keys: "Enter", label: "Open the focused issue" },
-    previous: { id: "list-previous", keys: "k", label: "Previous issue" },
-    scope: "project",
-    select: { id: "list-select", keys: "x", label: "Select or deselect the focused issue" },
-  },
-  linkAttribute: ISSUE_LINK_ATTRIBUTE,
-  rowAttribute: ISSUE_ROW_ATTRIBUTE,
-};
-
-/** What the List's rows are, which its header filters count in and its pager counts: issues, in
- *  groups, over rows. */
-const ISSUE_TABLE_NOUN: RowNoun = {
-  group: { one: "group", many: "groups" },
-  line: { one: "row", many: "rows" },
-  many: "issues",
-  one: "issue",
-};
 
 /** The line under the List: its page sizes, the one that means every row, and its test id. */
 const ISSUE_TABLE_PAGER: PagerOptions = {
@@ -842,15 +811,16 @@ export function IssuesTable({
                       row={group.row}
                     />
                   ) : (
-                    <IssueRow
-                      allIn={issues.allIn}
-                      busy={busy}
-                      index={index}
-                      measure={measure}
-                      moved={moved}
-                      onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                      row={row}
-                    />
+                    <IssueRow index={index} measure={measure} moved={moved} row={row}>
+                      {rowActions ? (
+                        issues.allIn && (row.original.queue ?? 0) > 1 ? (
+                          <StartNextAction
+                            busy={busy}
+                            onPress={() => startNext([row.original.issue.key])}
+                          />
+                        ) : null
+                      ) : undefined}
+                    </IssueRow>
                   )
                 }
               </DataTable>

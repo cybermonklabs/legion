@@ -77,7 +77,6 @@ const noun: RowNoun = {
 const priorityValues = ["0", "1", "2", "3", ""];
 const issueKeyOrder = new Intl.Collator(undefined, { numeric: true });
 const noRows: readonly IssueSummary[] = [];
-const noMoved: ReadonlySet<string> = new Set();
 const noCounts: ReadonlyMap<string, number> = new Map();
 const noAction = (): void => undefined;
 
@@ -347,17 +346,7 @@ export function IssueQueryTable({
         size="compact"
       >
         {({ row, index, measure }) =>
-          row === undefined ? null : (
-            <IssueRow
-              allIn={isSuccess}
-              busy={false}
-              index={index}
-              measure={measure}
-              moved={noMoved}
-              onStartNext={undefined}
-              row={row}
-            />
-          )
+          row === undefined ? null : <IssueRow index={index} measure={measure} row={row} />
         }
       </DataTable>
     </section>
