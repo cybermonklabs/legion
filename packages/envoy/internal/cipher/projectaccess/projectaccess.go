@@ -229,6 +229,7 @@ type Client struct {
 	people   map[string]cachedPerson
 	failures map[string]failedRead
 	flights  map[string]*personFlight
+	projects map[accessKey]*projectFlight
 	joined   func()
 
 	kept *keeping
@@ -263,6 +264,7 @@ func NewOn(clk clock.Timeouts, baseURL string, account ciphertoken.Account, http
 		people:   map[string]cachedPerson{},
 		failures: map[string]failedRead{},
 		flights:  map[string]*personFlight{},
+		projects: map[accessKey]*projectFlight{},
 	}
 }
 
@@ -302,24 +304,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	if err := basis.decision.Unread(); err != nil {
 		return Answer{}, err
 	}
-	since, _ := ctx.Value(membershipSinceKey{}).(time.Time)
-	if cached, ok := c.cachedAnswer(key); ok && !fresh(ctx) && !cached.at.Before(since) && basis.takes(cached.counts, cached.refuses(basis)) {
-		if cached.projectNotFound {
-			return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: cached.at}
-		}
-		return cached.answer, nil
-	}
-	query := url.Values{}
-	if key.person != "" {
-		query.Set("person", key.person)
-	}
-	counts := c.counts(ctx, key.names()...)
-	asked := c.now()
-	var wire struct {
-		Answer
-		SlackChannels *[]string `json:"slack_channels"`
-	}
-	status, err := c.get(ctx, MembershipPath(project), query, &wire)
+	answer, err := c.projectAnswer(ctx, key, basis)
 	whole, marked := orKeptPublic(ctx)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
@@ -328,22 +313,112 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		return c.keptPublicForFull(whole, key, err)
 	case err != nil:
 		return Answer{}, err
-	case status == http.StatusNotFound:
-		c.keepProject(ctx, key, Answer{}, true, asked, counts)
-		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
-		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
+	case answer.projectNotFound:
+		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: answer.at}
 	}
-	answer := wire.Answer
-	if !answer.Public() && !answer.Private() {
-		return Answer{}, fmt.Errorf("%w: %q for %s", ErrUnknownVisibility, answer.Visibility, project)
+	return answer.answer, nil
+}
+
+// projectAnswer is the answer in memory, or the one to the question that all who ask the same at the moment wait
+// for. Who joined that question takes its answer only where memory would have given it to them, and else asks once
+// more, again together with the others. That second question began after they came, so they take what it answers.
+func (c *Client) projectAnswer(ctx context.Context, key accessKey, basis basis) (cachedAnswer, error) {
+	if fresh(ctx) {
+		return c.readProject(ctx, key)
 	}
-	if wire.SlackChannels != nil {
-		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
+	since, _ := ctx.Value(membershipSinceKey{}).(time.Time)
+	takes := func(answer cachedAnswer) bool {
+		return !answer.at.Before(since) && basis.takes(answer.counts, answer.refuses(basis))
 	}
-	answer.AskedAt = asked
-	c.keepProject(ctx, key, answer, false, asked, counts)
-	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
-	return answer, nil
+	for again := false; ; again = true {
+		if cached, ok := c.cachedAnswer(key); ok && takes(cached) {
+			return cached, nil
+		}
+		answer, joined, err := c.askTogether(ctx, key)
+		if err != nil || !joined || again || takes(answer) {
+			return answer, err
+		}
+	}
+}
+
+// projectFlight is a question about a person and a project that is on its way to Dispatch.
+type projectFlight struct {
+	done      chan struct{}
+	startedAt time.Time
+	answer    cachedAnswer
+	err       error
+}
+
+// askTogether joins the question about key that is on its way, or begins one, which goes on where its first asker
+// leaves. Nobody joins one that has been on its way for failureTTL.
+func (c *Client) askTogether(ctx context.Context, key accessKey) (answer cachedAnswer, joined bool, err error) {
+	ended := func() error {
+		return fmt.Errorf("projectaccess: ask dispatch about project %s: %w", key.project, ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return cachedAnswer{}, false, ended()
+	}
+	ttl := c.failureTTL()
+	c.mu.Lock()
+	flight, joined := c.projects[key]
+	switch {
+	case !joined:
+		flight = &projectFlight{done: make(chan struct{}), startedAt: c.now()}
+		c.projects[key] = flight
+		go func(ctx context.Context) {
+			flight.answer, flight.err = c.readProject(ctx, key)
+			c.mu.Lock()
+			delete(c.projects, key)
+			c.mu.Unlock()
+			close(flight.done)
+		}(context.WithoutCancel(ctx))
+	case c.now().Sub(flight.startedAt) >= ttl:
+		c.mu.Unlock()
+		return cachedAnswer{}, true, fmt.Errorf("%w: dispatch has been asked about project %s for over %s with no answer", errStillAsking, key.project, ttl)
+	}
+	hook := c.joined
+	c.mu.Unlock()
+	if joined && hook != nil {
+		hook()
+	}
+	select {
+	case <-flight.done:
+		return flight.answer, joined, flight.err
+	case <-ctx.Done():
+		return cachedAnswer{}, joined, ended()
+	}
+}
+
+// readProject asks Dispatch about key, and stores and remembers the answer before anybody gets it.
+func (c *Client) readProject(ctx context.Context, key accessKey) (cachedAnswer, error) {
+	query := url.Values{}
+	if key.person != "" {
+		query.Set("person", key.person)
+	}
+	read := cachedAnswer{counts: c.counts(ctx, key.names()...), at: c.now()}
+	var wire struct {
+		Answer
+		SlackChannels *[]string `json:"slack_channels"`
+	}
+	status, err := c.get(ctx, MembershipPath(key.project), query, &wire)
+	if err != nil {
+		return cachedAnswer{}, err
+	}
+	if status == http.StatusNotFound {
+		read.projectNotFound = true
+	} else {
+		read.answer = wire.Answer
+		if !read.answer.Public() && !read.answer.Private() {
+			return cachedAnswer{}, fmt.Errorf("%w: %q for %s", ErrUnknownVisibility, read.answer.Visibility, key.project)
+		}
+		if wire.SlackChannels != nil {
+			read.answer.SlackChannels, read.answer.SlackChannelsPresent = *wire.SlackChannels, true
+		}
+		read.answer.AskedAt = read.at
+	}
+	c.keepProject(ctx, key, read.answer, read.projectNotFound, read.at, read.counts)
+	c.keepAnswer(key, read)
+	return read, nil
 }
 
 func (c *Client) UseClock(now func() time.Time) { c.now = now }
