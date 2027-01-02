@@ -806,6 +806,38 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 	}
 }
 
+// TestACommitReadThroughAForkIsJudgedByItsPullRequest asks for commits under the name of the fork that holds their branches.
+// Both pull requests are in the repository above it and read whole, so the issue that each belongs to decides alone.
+func TestACommitReadThroughAForkIsJudgedByItsPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	for _, pull := range []struct {
+		number     int
+		sha, issue string
+		hidden     bool
+	}{
+		{952, "9529529529529529529529529529529529529529", hiddenIssue, true},
+		{953, "9539539539539539539539539539539539539539", rig.own, false},
+	} {
+		claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, read_via)
+			values ($1, $2, $3, 'work', 'main', 'open', $4, 'branch', $5)`, parentRepo, pull.number, pull.sha, pull.issue, forkRepo)
+		rig.readWhole(t, parentRepo, pull.number, pull.issue)
+		rig.settle(t)
+		for _, id := range []string{pull.sha, pull.sha[:10]} {
+			for _, reader := range []struct {
+				projects []string
+				hidden   bool
+			}{{[]string{deliveryProject, "GDGT"}, pull.hidden}, {[]string{deliveryProject, "GDGT", "HIDE"}, false}} {
+				use, err := ReadGitHubItemUse(rig.ctx, rig.pool, forkRepo, "commit", id, reader.projects, false, true)
+				if err != nil || use.Hidden != reader.hidden {
+					t.Errorf("the commit %s of %s#%d, which belongs to %s, asked at %s by a reader of %v: %+v, %v; want hidden %t",
+						id, parentRepo, pull.number, pull.issue, forkRepo, reader.projects, use, err, reader.hidden)
+				}
+			}
+		}
+	}
+}
+
 // TestALaterBodyOfAPullRequestReadThroughAForkCounts reads a pull request whole through the fork of its branch and then
 // edits its body. The digest of such a head leaves the body out, so it stays the same. What the body names from then on
 // counts all the same, also where the second read asks for no commits, because an issue links the pull request, or GitHub
