@@ -442,16 +442,14 @@ func endKeyFillStep(step string) string {
 }
 
 // endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now.
+// the table left the key fill, or its name is a view now. issue_role_holders left the fill in the release that dropped it,
+// so its row stays, since a server of the release before adds a missing one again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	var leaving []string
+	leaving := []string{"issue_role_holders"}
 	for name, table := range classes {
 		if table.Leaving != "" || table.View {
 			leaving = append(leaving, name)
 		}
-	}
-	if len(leaving) == 0 {
-		return nil
 	}
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
 		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {

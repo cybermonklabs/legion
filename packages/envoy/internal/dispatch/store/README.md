@@ -422,6 +422,12 @@ The key fill ends such a row again wherever a restore has opened it, and no othe
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
 
+**`issue_role_holders` leaves the key fill in the release that drops it, also while a fill runs.**
+No function of the database gives it keys from another table, and the fill of a release before passes over the ended step wherever it stands.
+Only a fill that reads the table as it goes can stop with SQLSTATE 42P01, if its server also ends within the second before its next try.
+Then no row is lost: `envoy-dispatch key-fill clear-stop` and after it `update key_fill_control set paused = false;` let it go on.
+The row in `key_fills` stays, because a server of the release before adds a missing one again, and `endStepsOfLeavingTables` (`key_fill.go`) ends it wherever a restore has opened it.
+
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
 With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
