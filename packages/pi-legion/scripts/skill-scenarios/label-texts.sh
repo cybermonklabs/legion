@@ -6,7 +6,7 @@ label=$(cd "$here/../../../.." && pwd)
 daemon="$label/packages/daemon"
 
 usage() {
-  echo "usage: label-texts.sh build [--compile] | world|launch|plan-check <request> <answer> | key <checkout> | daemon <request> <ready> <status> <record>" >&2
+  echo "usage: label-texts.sh build [--compile] | launch|plan-check <request> <answer> | key <checkout>" >&2
   exit 2
 }
 
@@ -14,7 +14,6 @@ tests=(
   "workflow rig_world_test.go TestRigWorld"
   "daemon rig_launch_test.go TestRigLaunch"
   "api rig_plan_test.go TestRigPlanCheck"
-  "daemon rig_daemon_live_test.go TestRigDaemonLive"
 )
 
 require_tests() {
@@ -201,60 +200,6 @@ run_test() {
   grep -E "^--- PASS: $name \(" <<<"$output"
 }
 
-run_daemon() {
-  local request=$1 ready=$2 status_file=$3 record=$4
-  local binary entry name server log stream tee_pid pid status=0
-  binary=$(require_binary daemon)
-  for entry in "RIG_TEXTS_NATS_URL NATS" "RIG_TEXTS_POSTGRES_URL Postgres"; do
-    read -r name server <<<"$entry"
-    if [ -z "${!name:-}" ]; then
-      echo "label-texts: $name is unset: the daemon verb takes the run's $server URL there, and the request names none" >&2
-      exit 2
-    fi
-  done
-  rm -f -- "$ready" "$status_file" "$record"
-  log=$(mktemp "$(dirname -- "$status_file")/.daemon-output.XXXXXXXX")
-  trap 'rm -f -- "$log"' EXIT
-  exec {stream}> >(trap '' TERM INT; exec tee "$log" >&2)
-  tee_pid=$!
-  local -a test_env
-  test_binary_env
-  (exec {stream}>&-
-    cd "$daemon/internal/daemon" &&
-    exec "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file \
-      RIG_TEXTS_RECORD=$record LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
-  pid=$!
-  exec {stream}>&-
-  trap 'kill -TERM "$pid" 2>/dev/null || true' TERM INT
-  while kill -0 "$pid" 2>/dev/null; do
-    wait "$pid" || true
-  done
-  wait "$pid" || status=$?
-  trap - TERM INT
-  wait "$tee_pid" || true
-  if [ "$status" -ne 0 ]; then
-    echo "label-texts: TestRigDaemonLive failed: $binary exited $status" >&2
-    exit 1
-  fi
-  require_pass TestRigDaemonLive "$binary" <"$log"
-  local kind file
-  for kind in ready status record; do
-    case $kind in
-      ready) file=$ready ;;
-      status) file=$status_file ;;
-      record) file=$record ;;
-    esac
-    if [ ! -s "$file" ]; then
-      echo "label-texts: TestRigDaemonLive passed and wrote no $kind file $file" >&2
-      exit 1
-    fi
-  done
-  grep -E "^--- PASS: TestRigDaemonLive \(" "$log" || status=$?
-  rm -f -- "$log"
-  trap - EXIT
-  return "$status"
-}
-
 compile() {
   local bin=$1
   cd "$daemon" || return 1
@@ -306,7 +251,7 @@ build() {
   local entry pkg name
   for entry in "${tests[@]}"; do
     read -r pkg _ name <<<"$entry"
-    [ "$name" = TestRigDaemonLive ] || run_test "$pkg" "$name"
+    run_test "$pkg" "$name"
   done
 }
 
@@ -338,7 +283,7 @@ case $verb in
     require_bin
     build "$only_compile"
     ;;
-  world | launch | plan-check)
+  launch | plan-check)
     [ "$#" -eq 2 ] || usage
     require_tests
     require_bin
@@ -349,7 +294,6 @@ case $verb in
     key=$(label_key) || exit 1
     out="$bin_root/$key"
     case $verb in
-      world) run_test workflow TestRigWorld "$request" "$answer" ;;
       launch) run_test daemon TestRigLaunch "$request" "$answer" ;;
       plan-check) run_test api TestRigPlanCheck "$request" "$answer" ;;
     esac
@@ -362,18 +306,6 @@ case $verb in
     fi
     label=$(cd -- "$1" && pwd)
     tree_key
-    ;;
-  daemon)
-    [ "$#" -eq 4 ] || usage
-    require_tests
-    require_bin
-    require_request "$1"
-    existing_parent "$2" ready
-    existing_parent "$3" status
-    existing_parent "$4" record
-    key=$(label_key) || exit 1
-    out="$bin_root/$key"
-    run_daemon "$(realpath -- "$1")" "$(realpath -m -- "$2")" "$(realpath -m -- "$3")" "$(realpath -m -- "$4")"
     ;;
   *) usage ;;
 esac
