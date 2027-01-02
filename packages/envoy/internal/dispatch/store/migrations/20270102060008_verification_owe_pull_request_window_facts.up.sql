@@ -12,3 +12,12 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
+
+create trigger verification_owe_pull_request_window_facts_insert after insert on pull_request_window_facts
+  for each row execute function verification_owe_on_pull_request_window_facts();
+create trigger verification_owe_pull_request_window_facts_update after update on pull_request_window_facts
+  for each row when ((old.repo, old.number, old.head_sha, old.event_at, old.cross_repository)
+    is distinct from (new.repo, new.number, new.head_sha, new.event_at, new.cross_repository))
+  execute function verification_owe_on_pull_request_window_facts();
+create trigger verification_owe_pull_request_window_facts_delete after delete on pull_request_window_facts
+  for each row execute function verification_owe_on_pull_request_window_facts();
