@@ -278,11 +278,11 @@ func (r *handoffRecordsLive) createIssue(title, status string, labels []string) 
 	var created struct {
 		Key string `json:"key"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+	r.dispatch.user(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
 	if created.Key == "" {
 		r.t.Fatalf("Dispatch created the issue %q with no key", title)
 	}
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": labels}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": status, "labels": labels}, http.StatusOK, nil)
 	return created.Key
 }
 
@@ -1210,7 +1210,7 @@ func (r *handoffRecordsLive) importHandoffWorker(c *handoffClaimant, current, ne
 		values ($1, $2, $3::uuid, $4, $5::jsonb, $6::jsonb)`, c.issue, r.cfg.Project, id, run.Generation, tasks, captured); err != nil {
 		t.Fatalf("keep the captured legacy %s of %s: %v", current.Role, c.issue, err)
 	}
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+c.issue, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+c.issue, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
 	var stage store.TaskWorkflowImportStage
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Minute, time.Second), testwait.Poll,
 		"the daemon to authenticate and complete the captured import of "+c.issue, func() bool {
@@ -2034,7 +2034,7 @@ type handoffDispatchIssue struct {
 
 func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 	var issue handoffDispatchIssue
-	d.agentGet("/api/v1/issues/"+key, &issue)
+	d.agentGet("/api/v2/issues/"+key, &issue)
 	return issue
 }
 

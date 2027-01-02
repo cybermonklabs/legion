@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check_in_id": {
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time of the check-in that the report counts for. A check-in has one report for each due time.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "check_in_id",
+    "due_at"
+  ],
+  "type": "object"
+}

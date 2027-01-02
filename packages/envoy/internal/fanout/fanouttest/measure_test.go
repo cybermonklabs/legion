@@ -801,7 +801,6 @@ func TestTheFirstCopiesThatTheServerRefusedAreCounted(t *testing.T) {
 	}
 }
 
-// besideServices is the run in a log that others write to as well, without a replica that reports anything.
 func (m *measuredRun) besideServices() {
 	given := func(seq uint64) uint64 { return 500 + 3*seq }
 	m.loaded.Shared, m.loaded.Seqs, m.loaded.FirstSeq, m.loaded.LastSeq = true, nil, given(1), given(2*measuredMessages)
@@ -815,7 +814,7 @@ func (m *measuredRun) besideServices() {
 	for i := range m.stored {
 		m.stored[i].LogSeq = given(m.stored[i].LogSeq)
 	}
-	m.known, m.terms.StoresOnly = nil, true
+	m.known, m.window.Arrangement.ReadBar = nil, 0
 }
 
 func TestAPlayBesideServicesIsJudgedByTheNumbersThatTheLogGave(t *testing.T) {

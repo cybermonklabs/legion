@@ -79,6 +79,7 @@ go_library(
         "display.go",
         "display_body.go",
         "display_bounded.go",
+        "display_definitions.go",
         "display_encode.go",
         "display_exact.go",
         "display_json.go",
@@ -165,6 +166,7 @@ go_library(
         "render.go",
         "render_html_line.go",
         "render_inline.go",
+        "render_inline_testhooks.go",
         "render_list_spacing.go",
         "render_scope.go",
         "render_table.go",
@@ -205,7 +207,10 @@ go_library(
         "schema/blocks.json",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
@@ -264,6 +269,7 @@ go_test(
         "change_request_release_test.go",
         "changed_reading_test.go",
         "code_block_lines_agreement_test.go",
+        "code_fence_hooks_test.go",
         "code_held_lines_test.go",
         "comment_trials_test.go",
         "container_children_test.go",
@@ -278,7 +284,6 @@ go_test(
         "decision_reading_hooks_test.go",
         "decision_reading_test.go",
         "differential_display_test.go",
-        "differential_gate_test.go",
         "differential_test.go",
         "directive_fence_test.go",
         "directive_like_text_test.go",
@@ -392,11 +397,14 @@ go_test(
         "reading_record_test.go",
         "readings_harness_test.go",
         "readings_shortcut_test.go",
+        "reads_as_the_editor_test.go",
         "reanchor_test.go",
         "refusals_test.go",
+        "render_inline_hooks_test.go",
         "render_lone_cr_test.go",
         "render_nul_test.go",
         "render_readback_test.go",
+        "render_scans_test.go",
         "render_table_test.go",
         "render_test.go",
         "render_written_test.go",
@@ -409,6 +417,7 @@ go_test(
         "search_origins_test.go",
         "search_text_test.go",
         "served_schema_test.go",
+        "small_text_cases_test.go",
         "span_escape_test.go",
         "staged_manifest_bytes_hooks_test.go",
         "staged_test.go",
@@ -460,6 +469,7 @@ go_test(
         "workspace_attribute_test.go",
         "write_back_test.go",
         "writer_spelling_test.go",
+        "writes_read_back_test.go",
         "ytext_ranges_test.go",
     ],
     args = [
@@ -472,6 +482,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/body-parties.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/small-texts.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     deadline = 300,  # keep
@@ -492,6 +503,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/text/smalltextcases",
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
@@ -914,7 +926,10 @@ exports_files(
 # keep
 exports_files(
     ["testdata/ask-block-scanner.json"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 # keep
@@ -934,6 +949,7 @@ filegroup(
     name = "files_testdata_corpus_any_md",
     srcs = glob(["testdata/corpus/*.md"]),
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -960,6 +976,7 @@ filegroup(
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
+        "testdata/ask-block-scanner.json",
         "testdata/block-id-corpus.json",
         "testdata/directive-like-text.json",
         "testdata/engine-answers.json",
