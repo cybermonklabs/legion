@@ -38,6 +38,15 @@ claude-envoy is the same design for Claude Code.
 
 ## Invariants
 
+- A person's direct `!` line runs in the terminal session's directory with Oh My Pi's shell configuration.
+  The shared runner checks the session before and after saving the start.
+  A launcher session leaves execution to its launcher.
+  The person can get the reply while Oh My Pi queues the report for the next turn.
+  Queuing the report starts no turn.
+  Stopping a model turn leaves the command running.
+  A timeout or session shutdown stops its process group.
+  Shutdown waits for the session's outstanding replies within the existing shutdown deadline.
+
 - On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
   A person's unsubscribe goes to Envoy there, and Dispatch hears that it is carried out once Envoy has answered.
   The plugin follows neither the session's own address, a task subagent's address nor a role there.
