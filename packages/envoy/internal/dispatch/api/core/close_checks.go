@@ -56,13 +56,14 @@ type CloseBasisEdit struct {
 }
 
 type CloseCheckRead struct {
-	Inputs       CloseCheckInputs      `json:"-" dispatch:"private"`
-	Edit         *CloseBasisEdit       `json:"-" dispatch:"private"`
-	BasisRefused bool                  `json:"-" dispatch:"private"`
-	Comparisons  CloseCheckComparisons `json:"-" dispatch:"private"`
-	Refusal      error                 `json:"-" dispatch:"private"`
-	Schema       pmdoc.Schema          `json:"-" dispatch:"private"`
-	Facts        *GitHubFacts          `json:"-" dispatch:"private"`
+	Inputs                       CloseCheckInputs      `json:"-" dispatch:"private"`
+	Edit                         *CloseBasisEdit       `json:"-" dispatch:"private"`
+	BasisRefused                 bool                  `json:"-" dispatch:"private"`
+	Comparisons                  CloseCheckComparisons `json:"-" dispatch:"private"`
+	Refusal                      error                 `json:"-" dispatch:"private"`
+	OnlyMissingProductionResults bool                  `json:"-" dispatch:"private"`
+	Schema                       pmdoc.Schema          `json:"-" dispatch:"private"`
+	Facts                        *GitHubFacts          `json:"-" dispatch:"private"`
 }
 
 type CloseCheckComparisons struct {

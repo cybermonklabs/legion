@@ -223,8 +223,12 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	compared := c.comparisonOf(ctx, check)
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
+	return compared, c.answerComparedResults(ctx, check, compared)
+}
+
+func (c *ComparisonReader) answerComparedResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) error {
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
-		return comparison{}, err
+		return err
 	}
 	for index := range check.Results {
 		result := &check.Results[index]
@@ -234,7 +238,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
-	return compared, nil
+	return nil
 }
 
 // PrepareAnswers chooses what each of checks is compared with, asks GitHub side by side whether the

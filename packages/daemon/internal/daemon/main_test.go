@@ -62,6 +62,9 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	if os.Getenv("PERSONAL_DONE_STAGE") != "" {
+		os.Exit(testbuild.Main(func() int { return testnats.Main(m) }))
+	}
 	status := testpg.Main("legion_daemon_test", func() int {
 		return testbuild.Main(func() int {
 			return scratchDispatchTemplateMain(func() int { return testnats.Main(m) })

@@ -412,6 +412,8 @@ func branchStandsWithTies(stands displaymodel.CheckPassStands, results []display
 	return stands
 }
 
+const NoResultFromDeploy = "no_result_from_deploy"
+
 func liveResultStands(check displaymodel.CheckBlock, compared comparison) displaymodel.CheckPassStands {
 	answer := displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Deploy: compared.deploy}
 	if compared.mergeUnread != "" {
@@ -457,6 +459,6 @@ func liveResultStands(check displaymodel.CheckBlock, compared comparison) displa
 		answer.Roles, answer.NoRole = roles.roles, roles.noRole
 		return answer
 	}
-	answer.Reason = "no_result_from_deploy"
+	answer.Reason = NoResultFromDeploy
 	return answer
 }
