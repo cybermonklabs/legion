@@ -125,3 +125,5 @@ func (q *meaningQueue) afterFilteredPass(pass *meaningFilteredPassState) {
 		q.s.Hooks.MeaningFilteredSeen(core.MeaningFilteredEvent{Graph: pass.graph, Path: meaningFilteredPass, Preparation: pass.preparation, Outcome: pass.outcome})
 	}
 }
+
+func (p SearchParameters) leavesTheCountOut() bool { return p.listDepths != nil }
