@@ -158,10 +158,10 @@ func TestAFenceOfNoMarkerRefusesACopyAfterTheFirstMarker(t *testing.T) {
 	}
 }
 
-func onEachHub(t *testing.T, check func(t *testing.T, client *bus.Client)) {
+func onEachHub(t *testing.T, check func(t *testing.T, client *bus.Client, clustered bool)) {
 	t.Run("one server", func(t *testing.T) {
 		t.Parallel()
-		check(t, keptClient(t))
+		check(t, keptClient(t), false)
 	})
 	t.Run("three servers", func(t *testing.T) {
 		t.Parallel()
@@ -171,17 +171,73 @@ func onEachHub(t *testing.T, check func(t *testing.T, client *bus.Client)) {
 			t.Fatalf("connect to the cluster: %v", err)
 		}
 		t.Cleanup(client.Close)
-		check(t, client)
+		check(t, client, true)
 	})
 }
 
-// NATS checks the expected last sequence of the marker subject before the message id. A repeat of a
-// stored copy under a fence that a marker moved past is refused as moved and stores nothing, though
-// the stream holds the first copy. Under the fence read again, the message id answers Duplicate of
-// the first copy.
-func TestARepeatOfAStoredCopyIsMovedUnderAStaleFenceAndDuplicateUnderAFreshOne(t *testing.T) {
+func TestAClusterRefusesWritesUnderAFenceThatAMarkerMovedPast(t *testing.T) {
 	t.Parallel()
-	onEachHub(t, func(t *testing.T, client *bus.Client) {
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect to the cluster: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	const role, session = "fence-cluster", "ses_fence_cluster"
+	empty := readFence(t, client, role)
+	first := writeMarker(t, client, bus.HolderMove{Role: role, Next: session, MovedAt: 1, GiveUpAt: 2}, 0)
+	if seq, err := client.WriteHolderMarker(ctx, bus.HolderMove{Role: role, Next: "ses_other", MovedAt: 1, GiveUpAt: 2}, 0); !errors.Is(err, bus.ErrHolderMoved) || seq != 0 {
+		t.Fatalf("a second first marker = %d, %v; want a refusal wrapping ErrHolderMoved", seq, err)
+	}
+	if ack, err := fencedKept(t, client, role, "cluster-empty", empty); !errors.Is(err, bus.ErrHolderMoved) {
+		t.Fatalf("a copy under the fence of no marker after the first marker = %+v, %v; want a refusal wrapping ErrHolderMoved", ack, err)
+	}
+	fence := readFence(t, client, role)
+	writeMarker(t, client, bus.HolderMove{Role: role, Previous: session, Next: "ses_other", MovedAt: 3, GiveUpAt: 4}, first)
+	if seq, err := client.WriteHolderMarker(ctx, bus.HolderMove{Role: role, Previous: session, Next: "ses_third", MovedAt: 3, GiveUpAt: 4}, first); !errors.Is(err, bus.ErrHolderMoved) || seq != 0 {
+		t.Fatalf("a marker after the stale sequence %d = %d, %v; want a refusal wrapping ErrHolderMoved", first, seq, err)
+	}
+	if ack, err := fencedKept(t, client, role, "cluster-moved", fence); !errors.Is(err, bus.ErrHolderMoved) {
+		t.Fatalf("a copy under the fence read before the move = %+v, %v; want a refusal wrapping ErrHolderMoved", ack, err)
+	}
+	if ack, err := fencedSend(t, client, session, "cluster-moved", fence); !errors.Is(err, bus.ErrHolderMoved) {
+		t.Fatalf("a send under the fence read before the move = %+v, %v; want a refusal wrapping ErrHolderMoved", ack, err)
+	}
+	if held := storedOn(t, client, bus.KeptRoleSubject(role)); held != 0 {
+		t.Fatalf("the cluster holds %d copies on %s after the refusals, want 0", held, bus.KeptRoleSubject(role))
+	}
+	if held := storedOn(t, client, contracts.LegacyAgentSubject(session)); held != 0 {
+		t.Fatalf("the cluster holds %d sends to %s after the refusal, want 0", held, session)
+	}
+	if ack, err := fencedKept(t, client, role, "cluster-current", readFence(t, client, role)); err != nil || ack.Sequence == 0 || ack.Duplicate {
+		t.Fatalf("a copy under the current fence = %+v, %v; want it stored", ack, err)
+	}
+}
+
+func staleRepeat(t *testing.T, clustered bool, stored bus.StoredAck) func(bus.StoredAck, error) {
+	return func(repeat bus.StoredAck, err error) {
+		t.Helper()
+		if clustered {
+			if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
+				t.Fatalf("the repeat under the stale fence on a cluster = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
+			}
+			return
+		}
+		if !errors.Is(err, bus.ErrHolderMoved) {
+			t.Fatalf("the repeat under the stale fence on one server = %+v, %v; want a refusal wrapping ErrHolderMoved", repeat, err)
+		}
+	}
+}
+
+// A repeat of a stored copy under a fence that a marker moved past stores no second copy, but its
+// answer depends on the hub. One server checks the expected last sequence of the marker subject
+// before the message id, and refuses the repeat as moved though the stream holds the first copy. A
+// cluster checks the message id first, and answers Duplicate of the first copy. Under the fence read
+// again, both answer Duplicate of the first copy.
+func TestARepeatOfAStoredCopyUnderAStaleFenceStoresNoSecondCopy(t *testing.T) {
+	t.Parallel()
+	onEachHub(t, func(t *testing.T, client *bus.Client, clustered bool) {
 		const role = "fence-kept-repeat"
 		first := writeMarker(t, client, bus.HolderMove{Role: role, Next: "ses_a", MovedAt: 1, GiveUpAt: 2}, 0)
 		fence := readFence(t, client, role)
@@ -190,9 +246,7 @@ func TestARepeatOfAStoredCopyIsMovedUnderAStaleFenceAndDuplicateUnderAFreshOne(t
 			t.Fatalf("the first copy = %+v, %v", stored, err)
 		}
 		writeMarker(t, client, bus.HolderMove{Role: role, Previous: "ses_a", Next: "ses_b", MovedAt: 3, GiveUpAt: 4}, first)
-		if repeat, err := fencedKept(t, client, role, "repeat-1", fence); !errors.Is(err, bus.ErrHolderMoved) {
-			t.Fatalf("the repeat under the stale fence = %+v, %v; want a refusal wrapping ErrHolderMoved", repeat, err)
-		}
+		staleRepeat(t, clustered, stored)(fencedKept(t, client, role, "repeat-1", fence))
 		repeat, err := fencedKept(t, client, role, "repeat-1", readFence(t, client, role))
 		if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
 			t.Fatalf("the repeat under the fresh fence = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
@@ -258,9 +312,9 @@ func TestAFencedDirectSendFollowsTheMarkers(t *testing.T) {
 	}
 }
 
-func TestARepeatOfAStoredDirectSendIsMovedUnderAStaleFenceAndDuplicateUnderAFreshOne(t *testing.T) {
+func TestARepeatOfAStoredDirectSendUnderAStaleFenceStoresNoSecondSend(t *testing.T) {
 	t.Parallel()
-	onEachHub(t, func(t *testing.T, client *bus.Client) {
+	onEachHub(t, func(t *testing.T, client *bus.Client, clustered bool) {
 		const role, session = "fence-send-repeat", "ses_send_repeat"
 		first := writeMarker(t, client, bus.HolderMove{Role: role, Next: session, MovedAt: 1, GiveUpAt: 2}, 0)
 		fence := readFence(t, client, role)
@@ -269,9 +323,7 @@ func TestARepeatOfAStoredDirectSendIsMovedUnderAStaleFenceAndDuplicateUnderAFres
 			t.Fatalf("the first send = %+v, %v", stored, err)
 		}
 		writeMarker(t, client, bus.HolderMove{Role: role, Previous: session, Next: "ses_other", MovedAt: 3, GiveUpAt: 4}, first)
-		if repeat, err := fencedSend(t, client, session, "send-repeat", fence); !errors.Is(err, bus.ErrHolderMoved) {
-			t.Fatalf("the repeat under the stale fence = %+v, %v; want a refusal wrapping ErrHolderMoved", repeat, err)
-		}
+		staleRepeat(t, clustered, stored)(fencedSend(t, client, session, "send-repeat", fence))
 		repeat, err := fencedSend(t, client, session, "send-repeat", readFence(t, client, role))
 		if err != nil || !repeat.Duplicate || repeat.Sequence != stored.Sequence {
 			t.Fatalf("the repeat under the fresh fence = %+v, %v; want Duplicate of sequence %d", repeat, err, stored.Sequence)
