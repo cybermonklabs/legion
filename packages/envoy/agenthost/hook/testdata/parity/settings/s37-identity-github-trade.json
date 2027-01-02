@@ -1,0 +1,104 @@
+{
+  "name": "s37-identity-github-trade",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "gh-request-token-0001",
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "${DISPATCH_URL}/oidc?api-version=2.0&audience=old",
+    "AGENT_SECRETS_MACHINE_AUDIENCE": "https://broker.example",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "github-actions",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/oidc",
+      "query": "api-version=2.0&audience=https%3A%2F%2Fbroker.example",
+      "status": 200,
+      "body": {
+        "value": "gh-oidc-token-0001",
+        "count": 1
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/oauth/token",
+      "status": 200,
+      "body": {
+        "access_token": "broker-access-0001",
+        "token_type": "DPoP",
+        "expires_in": 3600
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "count": 0,
+        "asks": []
+      }
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: a GitHub Actions run asks the fake for its OIDC token, then trades it.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary:\nThere are no unanswered asks for this session.\nScope: active open asks you authored on open issues and project documents.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Authorization": "DPoP broker-access-0001",
+          "Dpop": "<dpop-proof>"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/oidc",
+        "query": "api-version=2.0&audience=https%3A%2F%2Fbroker.example",
+        "headers": {
+          "Authorization": "bearer gh-request-token-0001"
+        },
+        "matched": true
+      },
+      {
+        "method": "POST",
+        "path": "/v1/oauth/token",
+        "headers": {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          "Dpop": "<dpop-proof>"
+        },
+        "body": "subject_token=gh-oidc-token-0001&subject_token_type=urn%3Aenvoy%3Aparams%3Aoauth%3Atoken-type%3Agithub-workflow-run&session=s-1&launcher_credential=false&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&client_id=dispatch-token-exchange",
+        "matched": true
+      }
+    ]
+  }
+}

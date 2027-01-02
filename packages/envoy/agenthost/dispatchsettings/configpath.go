@@ -19,7 +19,7 @@ func neutralConfig(env Env) (string, error) {
 	}
 	configHome := xdg
 	if !set {
-		configHome = filepath.Join(homeDirectory(env), ".config")
+		configHome = filepath.Join(HomeDirectory(env), ".config")
 	}
 	return filepath.Join(configHome, "legion", "envoy.json"), nil
 }

@@ -130,7 +130,7 @@ func dispatchSettings(ctx context.Context, env Env, config envoyConfig, options 
 		}
 		credential = made
 	case "files":
-		credential = fileTokenCredential{tokenFile: target.source.tokenFile, keyFile: target.source.keyFile, url: target.url, proofOrigin: target.source.proofOrigin}
+		credential = &fileTokenCredential{tokenFile: target.source.tokenFile, keyFile: target.source.keyFile, url: target.url, proofOrigin: target.source.proofOrigin, held: options.Held}
 	default:
 		token := target.source.token
 		if target.source.kind == "file" {

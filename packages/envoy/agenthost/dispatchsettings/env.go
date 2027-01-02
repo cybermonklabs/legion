@@ -85,7 +85,8 @@ func (e Env) With(values map[string]string) Env {
 	return e.with(overrides)
 }
 
-func homeDirectory(e Env) string {
+// HomeDirectory is os.homedir() in Bun: a non-empty HOME, else the account's home directory.
+func HomeDirectory(e Env) string {
 	if home, ok := e.nonEmpty("HOME"); ok {
 		return home
 	}

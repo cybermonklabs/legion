@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
+	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/agenthost/hookkit"
@@ -28,18 +31,18 @@ const (
 )
 
 // Process is what one hook run reads and writes. Run fills the zero fields from the running process.
+// ProcRoot is where the process table is read: /proc unless a test moves it, and a directory that
+// does not exist acts as a host with no /proc.
 type Process struct {
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Lookup  func(string) (string, bool)
-	Environ func() []string
-	Getwd   func() (string, error)
-	Now     func() time.Time
-	Getppid func() int
-	Self    []string
-	// ProcRoot is where the process table is read, /proc unless a test moves it; a directory that
-	// does not exist acts as a host with no /proc.
+	Stdin    io.Reader
+	Stdout   io.Writer
+	Stderr   io.Writer
+	Lookup   func(string) (string, bool)
+	Environ  func() []string
+	Getwd    func() (string, error)
+	Now      func() time.Time
+	Getppid  func() int
+	Self     []string
 	ProcRoot string
 }
 
@@ -92,6 +95,7 @@ type Run struct {
 	Started time.Time
 	Held    hookkit.Held
 	stdin   []byte
+	failed  error
 }
 
 // SinceStart is the time since this process started, as performance.now() counts it in Bun.
@@ -161,6 +165,8 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			started := time.Now()
+			catchBrokenPipe()
+			closeInheritedOnExec()
 			process.fill()
 			chosen, err := hostOf(host, duty)
 			if err != nil {
@@ -176,6 +182,22 @@ func leaf(process *Process, duty Duty) *cobra.Command {
 	}
 	command.Flags().StringVar(&host, "host", string(Claude), "the host that starts the hook: claude or codex")
 	return command
+}
+
+var brokenPipe = make(chan os.Signal, 1)
+
+func catchBrokenPipe() { signal.Notify(brokenPipe, syscall.SIGPIPE) }
+
+func closeInheritedOnExec() {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if fd, err := strconv.Atoi(entry.Name()); err == nil && fd > 2 {
+			syscall.CloseOnExec(fd)
+		}
+	}
 }
 
 func hostOf(raw string, duty Duty) (Host, error) {
