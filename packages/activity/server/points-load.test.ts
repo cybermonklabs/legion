@@ -169,6 +169,7 @@ processRow(
       // Two reads at a time, so both model-lane workers that serve answer, also during their
       // loads. A worker that opened with the old generation loads the new points itself; a
       // restarted worker, which loads them when it opens, does not count.
+      until("the planted probe", () => true);
       await until("a model-lane worker to load the new generation's points", async () => {
         const batch = await Promise.all(
           [1, 2].map(() => running.get(`/api/points?ids=${g1},${g2}`))
