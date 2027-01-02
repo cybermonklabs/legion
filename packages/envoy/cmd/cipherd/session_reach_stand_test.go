@@ -347,7 +347,7 @@ func (s *reachStand) comparesLists(t *testing.T) {
 }
 
 // reachSession is a session whose program is the client library that the agents' programs use. It also has a plain
-// connection under a login of its own.
+// connection with the same token, and so with the same rights.
 type reachSession struct {
 	pathSession
 	stand     *reachStand
@@ -433,11 +433,7 @@ func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *r
 	}
 	t.Cleanup(p.client.Close)
 	testwait.Receive(t, name+" to have a list of topics", p.topics)
-	p.conn = p.letIn(t, func() (*nats.Conn, error) {
-		signed, _, _ := p.token(t, s.brokers[0])
-		return p.signInAt(address, signed)
-	})
-	t.Cleanup(p.conn.Close)
+	p.conn = p.letIn(t, func() (*nats.Conn, error) { return p.signInAt(address, token.AccessToken) })
 	return p
 }
 
@@ -484,9 +480,13 @@ func (p *reachSession) asks(t *testing.T, subject, replies string, body []byte) 
 	if err := p.conn.PublishMsg(&nats.Msg{Subject: subject, Reply: answers.Subject, Data: body, Header: nats.Header{native.RoleAuthorityHeader: {p.rights.Authority}}}); err != nil {
 		t.Fatal(err)
 	}
+	flushAll(t, p.conn)
+	if refused := p.conn.LastError(); refused != nil {
+		t.Fatalf("the servers refuse what %s asks on %s: %v", p.name, subject, refused)
+	}
 	answer, err := answers.NextMsgWithContext(testwait.Context(t))
 	if err != nil {
-		t.Fatalf("no answer to %s on %s: %v (the hub: %v)", p.name, subject, err, p.conn.LastError())
+		t.Fatalf("no answer to %s on %s: %v", p.name, subject, err)
 	}
 	return answer.Data
 }
