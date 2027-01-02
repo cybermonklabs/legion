@@ -1,6 +1,7 @@
 package processes
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,8 +15,16 @@ func TestAHeartbeatRecordsThatItsProcessAdmitsServicesByNow(t *testing.T) {
 	database := storetest.Open(t)
 	want := func(when, id string, admits bool) {
 		t.Helper()
-		if got := liveProcess(t, database, id).AdmitsServices; got != admits {
-			t.Errorf("%s: admits services = %t, want %t", when, got, admits)
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		if _, err := tx.Exec(t.Context(), `delete from server_processes where instance::text <> $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := AnyAdmitsServices(t.Context(), tx); err != nil || got != admits {
+			t.Errorf("%s: with this process alone, AnyAdmitsServices = %t, %v, want %t", when, got, err, admits)
 		}
 	}
 	register := func(instance Instance) *Registration {
@@ -42,4 +51,8 @@ func TestAHeartbeatRecordsThatItsProcessAdmitsServicesByNow(t *testing.T) {
 	instance.AdmitsServices = nil
 	want("a process that serves no API", register(instance).ID, false)
 	want("a process of an earlier build", insertEarlierBuildProcess(t, database, 0), false)
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes set heartbeat_at = now() - interval '1 hour' where instance::text = $1`, process.ID); err != nil {
+		t.Fatal(err)
+	}
+	want("a process whose heartbeat lapsed", process.ID, false)
 }

@@ -1,5 +1,5 @@
 -- server_processes.admits_services: whether the process serves the API and has heard from the secrets
--- broker once whether a service has ended, or has no broker to ask (processes.Process.AdmitsServices).
+-- broker once whether a service has ended, or has no broker to ask (processes.AnyAdmitsServices).
 -- The registration and each heartbeat write it. A server that has no answer yet stays out of traffic
 -- beside a live process with true here. Null, in the row of a build that does not write it, counts as
 -- false: such a build may run the worker alone, and nobody must wait for that one.

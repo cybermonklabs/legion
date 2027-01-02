@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serviceend"
@@ -50,9 +49,7 @@ func TestAServerWithNoAnswerAboutServiceEndsStaysOutWhileAnotherAdmitsServices(t
 			ends := serviceend.New(brokerAnswering{row.broker}, clock.Real(), slog.New(slog.DiscardHandler))
 			_ = ends.Judge(t.Context(), serviceend.Service{}, time.Time{})
 			var now probe
-			gate := &serviceEndsGate{ends: ends, live: func(context.Context) ([]processes.Process, error) {
-				return []processes.Process{{ID: "this server"}, {ID: "another", AdmitsServices: now.another}}, now.err
-			}}
+			gate := &serviceEndsGate{ends: ends, anotherAdmits: func(context.Context) (bool, error) { return now.another, now.err }}
 			handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{serviceEnds: gate}, nil)
 			get := func(path string, body any) int {
 				t.Helper()

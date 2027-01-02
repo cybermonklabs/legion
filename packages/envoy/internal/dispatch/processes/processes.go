@@ -21,7 +21,7 @@
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records that the process takes the Legion daemons' observations from their state events
 // (LegionStateIntake, migration 20261118212431), and each heartbeat records in it whether the process
-// admits other services (Process.AdmitsServices, migration 20270102041100). These registration tables hold
+// admits other services (AnyAdmitsServices, migration 20270102041100). These registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -150,7 +150,6 @@ type Process struct {
 	ExcerptsOwedByDocument bool
 	VersionForms           int
 	SearchUpkeep           bool
-	AdmitsServices         bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -170,8 +169,7 @@ const selectLive = `
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
 		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0),
-		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance),
-		coalesce(admits_services, false)
+		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -264,7 +262,7 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore,
-			&p.ExcerptsOwedByDocument, &p.VersionForms, &p.SearchUpkeep, &p.AdmitsServices); err != nil {
+			&p.ExcerptsOwedByDocument, &p.VersionForms, &p.SearchUpkeep); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -273,6 +271,23 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
+}
+
+const selectAdmitsServices = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1) and admits_services)`
+
+// AnyAdmitsServices reports whether a live process, as Live counts one, admits other services: its
+// last registration or heartbeat recorded that Instance.AdmitsServices held. Live leaves the column
+// out, since a program of this build also reads it in a database that has not had the column's
+// migration yet.
+func AnyAdmitsServices(ctx context.Context, db store.Queryer) (bool, error) {
+	var admits bool
+	if err := db.QueryRow(ctx, selectAdmitsServices, LiveWindow.Seconds()).Scan(&admits); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process admits services: %w", err)
+	}
+	return admits, nil
 }
 
 // EveryLiveServes reports whether every live process (Live) serves commit, comparing each

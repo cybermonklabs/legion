@@ -27,8 +27,8 @@ func (state *startupState) startIssuers() {
 	}
 	if serviceEnds := state.serviceEnds; serviceEnds != nil && runner.allows(jobServiceEnds) {
 		runner.startJob(jobServiceEnds, func() { serviceEnds.Run(state.ctx) })
-		state.issuerHealth.serviceEnds = &serviceEndsGate{ends: serviceEnds, live: func(ctx context.Context) ([]processes.Process, error) {
-			return processes.Live(ctx, state.database.Pool)
+		state.issuerHealth.serviceEnds = &serviceEndsGate{ends: serviceEnds, anotherAdmits: func(ctx context.Context) (bool, error) {
+			return processes.AnyAdmitsServices(ctx, state.database.Pool)
 		}}
 	}
 }
