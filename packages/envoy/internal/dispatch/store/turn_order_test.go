@@ -503,6 +503,9 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 		for range 200 {
 			p.tick()
 		}
+		if seed == 0 {
+			p.come(false, "x", 0)
+		}
 		if left := len(p.queue.turns) + len(p.queue.byLock) + p.queue.places; left > 0 {
 			p.fail("seed %d: %d turns are left once every lock is free", seed, len(p.turns))
 		}
