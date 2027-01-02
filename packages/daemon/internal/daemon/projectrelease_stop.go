@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -148,9 +150,86 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	return nil
 }
 
+func readScopeEnd(ctx context.Context, rt runtime.Runtime, loc *runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, error) {
+	reader, ok := rt.(runtime.ExecutionScopeEndReader)
+	if loc == nil || !ok {
+		return "", nil
+	}
+	return reader.ExecutionScopeEnd(ctx, *loc, generation)
+}
+
+func (s *supervisor) requireScopeEnds(ctx context.Context, rt runtime.Runtime, read func() ([]runtime.ExecutionScope, error),
+	applies func(runtime.ExecutionScope) bool) error {
+	if s.store == nil {
+		return nil
+	}
+	scopes, err := read()
+	if err != nil {
+		return err
+	}
+	resolved := false
+	for _, scope := range scopes {
+		if applies != nil && !applies(scope) {
+			continue
+		}
+		kind, err := readScopeEnd(ctx, rt, scope.Locator, scope.Generation)
+		if err != nil {
+			return wait.Errorf("read the end of %s generation %d: %w", scope.Claim, scope.Generation, err)
+		}
+		if kind == "" {
+			return wait.Errorf("the runtime has not confirmed the stop of %s generation %d", scope.Claim, scope.Generation)
+		}
+		if err := s.store.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
+			Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
+			Locator: scope.Locator, Kind: kind, At: s.deps.Clock.Now(),
+		}); err != nil {
+			return err
+		}
+		resolved = true
+	}
+	if resolved {
+		current, err := read()
+		if err != nil {
+			return err
+		}
+		for _, scope := range current {
+			if applies == nil || applies(scope) {
+				return wait.Errorf("the runtime has not confirmed the stop of %s generation %d", scope.Claim, scope.Generation)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *supervisor) requireClaimScopeEnds(ctx context.Context, token claim.Token, tree string) error {
+	return s.requireScopeEnds(ctx, s.deps.Runtime, func() ([]runtime.ExecutionScope, error) {
+		return s.store.UnresolvedClaimScopes(ctx, token)
+	}, func(scope runtime.ExecutionScope) bool { return tree == "" || scope.Tree == tree })
+}
+
+func (s *supervisor) requireIssueScopeEnds(ctx context.Context, issue string, rt runtime.Runtime, applies func(runtime.ExecutionScope) bool) error {
+	return s.requireScopeEnds(ctx, rt, func() ([]runtime.ExecutionScope, error) {
+		return s.store.UnresolvedIssueScopes(ctx, s.project, issue)
+	}, applies)
+}
+
+func (w *workflowRuntime) openProjectTaskGrant(ctx context.Context, client dispatch.TaskWorkflowClient, issue, team string, closed dispatch.TaskRelease, issueOpen bool) error {
+	if closed.Launches == nil {
+		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
+	}
+	if _, err := w.endTaskGrant(ctx, issue, closed.Task, team); err != nil {
+		return err
+	}
+	s := w.outbox.supervisor
+	if err := s.requireIssueScopeEnds(ctx, issue, s.deps.Runtime, nil); err != nil {
+		return err
+	}
+	return w.openEndedTaskGrant(ctx, client, issue, team, closed, issueOpen)
+}
+
 func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
 	for _, receipt := range closed.tasks {
-		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt, closed.issueOpen); err != nil {
+		if err := r.taskWorkflow.openProjectTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt, closed.issueOpen); err != nil {
 			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
 		}
 	}
@@ -219,7 +298,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 			return err
 		}
 		if owned {
-			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
+			if err := w.openProjectTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
 				return err
 			}
 		}
@@ -239,6 +318,16 @@ func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue
 		pending = r.awaitSettled(ctx, tokens, stopSettled, r.stopDeadline(run), refused)
 		if len(pending) != 0 {
 			return nil
+		}
+		if issue == "" {
+			controller := claim.ControllerToken(r.project)
+			if err := r.machines.requireClaimScopeEnds(ctx, controller, ""); err != nil {
+				pending = map[claim.Token]string{controller: err.Error()}
+			}
+			return nil
+		}
+		if len(closed.tasks) == 0 {
+			return r.machines.requireIssueScopeEnds(ctx, issue, r.machines.deps.Runtime, nil)
 		}
 		return r.openIssueTasks(ctx, closed)
 	})
@@ -369,7 +458,6 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 		defer timer.Stop()
 		deadline = timer.C()
 	}
-	stored := map[claim.Token]string{}
 	for {
 		last := !settleClock.Now().Before(until) || ctx.Err() != nil
 		pending := map[claim.Token]string{}
@@ -382,7 +470,9 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 				unsupervised = append(unsupervised, token)
 				continue
 			}
-			if v := m.View().Claim; settledBy(v) {
+			v := m.View().Claim
+			v.UnresolvedExecutionScopes = false
+			if settledBy(v) {
 				settled = append(settled, v)
 			} else {
 				unsettled[token] = v
@@ -391,12 +481,7 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 		if len(unsettled) == 0 || last {
 			for _, c := range settled {
 				standing := claimStanding(c)
-				if stored[c.Token] == standing {
-					continue
-				}
-				if why := r.storedStopRefusal(ctx, c.Token, settledBy); why == "" {
-					stored[c.Token] = standing
-				} else {
+				if why := r.storedStopRefusal(ctx, c.Token, settledBy); why != "" {
 					pending[c.Token] = "it stands " + standing + ", and " + why
 				}
 			}
@@ -434,6 +519,9 @@ func (r *projectReleaser) awaitSettled(ctx context.Context, tokens []claim.Token
 }
 
 func (r *projectReleaser) storedStopRefusal(ctx context.Context, token claim.Token, settledBy func(supervise.Claim) bool) string {
+	if err := r.machines.requireClaimScopeEnds(ctx, token, ""); err != nil {
+		return err.Error()
+	}
 	row, found, err := r.store.ReadClaim(ctx, token)
 	switch {
 	case err != nil:
@@ -455,8 +543,7 @@ func claimStanding(c supervise.Claim) string {
 }
 
 func stopSettled(c supervise.Claim) bool {
-	return (c.State == supervise.StateQueued || supervise.IsGone(c.State)) &&
-		c.UnconfirmedInfrastructureStop() == nil && (c.Locator == nil || !c.ProcessEndedAt().IsZero())
+	return (c.State == supervise.StateQueued || supervise.IsGone(c.State)) && !c.UnresolvedExecutionScopes
 }
 
 func heldSettled(c supervise.Claim) bool {
@@ -528,7 +615,7 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 			continue
 		}
 		line.Ended = api.ReleasedClaimEndOf(c)
-		line.BootStarts = c.ProjectReleased() && !leaves[line.Token]
+		line.BootStarts = c.ProjectReleased() && !c.UnresolvedExecutionScopes && !leaves[line.Token]
 	}
 }
 

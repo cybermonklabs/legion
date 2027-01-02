@@ -55,7 +55,11 @@ func seedCapacitySandbox(t *testing.T, cluster *issueSandboxAPI, issue string) (
 	s := issueSandbox(name, "sandbox-"+name, issue, issue)
 	s["spec"].(map[string]any)["podTemplate"] = map[string]any{
 		"metadata": map[string]any{"labels": s["metadata"].(map[string]any)["labels"]},
-		"spec":     map[string]any{"containers": []any{map[string]any{"name": runtime.IssuePodContainer, "image": "fixture"}}},
+		"spec": map[string]any{
+			"initContainers": []any{map[string]any{"name": "workspace-init", "image": "fixture",
+				"command": []any{"/opt/legion/bin/legion", "workspace-init", "provision", "--issue", issue, "--repo", podUpdateRepo, "--default-branch", "main"}}},
+			"containers": []any{map[string]any{"name": runtime.IssuePodContainer, "image": "fixture"}},
+		},
 	}
 	cluster.mu.Lock()
 	defer cluster.mu.Unlock()
@@ -549,9 +553,28 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 			if calls := rig.replacementsOf(uid); len(calls) != 1 {
 				t.Fatalf("%s's original pod %s has %d replacements, want one", issue, uid, len(calls))
 			}
-			if got := cluster.podUIDOf(name); got != "" || cluster.mode(name) != "Suspended" {
-				t.Fatalf("%s has pod %q and Sandbox mode %q after replacement; want the old pod gone and its Sandbox suspended",
-					issue, got, cluster.mode(name))
+			if got := cluster.podUIDOf(name); got == "" || got == uid || cluster.mode(name) != "Running" {
+				t.Fatalf("%s has pod %q and Sandbox mode %q after replacement of %s, want a new pod on the running template", issue, got, cluster.mode(name), uid)
+			}
+			cluster.mu.Lock()
+			spec := kubeClone(cluster.objects["pods"][name]["spec"].(map[string]any))
+			cluster.mu.Unlock()
+			projected := false
+			for _, raw := range spec["volumes"].([]any) {
+				v := raw.(map[string]any)
+				if v["name"] != "provision" {
+					continue
+				}
+				secret := v["secret"].(map[string]any)
+				for _, raw := range secret["items"].([]any) {
+					item := raw.(map[string]any)
+					if item["path"] == "replacement" && strings.HasPrefix(item["key"].(string), "replacement-") && secret["optional"] != true {
+						projected = true
+					}
+				}
+			}
+			if !projected {
+				t.Fatalf("the replacement pod for %s does not require the new provision key", issue)
 			}
 			meta := cluster.sandbox(name)["metadata"].(map[string]any)
 			marks, _ := meta["annotations"].(map[string]any)
@@ -615,6 +638,7 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		if c := rig.claimOf(fleetIssueA, role); c.UpdateSignalledAt == nil || !c.UpdateSignalledAt.Before(firstBound.Add(podUpdateGrace)) {
 			t.Fatalf("%s did not record the legacy answer before the old grace expired", fleetIssueA)
 		}
+		cluster.run(t)
 		tick(firstBound)
 		wantEnded(fleetIssueA, nameA, podA)
 		wantHeld(fleetIssueB, nameB)
@@ -622,12 +646,15 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		launchCtx, stop := context.WithCancel(t.Context())
 		defer stop()
 		starts := make(chan shimwire.LauncherStart, 1)
-		cluster.onPodReady = func(name, uid string, keys map[string]string) {
-			if key := keys[string(role)]; name == nameA && key != "" {
-				go func() { _ = readImplementerOrder(launchCtx, pods, name, uid, key, starts) }()
-			}
+		replacedA := cluster.podUIDOf(nameA)
+		cluster.mu.Lock()
+		key := cluster.launcherTokensLocked(nameA)[string(role)]
+		bound := cluster.launchersBoundLocked(nameA, startingPod{uid: replacedA, unbound: []string{string(role)}})
+		cluster.mu.Unlock()
+		if key == "" || !bound {
+			t.Fatalf("the replacement pod %s has no bound implementer launcher", replacedA)
 		}
-		cluster.run(t)
+		go func() { _ = readImplementerOrder(launchCtx, pods, nameA, replacedA, key, starts) }()
 		prompt := filepath.Join(t.TempDir(), "role.md")
 		writeRoleFile(t, prompt, "You implement.")
 		loc, err := pods.Spawn(launchCtx, runtime.SpawnSpec{
@@ -639,7 +666,7 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 			t.Fatalf("launch %s after its completed round: %v", fleetIssueA, err)
 		}
 		newA := podOf(&loc)
-		if newA == "" || newA == podA || cluster.podUIDOf(nameA) != newA {
+		if newA != replacedA || cluster.podUIDOf(nameA) != newA {
 			t.Fatalf("%s's launch records pod %q, Kubernetes shows %q; want a new pod replacing %s", fleetIssueA, newA, cluster.podUIDOf(nameA), podA)
 		}
 		seen, found := cluster.controllerSandboxPodOf(nameA)

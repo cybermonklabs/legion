@@ -86,10 +86,8 @@ func (s *supervision) recoverRoomWithdrawal(ctx context.Context, issue, round st
 
 func (s *supervision) roundRoomLastWord(ctx context.Context, issue, round string, group []supervise.Claim) error {
 	pod := supervise.PodOfRound(round)
-	for _, c := range group {
-		if unconfirmedStopInRound(c, round) {
-			return fmt.Errorf("%w: the runtime has not confirmed the stop of %s", errReplacementNotDue, roundClaimName(c.Role, c.Token))
-		}
+	if err := s.requireRoundStops(ctx, issue, pod); err != nil {
+		return fmt.Errorf("%w: %w", errReplacementNotDue, err)
 	}
 	if _, ok := s.runtime.(clusterRoomReader); !ok {
 		return nil

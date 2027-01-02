@@ -789,8 +789,6 @@ func kubeEviction(path string) (pod string, ok bool) {
 	return "", false
 }
 
-// evict serves an eviction as the API server does with no disruption budget: the pod of that name
-// goes when the eviction's UID precondition names it, a 409 answers another UID and a 404 no pod.
 func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
 	var eviction struct {
 		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
@@ -812,7 +810,9 @@ func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name str
 		kubeStatus(w, http.StatusConflict, metav1.StatusReasonConflict)
 		return
 	}
-	a.deleteLocked("pods", name)
+	terminating := kubeClone(object)
+	terminating["metadata"].(map[string]any)["deletionTimestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
+	a.putLocked("pods", name, terminating)
 	a.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -937,7 +937,7 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 	}
 	object := kubeClone(held)
 	meta, _ := object["metadata"].(map[string]any)
-	var specPatched bool
+	var specPatched, templatePatched bool
 	if strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
 		var merge map[string]any
 		if err := json.Unmarshal(body, &merge); err != nil {
@@ -997,9 +997,12 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 				}
 				delete(held, key)
 				specPatched = true
+			case op.Op == "add" && op.Path == "/metadata/annotations":
+				meta["annotations"] = op.Value
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/spec/"):
 				spec[kubePointer(strings.TrimPrefix(op.Path, "/spec/"))] = op.Value
 				specPatched = true
+				templatePatched = templatePatched || op.Path == "/spec/podTemplate"
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/labels/"):
 				labels, _ := meta["labels"].(map[string]any)
 				if labels == nil {
@@ -1031,6 +1034,15 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 		}
 	}
 	stored := a.putLocked(kind.resource, name, object)
+	if kind.resource == "sandboxes" && templatePatched {
+		spec, _ := stored["spec"].(map[string]any)
+		annotations, _ := meta["annotations"].(map[string]any)
+		pod, _ := a.objects["pods"][name]["metadata"].(map[string]any)
+		if spec["operatingMode"] == "Running" && pod["deletionTimestamp"] != nil &&
+			annotations["legion.dev/round-displaced-pod"] == pod["uid"] && annotations["legion.dev/displaced-pod"] == pod["uid"] {
+			a.deleteLocked("pods", name)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(stored)
 }
