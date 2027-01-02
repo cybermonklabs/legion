@@ -2,8 +2,10 @@
  *  changes, agreement marks and pagination read against a real server. */
 import type { Frame } from "@playwright/test";
 
+import { setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
 import { coveredPresses } from "./design-audits";
+import { seedDismissedThreads } from "./dismissed-seed";
 import {
   answerEvents,
   type DoneItems,
@@ -35,6 +37,7 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
+import { THREAD_SESSION } from "./inbox-threads";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
 import { hasItemStrip, hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
@@ -979,6 +982,50 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
     await expect(showMore).toHaveText("Show more");
     await showMore.click();
     await expect(row(page, seed.oldest)).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("beside the reading pane, End takes Done's list to its last row, and the focus stays in the list when the row it was on stops being drawn", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger freeze" });
+  await seedDismissedThreads({ count: 60, issueKey: issue.key, prefix: "Ledger" });
+  const { context, page } = await aliceAt(browser, WIDE);
+  try {
+    await page.goto("/?show=done");
+    const list = inboxList(page);
+    const rows = list.locator("[data-inbox-row]");
+    await expect(rows.first()).toHaveAttribute("aria-setsize", "60");
+    await rows.first().focus();
+    const place = () => list.evaluate((box) => box.scrollTop);
+    let before = await settledValue("the list's place", place);
+    for (let press = 0; press < 4; press += 1) {
+      await page.keyboard.press("End");
+      const after = await settledValue("the list's place after End", place);
+      if (after === before) break;
+      before = after;
+    }
+    expect(
+      await list.evaluate((box) => box.contains(document.activeElement)),
+      "the focus stays in the list"
+    ).toBe(true);
+    expect(
+      await list.evaluate((box) => box.scrollHeight - box.clientHeight - box.scrollTop),
+      "End takes the list to its end"
+    ).toBeLessThan(1);
+    const last = list.locator('[data-inbox-row][aria-posinset="60"]');
+    expect(
+      await last.evaluate((node) => {
+        const box = node.closest('[data-testid="inbox-list"]')?.getBoundingClientRect();
+        const own = node.getBoundingClientRect();
+        return box !== undefined && own.top >= box.top && own.bottom <= box.bottom;
+      }),
+      "the list's last row stands whole in view"
+    ).toBe(true);
   } finally {
     await context.close();
   }
