@@ -111,6 +111,7 @@ export function IssueTitleRow({
         className={`${box} ${borderTransparent} ${editing ? "invisible" : ""}`}
         id={headingId}
         ref={heading}
+        {...{ elementtiming: "issue-page-content" }}
         {...authorText}
       >
         {}

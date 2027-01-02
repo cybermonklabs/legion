@@ -35,8 +35,7 @@ import {
   takeDirectPost,
 } from "./api";
 import { pickFromList } from "./filters";
-import { openIssue } from "./issue-page-g";
-import { replyFromRow } from "./issue-page-l";
+import { issuePage } from "./issue-page-g";
 import { rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -327,8 +326,14 @@ test("a reply in the thread of an old message whose mention only an edit gave na
       await box.getByRole("button", { exact: true, name: SEND }).click();
     });
 
-    await openIssue(page, issue.key);
-    await sendReply(() => replyFromRow(page, root.id, "From the outline."));
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = issuePage(page).locator(`[data-turn="comment:${root.id}"]`);
+    await expect(card, "the one page draws the moved message as no card").toHaveCount(1);
+    await card.getByRole("button", { exact: true, name: REPLY }).click();
+    await sendReply(async () => {
+      await form.getByRole("textbox", { name: "Comment" }).pressSequentially("From the outline.");
+      await form.getByRole("button", { exact: true, name: SEND }).click();
+    });
 
     expect(replies).toEqual(
       ["From the card.", "From the Threads view.", "From the outline."].map((body) => ({
@@ -434,7 +439,11 @@ test("the live view's switch to a running session is a direct post with connecte
   }
 });
 
-async function failedMention(): Promise<{ id: string; issue: string }> {
+async function failedMention({
+  placed = false,
+}: {
+  placed?: boolean;
+} = {}): Promise<{ id: string; issue: string }> {
   await setLiveSessions([AGENT]);
   await setSessionSendStatus(AGENT.session_id, 404);
   await createProject({ key: "CORE", name: "Core" });
@@ -442,6 +451,7 @@ async function failedMention(): Promise<{ id: string; issue: string }> {
   const comment = await createComment(issue.key, {
     body: "Is the rollout green?",
     mentions: [{ target: AGENT_TARGET }],
+    ...(placed ? { under: `dispatch://${issue.key}` } : {}),
   });
   await expect
     .poll(async () => (await attemptsOf(comment.id)).map(({ state }) => state), {
@@ -565,7 +575,7 @@ test("Retry from a conversation card makes a new attempt of the comment in the m
 test("Retry from the issue page's delivery facts makes a new attempt of the comment in its mode", async ({
   browser,
 }) => {
-  const { id, issue } = await failedMention();
+  const { id, issue } = await failedMention({ placed: true });
   const alice = await asUser(browser, "alice");
   try {
     await withIssuePage(alice, "alice");

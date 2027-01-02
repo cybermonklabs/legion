@@ -183,6 +183,46 @@ test.each([
   expect(await inTheMenu(user)).toEqual(["Alpha", "Bravo", "Charlie 7", "Delta", "Echo"]);
 });
 
+function CountedMenu({ count, subject }: { count?: number; subject: string }) {
+  return (
+    <FittingTabs
+      activeTab="Charlie"
+      ariaLabel="Views"
+      asMenu
+      idPrefix="view"
+      onSelect={() => {}}
+      subject={subject}
+      tabs={NAMES.map((id) =>
+        id === "Charlie" && count !== undefined ? { count, id, label: id } : { id, label: id }
+      )}
+    />
+  );
+}
+
+test("the menu that holds the active tab keeps the room of a count that goes, as the tab does, while the subject stays, and keeps none for another subject", () => {
+  room = 10 * TAB;
+  const view = render(<CountedMenu count={12} subject="CORE-1" />);
+  const held = () => {
+    const tab = screen.getByRole("tab", { hidden: true, name: /^Charlie/ });
+    const words = document.querySelector("[data-tabs-menu] [data-tabs-menu-words]");
+    return {
+      menu: words?.querySelector("[aria-hidden]")?.outerHTML,
+      tab: tab.querySelector("[aria-hidden]")?.outerHTML,
+    };
+  };
+  try {
+    view.rerender(<CountedMenu subject="CORE-1" />);
+    expect(menuButton()).toHaveAccessibleName("Charlie");
+    const kept = held();
+    expect(kept.tab).toContain('data-kept="12"');
+    expect(kept.menu).toBe(kept.tab);
+    view.rerender(<CountedMenu subject="CORE-2" />);
+    expect(held()).toEqual({ menu: undefined, tab: undefined });
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a tab that leaves the row with the focus hands the focus to the menu that holds it", async () => {
   const user = userEvent.setup();
   room = 3 * TAB + BARE_BUTTON + MORE;
