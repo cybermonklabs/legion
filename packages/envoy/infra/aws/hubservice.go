@@ -16,7 +16,6 @@ import (
 
 const (
 	hubServiceTokenDir  = "/var/run/secrets/envoy-nats"
-	hubServiceTokenFile = hubServiceTokenDir + "/token"
 	programRecordsDir   = "/var/run/envoy-program-records"
 	programRecordsFile  = programRecordsDir + "/records.json"
 	writeProgramRecords = `umask 022; printf '%s' "$PROGRAM_RECORDS" > ` + programRecordsFile
@@ -100,10 +99,10 @@ func newHubService[A any](ctx *pulumi.Context, typ, name string, comp pulumi.Com
 	if err := ctx.RegisterComponentResource(typ, name, comp, opts...); err != nil {
 		return none, err
 	}
-	return s.run(ctx, name, comp)
+	return s.run(ctx, typ, name, comp)
 }
 
-func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) (hubServiceMade, error) {
+func (s hubService) run(ctx *pulumi.Context, typ, name string, comp pulumi.Resource) (hubServiceMade, error) {
 	var none hubServiceMade
 	child := childOptions(comp, false)
 	tags, physical := serviceTags(s.baseTags, name), s.namePrefix+name
@@ -138,7 +137,11 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 		family: physical, cpu: s.cpu, memory: s.memory, executionRoleArn: execution.Arn, taskRoleArn: taskRole.Arn, tags: tags,
 		containerDefinitions: pulumi.All(s.natsUrls.ToStringArrayOutput(), logs.Name, resolveRegion(ctx, s.region, pulumi.Parent(comp))).
 			ApplyT(func(v []any) (string, error) {
-				return s.containers(v[0].([]string), v[1].(string), v[2].(string))
+				containers, err := s.containers(v[0].([]string), v[1].(string), v[2].(string))
+				if err != nil {
+					return "", fmt.Errorf("%s %s: %w", typ, name, err)
+				}
+				return containers, nil
 			}).(pulumi.StringOutput),
 	}.args()
 	taskArgs.Volumes = scratchVolumes(s.tokenContainer())
@@ -159,7 +162,7 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 			Subnets: s.subnetIds, SecurityGroups: pulumi.StringArray{s.securityGroupId}, AssignPublicIp: pulumi.Bool(false),
 		},
 		Tags: tags,
-	}, withOpts(child, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
+	}, withOpts(child, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: s.deployTime(), Update: s.deployTime()}))...)
 	if err != nil {
 		return none, err
 	}
@@ -182,6 +185,8 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	}, nil
 }
 
+func (s hubService) deployTime() string { return fmt.Sprintf("%dm", max(15, 5*s.tasks)) }
+
 func oneMoreTask(tasks int) int { return 100 + (100+tasks-1)/tasks }
 
 func (s hubService) tokenContainer() string { return s.container + "-nats-token" }
@@ -203,7 +208,8 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	if err := core.CheckTokenURLs("natsUrls", natsURLs); err != nil {
 		return "", err
 	}
-	env, err := s.environment(natsURLs, hubServiceTokenFile)
+	tokenFile := roleTokenFile(hubServiceTokenDir)
+	env, err := s.environment(natsURLs, tokenFile)
 	if err != nil {
 		return "", err
 	}
@@ -232,7 +238,7 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	}
 	writer := append(awsRoleTokenWriter(s.image, region, logGroup, s.tokenContainer(), hubServiceTokenDir, s.audience, true),
 		core.Field{Key: "healthCheck", Value: core.Object{
-			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + hubServiceTokenFile}},
+			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + tokenFile}},
 			{Key: "interval", Value: 5}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 10}, {Key: "startPeriod", Value: 60},
 		}})
 	containers := []core.Object{service, writer}

@@ -69,7 +69,7 @@ Register `webhook-listener/<machineId>/*` for a listener that receives GitHub we
 Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
 An entry admits every task that runs as the role, because the token names the role and not the task.
 To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
-Its open connections end with their logins: 10 to 15 minutes after each login began, or sooner where its token ends sooner.
+Its open connections end with their logins, at most 15 minutes after each login began, and at most 10 for the role service, the read service and fan-out.
 To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
 A role whose name or path holds `=` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
 The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
@@ -387,6 +387,9 @@ Do these steps in this order:
 4. Run the topology job once more when the log stands, [as for a new hub](#start-the-message-server-listener-and-dispatch-in-one-update).
    It then makes fan-out's readers of the log and [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service), for which fan-out waits.
 5. Deploy the component.
+   Put the first session on the new mail path only [once every slice has stored its first place](../cmd/fanout/README.md#first-deployment).
+
+Let nobody give fan-out's task role to another task, since that task would have both of its logins.
 
 The container `fanout` of a task starts once the container `fanout-nats-token` has written the first token.
 Where it does not start, the log of `fanout-nats-token` says why.
@@ -395,6 +398,8 @@ The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies
 One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
 `cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
 An update counts a new replica once it has been ready for 30 seconds, and stops an old one only then.
+ECS ends a replica that is not ready after about six and a half minutes, where Google lets it wait.
+So while the hub refuses fan-out, an update fails and ECS goes back to the tasks that ran before.
 Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
 
 ## A lost message stops fan-out
