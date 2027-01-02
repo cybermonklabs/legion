@@ -689,6 +689,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
+		CutTurn:        order.CutTurn,
 		Limits: agentrun.CallLimits{
 			Tool:  time.Duration(order.CallLimits.ToolSeconds) * time.Second,
 			Wait:  time.Duration(order.CallLimits.WaitSeconds) * time.Second,

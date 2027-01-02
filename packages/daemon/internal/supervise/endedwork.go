@@ -35,6 +35,10 @@ type EndedWork struct {
 
 func (e EndedWork) Tells() bool { return e.Cause != "" && !e.Told }
 
+func (c Claim) cutTurn() bool {
+	return c.EndedWork.Turn && c.EndedWork.AgentRun && !c.LastTurnStart.After(c.EndedWork.At)
+}
+
 func (e EndedWork) joined(newer EndedWork) EndedWork {
 	newer.AgentRun = newer.AgentRun && e.AgentRun
 	newer.Turn = newer.Turn || e.Turn

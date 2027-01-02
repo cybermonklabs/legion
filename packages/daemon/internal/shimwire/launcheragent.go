@@ -61,6 +61,10 @@ const LauncherExitConversationUnknown = -4
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
+// CutTurn says that the daemon saw a turn of the conversation open when the last process of the agent ended, and none
+// since. The launcher goes on with that turn when its journal does not know the conversation, as on a new disk. An older
+// launcher ignores it.
+//
 // Effort is how much the model thinks, in the program's own words, and is empty for the program's own
 // choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
 //
@@ -85,6 +89,7 @@ type LauncherAgentOrder struct {
 	SkillInstaller string                `json:"skillInstaller,omitempty"`
 	ProviderEnvDir string                `json:"providerEnvDir,omitempty"`
 	NewTries       int                   `json:"newTries,omitempty"`
+	CutTurn        bool                  `json:"cutTurn,omitempty"`
 	Beside         [][]string            `json:"beside,omitempty"`
 	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
 }
