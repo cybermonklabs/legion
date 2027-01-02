@@ -17,9 +17,8 @@ import (
 )
 
 type bootConfig struct {
-	RoleDelivery    string
-	RoleCaller      dispatchenvoy.RoleCaller
-	SessionDelivery string
+	RoleDelivery string
+	RoleCaller   dispatchenvoy.RoleCaller
 	bootTestSettings
 	DatabaseURL              string
 	Roles                    dispatchroles.Set

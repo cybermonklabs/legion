@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool, team taskTeam) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
@@ -43,10 +43,10 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 		}
 		return authority, nil
 	}
-	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) {
+	if !writer.ProvesProjectDaemon(writer.CallerProject.Key()) && team.architect == "" {
 		return authority, legionkit.ErrReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, teamAbsentWhenLocked)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, team.absentWhenLocked)
 	if err != nil {
 		return authority, err
 	}

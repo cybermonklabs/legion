@@ -22,6 +22,8 @@ var _ = declareTool(9750, DispatchTool{
 		{Name: "clear_waits", Kind: ToolFieldBoolean, Description: "Clear visible milestone, issue and ask waits."},
 		{Name: "expected_at", Kind: ToolFieldString, Description: "Your honest delivery estimate in RFC 3339 format. Update it when facts change."},
 		{Name: "clear_expected", Kind: ToolFieldBoolean, Description: "Clear the expected delivery time for set."},
+		{Name: "status", Kind: ToolFieldEnum, Nullable: true, Description: "Your milestone status. Use done to mark the milestone complete.", Values: []string{"not_started", "under_way", "blocked"}},
+		{Name: "status_note", Kind: ToolFieldString, Description: "The reason required for blocked, at most 200 characters."},
 		{Name: "due_date", Kind: ToolFieldString, Description: "A date a person gave you (YYYY-MM-DD). Pass an empty string to clear it."},
 	},
 	Example: json.RawMessage("{\"action\":\"set\",\"issue\":\"DSP-1\",\"id\":\"first-eval\",\"name\":\"First evaluation available\",\"expected_at\":\"2030-04-05T12:00:00Z\"}"),

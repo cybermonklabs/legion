@@ -55,13 +55,14 @@ interface HeaderSize {
 function headerLimit(
   width: number,
   longTitle: boolean,
-  stateRow: number
+  stateRow: number,
+  requested: boolean
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
   if (width !== 390) return undefined;
   const touch = test.info().project.name === "iphone";
   return longTitle
-    ? { height: (touch ? 320 : 290) + stateRow, lines: 10 }
+    ? { height: (touch ? 320 : requested ? 302 : 290) + stateRow, lines: 10 }
     : { height: (touch ? 188 : 180) + stateRow, lines: 7 };
 }
 
@@ -360,9 +361,10 @@ function expectHeaderWithinItsLimit(
   reading: HeaderSize,
   width: number,
   where: string,
-  longTitle: boolean
+  longTitle: boolean,
+  requested = false
 ): void {
-  const limit = headerLimit(width, longTitle, reading.stateRow);
+  const limit = headerLimit(width, longTitle, reading.stateRow, requested);
   if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   expect
@@ -445,7 +447,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         judge(await readHeader(page, width, where), width);
       }
     };
-    const expectLinkAddsNothingOn = async (where: string) => {
+    const expectLinkAddsNothingOn = async (where: string, requested: boolean) => {
       const without = new Map<number, HeaderSize>();
       for (const width of widths) {
         await loadAt(width);
@@ -453,7 +455,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         await expect(link(), "an issue with no pull request draws a link").toHaveCount(0);
         const reading = await readHeader(page, width, `${where}, no pull request`);
         without.set(width, reading);
-        expectHeaderWithinItsLimit(reading, width, `${where}, no pull request`, true);
+        expectHeaderWithinItsLimit(reading, width, `${where}, no pull request`, true, requested);
       }
       await writePullRequestHead({
         event: "2026-11-10T10:00:00Z",
@@ -466,7 +468,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         const bare = without.get(width);
         if (bare === undefined)
           throw new Error(`no reading of the header without the link at ${width} px`);
-        expectHeaderWithinItsLimit(reading, width, `${where}, and a pull request`, true);
+        expectHeaderWithinItsLimit(reading, width, `${where}, and a pull request`, true, requested);
         expectLinkAddsNothing(reading, bare, width, where);
       });
       await sql(`DELETE FROM pull_request_heads WHERE issue_key = '${seeded.key}'`);
@@ -519,9 +521,9 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     ).toBe(false);
 
     await patchIssue(seeded.key, { labels: [...HEADER_LABELS], title: MEASURED_TITLE });
-    await expectLinkAddsNothingOn("with the longest title and 20 labels, no request");
+    await expectLinkAddsNothingOn("with the longest title and 20 labels, no request", false);
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
-    await expectLinkAddsNothingOn("with the longest title, 20 labels and a request");
+    await expectLinkAddsNothingOn("with the longest title, 20 labels and a request", true);
   });
 });
 

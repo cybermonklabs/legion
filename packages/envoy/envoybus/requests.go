@@ -13,9 +13,6 @@ import (
 // subscribes. It is not ErrNoResponders, which Rooms.Request answers, and errors.Is tells them apart.
 var ErrNobodyListens error = bus.ErrNobodyListens
 
-// ErrRepliesRefused is ErrRefused where the server refuses the subscription that the answer arrives on.
-var ErrRepliesRefused error = bus.ErrRepliesRefused
-
 // ErrLimitPassed is the answer to a request whose limitPassed held right before the send. Nothing went out.
 var ErrLimitPassed error = bus.ErrRequestLimitPassed
 
@@ -117,8 +114,7 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 //
 //   - ErrTooLarge: body is past the server's max payload. A smaller one can pass.
 //   - ErrRefused: the server refuses the send, or the subscription that the answer arrives on
-//     (ErrRepliesRefused too, and ReplyState is then RepliesRefused). A repeat fails until the grant
-//     changes.
+//     (ReplyState is then RepliesRefused). A repeat fails until the grant changes.
 //   - ErrNobodyListens: no client subscribes the endpoint.
 //   - ErrReconnecting: ctx ended before the connection could carry the request.
 //   - ErrClosed: the request was made after Close.

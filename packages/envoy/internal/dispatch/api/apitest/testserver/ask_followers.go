@@ -31,5 +31,5 @@ func ReadAskFollowers(t *testing.T, handler http.Handler, askID string) []string
 	if response.Code != http.StatusOK {
 		t.Fatalf("get ask: status=%d body=%s", response.Code, response.Body.String())
 	}
-	return apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskFollowersRead](t, response).Followers)
+	return apitest.FollowerSessions(apitest.DecodeBody[askroutes.AskRead](t, response).Followers)
 }

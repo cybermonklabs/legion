@@ -77,11 +77,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
-		{"service identity", func() *gcp.DispatchArgs {
-			args := dispatchServiceIdentityArgs()
-			args.DispatchEndpoints = true
-			return args
-		}, nil},
+		{"service identity", dispatchServiceIdentityArgs, nil},
 		{"listener alarms", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ListenerAlarms = &gcp.ListenerAlarmsArgs{
 				Project:              "example-observability",
@@ -120,7 +116,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ForwardMergeManualResults = true
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
 		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
-		{"session delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.SessionDelivery = "envoy" }), []string{"DISPATCH_SESSION_DELIVERY"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}

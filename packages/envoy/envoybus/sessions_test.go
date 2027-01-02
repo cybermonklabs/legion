@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -52,7 +51,7 @@ func callDispatchVector(t *testing.T, ctx context.Context, client *envoybus.Disp
 		form, err := listenerwire.DecodeSendsResolveForm(row.Body)
 		require.NoError(t, err)
 		if form.Act != nil {
-			return client.Resolve(ctx, *form.Act, nil)
+			return client.Resolve(ctx, *form.Act)
 		}
 		if form.Read != nil {
 			return client.Read(ctx, *form.Read)
@@ -175,26 +174,8 @@ func TestEachDispatchOperationRoundTripsItsVectors(t *testing.T) {
 	for _, row := range vectors.Requests {
 		t.Run("requests/"+row.Endpoint+"/"+row.Name, func(t *testing.T) { roundTrip(t, row, firstAnswer[row.Endpoint], true) })
 	}
-	reads := map[string]string{
-		listenerwire.DispatchOutcomeSession:             "read for a send of a public item",
-		listenerwire.DispatchOutcomeRegistration:        "read for a live move",
-		listenerwire.DispatchOutcomeNotFound:            "read for a live move",
-		listenerwire.DispatchOutcomeOwner:               "read for a stopped move",
-		listenerwire.DispatchOutcomeStillRegistered:     "read for a stopped move",
-		listenerwire.DispatchOutcomeStoppedRegistration: "read for a stopped move's registration",
-	}
 	for _, row := range vectors.Answers {
-		var answer struct {
-			Outcome string `json:"outcome"`
-		}
-		require.NoError(t, json.Unmarshal(row.Body, &answer))
-		request := firstRequest[row.Endpoint]
-		if read, ok := reads[answer.Outcome]; ok {
-			at := slices.IndexFunc(vectors.Requests, func(held dispatchVector) bool { return held.Name == read })
-			require.GreaterOrEqual(t, at, 0, "no request is named %q", read)
-			request = vectors.Requests[at]
-		}
-		t.Run("answers/"+row.Endpoint+"/"+row.Name, func(t *testing.T) { roundTrip(t, request, row, false) })
+		t.Run("answers/"+row.Endpoint+"/"+row.Name, func(t *testing.T) { roundTrip(t, firstRequest[row.Endpoint], row, false) })
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 
 	"fmt"
 	"log/slog"
-	"time"
 
 	"sync/atomic"
 
@@ -102,13 +101,8 @@ func (s *Server) OwedSideQuestions(ctx context.Context) ([]string, error) {
 
 const lapsedSideQuestion = graphkit.SideQuestionClaimable + ` and (agent_answer is not null or created_at + $1::interval <= now())`
 
-type lapsedQuestion struct {
-	ID, Session string
-	Answered    bool
-}
-
 func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
-	total := 0
+	var total int64
 	defer func() {
 		if total > 0 {
 			slog.Info("dispatch: settled side questions whose wait ended or that an answer reached", "definitions", total)
@@ -118,29 +112,19 @@ func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
 		if core.SweepStopped(ctx) {
 			return core.ErrSweepCutoff
 		}
-		rows, err := s.Deps.Store.Pool.Query(ctx, `
-			update definitions set `+graphkit.SettleUnsentSideQuestionSet+` from (
-				select id as lapsed_id, coalesce(writer, '') as asked, agent_answer is not null as answered from definitions
+		settled, err := s.Deps.Store.Pool.Exec(ctx, `
+			update definitions set `+graphkit.SettleUnsentSideQuestionSet+`
+			where `+lapsedSideQuestion+` and id in (
+				select id from definitions
 				where `+lapsedSideQuestion+`
 				order by created_at
 				limit $2
-			) lapsed
-			where `+lapsedSideQuestion+` and id = lapsed_id
-			returning id::text, asked, answered`, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.Of(s.Server).SweepBatchSize(), conversationkit.IntervalOf(graphkit.SideQuestionClaimBound))
+			)`, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.Of(s.Server).SweepBatchSize(), conversationkit.IntervalOf(graphkit.SideQuestionClaimBound))
 		if err != nil {
 			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
 		}
-		settled, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lapsedQuestion])
-		if err != nil {
-			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
-		}
-		for _, question := range settled {
-			if !question.Answered {
-				graphkit.Of(s.Server).LogUnsentSideQuestion(question.ID, question.Session, time.Time{}, graphkit.SideQuestionWaitEnded, nil)
-			}
-		}
-		total += len(settled)
-		if len(settled) < conversationkit.Of(s.Server).SweepBatchSize() {
+		total += settled.RowsAffected()
+		if settled.RowsAffected() < int64(conversationkit.Of(s.Server).SweepBatchSize()) {
 			return nil
 		}
 	}

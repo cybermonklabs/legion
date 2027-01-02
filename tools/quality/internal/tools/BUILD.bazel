@@ -41,22 +41,14 @@ _TSC_GROUPS = {
     "tools_tsc_composite_test": ["TestIntegrationTscCompositeProgramWithAReference"],
     "tools_tsc_no_check_test": ["TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged"],
     "tools_tsc_no_check_error_test": ["TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound"],
-    "tools_tsc_paths_test": [
-        "TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength",
-        "TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength",
-    ],
-    "tools_tsc_cleanup_test": [
-        "TestIntegrationTscCleanRunsAfterTheContextEnds",
-        "TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft",
-    ],
-    "tools_tsc_programs_test": [
-        "TestIntegrationTscBuildThatCannotStartIsUnreadable",
-        "TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences",
-    ],
-    "tools_tsc_identity_test": [
-        "TestIntegrationTscIdentityRelocatesRootsAndKeepsRootContainingValues",
-        "TestIntegrationTscIdentityRefusesCounterfactualInputDifferences",
-    ],
+    "tools_tsc_paths_untouched_test": ["TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength"],
+    "tools_tsc_paths_quoted_test": ["TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength"],
+    "tools_tsc_cleanup_context_test": ["TestIntegrationTscCleanRunsAfterTheContextEnds"],
+    "tools_tsc_cleanup_earlier_run_test": ["TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft"],
+    "tools_tsc_programs_unstartable_test": ["TestIntegrationTscBuildThatCannotStartIsUnreadable"],
+    "tools_tsc_programs_references_test": ["TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences"],
+    "tools_tsc_identity_relocates_test": ["TestIntegrationTscIdentityRelocatesRootsAndKeepsRootContainingValues"],
+    "tools_tsc_identity_counterfactual_test": ["TestIntegrationTscIdentityRefusesCounterfactualInputDifferences"],
 }
 
 _TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests])

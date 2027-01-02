@@ -166,7 +166,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		if len(answer.ChildIssues) != 0 {
 			answer.FoldedAgentSpans = nil
 		}
-		deadline := time.Now().Add(issueTimelineOptionalBudget)
+		deadline := time.Now().Add(s.Hooks.TimelineOptionalBudgetOf(issueTimelineOptionalBudget))
 		var ratio *timelineEstimateRatio
 		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)

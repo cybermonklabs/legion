@@ -1,10 +1,20 @@
-import type { Actor, AskRead, CommentWithTrees, IssueAskRow, MyReplyRow } from "@legion/contracts";
+import type {
+  Actor,
+  AskRead,
+  AskThreadPage,
+  AskThreadRow,
+  CommentWithTrees,
+  IssueAskRow,
+  MyReplyRow,
+} from "@legion/contracts";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { hasContainerDirective } from "@legion/proof-editor/markdown-directives";
+import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../../web/src/api/inbox-one-read";
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
+  type Ask,
   answers,
   type Endpoint,
   getEndpoint,
@@ -16,7 +26,16 @@ import {
   UnmodelledRequest,
 } from "../endpoint";
 import { closeWithdrawal, scenarioIssue } from "../issue-state";
-import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
+import {
+  type AgentConversation,
+  type AskThread,
+  canonicalLogin,
+  conversationSession,
+  type DirectPost,
+  replyStore,
+  type ThreadReply,
+  type World,
+} from "../world";
 import { agentStates } from "./agents";
 
 export function tree(text: string) {
@@ -31,11 +50,15 @@ function answeredAt(thread: AskThread): string {
   return new Date(Date.parse(thread.at) + 500).toISOString();
 }
 
+function threadLogin(value: string): string {
+  const trimmed = value.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/gu, "");
+  return Array.from(trimmed, (letter) => (letter === "\u0130" ? "i" : letter.toLowerCase())).join(
+    ""
+  );
+}
+
 function isOwnWrite(author: Actor, login: string): boolean {
-  if (author.kind !== "user") return false;
-  const writer = author.id.replace(/^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/gu, "");
-  const stored = Array.from(writer, (letter) => (letter === "\u0130" ? "i" : letter.toLowerCase()));
-  return stored.join("") === login;
+  return author.kind === "user" && threadLogin(author.id) === login;
 }
 
 function previewLine(body: string): string {
@@ -67,7 +90,18 @@ function laterOf(left: string | null, right: string | undefined): string | null 
   return compareTimestamps(right, left) > 0 ? right : left;
 }
 
-function row(world: World, thread: AskThread, login: string) {
+type ThreadRow = MyReplyRow & NonNullable<MeInboxEntry["thread"]>;
+
+function asksForTrees({ headers }: Ask): boolean {
+  return headers.get("Dispatch-Trees") === "1";
+}
+
+function row(
+  world: World,
+  thread: AskThread,
+  login: string,
+  trees: boolean
+): ThreadRow | undefined {
   const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
@@ -110,26 +144,29 @@ function row(world: World, thread: AskThread, login: string) {
     ({ at, author }) => !isOwnWrite(author, login) && compareTimestamps(at, through) > 0
   ).length;
   const firstLine = previewLine(last.body);
+  const specId = thread.issue.spec?.id ?? null;
   return {
     ask_type: "question",
     issue: { key: thread.issue.key, title: thread.issue.title },
     kind: "ask",
     priority_from: null,
     project: thread.issue.project,
+    question_document: specId,
     read_through: through,
     ref: `/issues/${thread.issue.key}/asks/${thread.id}`,
     reply: {
       author: actor(last.author),
       created_at: last.at,
       first_line: firstLine,
-      first_line_tree: tree(firstLine),
+      ...(trees ? { first_line_tree: tree(firstLine) } : {}),
       id: last.id,
       kind: last.kind,
+      question_document: specId,
     },
     resolved_priority: null,
     root_author: actor(thread.author),
     subject: thread.question,
-    subject_tree: tree(thread.question),
+    ...(trees ? { subject_tree: tree(thread.question) } : {}),
     thread_id: thread.id,
     unread: unread > 0,
     unread_count: unread,
@@ -137,13 +174,76 @@ function row(world: World, thread: AskThread, login: string) {
   } satisfies MyReplyRow;
 }
 
-function replyRows(world: World, issue?: string) {
+export function unreadReplies(world: World, conversation: AgentConversation): DirectPost[] {
   const login = canonicalLogin(world.signedInAs.login);
-  return world.threads
+  const through = conversation.readThrough;
+  return conversation.replies.filter(
+    ({ author, created_at: at }) =>
+      !isOwnWrite(author, login) && (through === null || compareTimestamps(at, through) > 0)
+  );
+}
+
+function agentRow(
+  world: World,
+  conversation: AgentConversation,
+  trees: boolean
+): ThreadRow | undefined {
+  const last = conversation.replies.at(-1);
+  if (last === undefined) return undefined;
+  const id = conversationSession(conversation);
+  const name = world.agentSessions.find((session) => session.session_id === id)?.title ?? id;
+  const firstLine = previewLine(last.body);
+  const unread = unreadReplies(world, conversation);
+  return {
+    kind: "agent",
+    priority_from: null,
+    question_document: null,
+    ref: `/agents/${id}/live`,
+    reply: {
+      author: last.author,
+      created_at: last.created_at,
+      first_line: firstLine,
+      ...(trees ? { first_line_tree: tree(firstLine) } : {}),
+      id: last.id,
+      kind: "reply",
+      question_document: null,
+    },
+    resolved_priority: null,
+    session: { id, name },
+    subject: conversation.message.body,
+    ...(trees ? { subject_tree: tree(conversation.message.body) } : {}),
+    thread_id: conversation.message.id,
+    unread: unread.length > 0,
+    unread_count: unread.length,
+    unread_reply_ids: unread.map((reply) => reply.id),
+  } satisfies MyReplyRow;
+}
+
+interface InboxThread {
+  readonly labels: readonly string[];
+  readonly row: ThreadRow;
+  readonly type: MeInboxEntry["type"];
+}
+
+function inboxThreads(world: World, trees: boolean, issue?: string): InboxThread[] {
+  const login = canonicalLogin(world.signedInAs.login);
+  const asks = world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .map((thread) => row(world, thread, login))
-    .filter((row) => row !== undefined)
-    .sort((left, right) => compareTimestamps(right.reply.created_at, left.reply.created_at));
+    .flatMap((thread): InboxThread[] => {
+      const found = row(world, thread, login, trees);
+      return found === undefined
+        ? []
+        : [{ labels: thread.issue.labels ?? [], row: found, type: "question" }];
+    });
+  const agents = (issue === undefined ? world.conversations : []).flatMap(
+    (conversation): InboxThread[] => {
+      const found = agentRow(world, conversation, trees);
+      return found === undefined ? [] : [{ labels: [], row: found, type: "thread" }];
+    }
+  );
+  return [...asks, ...agents].sort((left, right) =>
+    compareTimestamps(right.row.reply.created_at, left.row.reply.created_at)
+  );
 }
 
 export const myReplies = getEndpoint(
@@ -163,9 +263,10 @@ export const myReplies = getEndpoint(
       throw new UnmodelledQuery(`invalid reply limit: ${rawLimit}`);
     }
     const issue = singleQuery(ask, "issue");
-    const rows = kinds.includes("reply")
-      ? replyRows(world, issue).filter((row) => state === "inbox" || row.unread)
-      : [];
+    const rows = inboxThreads(world, asksForTrees(ask), issue)
+      .map(({ row }) => row)
+      .filter((row) => kinds.includes(row.kind === "agent" ? "agent" : "reply"))
+      .filter((row) => state === "inbox" || row.unread);
     return {
       as_of: world.at,
       limit,
@@ -183,26 +284,30 @@ export const myInbox: Endpoint = {
     if (shape !== "list" && shape !== "counts") {
       throw new UnmodelledQuery(`unknown Inbox shape: ${shape}`);
     }
-    const rows = replyRows(world);
-    const threadsUnread = rows.filter((thread) => thread.unread).length;
+    const waitingOn = singleQuery(ask, "waiting_on") ?? INBOX_WAITING_ON_ME;
+    if (waitingOn !== INBOX_WAITING_ON_ME && waitingOn !== INBOX_WAITING_ON_ANYONE) {
+      throw new UnmodelledQuery(`waiting_on=${waitingOn} names one person, whom no world holds`);
+    }
+    const threads = inboxThreads(world, asksForTrees(ask));
+    const unread = threads.filter(({ row }) => row.unread);
     const byType: Record<string, number> = {};
-    if (threadsUnread > 0) byType.question = threadsUnread;
+    for (const { type } of unread) byType[type] = (byType[type] ?? 0) + 1;
     const counts = {
       asks_waiting: world.asksWaiting,
       by_type: byType,
-      needs_you: world.asksWaiting + threadsUnread,
-      threads_unread: threadsUnread,
+      needs_you: world.asksWaiting + unread.length,
+      threads_unread: unread.length,
     };
     const items: MeInboxEntry[] =
       shape === "counts"
         ? []
-        : rows.map(
-            (thread): MeInboxEntry => ({
-              at: thread.reply.created_at,
+        : threads.map(
+            ({ labels, row, type }): MeInboxEntry => ({
+              at: row.reply.created_at,
               kind: "thread",
-              labels: [],
-              thread,
-              type: "question",
+              labels: [...labels],
+              thread: row,
+              type,
             })
           );
     const body: MeInbox = { counts, items, ...(shape === "list" ? { total: items.length } : {}) };
@@ -210,7 +315,7 @@ export const myInbox: Endpoint = {
   },
   method: "GET",
   path: "/api/v2/me/inbox",
-  queries: ["shape"],
+  queries: ["shape", "waiting_on"],
 };
 
 function answerOf(thread: AskThread) {
@@ -301,16 +406,16 @@ function detail(thread: AskThread, world: World): AskRead {
   };
 }
 
-export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
+export function issueAskRow(thread: AskThread, world: World, includeThread = false): IssueAskRow {
   const {
-    opened_event_id: _event,
-    referenced_by_count: _count,
-    ...ask
-  } = detail(thread, world).ask;
-  const last = repliesOf(world, thread).at(-1);
+    ask: { opened_event_id: _event, referenced_by_count: _count, ...ask },
+    ...history
+  } = detail(thread, world);
+  const last = history.replies?.at(-1);
   return {
     ...ask,
-    last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
+    last_reply: last === undefined ? null : { author: last.author, created_at: last.created_at },
+    ...(includeThread ? { thread: history } : {}),
   };
 }
 
@@ -367,7 +472,7 @@ const THREAD_PAGE_VALUES: Record<string, string> = {
 const POSITION =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-function threadPageProblem(query: URLSearchParams): string | undefined {
+export function threadPageProblem(query: URLSearchParams): string | undefined {
   const invalid = (key: string) => `${key} must be ${THREAD_PAGE_VALUES[key]}`;
   const repeated = THREAD_PAGE_KEYS.find((key) => query.getAll(key).length > 1);
   if (repeated !== undefined) return invalid(repeated);
@@ -385,11 +490,70 @@ function threadPageProblem(query: URLSearchParams): string | undefined {
     return invalid("limit");
   }
   const before = query.get("before");
-  if (before !== null && !POSITION.test(before)) return invalid("before");
+  if (before !== null) {
+    if (!POSITION.test(before)) return invalid("before");
+    const milliseconds = `${before.slice(0, 23)}Z`;
+    const at = new Date(milliseconds);
+    if (Number.isNaN(at.getTime()) || at.toISOString() !== milliseconds) return invalid("before");
+  }
   if (query.get("author") === "") return invalid("author");
   const person = query.get("person");
   if (person !== null && person !== "in" && person !== "none") return invalid("person");
   return undefined;
+}
+
+function wroteInAskThread(row: IssueAskRow, author: string): boolean {
+  const login = threadLogin(author);
+  const matches = (actor: Actor | null | undefined) =>
+    actor?.kind === "session" ? actor.id === author : actor != null && isOwnWrite(actor, login);
+  const answerer = row.answer?.user;
+  return (
+    matches(row.author) ||
+    (row.thread?.replies ?? []).some((reply) => matches(reply.author)) ||
+    (answerer != null && threadLogin(answerer) === login) ||
+    matches(row.resolution?.actor)
+  );
+}
+
+function askActivityAt(row: IssueAskRow): string {
+  const at =
+    [row.last_reply?.created_at, row.answer?.at, row.resolution?.at].reduce<string | null>(
+      laterOf,
+      row.created_at
+    ) ?? row.created_at;
+  const fraction = /\.(\d+)/u.exec(at)?.[1] ?? "";
+  return `${new Date(at).toISOString().slice(0, 19)}.${fraction.padEnd(6, "0").slice(0, 6)}Z`;
+}
+
+function askPosition(row: AskThreadRow): string {
+  return `${row.last_activity_at},${row.id}`;
+}
+
+export function askActivityPage(
+  rows: readonly IssueAskRow[],
+  query: URLSearchParams,
+  includeThread: boolean
+): AskThreadPage {
+  const author = query.get("author");
+  const before = query.get("before");
+  const limit = Number(query.get("limit") ?? 20);
+  const ordered = rows
+    .filter((row) => author === null || wroteInAskThread(row, author))
+    .map((row) => ({ ...row, last_activity_at: askActivityAt(row) }))
+    .filter((row) => before === null || askPosition(row) < before)
+    .sort((left, right) => {
+      const a = askPosition(left);
+      const b = askPosition(right);
+      return a < b ? 1 : a > b ? -1 : 0;
+    });
+  const page = ordered.slice(0, limit);
+  const remaining = ordered.length - page.length;
+  const last = page.at(-1);
+  return {
+    before: remaining > 0 && last !== undefined ? askPosition(last) : null,
+    remaining,
+    threads: includeThread ? page : page.map(({ thread: _thread, ...row }) => row),
+  };
 }
 
 type IssueComments = Result<"/api/v1/issues/{key}/comments", "get">;

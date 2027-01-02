@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
@@ -51,6 +52,10 @@ var ServerLoadArtifactAtSlugForTest = func(s *server, ctx context.Context, q cor
 
 var ServerMultipartArtifactUploadForTest = func(s *server, r *http.Request) (documentkit.ArtifactUploadInput, multipart.File, bool, error) {
 	return documentkit.Of(s.Server).MultipartArtifactUpload(r)
+}
+
+func ServerMyAnswersSnapshotForTest(v *server, ctx context.Context, read func(store.Tx) error) error {
+	return conversationkit.Of(v.Server).AskUses().Reads.Snapshot(ctx, read)
 }
 
 var ServerReadForForTest = func(s *server, w apihttp.ResponseWriter) func() { return requestkit.Of(s.Server).ReadFor(w) }

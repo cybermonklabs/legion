@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -466,6 +467,17 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	}
 	apitest.WantStatus(t, "declare with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, newWaitPath, legacy, declare), http.StatusOK)
 	apitest.WantStatus(t, "acknowledge with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
+}
+
+func TestAnAgentWhosePersonLeftTheProjectAcknowledgesNoWait(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewPeopleReviewFixture(t)
+	unlisted := callerOfALimitedMember(t, f.Tour, apitest.TourSession, "unlisted@example.com", "", core.LegionProjectOfForTest(f.Issue.Key))
+	ask, wait := f.Wait(t)
+	f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
+	received := map[string]any{"answer_event_id": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered").ID, "disposition": "received"}
+	apitest.RequireRefused(t, testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/workflow/waits/"+wait+"/acknowledgement", unlisted, received),
+		http.StatusForbidden, apicode.RestrictedMember.Name())
 }
 
 func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {

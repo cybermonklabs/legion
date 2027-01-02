@@ -611,7 +611,7 @@ test("S10: Create stores a new issue's spec that opens with indented code as cod
   const dialog = await createIssueDialog(page);
   await dialog.title.fill("Keep the code block");
   await pasteOver(dialog.spec, CODE);
-  const posted = answerTo(page, "POST", "/api/v1/issues");
+  const posted = answerTo(page, "POST", "/api/v2/issues");
   await dialog.create.click();
   const created = await posted;
   expect(created.ok(), "the create").toBe(true);
@@ -963,7 +963,7 @@ test("W10: Create sends no spec of whitespace alone, and sends a word as written
   page,
 }) => {
   await seedWritingBoxes();
-  const path = "/api/v1/issues";
+  const path = "/api/v2/issues";
   const sent = watchWrites(page, "POST", path);
   const first = await createIssueDialog(page);
   await first.title.fill("Rotate the backup keys");

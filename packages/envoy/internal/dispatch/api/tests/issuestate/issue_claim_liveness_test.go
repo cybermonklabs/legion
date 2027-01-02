@@ -298,7 +298,7 @@ func (l *stalledListener) unregistered() *apitest.EnvoySessions {
 	}
 }
 
-func serveStalledSession(t *testing.T, lastSeen time.Time, direct bool) (http.Handler, *stalledListener) {
+func serveStalledSession(t *testing.T, lastSeen time.Time) (http.Handler, *stalledListener, *api.ServerForTest) {
 	t.Helper()
 	stalled := &stalledListener{state: envoy.StateLive, lastSeen: lastSeen}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -320,13 +320,9 @@ func serveStalledSession(t *testing.T, lastSeen time.Time, direct bool) (http.Ha
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	options := testserver.TestServerOptions{EnvoyURL: listener.URL}
-	if direct {
-		options.EnvoyDirectory = testserver.Direct(stalled.unregistered(), nil)
-	}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
-	return handler, stalled
+	return handler, stalled, served
 }
 
 type issueClaimLiveness struct {
@@ -353,12 +349,13 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 	t.Parallel()
 	t.Run("over the listener's routes", func(t *testing.T) {
 		t.Parallel()
-		handler, stalled := serveStalledSession(t, time.Now(), false)
+		handler, stalled, _ := serveStalledSession(t, time.Now())
 		requireAnUnresponsiveHolderKeepsItsIssue(t, handler, stalled)
 	})
 	t.Run("over Envoy's public interfaces, which know the holder by no registration", func(t *testing.T) {
 		t.Parallel()
-		handler, stalled := serveStalledSession(t, time.Now(), true)
+		handler, stalled, served := serveStalledSession(t, time.Now())
+		testserver.ServeThroughDirect(t, served, stalled.unregistered())
 		requireAnUnresponsiveHolderKeepsItsIssue(t, handler, stalled)
 	})
 }
@@ -426,7 +423,7 @@ func requireAnUnresponsiveHolderKeepsItsIssue(t *testing.T, handler http.Handler
 func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 	t.Parallel()
 	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
-	handler, stalled := serveStalledSession(t, seen, false)
+	handler, stalled, _ := serveStalledSession(t, seen)
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-one", "Implementer"),
@@ -524,7 +521,7 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 
 func TestIssueListingCarriesAuthoritativeClaimLiveness(t *testing.T) {
 	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
-	handler, stalled := serveStalledSession(t, seen, false)
+	handler, stalled, _ := serveStalledSession(t, seen)
 	key := testserver.ClaimIssueKey(t, handler, "todo")
 	if response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": apitest.ClaimActorBody("session-one", "Implementer"),

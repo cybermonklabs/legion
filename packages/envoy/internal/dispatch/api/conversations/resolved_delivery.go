@@ -52,7 +52,6 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 
 type resolvedDelivery struct {
 	project        string
-	private        bool
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost
@@ -205,7 +204,7 @@ func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutco
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
-	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
+	input.DirectSend, input.Project = d.directSend, d.project
 	input.LimitPassed = d.sendLimitPassed
 	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)

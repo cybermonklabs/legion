@@ -79,7 +79,7 @@ func TestClearingADeleteMarkRestoresTheRecordedRoomHead(t *testing.T) {
 			if !cleared.Held || cleared.DeletedAt != "" || cleared.DeletedBy != "" || cleared.Count != 1 {
 				t.Fatalf("clear left delete mark %+v, want no mark and the retained count 1", cleared)
 			}
-			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
+			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
 			if text.Code != http.StatusOK {
 				t.Fatalf("read the cleared document: %d %s, want 200", text.Code, text.Body.String())
 			}

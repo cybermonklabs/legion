@@ -362,14 +362,14 @@ func TestAStampCopiesAFileFromOneSideOfItsNewVersion(t *testing.T) {
 func TestAStampRefusesAParentThatDoesNotStampItAgain(t *testing.T) {
 	t.Parallel()
 	silent := maps.Clone(RowSecurityClasses)
-	messages := silent["messages"]
-	messages.Changes = nil
-	silent["messages"] = messages
-	if _, err := RowSecurityClasses.stampSQL("messages"); err != nil {
+	comments := silent["comments"]
+	comments.Changes = nil
+	silent["comments"] = comments
+	if _, err := RowSecurityClasses.stampSQL("comments"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := silent.stampSQL("messages"); err == nil || !strings.Contains(err.Error(), "a stamp of messages reads messages without a lock") {
-		t.Errorf("a reply whose first message no longer stamps it again answers %v", err)
+	if _, err := silent.stampSQL("comments"); err == nil || !strings.Contains(err.Error(), "a stamp of comments reads comments without a lock") {
+		t.Errorf("a reply whose first post no longer stamps it again answers %v", err)
 	}
 	unpropagated := RowSecurityList{
 		"kept":  {Class: RowSecurityProject, CustomKeyColumns: []RowSecurityColumn{{"project_key", "text"}}},

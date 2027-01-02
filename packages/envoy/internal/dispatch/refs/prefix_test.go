@@ -76,8 +76,9 @@ func insertPrefixAsk(t *testing.T, tx pgx.Tx, id string, issueKey, artifactID *s
 func insertPrefixMessage(t *testing.T, tx pgx.Tx, id string, issueKey *string, author, body string, target *string, inReplyTo *string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
-		insert into messages (id, issue_key, author, body, target, in_reply_to)
-		values ($1::uuid, $2, $3::jsonb, $4, $5, $6::uuid)
+		insert into comments (id, issue_key, author, body, direct_session_id, answers, reply_to, answer_target, moved)
+		values ($1::uuid, $2, $3::jsonb, $4, substr($5::text, 9), $6::uuid, $6::uuid,
+		        case when $6::uuid is not null and $3::jsonb->>'kind' = 'session' then $5::text end, true)
 	`, id, issueKey, author, body, target, inReplyTo); err != nil {
 		t.Fatalf("insert message %s: %v", id, err)
 	}
@@ -448,18 +449,18 @@ func TestResolvePrefixNamesADocument(t *testing.T) {
 	requireNoPrefixMatch(t, tx, "artifact", Scope{IssueKey: "CORE-2"}, "8a000000", Viewer{Human: true, Projects: everyProject})
 }
 
-func markPrefixPost(t *testing.T, tx pgx.Tx, table, id string, edited, deleted *time.Time) {
+func markPrefixPost(t *testing.T, tx pgx.Tx, id string, edited, deleted *time.Time) {
 	t.Helper()
 	if edited != nil {
-		if _, err := tx.Exec(context.Background(), `update `+table+` set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
-			t.Fatalf("mark %s %s edited: %v", table, id, err)
+		if _, err := tx.Exec(context.Background(), `update comments set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
+			t.Fatalf("mark comment %s edited: %v", id, err)
 		}
 	}
 	if deleted != nil {
 		if _, err := tx.Exec(context.Background(), `
-			update `+table+` set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid
+			update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid
 		`, id, deleted); err != nil {
-			t.Fatalf("mark %s %s deleted: %v", table, id, err)
+			t.Fatalf("mark comment %s deleted: %v", id, err)
 		}
 	}
 }
@@ -490,9 +491,9 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	editedAt := time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)
 	withdrawnEditedAt := time.Date(2026, 11, 2, 8, 15, 0, 0, time.UTC)
 	deletedAt := time.Date(2026, 11, 2, 10, 45, 0, 0, time.UTC)
-	markPrefixPost(t, tx, "comments", edited, &editedAt, nil)
-	markPrefixPost(t, tx, "comments", deleted, &withdrawnEditedAt, &deletedAt)
-	markPrefixPost(t, tx, "messages", message, &editedAt, &deletedAt)
+	markPrefixPost(t, tx, edited, &editedAt, nil)
+	markPrefixPost(t, tx, deleted, &withdrawnEditedAt, &deletedAt)
+	markPrefixPost(t, tx, message, &editedAt, &deletedAt)
 
 	_, err = ResolvePrefix(context.Background(), tx, prefixReader, "comment", Scope{}, "7a110000", Viewer{Human: true, Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous

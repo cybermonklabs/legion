@@ -681,8 +681,8 @@ export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) 
   );
 }
 
-export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
-  const answer = await post("/api/v1/issues", { body: input }, options);
+export async function createIssue(input: Body<"/api/v2/issues", "post">, options: ApiOptions = {}) {
+  const answer = await post("/api/v2/issues", { body: input }, options);
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
 }
@@ -1025,8 +1025,13 @@ export function getEventLog(
   );
 }
 
-export function listAskFollowers(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
+export async function listAskFollowers(id: string, options: ApiOptions = {}) {
+  const { thread } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  return { followers: thread?.followers };
 }
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {

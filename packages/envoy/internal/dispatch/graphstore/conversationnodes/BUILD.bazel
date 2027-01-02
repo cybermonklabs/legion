@@ -13,7 +13,10 @@ go_library(
         "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/dispatch/access",

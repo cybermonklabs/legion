@@ -330,6 +330,104 @@ func (c closeBeforeCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 
 func (closeBeforeCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// A delete whose wait for the document's room lock Postgres cancels, well before the bound and with
+// the request still live, answers 503 TRANSACTION_TIMEOUT: a 57014 on a live context reads as the
+// bound's (store.ReadCancellation). The delete closes its connection while its transaction still
+// holds it, so by the bound plus 0.5 s Postgres holds no session or lock of the call's backend, pgx
+// has finished closing the connection and dialed no cancel of its own to do it, and the document's
+// rows are as they were. The test's pg_cancel_backend is the cancel, and the connection reports its
+// 57014 to a mailbox of one, so the case fails where the bound, and not that cancel, ends the wait.
+func TestRoomLockCancellationRetiresTheBoundedBackend(t *testing.T) {
+	// Not parallel: it holds the answer to a wall-clock bound.
+	testDeleteCancellationRetiresItsBackend(t, "room")
+}
+
+// The same as TestRoomLockCancellationRetiresTheBoundedBackend, where the cancel ends the delete's
+// statement that deletes the document's stored updates, which waits for a lock on their table.
+func TestDeleteStatementCancellationRetiresTheBoundedBackend(t *testing.T) {
+	// Not parallel: it holds the answer to a wall-clock bound.
+	testDeleteCancellationRetiresItsBackend(t, "stored updates")
+}
+
+type transactionRulePgError struct {
+	pid     uint32
+	code    string
+	at      time.Time
+	cleanup <-chan struct{}
+}
+
+func testDeleteCancellationRetiresItsBackend(t *testing.T, lock string) {
+	t.Helper()
+	ctx := t.Context()
+	limit := core.ServerTransactionBoundForTest + 500*time.Millisecond
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "A delete whose "+lock+" lock wait is canceled", "# Spec\n")
+	document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
+	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction holding the %s lock: %v", lock, err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	switch lock {
+	case "room":
+		err = docs.LockDocumentRoom(ctx, holder, document.ID)
+	case "stored updates":
+		_, err = holder.Exec(ctx, `lock table doc_updates in share mode`)
+	default:
+		t.Fatalf("no lock is named %q", lock)
+	}
+	if err != nil {
+		t.Fatalf("hold the %s lock: %v", lock, err)
+	}
+
+	proxy := newPostgresProxy(t, deps.Store)
+	databaseErrors := make(chan transactionRulePgError, 1)
+	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy, func(config *pgxpool.Config) {
+		onError := config.ConnConfig.OnPgError
+		config.ConnConfig.OnPgError = func(conn *pgconn.PgConn, err *pgconn.PgError) bool {
+			select {
+			case databaseErrors <- transactionRulePgError{conn.PID(), err.Code, time.Now(), conn.CleanupDone()}:
+			default:
+			}
+			return onError == nil || onError(conn, err)
+		}
+	})
+	call := startTransactionRuleCall(func() *httptest.ResponseRecorder { return apitest.RemoveDocument(t, callHandler, document.ID) })
+	if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, call.answered); early {
+		t.Fatalf("the delete answered before it queued behind the %s lock: status=%d body=%s", lock, response.Code, response.Body.String())
+	}
+	begun := transactionStart(t, database, callPID)
+	var canceled bool
+	if err := holder.QueryRow(ctx, `select pg_cancel_backend($1)`, callPID).Scan(&canceled); err != nil || !canceled {
+		t.Fatalf("cancel the waiting backend %d: canceled=%v err=%v", callPID, canceled, err)
+	}
+	response, _ := answerWithin(t, "a delete whose wait for the "+lock+" lock was canceled", begun, limit, call)
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("a delete whose wait for the %s lock was canceled: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
+			lock, response.Code, response.Body.String())
+	}
+	var got transactionRulePgError
+	select {
+	case got = <-databaseErrors:
+	default:
+		t.Fatalf("backend %d reported no error for the cancel of its wait for the %s lock", callPID, lock)
+	}
+	if got.pid != callPID || got.code != pgerrcode.QueryCanceled || !got.at.Before(begun.Add(core.ServerTransactionBoundForTest)) {
+		t.Fatalf("backend %d reported SQLSTATE %s %s into its transaction, want backend %d to report %s before the bound of %s",
+			got.pid, got.code, got.at.Sub(begun), callPID, pgerrcode.QueryCanceled, core.ServerTransactionBoundForTest)
+	}
+	requireBackendGoneBy(t, database, callPID, begun.Add(limit))
+	testwait.Receive(t, "pgx to finish closing the canceled delete's connection", got.cleanup)
+	if dials := proxy.cancelDials.Load(); dials != 0 {
+		t.Fatalf("closing backend %d after the cancel of its wait for the %s lock dialed %d cancel connections, want none", callPID, lock, dials)
+	}
+	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
+		t.Fatalf("a delete whose wait for the %s lock was canceled changed the document's rows from %+v to %+v", lock, before, after)
+	}
+}
+
 const lateLockWaitStart = 1500 * time.Millisecond
 
 func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by time.Time) {

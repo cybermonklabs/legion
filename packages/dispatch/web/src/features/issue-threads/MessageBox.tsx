@@ -182,7 +182,6 @@ export function MessageBox({
                   ? MESSAGE_WORDS.words_first
                   : undefined
             }
-            size="compact"
             type="submit"
           >
             {held ? MESSAGE_WORDS.sending : MESSAGE_WORDS.send}

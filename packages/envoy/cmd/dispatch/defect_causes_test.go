@@ -179,15 +179,20 @@ func (run *defectsRun) awaitSpecSettled(when string) {
 
 func (run *defectsRun) latestSpecVersion(when string) int {
 	run.t.Helper()
-	answer, err := run.process.trySend(http.MethodGet, "/api/v1/artifacts/"+run.specID, "", asUser(dispatchTestLogin))
+	path := "/api/v2/artifacts/" + run.specID + "/versions?sort=-number&limit=1"
+	answer, err := run.process.trySend(http.MethodGet, path, "", asUser(dispatchTestLogin))
 	if err != nil || answer.status != http.StatusOK {
-		run.t.Fatalf("reaching the spec %s failed: GET /api/v1/artifacts/%s answered %s (%v), want 200", when, run.specID, answer, err)
+		run.t.Fatalf("reaching the spec %s failed: GET %s answered %s (%v), want 200", when, path, answer, err)
 	}
-	var artifact model.Artifact
-	if err := json.Unmarshal(answer.body, &artifact); err != nil || len(artifact.Versions) == 0 {
-		run.t.Fatalf("reaching the spec %s failed: GET /api/v1/artifacts/%s answered no version (%v): %s", when, run.specID, err, answer.body)
+	var newest struct {
+		Items []struct {
+			Number int `json:"number"`
+		} `json:"items"`
 	}
-	return artifact.Versions[len(artifact.Versions)-1].Number
+	if err := json.Unmarshal(answer.body, &newest); err != nil || len(newest.Items) == 0 {
+		run.t.Fatalf("reaching the spec %s failed: GET %s answered no version (%v): %s", when, path, err, answer.body)
+	}
+	return newest.Items[0].Number
 }
 
 func (run *defectsRun) writtenVersion(what string, body []byte) int {
@@ -360,7 +365,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		t.Fatalf("setting up the tie failed: before any write ties the ask, GET %s answers %s on the entry of %s, so no read can show that write tying it",
 			run.path(), before.shaped(), ask)
 	}
-	text := run.seed("reading the spec's text", http.MethodGet, "/api/v1/artifacts/"+run.specID+"/text", "", asReaderOfAsks(dispatchTestLogin), http.StatusOK)
+	text := run.seed("reading the spec's text", http.MethodGet, "/api/v2/artifacts/"+run.specID+"?include=text", "", asReaderOfAsks(dispatchTestLogin), http.StatusOK)
 	var spec struct {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`

@@ -15,6 +15,4 @@ var ServerSendSystemFrameForTest = func(s *core.Server, ctx context.Context, fra
 	return Of(s).sendSystemFrame(ctx, frame)
 }
 
-func SideQuestionFrameForTest(id, writer, question, project string) systemFrame {
-	return sideQuestionFrame(SideQuestionClaim{id: id, writer: writer, question: question, project: project})
-}
+var SideQuestionFrameForTest = sideQuestionFrame
