@@ -730,4 +730,4 @@ It checks that the one slot names the changed issue, that a read of that issue c
 Fault 1 restores the fixed workflow snapshot in the current fixture and fails at the post-grant workflow read.
 Fault 51 removes the unfinished-task hold from the update round, so the replacement is launched while launch 1 still holds its work.
 Fault 52 lets a workflow start launch after it stored the claim of an issue that left the workflow, so the held child start launches before the child's own Todo.
-Faults 53 and 54 are the product faults that earlier map commits wrote over faults 4 and 6; faults 4, 5 and 6 again hold the patches that map lines 70, 71 and 273 name.
+Faults 53 and 54 are the product faults that earlier map commits wrote over faults 4 and 6; fault 6 again holds the patch that its map row names. Faults 4 and 5 are retired: they patched logs of an older evidence control script that the map never held, so they could not apply. Faults 42 and 43 test the same two refusals (an absent required case and a run at another revision) on the checker.
