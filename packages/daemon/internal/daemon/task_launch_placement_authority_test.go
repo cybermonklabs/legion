@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -108,6 +109,9 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", hostWorkspaces: true, prompts: composer,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse(repo), DefaultBranch: "main"}, nil
+		},
+		repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+			return []stepplan.PlanRole{{Name: string(claim.RoleRetro), Type: stepplan.TypeReview, Prompt: "Review the delivery."}}, nil
 		}}
 	client := &nativeTaskPlacementClient{placements: make(map[string]report.Placement)}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
@@ -323,6 +327,33 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 			checkReconnectedTaskPane(t, w, r, loc, held[0], placement, stateDir, row.dir, row.physical, row.displace)
 		})
 	}
+	// These panes started with the old shared placement. Only the one recorded as
+	// using that placement can accept the original delivery in the shared directory.
+	for _, current := range []bool{false, true} {
+		name := "legacy"
+		if current {
+			name = "current"
+		}
+		key := "generated/retro/1/" + name
+		sharedRetro := readStart(key, claim.RoleRetro, nil, headA)
+		t.Run("reconnect-retro-"+name, func(t *testing.T) {
+			loc := startedProcesses[key]
+			held, err := st.TaskClaimLaunches(ctx, loc.Claim)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("read the retrospective launch: %+v, %v", held, err)
+			}
+			var displace func(string) error
+			if current {
+				displace = func(string) error {
+					marked := held[0]
+					marked.SandboxWorktree = workspace.NativeRetroWorktree(custodyTestIssue, key, headA)
+					return st.BindTaskProcess(ctx, marked, marked.ProcessGeneration)
+				}
+			}
+			checkReconnectedTaskPane(t, w, r, loc, held[0], client.placements[held[0].Attempt],
+				stateDir, layout.Issue, sharedRetro.dir, displace)
+		})
+	}
 	writerProcess := startedProcesses[writer]
 	writerObserved, err := processes.Probe(ctx, writerProcess)
 	if err != nil || writerObserved.Kind != runtime.Alive || writerObserved.Locator.Incarnation != writerProcess.Incarnation {
@@ -373,8 +404,11 @@ func checkReconnectedTaskPane(t *testing.T, w *workflowRuntime, r *issueRig, loc
 		t.Fatalf("pane %s starts at %q (%v), want its assigned checkout %q", loc.Tmux.Pane, physical, err, dir)
 	}
 	attempt := dispatch.WorkflowAttempt{ID: initial.Attempt, TaskKey: initial.Task, TeamRun: initial.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: initial.Task, Agent: initial.Task, Role: "implementer", Repository: placement.Repository, Workspace: &placement.Workspace},
+		Definition: dispatch.WorkflowTask{ID: initial.Task, Agent: initial.Task, Role: string(m.Claim().Role), Repository: placement.Repository, Workspace: &placement.Workspace},
 		Launches:   []dispatch.WorkflowLaunch{{Number: initial.Launch, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}}
+	if attempt.Definition.Role == string(claim.RoleRetro) && strings.HasPrefix(initial.Task, "generated/retro/") {
+		attempt.Definition.BlockID = initial.Task
+	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: initial.Issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: initial.Task, TeamRun: initial.TeamRun, Attempt: initial.Attempt, LaunchReady: true, ReadinessRevision: 6}
 	if _, connected := r.conns.Conn(loc.Claim); connected {
