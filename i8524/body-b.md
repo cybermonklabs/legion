@@ -1,0 +1,44 @@
+**Outcome:** the Legion daemon reads a session and stops one at Envoy's read service, over its own NATS connection, so neither call depends on the listener's routes.
+
+**Why:** the listener's session routes are to be deleted. INFRA-8524 names both calls. This pull request waits for part 1 of that issue, which adds the two calls to the read service and gives the daemon's NATS login the right to ask them.
+
+**Change:**
+
+- The daemon asks the read service whether a session is still registered, and sends it the clean stop of a role whose process is gone.
+- It asks the listener only for a session that the read service does not serve: no service answers, the service does not hold the session, or the daemon's login may not ask it. It asks the service first each time. Only a refusal of the login is remembered, for that login and for at most 15 minutes.
+- A session counts as gone only where the read service says that it knows of a missing one. Silence, or a service that cannot read its store, decides nothing.
+- A stop names one process, the revision of the daemon's own read, and the time at which the process ended. A process that registered later stays. Where another write came in between, the daemon reads again and stops at the new revision.
+- The read and the stop together have 5 seconds, as before. After that the daemon asks nobody again, and the session ends by itself once its heartbeats stop.
+
+**Proven by:** RESULTS OPEN
+
+- `TestTheDaemonAsksTheListenerOnlyForASessionThatTheReadServiceDoesNotServe`: both callers in the daemon, with the service and with the listener.
+- `TestOnlyASessionThatTheReadServiceDoesNotServeGoesToTheListener`: each case that goes to the listener, and the cases that do not.
+- `TestTheReadServiceIsAskedAnewOnceItCanAnswer`: a service that starts to answer while the daemon runs.
+- `TestASessionIsGoneOnlyWhereTheReadServiceKnowsIt`: what counts as gone.
+- `TestAStopEndsTheProcessesThatTheReadNamed` and `TestAStopWithoutADecisionEndsWithItsTime`: the stop, and its end.
+
+Three faults put into `session_service.go` on purpose each turn their test red:
+
+| Fault | Red test |
+| --- | --- |
+| Silence sends the daemon to the listener | `TestOnlyASessionThatTheReadServiceDoesNotServeGoesToTheListener`, `TestAStopWithoutADecisionEndsWithItsTime` |
+| A missing session counts as gone although the service does not know it | `TestASessionIsGoneOnlyWhereTheReadServiceKnowsIt` |
+| A process that registered after the end is stopped too | `TestAStopEndsTheProcessesThatTheReadNamed` |
+
+**Not proven:** the daemon's tests answer with part 1's message forms from a NATS server of their own. No run joins this daemon with a running read service, and none was made against a production hub.
+
+## Contract change census
+
+The message forms are part 1's (`packages/envoy/listenerwire/native/daemon_session.go`), and this change adds none. What changes is whom the daemon asks.
+
+| Producer or reader | What it needs |
+| --- | --- |
+| The clean stop (`cleanSessionStop` in `packages/daemon/internal/daemon/daemon_sessions.go`) | This change |
+| The check of a notice's session (`readNoticeSession` in `packages/daemon/internal/daemon/outbox.go`) | This change |
+| The read service (`packages/envoy/internal/catchup/daemon_session.go`) | Nothing here. Part 1 adds it. |
+| The listener's `GET` and `DELETE /v1/sessions/<id>` | Nothing. They stay as the fallback until they are deleted. A `404` from then on reads as "no registration", as today. |
+
+Searches: `ReadSessionRegistration`, `readNoticeSession`, `SessionGone`, `cleanSessionStop` and `/v1/sessions` in `packages/daemon` and `scripts/e2e`.
+
+**Order of the rollout:** any. Until the read service answers these calls and the login may ask them, the daemon uses the listener's routes as it does today.
