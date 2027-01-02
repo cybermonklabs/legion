@@ -54,7 +54,7 @@ async function keptByTheEarlierPage() {
 
 const now = () => answerRoute<RewriteRoute>("POST", "/api/v2/asks/*/instructed-rewrites");
 
-test("a rewrite's instructions that the earlier page kept, and that never arrived, go once to the new address under their key", async () => {
+test("a rewrite's instructions that the earlier page kept, and that never arrived, are sent once, as today's rewrite, under their key", async () => {
   const { before, key, kept } = await keptByTheEarlierPage();
   const landed = Promise.withResolvers<AskRewriteAnswer>();
   const after = now().mockImplementation(() => landed.promise);
@@ -94,13 +94,34 @@ test("a rewrite's instructions that arrived without their answer are not sent as
   expect(within(again).getByRole("note", { name: "Your text:" })).toBeVisible();
   expect(after).toHaveBeenCalledTimes(1);
 
-  after.mockImplementation(async () => STARTED);
+  const landed = Promise.withResolvers<AskRewriteAnswer>();
+  after.mockImplementation(() => landed.promise);
   await userEvent.setup().click(within(again).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(after).toHaveBeenCalledTimes(2));
+  const anew = after.mock.calls[1]?.[2].key ?? "";
+  expect(anew).not.toBe(key);
+  expect(after.mock.calls[1]?.[1]).toEqual({ instructions: INSTRUCTIONS });
+  expect(keptWriteOf(anew).request).toEqual({
+    body: { instructions: INSTRUCTIONS },
+    method: "POST",
+    path: "/api/v2/asks/ask-1/instructed-rewrites",
+  });
+  await act(async () => landed.resolve(STARTED));
   await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
   expect(after).toHaveBeenCalledTimes(2);
-  expect(after.mock.calls[1]?.[2].key).not.toBe(key);
-  expect(after.mock.calls[1]?.[1]).toEqual({ instructions: INSTRUCTIONS });
   expect(before).not.toHaveBeenCalled();
+});
+
+test("a rewrite that the earlier page kept and that Dispatch refuses under its key is shown as not saved", async () => {
+  const { key, kept } = await keptByTheEarlierPage();
+  now().mockImplementation(() =>
+    Promise.reject(new ApiError(409, { code: "ASK_CLOSED", error: "the ask is closed" }))
+  );
+
+  reload(key, kept, 1_000);
+  const row = await screen.findByRole("listitem");
+  await waitFor(() => expect(row.textContent).toContain("the ask is closed"));
+  expect(row.textContent).not.toContain("it may have been saved");
 });
 
 test("the Retry of a rewrite that the earlier page kept too long ago to resend asks the new address under its key first", async () => {

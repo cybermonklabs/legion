@@ -436,7 +436,7 @@ async function main(): Promise<void> {
   }
   const written = (await listComments(issue.key)).filter((row) => row.body === commentBody);
   report(
-    `GET ${comments} [alice]`,
+    `GET ${issuePath}/comments [alice]`,
     written.length === 0,
     `${written.length} comment(s) with this run's body`,
     "0"

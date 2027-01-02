@@ -338,6 +338,7 @@ export interface WriteBounds extends RequestBounds {
   readonly key: string;
   readonly login?: string;
   readonly sent?: (request: WriteRequest) => void;
+  readonly goesOn?: () => void;
   readonly progress?: (loaded: number, total: number) => void;
 }
 
@@ -1621,6 +1622,7 @@ export class DispatchApiClient {
     } catch (error) {
       if (!isEndedRoute(error)) throw error;
     }
+    bounds.goesOn?.();
     return this.sendOnce(request, bounds, timingRoute);
   }
 

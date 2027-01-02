@@ -21,6 +21,7 @@ import {
   resolveComment,
 } from "./api";
 import { barAction, composer, documentEditor, selectEditorText } from "./editor";
+import { changeItems } from "./hand-written-rows";
 import { keptAgentSend, plantKept } from "./kept-sends";
 import { keptWrites } from "./keyed-writes";
 import { sql } from "./psql";
@@ -237,19 +238,29 @@ async function outlineLine(what: "edit" | "new", lacks: readonly LineMark[]): Pr
   };
 }
 
-const LINE_FORMS: Readonly<Record<string, readonly LineMark[]>> = {
+const NEW_LINE_FORMS: Readonly<Record<string, readonly LineMark[]>> = {
   "": [],
-  ", with no revision,": ["revision", "typed"],
-  ", with no revision and no time of the typing,": ["revision", "typed", "typedAt"],
   ", with no name of its tab,": ["typed"],
+  ", with no time of the typing,": ["typed", "typedAt"],
 };
 
-const LINES: Readonly<Record<string, () => Promise<Pressed>>> = Object.fromEntries(
-  Object.entries(LINE_FORMS).flatMap(([form, lacks]) => [
-    [`a new line of the outline${form}`, () => outlineLine("new", lacks)],
-    [`new words in the outline${form}`, () => outlineLine("edit", lacks)],
-  ])
-);
+const EDIT_FORMS: Readonly<Record<string, readonly LineMark[]>> = {
+  "": [],
+  ", with no name of its tab,": ["typed"],
+  ", with no revision,": ["revision", "typed"],
+  ", with no revision and no time of the typing,": ["revision", "typed", "typedAt"],
+};
+
+const LINES: Readonly<Record<string, () => Promise<Pressed>>> = Object.fromEntries([
+  ...Object.entries(NEW_LINE_FORMS).map(([form, lacks]) => [
+    `a new line of the outline${form}`,
+    () => outlineLine("new", lacks),
+  ]),
+  ...Object.entries(EDIT_FORMS).map(([form, lacks]) => [
+    `new words in the outline${form}`,
+    () => outlineLine("edit", lacks),
+  ]),
+]);
 
 const PRESSED: Readonly<Record<string, () => Promise<Pressed>>> = {
   "a comment on a document": documentComment,
@@ -265,20 +276,25 @@ const PRESSED: Readonly<Record<string, () => Promise<Pressed>>> = {
 
 async function putBack(
   page: Page,
+  key: string,
   now: Sent,
   earlier: Sent & Earlier,
   lacks: readonly string[]
 ): Promise<void> {
   await page.addInitScript(
-    ({ earlier, lacks, now }) => {
-      type Kept = { carried?: unknown; request?: { method: string; path: string } | null };
+    ({ earlier, key, lacks, now }) => {
+      type Kept = {
+        carried?: unknown;
+        key?: string;
+        request?: { method: string; path: string } | null;
+      };
       interface Line {
         create?: Kept;
         edit?: Kept;
       }
       const back = <K extends Kept | undefined>(kept: K): K =>
         kept?.request?.method === now.method && kept.request.path === now.path
-          ? { ...kept, carried: earlier.method, request: { ...kept.request, ...earlier } }
+          ? { ...kept, carried: earlier.method, key, request: { ...kept.request, ...earlier } }
           : kept;
       for (const storage of [window.sessionStorage, window.localStorage]) {
         for (const [name, value] of Object.entries(storage)) {
@@ -298,7 +314,7 @@ async function putBack(
         }
       }
     },
-    { earlier, lacks, now }
+    { earlier, key, lacks, now }
   );
 }
 
@@ -360,59 +376,59 @@ function unsavedLines(page: Page): Promise<string[]> {
   );
 }
 
+async function keptByEarlierPage(
+  page: Page,
+  { at, earlier, held, lacks = [], now, once, press }: Pressed,
+  arrived: boolean
+): Promise<Sent & { readonly key: string }> {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  page.on("dialog", (dialog) => void dialog.accept());
+  const out = Promise.withResolvers<Request>();
+  let pressed = false;
+  await page.route(
+    (url) => url.pathname === now.path,
+    (route) => {
+      if (pressed || route.request().method() !== now.method) return route.fallback();
+      pressed = true;
+      out.resolve(route.request());
+    }
+  );
+  await page.goto(at);
+  await press(page);
+  const first = await out.promise;
+  const key = lacks.length > 0 ? randomUUID() : (first.headers()["idempotency-key"] ?? "");
+  const request = { body: first.postDataJSON() as unknown, ...now, ...earlier };
+  expect(await held(), "the write reached the server before the reload").not.toEqual(once);
+  if (arrived) {
+    const stored = await page.request.fetch(request.path, {
+      ...(request.body === undefined ? {} : { data: request.body }),
+      headers: { "Idempotency-Key": key, Origin: dashboardOrigin },
+      method: request.method,
+    });
+    expect(stored.ok(), `${request.path} answered ${await stored.text()}`).toBe(true);
+    expect(await held(), "the first try's one effect").toEqual(once);
+  }
+  await putBack(page, key, now, request, lacks);
+  return { key, method: request.method, path: request.path };
+}
+
 for (const [what, seed] of Object.entries(PRESSED)) {
   for (const { address, arrived } of CASES) {
     // SLOW(>=2s): a seeded issue, a press whose answer the page waits for, and a reload of it.
     test(`${what} that an earlier page kept is made once, ${standing(address, arrived)}`, async ({
       browser,
     }) => {
-      const {
-        at,
-        earlier,
-        held,
-        lacks = [],
-        now,
-        once,
-        press,
-        says,
-        settledByItsRead,
-      } = await seed();
+      const pressed = await seed();
+      const { held, now, once, says, settledByItsRead } = pressed;
       const alice = await asUser(browser, "alice");
       try {
         const page = await alice.newPage();
-        await page.setViewportSize({ height: 900, width: 1440 });
-        page.on("dialog", (dialog) => void dialog.accept());
-        const out = Promise.withResolvers<Request>();
-        let pressed = false;
-        await page.route(
-          (url) => url.pathname === now.path,
-          (route) => {
-            if (pressed || route.request().method() !== now.method) return route.fallback();
-            pressed = true;
-            out.resolve(route.request());
-          }
-        );
-        await page.goto(at);
-        await press(page);
-        const first = await out.promise;
-        const key = first.headers()["idempotency-key"] ?? "";
-        const request = { body: first.postDataJSON() as unknown, ...now, ...earlier };
-        expect(await held(), "the write reached the server before the reload").not.toEqual(once);
-        if (arrived) {
-          const stored = await alice.request.fetch(request.path, {
-            ...(request.body === undefined ? {} : { data: request.body }),
-            headers: { "Idempotency-Key": key, Origin: dashboardOrigin },
-            method: request.method,
-          });
-          expect(stored.ok(), `${request.path} answered ${await stored.text()}`).toBe(true);
-          expect(await held(), "the first try's one effect").toEqual(once);
-        }
-        await putBack(page, now, request, lacks);
-        if (address === "ended") await endAddress(page, request.path);
-        const answers = answersAt(page, [now.path, request.path]);
+        const toEarlier = await keptByEarlierPage(page, pressed, arrived);
+        const { key, path } = toEarlier;
+        if (address === "ended") await endAddress(page, path);
+        const answers = answersAt(page, [now.path, path]);
         await page.reload();
 
-        const toEarlier = { key, method: request.method, path: request.path };
         const expected =
           arrived && settledByItsRead === true
             ? []
@@ -441,6 +457,30 @@ for (const [what, seed] of Object.entries(PRESSED)) {
     });
   }
 }
+
+// SLOW(>=2s): a seeded issue, a press whose answer the page waits for, and a reload of it.
+test("a new line of the outline that an earlier page kept for a day after its answer was lost is not sent again: its key tells no age, and the row with its words does", async ({
+  browser,
+}) => {
+  const pressed = await outlineLine("new", ["typed", "typedAt"]);
+  const { held, now, once, says } = pressed;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const { key, path } = await keptByEarlierPage(page, pressed, true);
+    await changeItems(
+      `UPDATE comments SET created_at = now() - interval '25 hours', edited_at = edited_at WHERE body = ${sqlLiteral(WORDS)}`
+    );
+    await sql(`DELETE FROM request_keys WHERE idempotency_key = ${sqlLiteral(key)}`);
+    const answers = answersAt(page, [now.path, path]);
+    await page.reload();
+    await says?.(page);
+    expect(answers, "what the page sent after the reload").toEqual([]);
+    expect(await held(), "what the server holds").toEqual(once);
+  } finally {
+    await alice.close();
+  }
+});
 
 interface KeptMessage {
   readonly at: string;

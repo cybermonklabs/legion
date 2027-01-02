@@ -70,8 +70,8 @@ export function movedUnderKey(request: WriteRequest, key: string): WriteRequest 
   return moved === request ? request : { ...moved, sentAs: { key, request } };
 }
 
-export function asFirstSent(request: WriteRequest, key: string): WriteRequest {
-  return request.sentAs?.key === key ? request.sentAs.request : request;
+export function asFirstSent({ sentAs, ...request }: WriteRequest, key: string): WriteRequest {
+  return sentAs?.key === key ? sentAs.request : request;
 }
 
 export function movedWrite(kept: KeptWrite): KeptWrite {

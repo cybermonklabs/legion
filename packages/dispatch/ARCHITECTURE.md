@@ -110,12 +110,17 @@ Each concern goes through one module (paths under `web/src/`):
 - The address of a write that a page of an earlier build kept: `features/writes/moved-address.ts`, the one table from each address that such a page sent to, to the one that takes the write now.
   The store and the kept lines of the Conversation tree both read it as they load a write.
   A write that went out under a key goes first to the address that it was first sent to, under the same key, since Dispatch keeps a key's answer with the address and then gives the first try's.
-  Only where that address answers `410` does it go to the new one, under the same key still, and that `410` asks nobody to reload the page (`ApiClient.send`).
-  So Dispatch never runs a write twice: it runs the write at the new address, or answers `KEY_REUSED` where it has a first try of the old one.
+  Only where that address answers `410` does it go to the new one, under the same key still, and that `410` asks nobody to reload the page (`DispatchApiClient.send`).
+  Between the two requests the page asks again whether the person pressed Stop trying and whether the key has passed its day; after either it sends no second one (`WriteBounds.goesOn`).
+  So while Dispatch knows the key, it does not run the write twice: it runs the write at the new address, or answers `KEY_REUSED` where it has a first try of the old one.
+  A write that went out without a key left no answer to ask for: it goes to the new address under its key, and where it is then refused or gets no answer, its row says that it may have been saved.
   A write that never went out goes to the new address at once.
   The messages that an earlier page kept for `/api/v1/…/messages` have no new address: after a `410` the page sends none of them by itself, and keeps the words readable.
   After `KEY_REUSED` a new line of the tree says that it may be a row already, and is not sent again by itself.
   A line whose key is older than `IDEMPOTENCY_KEY_TTL_MS` is treated the same with no request, since Dispatch may no longer know the key.
+  The key of a new line that an earlier page kept can be a random one, which tells no age.
+  The page then reads the whole tree first and takes the time of the oldest row of that person with the same kind and words as the time of the first try (`firstTryRead`); where no row has those words, the line goes out under its key.
+  The doubt is stored as the note `savedElsewhere` with a mark beside it, since a tab of an earlier build knows that note alone and would send the line again under a new key.
   An edit waits for the tree's next read, and is saved where that read shows its words.
   Otherwise it goes out under a new key and names the revision of the words that it was made over, so Dispatch refuses it where they changed.
   An edit that an earlier page kept without a revision goes out only where the read still shows those words.

@@ -16,7 +16,6 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
     ...kept,
     detail: request.body.instructions,
     kind: askRewriteWrite.name,
-    ...(kept.sent ? { unseen: "elsewhere" } : {}),
   };
 }
 

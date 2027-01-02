@@ -1,7 +1,4 @@
-import {
-  DISPATCH_LOGIN_CHANGED,
-  IDEMPOTENCY_KEY_TTL_MS,
-} from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
 import type { QueryClient } from "@tanstack/react-query";
 import type { RefObject } from "react";
 
@@ -15,7 +12,7 @@ import {
 } from "../../api/client";
 import { askSignInAgain, readAfresh } from "../../api/query-client";
 import { keyMintedAt, newSendKey } from "../../lib/send-key";
-import { endedWithoutVerdict, isKeyOfAnotherRequest } from "../writes/keyed-write";
+import { endedWithoutVerdict, isKeyOfAnotherRequest, keyExpired } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
 import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
 import {
@@ -40,6 +37,7 @@ import {
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
+  firstTryRead,
   type Guess,
   goingOut,
   holdsNoWords,
@@ -244,9 +242,8 @@ function pauseOf({ stored }: Line): number {
 
 const NO_TREE = assembleTree([]);
 
-function keyIsSpent({ typed }: Line, key: string): boolean {
-  const madeAt = keyMintedAt(key) ?? typed?.at;
-  return madeAt !== undefined && Date.now() - madeAt >= IDEMPOTENCY_KEY_TTL_MS;
+function tellsNoAge({ key, triedAt }: FrozenWrite): boolean {
+  return triedAt === undefined && keyMintedAt(key) === undefined;
 }
 
 function createStore(login: string, issueKey: string): HeldStore {
@@ -298,6 +295,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     { readonly timer: number; readonly tries: number; readonly freshAt?: number }
   >();
   const waits = new Map<string, ReadWait>();
+  const untimed = new Map<string, number>();
   const storedAt = new Map<string, number>();
   const replaced = new Map<string, readonly LineWords[]>();
   const leaving = new Map<string, ReadonlySet<unknown>>();
@@ -360,6 +358,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     stopTimers();
     again.clear();
     waits.clear();
+    untimed.clear();
     storedAt.clear();
     replaced.clear();
     leaving.clear();
@@ -886,7 +885,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && heldUnpinned(line, edit)) return;
     const write = creating ? createOf(line) : edit;
     if (write === undefined) return;
-    if (keyIsSpent(line, write.key)) {
+    if (creating && tellsNoAge(write)) {
+      untimed.set(key, page()?.readAt ?? 0);
+      page()?.readAgain();
+      return;
+    }
+    if (keyExpired(write.key, Date.now(), write.triedAt)) {
       keyTaken(key, write, creating);
       return;
     }
@@ -1297,6 +1301,15 @@ function createStore(login: string, issueKey: string): HeldStore {
         keepBesideRow(key, line.create, TREE_WORDS.notes.savedElsewhere);
       } else remove(key);
       saveEach(next);
+    }
+    for (const [key, askedAt] of untimed) {
+      if (askedAt === readAt) continue;
+      untimed.delete(key);
+      const line = lineOf(key);
+      if (line?.create === undefined) continue;
+      const triedAt = firstTryRead(treeOf(), login, line.kind, line.create);
+      patch(key, { create: { ...line.create, triedAt } });
+      save(key, true);
     }
   };
 
