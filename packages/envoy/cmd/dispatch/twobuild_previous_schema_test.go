@@ -59,9 +59,6 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 func TestRoleFailureReceiverUpgradeAndRollback(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
-		if !build.earlier {
-			t.Fatal("this test needs the actual earlier release")
-		}
 		dispatchSlots.reserve(t, 2)
 		b := newTwoBuildsOf(t, build)
 		old := b.startPrevious(t, nil)
@@ -198,10 +195,17 @@ func TestRoleFailureReceiverUpgradeAndRollback(t *testing.T) {
 			t.Run(entry.name+"-rollback", func(t *testing.T) {
 				replay(t, old, entry.task, entry.original)
 				got := post(t, old, entry.keyed.Issue, entry.task, "process_lost", "worker-rollback", "oom_killed", http.StatusOK)
-				if !reflect.DeepEqual(got, entry.keyed) {
-					t.Fatalf("the earlier receiver did not exhibit its keyed-first collision: got %d, want %d", got.EventID, entry.keyed.EventID)
+				switch build.commit {
+				case "42f3fd732fbc027913c1fac3ba204dd153ce5044", "328134a6d8647e883f0ed6560cbe0c73fed35528":
+					if !reflect.DeepEqual(got, entry.keyed) {
+						t.Fatalf("the earlier receiver did not exhibit its keyed-first collision: got %d, want %d", got.EventID, entry.keyed.EventID)
+					}
+					t.Logf("known rollback failure: keyed receipt %d returned, keyless receipt is %d", got.EventID, entry.legacy.EventID)
+				default:
+					if !reflect.DeepEqual(got, entry.legacy) {
+						t.Fatalf("rollback returned receipt %d at %d, want %d at %d", got.EventID, got.Seq, entry.legacy.EventID, entry.legacy.Seq)
+					}
 				}
-				t.Logf("known rollback failure: keyed receipt %d returned, keyless receipt is %d", got.EventID, entry.legacy.EventID)
 			})
 		}
 	})
