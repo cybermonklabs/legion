@@ -77,9 +77,8 @@ import (
 // of them can be inside Exclusive at once.
 // The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
 // until its progress reads done. Each holds a connection for its pass and retries after a failed or
-// skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
-// takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
-// other caller.
+// skipped pass; an operator can pause the key fill and the meaning fill. Each connection goes back
+// once its pass is done, so each fill is counted like any other caller.
 // The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no

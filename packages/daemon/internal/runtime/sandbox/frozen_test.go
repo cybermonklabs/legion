@@ -36,9 +36,14 @@ func frozenNow(p *corev1.Pod) {
 		c := &p.Status.ContainerStatuses[i]
 		c.Ready, c.State.Running = false, &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(rigNow.Add(-time.Hour))}
 	}
-	p.Status.Conditions = append(slices.DeleteFunc(p.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady }), corev1.PodCondition{
-		Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "ContainersNotReady", LastTransitionTime: metav1.NewTime(rigNow),
-	})
+	p.Status.Conditions = readyConditions(corev1.ConditionFalse, rigNow, corev1.ConditionFalse, rigNow)
+}
+
+func readyConditions(pod corev1.ConditionStatus, podSince time.Time, containers corev1.ConditionStatus, containersSince time.Time) []corev1.PodCondition {
+	return []corev1.PodCondition{
+		{Type: corev1.PodReady, Status: pod, LastTransitionTime: metav1.NewTime(podSince)},
+		{Type: corev1.ContainersReady, Status: containers, LastTransitionTime: metav1.NewTime(containersSince)},
+	}
 }
 
 func (g *rig) answers(name string) {
@@ -48,7 +53,7 @@ func (g *rig) answers(name string) {
 		for i := range p.Status.ContainerStatuses {
 			p.Status.ContainerStatuses[i].Ready = true
 		}
-		p.Status.Conditions[len(p.Status.Conditions)-1].Status = corev1.ConditionTrue
+		p.Status.Conditions = readyConditions(corev1.ConditionTrue, rigNow, corev1.ConditionTrue, rigNow)
 	})
 	g.eventually("the pod store to hold a pod whose launcher answers", func() bool {
 		pod := g.r.storedPod(name)
@@ -61,7 +66,7 @@ func (g *rig) freeze(name, uid string) {
 	g.update(g.pod(name), frozenNow)
 	g.eventually("the pod store to hold frozen pod "+uid, func() bool {
 		pod := g.r.storedPod(name)
-		return pod != nil && string(pod.UID) == uid && frozen(pod)
+		return pod != nil && string(pod.UID) == uid && g.r.frozen(pod)
 	})
 }
 
@@ -70,13 +75,13 @@ func (g *rig) neverAnswered(name string, age time.Duration) {
 	g.t.Helper()
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		frozenNow(p)
-		started := metav1.NewTime(g.now.Load().Add(-age))
-		containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt = started
-		p.Status.Conditions[len(p.Status.Conditions)-1].LastTransitionTime = started
+		started := g.now.Load().Add(-age)
+		containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt = metav1.NewTime(started)
+		p.Status.Conditions = readyConditions(corev1.ConditionFalse, started, corev1.ConditionFalse, started)
 	})
 	g.eventually("the pod store to hold a pod that never answered", func() bool {
 		pod := g.r.storedPod(name)
-		return unanswered(pod) && !frozen(pod)
+		return unanswered(pod) && !g.r.frozen(pod)
 	})
 }
 
@@ -142,7 +147,7 @@ func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 			p.Status.ContainerStatuses[0].Name = "sidecar"
 		}, false},
 		{"it was never ready since its container started", func(p *corev1.Pod) {
-			p.Status.Conditions[0].LastTransitionTime = p.Status.ContainerStatuses[0].State.Running.StartedAt
+			p.Status.Conditions[1].LastTransitionTime = p.Status.ContainerStatuses[0].State.Running.StartedAt
 		}, false},
 		{"its container has no probe", func(p *corev1.Pod) { p.Spec.Containers[0].ReadinessProbe = nil }, false},
 		{"it is being deleted", func(p *corev1.Pod) { now := metav1.NewTime(rigNow); p.DeletionTimestamp = &now }, false},
@@ -150,17 +155,104 @@ func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 			p.Status.ContainerStatuses[0].State = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}}
 		}, false},
 		{"it has not started", func(p *corev1.Pod) { p.Status.Phase = corev1.PodPending }, false},
-		{"it is ready", func(p *corev1.Pod) { p.Status.Conditions[0].Status = corev1.ConditionTrue }, false},
+		{"its containers are ready", func(p *corev1.Pod) { p.Status.Conditions[1].Status = corev1.ConditionTrue }, false},
+		{"the kubelet marked it for less than one whole probe, after its node was silent", func(p *corev1.Pod) {
+			probeEveryTenSeconds(p)
+			p.Status.Conditions = readyConditions(corev1.ConditionFalse, rigNow.Add(-2*time.Minute), corev1.ConditionFalse, rigNow.Add(-19*time.Second))
+		}, false},
+		{"the kubelet marked it for one whole probe", func(p *corev1.Pod) {
+			probeEveryTenSeconds(p)
+			p.Status.Conditions = readyConditions(corev1.ConditionFalse, rigNow.Add(-20*time.Second), corev1.ConditionFalse, rigNow.Add(-20*time.Second))
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pod := podObject("frozen", recorded, sandboxUID, nil, runningStatus())
 			frozenNow(pod)
 			tc.edit(pod)
-			if got := frozen(pod); got != tc.want {
+			r := &Runtime{now: func() time.Time { return rigNow }}
+			if got := r.frozen(pod); got != tc.want {
 				t.Errorf("frozen = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func probeEveryTenSeconds(p *corev1.Pod) {
+	p.Spec.Containers[0].ReadinessProbe = &corev1.Probe{PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30}
+}
+
+// The times are those of a pod on a real node whose kubelet was stopped for two minutes and then started.
+func TestAKubeletThatStartsAgainAfterItsNodeWasSilentEndsNoPod(t *testing.T) {
+	t.Parallel()
+	told := make(chan runtime.PodFailure, 1)
+	g := runningIssuePod(t, withPodFailures(told))
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+	g.answers(name)
+	silent, started, asked := rigNow.Add(43*time.Second), rigNow.Add(121*time.Second), rigNow.Add(128*time.Second)
+	for _, look := range []struct {
+		name       string
+		at         time.Time
+		answers    bool
+		conditions []corev1.PodCondition
+	}{
+		{"its node is silent", silent, true, readyConditions(corev1.ConditionFalse, silent, corev1.ConditionTrue, rigNow)},
+		{"the new kubelet has not asked its launcher yet", started, false, readyConditions(corev1.ConditionFalse, silent, corev1.ConditionFalse, started)},
+		{"the new kubelet asked its launcher", asked, true, readyConditions(corev1.ConditionTrue, asked, corev1.ConditionTrue, asked)},
+	} {
+		g.now.Store(&look.at)
+		g.editPod(name, "the pod store to hold the pod when "+look.name, func(p *corev1.Pod) {
+			probeEveryTenSeconds(p)
+			p.Status.ContainerStatuses[0].Ready, p.Status.Conditions = look.answers, look.conditions
+		})
+
+		obs := g.observed(loc)
+		_, _, searched := g.r.FindTaskProcess(g.ctx, workerToken, 1)
+
+		if strings.Contains(obs.Detail, "ending the pod") || searched != nil && strings.Contains(searched.Error(), "ending the pod") {
+			t.Fatalf("when %s, the daemon observed %q and its search said %v; want the pod to stay", look.name, obs.Detail, searched)
+		}
+	}
+	if mode := g.sandbox(name).mode(); mode != modeRunning || len(told) != 0 {
+		t.Errorf("the Sandbox is %s with %d words of a failed pod, want a pod that runs on and no word", mode, len(told))
+	}
+}
+
+func TestADaemonThatStartsSoonAfterALauncherStoppedEndsThePodAfterOneWholeProbe(t *testing.T) {
+	t.Parallel()
+	labels := claimLabels(claim.RoleTester)
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+	pod := podObject(name, recorded, sandboxUID, labels, runningStatus())
+	frozenNow(pod)
+	probeEveryTenSeconds(pod)
+	told := make(chan runtime.PodFailure, 4)
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(), withPodFailures(told))
+	g.advance(20*time.Second - 100*time.Millisecond)
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	observations, err := g.r.Observe(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obs := next(t, observations); strings.Contains(obs.Detail, "ending the pod") || g.sandbox(name).mode() != modeRunning {
+		t.Fatalf("observed %+v with the Sandbox %s before one whole probe was over, want the pod to stay", obs, g.sandbox(name).mode())
+	}
+	g.advance(100 * time.Millisecond)
+
+	g.eventually("the daemon to end the pod although nothing changed in it", func() bool {
+		select {
+		case <-observations:
+		default:
+		}
+		return g.endedAsFrozen(name)
+	})
+
+	if f := testwait.Receive(t, "the word of the frozen pod", told); !f.Frozen || f.PodUID != recorded {
+		t.Errorf("the daemon was told %+v, want frozen pod %s", f, recorded)
+	}
+	if len(told) != 0 {
+		t.Errorf("the daemon was told again: %+v, want one word of one pod", <-told)
 	}
 }
 
@@ -191,7 +283,7 @@ func TestAPodIsEndedOnlyForAnUnresponsiveLauncherInARunningSandbox(t *testing.T)
 			g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, tc.mode, labels), pod},
 				withoutController(), withPodFailures(told))
 
-			if err := g.r.endPodThatIs(g.ctx, frozen, loc); err != nil {
+			if err := g.r.endPodThatIs(g.ctx, g.r.frozen, loc); err != nil {
 				t.Fatal(err)
 			}
 			if got := g.endedAsFrozen(name); got != tc.ends {
