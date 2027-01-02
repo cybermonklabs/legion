@@ -12981,7 +12981,7 @@ describe("executeDispatchTool", () => {
     ) => {
       const posts: string[] = [];
       const requests: string[] = [];
-      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
         if (target.pathname === "/api/v2/issues/DSP-42") {

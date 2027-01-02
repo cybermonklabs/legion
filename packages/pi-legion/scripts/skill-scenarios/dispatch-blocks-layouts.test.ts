@@ -369,7 +369,7 @@ const ORACLE_LAYOUTS = [
 ] as const;
 
 for (const layout of ORACLE_LAYOUTS) {
-  for (const form of ["attributes", "ownType"] as const) {
+  for (const form of ["attributes", "alone"] as const) {
     test(`ask-oracle overlays compile the selected ${layout.name} with ${form}`, () => {
       const root = fresh();
       const envoy = path.join(root, "packages/envoy");
@@ -387,17 +387,16 @@ for (const layout of ORACLE_LAYOUTS) {
             "func (node *Node) ID() string { return node.Attrs[BlockIDAttr].(string) }",
           ],
           "internal/dispatch/model/oracle.go": ["package model", "type Ask struct{ State string }"],
-          "internal/dispatch/asks/oracle.go": ["package asks", "type Ask struct{ State string }"],
           "internal/dispatch/docs/oracle.go": [
             "package docs",
             "",
-            `import (\n\t"${dispatch}/${form === "ownType" ? "asks" : "model"}"\n\t"${dispatch}/pmdoc"\n)`,
-            ...(form === "ownType"
+            `import (\n${form === "alone" ? "" : `\t"${dispatch}/model"\n`}\t"${dispatch}/pmdoc"\n)`,
+            ...(form === "alone"
               ? [
-                  "func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {",
-                  '\treturn func(node *pmdoc.Node) bool { node.Attrs["state"] = ask.State + "|" + copied; return true }',
+                  "func askReadableWrite(node *pmdoc.Node) bool {",
+                  '\tnode.Attrs["state"] = "none"; return true',
                   "}",
-                  "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {",
+                  "func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {",
                   '\treturn &pmdoc.Node{Type: "served", Attrs: tree.Attrs}, true',
                   "}",
                 ]
@@ -445,12 +444,11 @@ for (const layout of ORACLE_LAYOUTS) {
         });
         expect(called.exitCode, called.stderr.toString()).toBe(0);
         const answer = JSON.parse(called.stdout.toString());
-        expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|answered|source.md`);
+        const state = form === "alone" ? "none" : "answered|source.md";
+        expect(answer.markdown).toBe(`${layout.name}/${form}:ask:selected tree|${state}`);
         expect(answer.blocks).toEqual(["ask"]);
-        if (form === "ownType")
-          expect(answer.read.markdown).toBe(
-            `${layout.name}/${form}:served:selected tree|answered|source.md`
-          );
+        if (form === "alone")
+          expect(answer.read.markdown).toBe(`${layout.name}/${form}:served:selected tree|${state}`);
         else expect(answer).not.toHaveProperty("read");
         const wrong = Bun.spawnSync([oracle], {
           env: { PATH: process.env.PATH },
@@ -464,10 +462,12 @@ for (const layout of ORACLE_LAYOUTS) {
           buildAskOracle(
             envoy,
             path.join(fresh(), "wrong-ask-oracle"),
-            form === "attributes" ? "ownType" : "attributes"
+            form === "attributes" ? "alone" : "attributes"
           )
         ).toThrow(
-          form === "attributes" ? "undefined: keptAskState" : "undefined: setAskServerAttributes"
+          form === "attributes"
+            ? "undefined: askReadableWrite"
+            : "undefined: setAskServerAttributes"
         );
       } finally {
         restore();

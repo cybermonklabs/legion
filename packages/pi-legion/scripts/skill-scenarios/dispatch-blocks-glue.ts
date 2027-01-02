@@ -285,6 +285,7 @@ export const ASK_GLUE = {
     setAskServerAttributes: linesOf(/^func setAskServerAttributes\(.*$/gm),
     keptAskState: linesOf(/^func keptAskState\(.*$/gm),
     servedAskTree: linesOf(/^func servedAskTree\(.*$/gm),
+    askReadableWrite: linesOf(/^func askReadableWrite\(\w+ \*pmdoc\.Node\) bool.*$/gm),
   },
   forms: {
     attributes: {
@@ -307,6 +308,10 @@ export const ASK_GLUE = {
         keptAskState: /^func keptAskState\(\w+ asks\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
         servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
+    },
+    alone: {
+      source: "dispatch-blocks-docs-with-asks-alone.go",
+      declares: { askReadableWrite: /^func askReadableWrite\(\w+ \*pmdoc\.Node\) bool/ },
     },
   },
   refusal: ({ directory, code }) => {

@@ -114,7 +114,7 @@ for (const pair of served) {
   if (repository) {
     const builds = repositoryBuilds(out);
     planParser(module, REPOSITORY_BUILD, builds.parser);
-    planAskOracle(module, builds.askOracleNodes, "ownType");
+    planAskOracle(module, builds.askOracleNodes, "alone");
     continue;
   }
   const builds = servedBuilds(out, commit);

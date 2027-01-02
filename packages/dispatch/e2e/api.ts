@@ -1081,7 +1081,7 @@ export function getIssueArtifactText(issue: string, slug: string, options: ApiOp
   return get(
     "/api/v1/issues/{key}/artifacts/{slug}/text",
     { params: { key: issue, slug } },
-    asTheDashboardReadsIt(options)
+    options
   );
 }
 
