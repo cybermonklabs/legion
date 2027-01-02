@@ -84,7 +84,7 @@ export function ComponentPicker({
       searchLabel="Search components"
       selected={draft}
       triggerAriaLabel={triggerAriaLabel}
-      triggerLook="compact"
+      triggerLook="button"
     >
       {}
       {saving ? (

@@ -10,6 +10,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { CONTROL_FACE } from "@legion/design/ui";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -36,11 +37,12 @@ import { agentCommentsQuery, issueQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { afterComponents } from "../../components/after-components";
-import { dsHeight, dsMinHeight } from "../../components/design-controls";
+import { dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -147,7 +149,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
   import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
@@ -452,7 +453,6 @@ function ThreadEarlierReplies({
   return (
     <EarlierReplies
       count={total}
-      framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
     >
@@ -512,7 +512,7 @@ function ReplyBoxRoom(): ReactNode {
   return (
     <div aria-hidden="true" className="flex flex-col gap-2 pt-1" data-reply-box-room="">
       <div className="h-11" />
-      <div className={dsHeight} />
+      <div className={CONTROL_FACE} />
     </div>
   );
 }

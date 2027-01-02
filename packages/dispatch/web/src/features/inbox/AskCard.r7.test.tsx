@@ -51,7 +51,7 @@ function approvalAsk(): Ask {
 async function menuGroups(user: UserEvent): Promise<{ key: string | null; label: string }[][]> {
   await user.click(screen.getByRole("button", { name: "More actions" }));
   const menu = await screen.findByRole("menu", { name: "More actions" });
-  return Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
+  return Array.from(menu.querySelectorAll("[role=group]"), (group) =>
     Array.from(group.querySelectorAll<HTMLElement>("[role=menuitem]"), (item) => ({
       key: item.getAttribute("aria-keyshortcuts"),
       label: item.querySelector("span")?.textContent ?? "",
@@ -338,7 +338,7 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
     act(() => chevron.focus());
     selectWordsOf(screen.getByText(ask.question));
     await user.click(chevron);
-    expect(defineItem()).toHaveAttribute("aria-disabled", "false");
+    expect(defineItem()).not.toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Escape}");
     expect(quotableSelection()?.define).toBeDefined();
     await user.keyboard("d");

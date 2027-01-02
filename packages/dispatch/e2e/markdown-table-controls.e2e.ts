@@ -694,6 +694,41 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
   });
 });
 
+// SLOW(>=2s): opens a stored document with a table of two pages in a narrow window.
+test("at 280 px with letters of 32 px, the button that turns a table's pages off and on stays inside the table's frame", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const rows = Array.from({ length: 60 }, (_, index) => `| Row ${index + 1} | note |`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `| Item | Note |\n| --- | --- |\n${rows.join("\n")}\n`,
+    title: "A table of two pages",
+  });
+  await page.setViewportSize({ height: 800, width: 280 });
+  await page.goto(`/issues/${issue.key}/spec`);
+  const frame = documentEditor(page).locator("[data-markdown-table-frame]");
+  for (const name of ["Edit table cells", "Read by page"]) {
+    const button = frame.getByRole("button", { exact: true, name });
+    await expect(button).toBeVisible();
+    await page.addStyleTag({ content: "html { font-size: 32px }" });
+    const { left, right, words } = await button.evaluate((element) => {
+      const face = element.getBoundingClientRect();
+      const room = element.closest("[data-markdown-table-frame]")?.getBoundingClientRect();
+      return {
+        left: face.left - (room?.left ?? Number.NaN),
+        right: (room?.right ?? Number.NaN) - face.right,
+        words: element.clientWidth - element.scrollWidth,
+      };
+    });
+    const room = `px of room beside ${name}`;
+    expect.soft(left, `${room}, at its left`).toBeGreaterThanOrEqual(-0.5);
+    expect.soft(right, `${room}, at its right`).toBeGreaterThanOrEqual(-0.5);
+    expect.soft(words, `px of room for the words of ${name}`).toBeGreaterThanOrEqual(0);
+    await button.click();
+  }
+});
+
 // SLOW(>=2s): stores a later version, opens the first and drives the table with the keyboard.
 test("keyboard reaches search, sort and the scrolling table in an earlier document version", async ({
   page,

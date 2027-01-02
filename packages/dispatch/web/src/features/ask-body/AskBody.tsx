@@ -1,7 +1,7 @@
 import type { Ask } from "@legion/contracts";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Icon, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -18,7 +18,7 @@ import {
 import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
+import { dsGhostControl } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -713,7 +713,9 @@ export function AskBody({
             type="button"
             {...marks?.pageChrome}
           >
-            <DeclineIcon className="hidden max-md:block" />
+            <span className="hidden max-md:contents">
+              <Icon name="decline" />
+            </span>
             <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
           </button>
         )}
@@ -721,7 +723,7 @@ export function AskBody({
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div
-          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:not-any-pointer-coarse:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
@@ -765,7 +767,7 @@ export function AskBody({
                   ASK_APPROVAL_WORDS.send_changes
                 )}
               </RefusableButton>
-              <AskMenuButton look="card" menu={menu} menuOnly />
+              <AskMenuButton menu={menu} menuOnly />
             </>
           ) : approvalFoot !== undefined ? (
             <>
@@ -779,6 +781,7 @@ export function AskBody({
                         ? ASK_APPROVAL_WORDS.reply
                         : undefined
                 }
+                className={inFoot ? "justify-center max-md:min-w-9" : undefined}
                 held={refusing}
                 look="card-secondary"
                 onPress={() => sendClarification()}
@@ -789,7 +792,9 @@ export function AskBody({
               >
                 {inFoot ? (
                   <>
-                    <ReplyIcon className="hidden max-md:block" />
+                    <span className="hidden max-md:contents">
+                      <Icon name="reply" />
+                    </span>
                     <span className="max-md:sr-only">
                       {questionBackOut ? ASK_APPROVAL_WORDS.replying : ASK_APPROVAL_WORDS.reply}
                     </span>
@@ -798,7 +803,7 @@ export function AskBody({
                   ASK_APPROVAL_WORDS.reply
                 )}
               </RefusableButton>
-              <AskMenuButton look="card" menu={menu} menuOnly />
+              <AskMenuButton menu={menu} menuOnly />
               {approvalFoot({
                 held: questionBackOut || uploading,
                 note: words.read,
@@ -826,7 +831,6 @@ export function AskBody({
             </>
           ) : (
             <AskMenuButton
-              look="card"
               menu={menu}
               onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
               reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
@@ -842,7 +846,6 @@ export function AskBody({
           menu={menu}
           onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
           reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
-          size={outline ? "small" : "regular"}
         />
       </div>
     );

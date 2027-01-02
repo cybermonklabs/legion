@@ -1,5 +1,5 @@
 import type { Agent } from "@legion/contracts";
-import { Button, Checkbox } from "@legion/design/ui";
+import { Button, Checkbox, CONTROL_CLEARANCE } from "@legion/design/ui";
 import { type ReactNode, useId, useRef } from "react";
 import { ARM_ON_PRESS, useFocusPlace } from "../../../components/focus-place";
 import { textMutedOnCanvas } from "../../../theme/classes";
@@ -47,7 +47,7 @@ export function SelectionHeader({
     // stays 32 px from 768 px.
     <div
       // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
+      className={`mb-2 flex min-h-11 flex-wrap items-center gap-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11 ${CONTROL_CLEARANCE}`}
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
@@ -63,11 +63,11 @@ export function SelectionHeader({
         onCheckedChange={() => onToggle()}
         pressSquare
       />
-      <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
+      <span className={`min-w-min flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
       </span>
       {selected.size === 0 ? null : (
-        <Button onClick={onClear} variant="secondary-compact">
+        <Button onClick={onClear} wrap>
           Clear selection
         </Button>
       )}

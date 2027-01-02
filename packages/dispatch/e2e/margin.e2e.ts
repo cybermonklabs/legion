@@ -34,7 +34,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
@@ -253,6 +253,48 @@ test("a bar Comment focuses its composer from the margin's rail and from its Pin
       "true"
     );
     await expect(form.getByLabel("Comment")).toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one document seeded, its page opened and its margin folded.
+test("a press anywhere on the strip of the folded margin opens it, and Show margin is a small button at its top", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: initialMarkdown, title: "Folded" });
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText(initialMarkdown);
+    await page.getByRole("button", { name: "Hide margin" }).click();
+    const strip = page.getByTestId("margin-rail");
+    await expect(strip).toBeVisible();
+    const box = await strip.boundingBox();
+    if (box === null) throw new Error("UNKNOWN: the strip of the folded margin has no box");
+    const show = strip.getByRole("button", { exact: true, name: "Show margin" });
+    const drawn = await show.boundingBox();
+    expect({ height: drawn?.height, top: drawn?.y, width: drawn?.width }).toEqual({
+      height: 28,
+      top: box.y + 8,
+      width: 28,
+    });
+
+    const right = box.x + box.width;
+    const bottom = box.y + box.height;
+    for (const [where, x, y] of [
+      ["the middle", box.x + box.width / 2, box.y + box.height / 2],
+      ["the top left corner", box.x + 3, box.y + 3],
+      ["the bottom right corner", right - 3, bottom - 3],
+      ["the button", right - 28, box.y + 22],
+    ] as const) {
+      await page.mouse.click(x, y);
+      await expect(strip, `a press on ${where} of the strip left the margin folded`).toHaveCount(0);
+      await page.getByRole("button", { name: "Hide margin" }).click();
+      await expect(strip).toBeVisible();
+    }
   } finally {
     await alice.close();
   }
@@ -1018,6 +1060,7 @@ test.describe("margin ask reads", () => {
       await expect(page.locator("body")).toBeFocused();
       await page.keyboard.press("PageDown");
       await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+      await settledScrollTop(margin);
     });
     await margin.evaluate((box) => {
       box.scrollTop = 0;

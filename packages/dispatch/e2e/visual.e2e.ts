@@ -28,6 +28,8 @@ import { reviewSessionsSeenAt } from "./workspace";
 
 const SCHEMES = ["light", "dark"] as const;
 
+const softly = expect.configure({ soft: true });
+
 const TOUCH_HEIGHT_READS = 5;
 
 const TOUCH_SCREENS = 8;
@@ -103,18 +105,20 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       const name = `${route.name}-${colorScheme}.png`;
       if (touchViewport === null) {
         if (route.name === "done") {
-          const times = await page
-            .locator("[data-ask-record] [data-ask-result] time")
-            .evaluateAll((nodes) =>
-              nodes.map((node) => ({
-                width: Math.round(
-                  node.closest('[data-testid="inbox-pane"]')?.getBoundingClientRect().width ?? 0
+          const times = page.locator("[data-ask-record] [data-ask-result] time");
+          await softly
+            .poll(
+              () =>
+                times.evaluateAll((nodes) =>
+                  nodes.map((node) => ({
+                    width: Math.round(
+                      node.closest('[data-testid="inbox-pane"]')?.getBoundingClientRect().width ?? 0
+                    ),
+                    lines: node.getClientRects().length,
+                  }))
                 ),
-                lines: node.getClientRects().length,
-              }))
-            );
-          expect
-            .soft(times, `Done's 480 px pane keeps the answer time together in ${colorScheme}`)
+              `Done's 480 px pane keeps the answer time together in ${colorScheme}`
+            )
             .toEqual([{ width: 480, lines: 1 }]);
         }
         await expect.soft(page).toHaveScreenshot(name, { fullPage: true, ...screenshotOptions });

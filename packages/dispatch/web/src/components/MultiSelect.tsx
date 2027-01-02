@@ -608,9 +608,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           disabled={disabled}
           {...(triggerLook === undefined
             ? { sizing: triggerSizing, wordsTitle: pickedLabel }
-            : triggerLook === "compact"
-              ? { look: triggerLook, wordsTitle: pickedLabel }
-              : { look: triggerLook })}
+            : { look: triggerLook })}
           wordsId={single ? shownId : undefined}
         >
           {triggerText}

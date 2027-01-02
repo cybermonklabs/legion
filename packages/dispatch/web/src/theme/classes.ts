@@ -46,7 +46,6 @@ export const THEME_COLORS = {
   "ink-muted": pair(P.SLATE_500, P.SLATE_400),
   "ink-muted-strong": pair(P.SLATE_600, P.SLATE_400),
   "ink-disabled": pair(P.SLATE_400, P.SLATE_600),
-  "split-action-refused-ink": pair(P.SLATE_400, P.SLATE_500),
   "status-pill-ink": pair(P.SLATE_800, P.SLATE_200),
   line: pair(P.SLATE_200, P.SLATE_800),
   "line-strong": pair(P.SLATE_300, P.SLATE_700),
@@ -129,7 +128,7 @@ export const THEME_COLORS = {
   "status-ink": pair(P.SLATE_900),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
-export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
+export const THEME_TINTS = ["details-scrim", "selection-bar-tint"] as const;
 
 export const CANVAS = THEME_COLORS.canvas;
 export const SURFACE = THEME_COLORS.surface;
@@ -538,7 +537,7 @@ export const connectionDotConnecting = "bg-dot-warning";
 export const connectionDotOffline = "bg-dot-unknown";
 export const connectionDotFailed = "bg-dot-danger";
 
-export const unreadDotBg = "bg-accent";
+export const unreadDotBg = "bg-accent forced-colors:bg-[CanvasText]";
 
 export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
 export const primaryButtonDisabled =
@@ -557,22 +556,6 @@ registerText(
   PRIMARY_BUTTON_DISABLED_BG
 );
 
-export const splitButtonLiveFrame = "border-primary";
-export const splitButtonRefusedFrame = "border-line-strong bg-surface";
-export const splitButtonRule = "bg-split-button-rule";
-export const splitButtonRuleRefused = "bg-line-strong";
-export const splitButtonRefusedAction =
-  "refused:cursor-not-allowed refused:text-split-action-refused-ink";
-export const splitButtonRefusedLive = "text-ink-secondary hover:bg-surface-muted";
-registerText("split button chevron while the action is refused", TEXT_SECONDARY, SURFACE);
-registerText(
-  "split button chevron on its hover while the action is refused",
-  TEXT_SECONDARY,
-  SURFACE_MUTED
-);
-
-export const menuItemActiveBg = "not-refused:hover:bg-surface-muted focus-visible:bg-surface-muted";
-export const menuItemRefusedText = "refused:cursor-default refused:text-ink-disabled";
 export const menuRule = "bg-line";
 
 export const selectionBarBg = "border-selection-bar-tint bg-selection-bar";
@@ -741,19 +724,14 @@ export const overPageBoxLimit = "[--growing-limit:20dvh]";
 export const pageLineField = `min-w-0 flex-1 pb-0.5 text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 
 export const pageComposer = {
-  answering:
-    "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink any-pointer-coarse:gap-2",
   controls:
     "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
   field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
-  option:
-    "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
     "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:mb-1 md:any-pointer-coarse:mb-2",
-  targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
 } as const;
 export const pageSend = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing} bg-page-ink`;
 

@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
-import { pageRowAct } from "../../theme/classes";
+import { pageRowAct, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   linkHoverText,
@@ -233,52 +233,44 @@ function Excerpt({
   );
 }
 
+const TOGGLE_LOOKS = {
+  app: `text-sm ${textPrimaryOnSurface}`,
+  page: `text-sm ${pageInkText}`,
+  quiet: `text-xs ${textMutedOnSurface}`,
+} as const;
+
 export function ReferencedByToggle({
   controls,
   count,
   expanded,
-  look = "link",
+  look = "app",
   onToggle,
   ref,
 }: {
   controls: string;
   count?: number;
   expanded: boolean;
-  look?: "link" | "page" | "quiet";
+  look?: keyof typeof TOGGLE_LOOKS;
   onToggle: () => void;
   ref?: Ref<HTMLButtonElement>;
 }): ReactNode {
-  const words = count === undefined ? "Referenced by" : `Referenced by (${count})`;
-  if (look === "quiet") {
-    return (
-      <div className={`text-xs font-medium ${textMutedOnSurface}`}>
-        <DisclosureButton
-          aria-controls={controls}
-          dense
-          onClick={onToggle}
-          open={expanded}
-          ref={ref}
-        >
-          {words}
-        </DisclosureButton>
-      </div>
-    );
-  }
-  const control = (
-    <Button
+  const fold = (
+    <DisclosureButton
       aria-controls={controls}
-      aria-expanded={expanded}
       data-page-chrome={look === "page" ? "" : undefined}
       onClick={onToggle}
+      open={expanded}
       ref={ref}
-      variant="link"
+      size="page"
     >
-      {words}
-    </Button>
+      {count === undefined ? "Referenced by" : `Referenced by (${count})`}
+    </DisclosureButton>
   );
   return (
-    <div className="flex items-center xl:any-pointer-coarse:min-h-11">
-      {look === "page" ? <PaletteScope name="page">{control}</PaletteScope> : control}
+    <div
+      className={`flex items-center font-medium any-pointer-coarse:min-h-11 ${TOGGLE_LOOKS[look]}`}
+    >
+      {look === "page" ? <PaletteScope name="page">{fold}</PaletteScope> : fold}
     </div>
   );
 }

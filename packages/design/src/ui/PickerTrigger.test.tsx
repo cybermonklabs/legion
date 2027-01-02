@@ -81,7 +81,7 @@ test.each(["plain", "bare", "head"] as const)(
   }
 );
 
-test.each(["field", "compact", "plain", "bare", "head"] as const)(
+test.each(["field", "button", "plain", "bare", "head"] as const)(
   "a %s trigger that is disabled says so, takes no press and no focus",
   (look) => {
     let presses = 0;
