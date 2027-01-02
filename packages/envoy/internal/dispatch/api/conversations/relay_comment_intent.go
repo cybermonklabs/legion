@@ -424,7 +424,7 @@ func (s *Server) RecordCommentIntentResolution(
 			    session_id = case when $8 then $5 else coalesce(session_id, $5) end,
 			    holder_epoch = case
 			        when session_id = $5 or session_id is not null and not $8 then holder_epoch
-			        when $5 is not null then nullif($9::bigint, 0) end,
+			        when $5 is not null then nullif($9::bigint, $9::bigint) end,
 			    resolve_error = $6`,
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
