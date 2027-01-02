@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { renderInbound } from "@legion/envoy-client/delivery"
+import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
@@ -674,7 +674,28 @@ test.each([
   },
 )
 
-test("a Stop does not name a message whose next sending may still run on the native path, and tells its person of this one", async () => {
+test.each([
+  {
+    native: "may still run its next sending",
+    ends: async (next: DispatchDelivery) => [{ delivery: next, end: "not-known" as const }],
+    told: [STOP_WITHDREW],
+  },
+  {
+    native: "does not know whether this sending ran",
+    ends: async (next: DispatchDelivery) => [
+      { delivery: { ...next, attempt: 1 }, end: "not-known" as const },
+    ],
+    told: [],
+  },
+  {
+    native: "closes before it answers",
+    ends: () => Promise.reject(new Error("the session's mail is closed")),
+    told: [STOP_WITHDREW],
+  },
+])("a Stop names nothing and tells the person $told where the native path $native", async ({
+  ends,
+  told: expected,
+}) => {
   const f = await fixture()
   const preparing = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
@@ -703,11 +724,10 @@ test("a Stop does not name a message whose next sending may still run on the nat
   await preparing.promise
   const withdrawn = delivery.markWaitingPersonMessages().finish([question.id])
   release.resolve()
-  const onNative = Promise.resolve([{ delivery: question, end: "not-known" as const }])
-  expect(await delivery.savedWithdrawals(withdrawn, onNative)).toEqual([])
+  expect(await delivery.savedWithdrawals(withdrawn, ends(question))).toEqual([])
   expect(await first).toBe(true)
-  await until("the person to hear", () => told.length > 0)
-  expect(told).toEqual([STOP_WITHDREW])
+  await settled()
+  expect(told).toEqual(expected)
 })
 
 test.each([

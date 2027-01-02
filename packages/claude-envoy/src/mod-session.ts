@@ -433,8 +433,8 @@ export function modSession(options: ModSessionOptions): ModSession {
   let namedSession: string | undefined
   const claudeSession = (sessionId = options.sessionId?.()): string | undefined =>
     options.followsSessionId === false ? undefined : sessionId
-  const isOfOther = ({ sessionId }: OpenMessage): boolean =>
-    sessionId !== undefined && namedSession !== undefined && sessionId !== namedSession
+  const isOfOther = ({ sessionId }: OpenMessage, ended = namedSession): boolean =>
+    sessionId !== undefined && ended !== undefined && sessionId !== ended
   const open = new Set<OpenMessage>()
   const left = new Set<OpenMessage>()
   const endedRows = new Map<string, RowEnd>()
@@ -488,7 +488,8 @@ export function modSession(options: ModSessionOptions): ModSession {
       endsSeen += 1
       for (const message of open) {
         const { endsBefore } = message
-        if (endsBefore === undefined || endsBefore >= endsSeen || isOfOther(message)) continue
+        if (endsBefore === undefined || endsBefore >= endsSeen) continue
+        if (isOfOther(message, event.sessionId)) continue
         open.delete(message)
         left.add(message)
       }
@@ -517,11 +518,11 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     }
     if (event.kind === "turn-complete") {
-      const withdrawn = event.stop?.withdrawn ?? []
+      const { withdrawn = [], letGo = [] } = event.stop ?? {}
       for (const message of open) {
-        if (message.messageId !== undefined && withdrawn.includes(message.messageId)) {
-          close(message, "withdrawn")
-        }
+        const { messageId, token } = message
+        if (messageId !== undefined && withdrawn.includes(messageId)) close(message, "withdrawn")
+        else if (token !== undefined && letGo.includes(token)) close(message, "let go")
       }
     }
     if (event.kind === "append" && event.dispatchMessageId !== undefined && event.isCard !== true) {
