@@ -13,13 +13,13 @@
 
 **Not proven:** @@NOT@@
 
-Chain: @@CHAIN@@
+Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d02530ed1451bf01505536115a34993cb5`) and holds the head of #22782 (`a3eead785c5050e15c29bf492f085f4e66ec0740`), whose recovery of a write with a lost answer it uses. It does not stand on #23335, and either of the two can land first.
 
 ## Contract change census
 
 | Contract | Producer | Readers | What changes for them |
 | --- | --- | --- | --- |
-| The five calls | Dispatch's server | the daemon: `packages/daemon/internal/dispatch/client.go` (controller, repositories) and `outage.go`. No program of this tree raises the fence yet. The `dispatch delivery-rank` command and releases of the daemon before `project-callers` read the rank of named issues. | nothing in a request that was taken, but for a person's `revision` above; the codes of a malformed request |
+| The five calls | Dispatch's server | the daemon: `packages/daemon/internal/dispatch/client.go` (controller, repositories) and `outage.go`. No program of this tree raises the fence yet. The `dispatch delivery-rank` command reads the rank of named issues, and so does the daemon until #23335. | nothing in a request that was taken, but for a person's `revision` above; the codes of a malformed request |
 | `POST /api/v1/projects/{key}/delivery-rank` | Dispatch's server | the releases of the clients before `/api/v2` | nothing: it has a row of its own now, which INFRA-10590 ends |
 | `ProjectControllerInput`, `LegionFenceAnswer` and `DeliveryRankUnread` of the published documents | `dispatchwire`, `dispatchops` | who reads the OpenAPI documents | the members are the same; the schemas are Huma's |
 

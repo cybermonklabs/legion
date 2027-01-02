@@ -50,16 +50,16 @@ Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d0253
 | The stored order of an older daemon orders the line, and an older daemon takes this one's | `internal/record/admission_rank_test.go`, `internal/blockers/admission_rank_test.go`, `scripts/e2e/delivery-rank.sh --rollback` |
 | `legion rank-readers`: each answer, each refusal, a redirect and a token that Dispatch repeats | `cmd/legion/rank_readers_test.go` |
 
-What ran on the build cluster:
-- **The callers' whole list:** the tests of `packages/daemon` that this change reaches and those of `packages/envoy` that read its files pass at `aaa7c195ac`, but for two groups.
-  - `cmd/legion:codex_child_shell_test` and `cmd/legion:codex_guard_routing_test` need user namespaces, which those machines do not give. On a machine that gives them, all six of their parts pass at `1312523ae3`.
-  - One new test of this change expected the wrong place. Its repaired form, `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces`, passes three times of three at `1312523ae3`, and fails when the code ranks the unread issue last.
-- **The server's tests that the last changes reach:** every test of `packages/envoy/internal/dispatch/api/tests/legion`, `delivery`, `issues`, `routes` and `sight`, and the checks of `packages/envoy/checks`, pass at `caa24eaddd`, which has the same server as the head. 14 targets ran into their time limits on a machine that took about twice the usual time, and pass in a second run at `1312523ae3`. The test that the block comes from one snapshot fails when the read stands in none: it then gets the block of after the change.
-- **`go vet`,** with the tags `e2e` and `testhooks`, and `//:gazelle_test` pass.
-- After `aaa7c195ac` only that test, the server's two tests named below, a sentence of `packages/envoy/ARCHITECTURE.md` and one line in each of two reads of the server changed.
+What ran on the build cluster, for the repair of the review of 2 January:
+- **The daemon:** every test of `packages/daemon/internal/daemon`, `admit`, `record`, `blockers`, `projection`, `intake`, `dispatch`, `api`, `workflow` and `testrank`, and of `cmd/legion`, passes at @@RUN@@, and so do the other readers of the changed answers: `packages/envoy/internal/dispatch/{legion,telemetry}`, `packages/envoy/internal/contracts`, `packages/contracts`, and the Claude Code plugin's `legion-tool.test.ts` and `legion-pane-mcp.test.ts`.
+- `cmd/legion:codex_child_shell_test` and `cmd/legion:codex_guard_routing_test` need user namespaces, so they ran on a machine that gives them: @@CODEX@@.
+- `scripts/e2e/delivery-rank.sh --rollback`: @@ROLL@@
+- **Controls:** @@CONTROLS@@
+- `go vet` with the tag `e2e`, `//:gazelle_test`, `//:changelog_fragments_test` and the `delivery_rank` and broker tests of `//scripts` pass.
+- **The server** is the one of `1312523ae3`, where its tests ran: this repair changes no file under `packages/envoy`.
 
 The server's tests of the three reads gain what the second review of #22664 asked for: a whole admission block in the comparison with the old list, more callers in the comparison with the old addresses, and a change of the block after each read of the caller (`packages/envoy/internal/dispatch/api/tests/legion/project_admission_block_test.go`, `…/delivery/project_work_test.go`).
 
-`TestComposedOutsideScopedWakeReachesWorkerReceipt` (`internal/daemon/composed_workflows_take_live_test.go`) waits for the daemon's call of the held tasks, so its address changes here. No script and no CI job runs it. It ran by hand at `1312523ae3`, with a NATS server of this tree, and passed. With the daemon's address changed to one that Dispatch does not serve, it failed: "timed out waiting for the executing daemon's initial grant census".
+`TestComposedOutsideScopedWakeReachesWorkerReceipt` (`internal/daemon/composed_workflows_take_live_test.go`) waits for the daemon's call of the held tasks, so its address changes here. No script and no CI job runs it. It ran by hand at @@RUN@@, with a NATS server of this tree, and passed. At `1312523ae3`, with the daemon's address changed to one that Dispatch does not serve, it failed: "timed out waiting for the executing daemon's initial grant census".
 
-Checks: `dispatch results --issue INFRA-10582`, at `1312523ae3d9d65067d886e5116c4f92905d9d96`.
+Checks: `dispatch results --issue INFRA-10582`, at `@@HEAD@@`.
