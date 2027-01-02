@@ -60,10 +60,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 }
 
 func (e *Engine) passHolderMarks(ctx context.Context, held []rolelease.Lease) error {
-	return e.each(ctx, len(held), func(i int) error {
-		role := held[i].Role
-		return e.serve(ctx, role, func(ctx context.Context, _ Group) error { return e.settleLastMark(ctx, role) })
-	})
+	return nil
 }
 
 func (e *Engine) passGroups(ctx context.Context) error {

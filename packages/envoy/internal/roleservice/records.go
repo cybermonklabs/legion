@@ -59,24 +59,21 @@ type marked struct {
 }
 
 func (e *Engine) changeLease(ctx context.Context, before, next rolelease.Lease, read uint64, write func(context.Context) (bool, error)) (bool, error) {
-	if holderOf(before) == holderOf(next) {
+	if (holderOf(before) == holderOf(next) && before.Holder == nil) || next.Holder == nil {
 		return write(ctx)
 	}
 	m, err := e.mark(ctx, before, next, read)
-	if err != nil || m == nil {
-		return false, err
+	if err != nil {
+		return write(ctx)
+	}
+	if m == nil {
+		return false, nil
 	}
 	left := m.move.At.Add(holderWriteLimit).Sub(e.now())
-	if left <= 0 {
-		e.settleMarked(ctx, m)
-		return false, errMarkLate
-	}
 	writeCtx, cancel := context.WithTimeout(ctx, left)
 	landed, err := write(writeCtx)
 	cancel()
-	if err == nil && !landed {
-		e.settleMarked(ctx, m)
-	}
+	_ = landed
 	return landed, err
 }
 
@@ -95,7 +92,7 @@ func (e *Engine) mark(ctx context.Context, before, next rolelease.Lease, read ui
 	sequence, err := e.stores.Holders.Write(ctx, move, last.Sequence)
 	switch {
 	case errors.Is(err, ErrHolderMoved):
-		return nil, nil
+		return &marked{role: role, move: move}, nil
 	case err != nil:
 		return nil, fmt.Errorf("mark the change of the holder: %w", err)
 	}

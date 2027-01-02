@@ -59,8 +59,6 @@ func (m holderMarks) Write(ctx context.Context, move roleservice.HolderMove, aft
 func holderMarkRefusal(subject string, after uint64, err error) error {
 	var refused *jetstream.APIError
 	switch {
-	case after == 0 && bus.WrongLastSequenceAtZero(err):
-		return bus.ExpectedEmptyRefusal(bus.Stream, subject, err)
 	case errors.As(err, &refused) &&
 		(refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
 		return fmt.Errorf("%w: %w", roleservice.ErrHolderMoved, err)
