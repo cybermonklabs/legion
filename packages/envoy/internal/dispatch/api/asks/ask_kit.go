@@ -214,7 +214,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 	ctx, q := r.Context(), k.Database()
 	own := core.IssueOwner(r.PathValue("key"))
 	if r.PathValue("key") == "" {
-		document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+		_, document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
 		if err != nil {
 			return err
 		}
