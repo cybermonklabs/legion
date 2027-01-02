@@ -101,8 +101,8 @@ export function liveSessionCompacting(session: string): boolean {
   );
 }
 
-// A compaction that Oh My Pi writes while turns go on, as its handoff does: true until its entry
-// lands or it ends without one.
+// A compaction that Oh My Pi writes while turns go on, as its handoff does: true from its start
+// until it ends. Its entry, if any, lands before the end, so a request can see both.
 export function liveSessionBackgroundCompacting(session: string): boolean {
   const live = liveAgentSession(session);
   return (
