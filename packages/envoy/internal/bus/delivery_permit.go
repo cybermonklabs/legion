@@ -244,12 +244,14 @@ func (c *Client) commitDeliveryPermitAt(ctx context.Context, permit DeliveryPerm
 		defer cancelForward()
 	}
 	underSeal(effect.Header, subject, sealed.Sequence)
-	stored, err := c.writeDeliveryPart(ctx, watch, &effect)
+	reply, err := c.requestConfirmedOn(ctx, watch, &effect, false, 0)
 	if err != nil {
-		if errors.Is(err, ErrDeliveryPermitLost) {
-			return StoredAck{}, err
-		}
 		return StoredAck{}, unacknowledged(err, !RequestUnsent(err) && !errors.Is(err, ErrUnsent))
+	}
+	// The stream's answer is final: an error in it means that the stream did not store the effect.
+	stored, err := parseDeliveryPartAck(reply.Data)
+	if err != nil {
+		return StoredAck{}, err
 	}
 	if stored.Duplicate {
 		held, err := c.storedMessage(ctx, struct {
