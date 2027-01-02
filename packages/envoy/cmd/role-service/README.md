@@ -29,7 +29,7 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
 
 - **A Dispatch** needs no setting here.
   It is named by the machine id of its entry `dispatch/<machine id>/*` in `BROKER_NATS_SERVICES` of the auth service.
-  The entry lets it publish on `envoy.roles.v1.send.dispatch.<machine id>`, where the machine id is one subject token, so it holds no dot.
+  The entry lets it publish on `envoy.roles.v1.send.dispatch.<machine id>`, where the machine id is one subject token: a backslash in it stands as `%5C` and a slash as `%2F`, and an id with a dot gets no right.
   The auth service proves which Dispatch sends, and each may send to the roles of every project, so it states the one scope that `native.RoleServiceDispatchScope` gives.
   A row for a Dispatch ends the start with exit code 2, because it could only repeat that scope or stop every send.
 
@@ -77,7 +77,7 @@ A static user whose rules somebody writes by hand could do the same on any hub: 
 | --- | --- | --- |
 | The role service | `role-service/-/*=<account>` | It takes sends and calls, hands sends and questions who holds a role over, answers them, and tells a holder that mail waits. |
 | The role service's stores | `role-storage/-/*=<account>`, for the same token | It keeps holders and messages, and wakes an agent. |
-| A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
+| A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`, where a backslash in the machine id stands as `%5C`. A machine id that holds a dot gives no right to send. |
 | A Legion daemon | `daemon/-/-=<account>`. With `daemon/-/*` it cannot send. `daemon/-/-` also lets the daemon read the events of private projects only where they are its own. | It may send as `daemon`, `<project token>`, for each project of its account, once it has its row in `ENVOY_ROLE_TRUSTED_SCOPES` too. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs, and passes calls of its own callers on. |
 | The listener beside Dispatch | `dispatch-listener/<machine id>/*=<account>`, in place of the `dispatch` entry that it had (`packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity") | It passes calls of its own callers on. It takes no hand-overs. |

@@ -19,7 +19,10 @@ func keptRoleAttempt(target, sessionID, state string) bool {
 	return sessionID == "" && state == model.DeliveryStateQueued && strings.HasPrefix(target, "role:")
 }
 
-type KeptRoleReplier struct{ target, holder string }
+type KeptRoleReplier struct {
+	target, holder string
+	epoch          uint64
+}
 
 func (k KeptRoleReplier) Takes(target, sessionID, state, session string) bool {
 	return k.holder != "" && k.holder == session && k.target == target && keptRoleAttempt(target, sessionID, state)
@@ -47,7 +50,7 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 	if holder.State != dispatchenvoy.StateLive {
 		return KeptRoleReplier{}, nil
 	}
-	return KeptRoleReplier{target: target, holder: holder.SessionID}, nil
+	return KeptRoleReplier{target: target, holder: holder.SessionID, epoch: holder.HolderEpoch}, nil
 }
 
 func (s *Server) keptMentionReplier(ctx context.Context, commentID string, attempt int, target *string) (KeptRoleReplier, error) {

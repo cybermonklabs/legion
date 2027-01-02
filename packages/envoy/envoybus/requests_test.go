@@ -33,6 +33,7 @@ const (
 	rolesReplyPrefix = "_INBOX_envoy.dispatch.host%2Eexample"
 	rolesSend        = "envoy.roles.v1.send.dispatch.host%2Eexample"
 	rolesRead        = "envoy.roles.v1.read.dispatch.host%2Eexample"
+	rolesHolders     = "envoy.roles.v1.holders.dispatch.host%2Eexample"
 	rolesMaxPayload  = 1 << 20
 )
 
@@ -229,32 +230,62 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 	require.Empty(t, heard, "the operation asked again by itself")
 }
 
-func TestTheRoleServiceReadsAHolderOnTheConnectionOfItsSends(t *testing.T) {
+func TestTheRoleServiceReadsItsHoldersOnTheConnectionOfItsSends(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{rolesSend, rolesRead, rolesHolders}},
+		Subscribe: testnats.GrantRules{Allow: []string{rolesReplyPrefix + ".>"}},
+	}})
+	service := testnats.Connect(t, hub.AdminURL)
+	_, err := service.Subscribe("envoy.roles.v1.>", func(request *nats.Msg) {
+		_ = request.Respond([]byte(request.Subject + " " + request.Header.Get(rolecaller.AuthorityHeader) + " " + string(request.Data)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.Flush())
+
+	for _, endpoint := range []string{rolesSend, rolesRead} {
+		roles, err := envoybus.ConnectRoleService(t.Name()+"-"+endpoint, []string{hub.URL()}, testnats.SeedOnly(seed), rolesReplyPrefix, endpoint)
+		require.NoError(t, err)
+		t.Cleanup(roles.Close)
+		answer, err := roles.Request(testwait.Context(t), []byte("asked"), nil)
+		require.NoError(t, err, "a request of a client for %s", endpoint)
+		require.Equal(t, endpoint+"  asked", string(answer.Body), "a request of a client for %s", endpoint)
+		for subject, read := range map[string]func(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error){
+			rolesRead: roles.Read, rolesHolders: roles.Holders,
+		} {
+			answer, err := read(testwait.Context(t), "my-scope", []byte("asked"))
+			require.NoError(t, err, "%s of a client for %s", subject, endpoint)
+			require.Equal(t, subject+" my-scope asked", string(answer.Body), "%s of a client for %s", subject, endpoint)
+		}
+		count := 0
+		for _, connection := range hub.Connections(t) {
+			if strings.HasPrefix(connection.Name, t.Name()+"-"+endpoint) {
+				count++
+			}
+		}
+		require.Equal(t, 1, count, "the connections of a client for %s", endpoint)
+	}
+}
+
+func TestARoleReadWithoutItsRightLeavesTheSendsAlone(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	hub := testnats.StartGranted(t, rolesUser(public, rolesReplyPrefix+".>"))
-	service := testnats.Connect(t, hub.AdminURL)
-	reads, err := service.Subscribe(rolesRead, func(request *nats.Msg) {
-		_ = request.Respond([]byte(request.Header.Get(rolecaller.AuthorityHeader) + " " + string(request.Data)))
-	})
-	require.NoError(t, err)
-	_, err = service.Subscribe(rolesSend, func(request *nats.Msg) { _ = request.Respond([]byte("sent")) })
-	require.NoError(t, err)
-	require.NoError(t, service.Flush())
+	hearRoles(t, hub, func(request *nats.Msg) { _ = request.Respond([]byte("answer")) })
 	roles := connectRoles(t, hub.URL(), seed)
 
-	answer, err := roles.Read(testwait.Context(t), "my-scope", []byte("asked"))
-	require.NoError(t, err)
-	require.Equal(t, "my-scope asked", string(answer.Body))
-
-	require.NoError(t, reads.Unsubscribe())
-	require.NoError(t, service.Flush())
+	answer, err := roles.Holders(testwait.Context(t), "my-scope", []byte("asked"))
+	requireOnlyKind(t, err, envoybus.ErrRefused, "a read of the holders without its right")
+	require.ErrorContains(t, err, rolesHolders)
+	require.Empty(t, answer)
 	_, err = roles.Read(testwait.Context(t), "my-scope", []byte("asked"))
 	requireOnlyKind(t, err, envoybus.ErrNobodyListens, "a read that nobody listens for")
 	require.ErrorContains(t, err, rolesRead)
+
 	answer, err = roles.Request(testwait.Context(t), []byte("asked"), nil)
 	require.NoError(t, err, "a send after both")
-	require.Equal(t, "sent", string(answer.Body))
+	require.Equal(t, "answer", string(answer.Body))
 }
 
 func TestManyRoleSendsAtOnceEachGetTheirOwnAnswer(t *testing.T) {

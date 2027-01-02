@@ -247,7 +247,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			mentions: []mention{{roleTarget, "", "failed"}, {roleTarget, "", "failed"}}, want: unsent,
 			keys: map[string]string{session: "envoy.role.forward.publish." + mentionOf(roleTarget) + ":2"}},
 		{name: "through the role service, an earlier answer to a mention that reached another session was lost", sender: through, holder: holder,
-			mentions: []mention{{other, session, "sent"}}, arrange: lostAnswer, want: unsent,
+			mentions: []mention{{other, session, replied}}, arrange: lostAnswer, want: unsent,
 			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
 		{name: "through the role service, an earlier answer to a mention that was kept was lost", sender: through, holder: holder,
 			mentions: []mention{{other, "", "kept"}}, arrange: lostAnswer, want: unsent},
@@ -258,14 +258,16 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, a mention is kept for a role that another session holds", sender: through, holder: holder, others: map[string]string{"other": session},
 			mentions: []mention{{other, "", "kept"}}, want: unsent},
 		{name: "through the role service, the lost answer comes before the holder's failed mention", sender: through, holder: holder,
-			mentions: []mention{{"role:a-failed", holder, "failed"}, {other, session, "sent"}}, arrange: lostAnswer, want: unsent,
+			mentions: []mention{{"role:a-failed", holder, "failed"}, {other, session, replied}}, arrange: lostAnswer, want: unsent,
 			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
 		{name: "through the role service, of two lost answers the holder has the mention of the attempt that names it", sender: through, holder: holder,
-			mentions: []mention{{other, holder, "failed"}, {other, session, "sent"}}, arrange: twoLostAnswers, want: unsent,
+			mentions: []mention{{other, holder, "failed"}, {other, session, replied}}, arrange: twoLostAnswers, want: unsent,
 			keys: map[string]string{session: rolesKey[session] + ":2", holder: rolesKey[session]}},
 		{name: "through the role service, the lost answer is of a mention of another event", sender: through, holder: holder,
-			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey,
+			mentions: []mention{{other, session, replied}}, want: unsent, keys: rolesKey,
 			arrange: lostAnswerOfAnother},
+		{name: "through the role service, an earlier answer to a mention that another session was handed and has not answered was lost", sender: through, holder: holder,
+			mentions: []mention{{other, session, "sent"}}, arrange: lostAnswer, want: unsent, keys: rolesKey},
 		{name: "through the role service, a later release alone sends the mention", sender: through, holder: holder,
 			mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
 			arrange: `
@@ -280,16 +282,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: fixtureTime}
 			var targets []string
 			for _, mentioned := range row.mentions {
-				outcome := mentioned.outcome
-				if outcome == "kept" {
-					outcome = "sent"
-				}
-				seedDelivery(t, database, comment, mentioned.target, mentioned.session, outcome)
-				if mentioned.outcome == "kept" {
-					if _, err := database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where target = $1`, mentioned.target); err != nil {
-						t.Fatalf("settle the mention of %s kept: %v", mentioned.target, err)
-					}
-				}
+				seedMention(t, database, comment, mentioned)
 				targets = append(targets, mentioned.target)
 			}
 			seedIntents(t, database, event, comment)
@@ -336,6 +329,22 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 
 type mention struct{ target, session, outcome string }
 
+const replied = "answered"
+
+func seedMention(t *testing.T, database *store.Store, comment string, of mention) {
+	t.Helper()
+	settled, ends := map[string]string{"kept": `state = 'queued'`, replied: `reply_id = comment_id`}[of.outcome]
+	if !ends {
+		seedDelivery(t, database, comment, of.target, of.session, of.outcome)
+		return
+	}
+	seedDelivery(t, database, comment, of.target, of.session, model.DeliveryStateSent)
+	if _, err := database.Pool.Exec(t.Context(),
+		`update comment_deliveries set `+settled+` where comment_id = $1 and target = $2 and state = 'sent'`, comment, of.target); err != nil {
+		t.Fatalf("settle the mention of %s %s: %v", of.target, of.outcome, err)
+	}
+}
+
 const (
 	lostAnswer          = `update delivery_intents set last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1 and target = 'role:other'`
 	lostAnswerOfAnother = `update delivery_intents set last_error = '` + rolesend.UnconfirmedCause + `', event_id = event_id + 1 where post_id = $1 and target = 'role:other'`
@@ -353,6 +362,7 @@ const (
 	retriedAsBtw      = `update comment_deliveries set delivery = 'btw' where comment_id = $1`
 	mentionedAsBtw    = `update comment_mentions set delivery = 'btw' where comment_id = $1`
 	lostThenToNext    = `with sent as (update delivery_intents set state = 'sent', last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
+	lostThenAnswered  = `with sent as (update delivery_intents set state = 'sent', last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent', reply_id = comment_id where comment_id = $1`
 	deliveredToNext   = `with sent as (update delivery_intents set first_tried_at = now(), state = 'sent' where post_id = $1) update comment_deliveries set session_id = 's-next', state = 'sent' where comment_id = $1`
 )
 
@@ -387,26 +397,28 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		skip            bool
 		key             string
 	}{
-		{name: "the mention reached another session", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "another session answered the mention", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "none: another session was handed the mention and has not answered it, so it can give the role up with the mention unread", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer},
 		{name: "the mention failed, naming another session", mentions: []mention{{other, next, "failed"}}, arrange: lostAnswer, key: keyOf(other)},
-		{name: "beside a mention of the reader that failed", mentions: []mention{{"role:a-failed", reader, "failed"}, {other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
+		{name: "beside a mention of the reader that failed", mentions: []mention{{"role:a-failed", reader, "failed"}, {other, next, replied}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "beside a mention that the reader got", mentions: []mention{{other, next, "sent"}, {"role:z-read", reader, "sent"}}, arrange: lostAnswer, skip: true},
-		{name: "the reader held the role at the send whose answer was lost", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, heldAtSend: reader, key: keyOf(other)},
-		{name: "none: another session held the role at the send whose answer was lost", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, heldAtSend: next},
-		{name: "none: nobody held the role at the send whose answer was lost", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
+		{name: "the reader held the role at the send whose answer was lost", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, heldAtSend: reader, key: keyOf(other)},
+		{name: "none: another session held the role at the send whose answer was lost", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, heldAtSend: next},
+		{name: "none: nobody held the role at the send whose answer was lost", mentions: []mention{{other, next, replied}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
 		{name: "none: nobody held the role at the send whose answer was lost, and the mention failed", mentions: []mention{{other, "", "failed"}}, arrange: lostAnswer, heldAtSend: nobodyHeld},
 		{name: "none: the answer of a try was lost while nobody could be read, and the next one was kept", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept},
 		{name: "none: the reader held the role at the send whose answer was lost, and the next one was kept", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept, heldAtSend: reader},
 		{name: "the answer of a try for the reader was lost, and the next one was kept for it", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenKept, heldAtSend: reader, holds: true, skip: true},
 		{name: "not decided: a process stopped during the send, while the reader held the role", mentions: onItsWay, arrange: tryBegins, heldAtSend: reader, waits: true},
 		{name: "none: a process stopped during the send, while another session held the role", mentions: onItsWay, arrange: tryBegins, heldAtSend: next},
-		{name: "of another event's mention", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswerOfAnother},
-		{name: "of two lost answers, the one of the attempt that names the reader", mentions: []mention{{other, reader, "failed"}, {other, next, "sent"}}, arrange: twoLostAnswers, key: keyOf(other)},
-		{name: "of two lost answers, the one of the attempt that a stop left without a name", mentions: []mention{{other, "", "failed"}, {other, next, "sent"}}, arrange: twoLostAnswers, key: keyOf(other)},
-		{name: "of two lost answers for another session, the newest", mentions: []mention{{other, next, "failed"}, {other, next, "sent"}}, arrange: twoLostAnswers, key: keyOf(other) + ":2"},
-		{name: "of two mentions", mentions: []mention{{"role:a", next, "sent"}, {"role:B", next, "sent"}}, arrange: twoLostAnswers, key: keyOf("role:B")},
+		{name: "of another event's mention", mentions: []mention{{other, next, replied}}, arrange: lostAnswerOfAnother},
+		{name: "of two lost answers, the one of the attempt that names the reader", mentions: []mention{{other, reader, "failed"}, {other, next, replied}}, arrange: twoLostAnswers, key: keyOf(other)},
+		{name: "of two lost answers, the one of the attempt that a stop left without a name", mentions: []mention{{other, "", "failed"}, {other, next, replied}}, arrange: twoLostAnswers, key: keyOf(other)},
+		{name: "of two lost answers for another session, the newest", mentions: []mention{{other, next, "failed"}, {other, next, replied}}, arrange: twoLostAnswers, key: keyOf(other) + ":2"},
+		{name: "of two mentions", mentions: []mention{{"role:a", next, replied}, {"role:B", next, replied}}, arrange: twoLostAnswers, key: keyOf("role:B")},
 		{name: "not decided: a process stopped during the send, and who held the role at it is not known", mentions: onItsWay, arrange: tryBegins, waits: true},
-		{name: "a process stopped during the send, and the next try reached another session", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext, key: keyOf(other)},
+		{name: "a process stopped during the send, and another session answered the next try", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenAnswered, key: keyOf(other)},
+		{name: "none: a process stopped during the send, and another session was handed the next try and has not answered it", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext},
 		{name: "not decided: within the batch's read a try loses its answer, and the next one begins", mentions: onItsWay, meanwhile: lostAndTriedAgain, waits: true},
 		{name: "the role service keeps the mention for the reader, which held the role at the send", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, skip: true},
 		{name: "none: the role service keeps the mention for the reader, which has given the role up since and taken it again", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, claimedAgain: true},
@@ -447,7 +459,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 			seedIssue(t, database, "T-1", nil)
 			var targets []string
 			for _, mentioned := range row.mentions {
-				seedDelivery(t, database, comment, mentioned.target, mentioned.session, mentioned.outcome)
+				seedMention(t, database, comment, mentioned)
 				targets = append(targets, mentioned.target)
 			}
 			seedIntents(t, database, event, comment)
@@ -538,28 +550,29 @@ func TestARolesCopyCarriesTheKeyOfALostMentionForTheSessionsThatMayHaveIt(t *tes
 	for _, row := range []struct {
 		name               string
 		heldAtSend, holder string
-		thenKept           bool
+		then               string
 		want               []string
 	}{
-		{"the session that held the mention's role has given it up", held, holds, false, []string{held}},
-		{"nobody holds the issue's role now", held, "", false, []string{held}},
-		{"the session that held the mention's role holds the issue's role", held, held, false, []string{held}},
-		{"the next try was kept, and the session that held the mention's role has given it up", held, holds, true, nil},
-		{"nobody held the mention's role", nobodyHeld, holds, false, nil},
-		{"who held the mention's role is not known", "", holds, false, []string{holds}},
-		{"who held the mention's role is not known, and the next try was kept", "", holds, true, nil},
+		{"the session that held the mention's role has given it up", held, holds, lostThenAnswered, []string{held}},
+		{"nobody holds the issue's role now", held, "", lostThenAnswered, []string{held}},
+		{"the session that held the mention's role holds the issue's role", held, held, lostThenAnswered, []string{held}},
+		{"the next try was kept, and the session that held the mention's role has given it up", held, holds, lostThenKept, nil},
+		{"the next holder was handed the next try and has not answered it", held, holds, lostThenToNext, nil},
+		{"nobody held the mention's role", nobodyHeld, holds, lostThenAnswered, nil},
+		{"who held the mention's role is not known", "", holds, lostThenAnswered, []string{holds}},
+		{"who held the mention's role is not known, and the next try was kept", "", holds, lostThenKept, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
-			reached, arrange := map[string]string{}, lostThenKept
+			reached := map[string]string{}
 			seedDelivery(t, database, comment, other, "", "pending")
-			if !row.thenKept {
-				reached["s-next"], arrange = "", lostThenToNext
+			if row.then != lostThenKept {
+				reached["s-next"] = ""
 			}
 			seedIntents(t, database, event, comment)
-			if _, err := database.Pool.Exec(t.Context(), arrange, comment); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), row.then, comment); err != nil {
 				t.Fatalf("record the lost answer: %v", err)
 			}
 			recordHolderAtSend(t, database, comment, row.heldAtSend, new(int64(1)))
@@ -634,6 +647,9 @@ func (s *toldRoles) answer(request rolesend.Request) rolesend.Answer {
 	answer := s.rest
 	if len(s.next) > 0 {
 		answer, s.next = s.next[0], s.next[1:]
+	}
+	if answer.Holder != "" && answer.HolderEpoch == 0 {
+		answer.HolderEpoch = 1
 	}
 	if answer.EventID == "" && (answer.Outcome == rolesend.Delivered || answer.Outcome == rolesend.Stored) {
 		answer.EventID = request.Envelope.EventID

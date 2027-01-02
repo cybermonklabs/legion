@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "roleservicetest",
+    srcs = ["roleservicetest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/roleservicetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore",
+        "//packages/envoy/internal/rolestore/rolestoretest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/presence",
+        "//packages/envoy/rolecaller",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
+    ],
+)

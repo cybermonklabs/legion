@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolefence",
+    srcs = ["rolefence.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/rolefence",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "rolefence_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["rolefence_test.go"],
+    services = ["postgres_dispatch"],
+    deps = [
+        ":rolefence",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

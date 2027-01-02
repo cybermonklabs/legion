@@ -23,10 +23,19 @@ type RoleHolder struct {
 	Epoch            uint64
 }
 
+// HeldRoles is every role that Envoy's role service serves and that somebody can hold, by its claim key
+// (contracts.RoleClaimKey), the form of a Session's Roles. Holders gives each one's session. Unreadable names
+// those whose holder the role service cannot read: one of them can be held, so nobody takes it for free.
+type HeldRoles struct {
+	Holders    map[string]string
+	Unreadable map[string]struct{}
+}
+
 // RoleReadClient is what a RoleReader needs of envoybus.RoleService, whose comments say what each error
 // means.
 type RoleReadClient interface {
 	Read(ctx context.Context, authority string, body []byte) (envoybus.RoleServiceAnswer, error)
+	Holders(ctx context.Context, authority string, body []byte) (envoybus.RoleServiceAnswer, error)
 }
 
 // RoleReader reads from Envoy's role service who holds a role. A listener knows that of no role which the
@@ -58,7 +67,7 @@ func (r *RoleReader) Holder(ctx context.Context, role string) (RoleHolder, error
 	if err != nil {
 		return RoleHolder{}, nobodyHolds(role)
 	}
-	read, err := r.ask(ctx, request)
+	read, err := askRoleService(ctx, r, r.service.Read, request, native.DecodeRoleLeaseRead)
 	switch {
 	case err != nil:
 	case read.Result == native.LeaseResultNoLease, read.Result == native.LeaseResultLease && read.Holder == nil:
@@ -90,22 +99,73 @@ func nobodyHolds(role string) error {
 	return roleRefusalError{kind: ErrNoRoleHolder, reason: "no holder for role " + role}
 }
 
-func (r *RoleReader) ask(ctx context.Context, request []byte) (native.RoleLeaseRead, error) {
+// Holders asks for every held role, page by page, each for at most CallWindow. It gives every page or an
+// error that matches ErrUnavailable and ErrUnreachable, and then nothing of the pages before it.
+func (r *RoleReader) Holders(ctx context.Context) (HeldRoles, error) {
+	held := HeldRoles{Holders: map[string]string{}, Unreadable: map[string]struct{}{}}
+	for after := ""; ; {
+		page, err := r.page(ctx, after)
+		if err != nil {
+			return HeldRoles{}, err
+		}
+		for _, role := range page.Unreadable {
+			held.Unreadable[contracts.RoleClaimKey(role.Project, role.Role)] = struct{}{}
+		}
+		for _, role := range page.Holders {
+			held.Holders[contracts.RoleClaimKey(role.Project, role.Role)] = role.Session
+		}
+		if after = page.Next; after == "" {
+			break
+		}
+	}
+	for role := range held.Holders {
+		delete(held.Unreadable, role)
+	}
+	return held, nil
+}
+
+// ListenerServesAll asks once, for at most CallWindow, whether the listener still serves every group of
+// roles. It is false from the first moment of the move of a group.
+func (r *RoleReader) ListenerServesAll(ctx context.Context) (bool, error) {
+	page, err := r.page(ctx, "")
+	return page.ListenerServesAll, err
+}
+
+func (r *RoleReader) page(ctx context.Context, after string) (native.RoleHoldersAnswer, error) {
+	var page native.RoleHoldersAnswer
+	request, err := native.EncodeRoleHoldersRequest(native.RoleHoldersRequest{After: after})
+	if err == nil {
+		page, err = askRoleService(ctx, r, r.service.Holders, request, native.DecodeRoleHoldersAnswer)
+	}
+	if err == nil && page.Result != native.RoleHoldersResultPage {
+		err = fmt.Errorf("the role service answered %s", page.Result)
+	}
+	if err != nil {
+		return native.RoleHoldersAnswer{}, unreachable(fmt.Errorf("%w: who holds each role cannot be read: %w", ErrUnavailable, err))
+	}
+	return page, nil
+}
+
+func askRoleService[T any](
+	ctx context.Context, r *RoleReader, ask func(context.Context, string, []byte) (envoybus.RoleServiceAnswer, error), request []byte,
+	decode func([]byte) (T, error),
+) (T, error) {
+	var none T
 	asking, cancel := r.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
-	answer, err := r.service.Read(asking, r.caller.stated, request)
+	answer, err := ask(asking, r.caller.stated, request)
 	if err != nil {
 		if words, refused := envoybus.ServerRefusal(err); refused || errors.Is(err, envoybus.ErrRefused) {
 			r.fault(roleRightRefused, cmp.Or(words, err.Error()))
 		}
-		return native.RoleLeaseRead{}, err
+		return none, err
 	}
 	if _, words, failed := roleServiceError(answer); failed {
-		return native.RoleLeaseRead{}, errors.New(words)
+		return none, errors.New(words)
 	}
-	read, err := native.DecodeRoleLeaseRead(answer.Body)
+	read, err := decode(answer.Body)
 	if err != nil {
-		return native.RoleLeaseRead{}, fmt.Errorf("the role service's answer cannot be read: %w", err)
+		return none, fmt.Errorf("the role service's answer cannot be read: %w", err)
 	}
 	return read, nil
 }
@@ -118,18 +178,12 @@ func (r *RoleReader) fault(reason, words string) {
 	}
 }
 
-// Role is the session that holds role and how it stands. A holder that no longer runs is gone and no
-// ErrNoRoleHolder: its claim stands, and the post that waits for the role can still come to it.
-func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
-	if d.roles == nil {
-		return d.roleRoutes.Role(ctx, role)
-	}
-	held, err := d.roles.Holder(ctx, role)
+func (r *RoleReader) role(ctx context.Context, role string, session func(ctx context.Context, held RoleHolder) (Session, error)) (Session, error) {
+	held, err := r.Holder(ctx, role)
 	if err != nil {
 		return Session{}, err
 	}
-	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
-	err = d.sessionFailure(held.SessionID, err)
+	holder, err := session(ctx, held)
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
 	}
@@ -138,4 +192,16 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	}
 	holder.Roles, holder.HolderEpoch = []string{role}, held.Epoch
 	return holder, nil
+}
+
+// Role is the session that holds role and how it stands. A holder that no longer runs is gone and no
+// ErrNoRoleHolder: its claim stands, and the post that waits for the role can still come to it.
+func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
+	if d.roles == nil {
+		return d.roleRoutes.Role(ctx, role)
+	}
+	return d.roles.role(ctx, role, func(ctx context.Context, held RoleHolder) (Session, error) {
+		holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
+		return holder, d.sessionFailure(held.SessionID, err)
+	})
 }

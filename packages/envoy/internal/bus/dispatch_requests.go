@@ -34,15 +34,20 @@ const (
 var ErrNotRoleServiceEndpoint = errors.New("the allowed endpoints are " + roleSendEndpoint + "<caller> and " +
 	roleReadEndpoint + "<caller>, where <caller> is one subject token")
 
-// RoleReadEndpoint takes one of the two endpoints that Dispatch may connect for, and gives the one on which
-// the same caller asks who holds a role. It refuses any other subject with ErrNotRoleServiceEndpoint.
-func RoleReadEndpoint(subject string) (string, error) {
+// RoleReadEndpoints takes one of the two endpoints that Dispatch may connect for, and gives the two on which
+// the same caller asks who holds one role and who holds each. It refuses any other subject with
+// ErrNotRoleServiceEndpoint.
+func RoleReadEndpoints(subject string) (read, holders string, err error) {
 	for _, endpoint := range []string{roleSendEndpoint, roleReadEndpoint} {
 		if caller, found := strings.CutPrefix(subject, endpoint); found && native.ValidSubjectToken(caller) {
-			return rolecaller.QuestionSubject(native.RoleCallerDispatch, caller)
+			if read, err = rolecaller.QuestionSubject(native.RoleCallerDispatch, caller); err != nil {
+				return "", "", err
+			}
+			holders, err = native.RoleHoldersSubject(caller)
+			return read, holders, err
 		}
 	}
-	return "", fmt.Errorf("role service subject %q refused: %w", subject, ErrNotRoleServiceEndpoint)
+	return "", "", fmt.Errorf("role service subject %q refused: %w", subject, ErrNotRoleServiceEndpoint)
 }
 
 // ReplyState says whether the answers to an EndpointRequester's requests can arrive.

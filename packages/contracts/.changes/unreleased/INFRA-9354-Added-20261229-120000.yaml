@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The two routes on which a session answers a comment or a message declare a new refusal,
+  `409 ROLE_HOLDER_SUPERSEDED`: another session has taken over the role that the message was for, and
+  has acted for it. Do not send the answer again.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-9354
