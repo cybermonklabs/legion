@@ -276,6 +276,41 @@ func TestIssueTimelineKeepsPrivateNativePass(t *testing.T) {
 	requireTimelineTaskCompletion(t, outsider, true, closed)
 }
 
+func TestIssueTimelineHidesTheEndOfAPrivateRecordOfAVisiblePass(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	private := rig.RouteTour.Project(t)
+	testserver.MakeDependencyNoticeProjectPrivate(t, rig.RouteTour, private)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-visible-native-pass")
+	binding := rig.Confirm(t, attempt, team, worker)
+	apitest.WantStatus(t, "record a passing task report", rig.Submit(t, attempt, binding, worker, report.Facts{
+		Summary: "Built the widget", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}",
+	}), http.StatusOK)
+	visible := timelineCompletionClock(t, timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "bob"), "work"))
+	recorded := apitest.DatabaseClock(t, rig.Database)
+	started := recorded.Add(-time.Hour)
+	if visible == nil || !recorded.After(*visible) {
+		t.Fatalf("the private record must end after the visible run, at %v, got %v", visible, recorded)
+	}
+	apitest.WantStatus(t, "record the run as a step", rig.Call(t, http.MethodPut, "/steps/"+attempt, rig.Daemon, map[string]any{
+		"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1,
+		"started_at": started, "ended_at": recorded, "result": "passed", "session": "private-recorder",
+	}), http.StatusOK)
+	apitest.SeedExec(t, rig.Database, "the record is of a daemon of a private project",
+		`update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || $2::text) where kind = 'step' and id = $1`, attempt, private)
+	owner := timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "alice"), "work")
+	outsider := timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "bob"), "work")
+	if len(owner.Runs) != 1 || len(outsider.Runs) != 1 || owner.Runs[0].Session != "private-recorder" || outsider.Runs[0].Session != "session-visible-native-pass" {
+		t.Fatalf("each reader must see the run in the form they may see: owner %+v, outsider %+v", owner.Runs, outsider.Runs)
+	}
+	t.Logf("the outsider's run ends %s, done_at is %s; the private record ends %s", outsider.Runs[0].EndedAt, outsider.DoneAt, recorded)
+	requireTimelineTaskCompletion(t, owner, true, &recorded)
+	requireTimelineTaskCompletion(t, outsider, true, visible)
+}
+
 func TestIssueTimelineDoesNotUseHiddenMergeTimeToKeepTaskDone(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)

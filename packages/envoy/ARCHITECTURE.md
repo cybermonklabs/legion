@@ -2055,13 +2055,13 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A run of an issue stands as a step node, as an attempt of a task with its starts and its reports, or, where the daemon imported it, as both under one id.
   `workflowstore.IssuesRuns` answers each run of an issue once, whichever form holds it, and leaves out each run that the reader may not see.
-  Seven readers have statements of their own, because they page, count or cut the runs: an issue's page, its runs at a time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, and the estimates of the timeline with the newest runs of its large children.
+  Eight readers have statements of their own, because they page, count or cut the runs: an issue's page, its runs at a time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, the estimates of the timeline with the newest runs of its large children, and the list of finished tasks that those estimates are made from (`core.ReadFinishedTaskWindow`).
   They keep the same two rules.
   An attempt is a run from its first start that has a session.
   Only `GET /api/v2/issues/{key}/runs` also gives an attempt that no session took up yet, from the moment the attempt is taken.
   A run that both forms hold is its step node, and the attempt fills what the node leaves open, such as its end.
   Where the attempt gives the end, the agent, the session, the type, the model, the first commit and the pull request of the start that ended the run take the place of the node's.
-  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, and a read of an issue's runs at a past time, where the run is its step node alone.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, the list of finished tasks, whose SQL statement leaves out an attempt that has a step node, and a read of an issue's runs at a past time, where the run is its step node alone.
   The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
   A write of a step is answered from them too, but a write that would make the node of an attempt is taken only from the daemon of the project that runs the attempt, because each reader takes the identity of the run from its node, and its end too where the node has one.
   After it imported the run, that daemon can still deliver a step of it.
