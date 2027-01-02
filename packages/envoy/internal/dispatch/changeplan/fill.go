@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/google/uuid"
@@ -208,6 +209,11 @@ func (f *filler) fill() error {
 		}
 		if err := f.settleField(field, found); err != nil {
 			return err
+		}
+	}
+	for _, field := range fields {
+		if with, stamped := f.operation.Now[field.name]; stamped && !touched(field) && f.body[with] != nil {
+			f.put(field, f.request.Now.UTC().Format(time.RFC3339))
 		}
 	}
 	if err := f.write(prose); err != nil {
