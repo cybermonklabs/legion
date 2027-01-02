@@ -63,9 +63,9 @@ check=setup
 (
   cd "$root/packages/envoy/infra"
   ENVOY_IMAGE_TAG=$tag ENVOY_MACHINE_ID=one-machine \
-    go test -tags onemachine -count=1 -timeout 20m -run '^TestTheOneMachineSetup$' -v ./singlenodetest
+    go test -tags onemachine -count=1 -timeout 20m -run '^TestTheServicesStartInDocker$' -v ./singlenodetest
 ) | tee "$evidence/driver.log"
-grep -q '^    --- PASS: TestTheOneMachineSetup/docker-restart ' "$evidence/driver.log" ||
+grep -q '^--- PASS: TestTheServicesStartInDocker ' "$evidence/driver.log" ||
   fail "the driver's last case did not run"
 
 run_end
