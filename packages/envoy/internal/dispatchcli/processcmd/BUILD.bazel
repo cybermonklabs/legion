@@ -28,6 +28,7 @@ go_test(
         "envoy_credential_test.go",
         "envoy_request_sign_test.go",
         "fixtures_test.go",
+        "frame_test.go",
     ],
     deps = [
         ":processcmd",
