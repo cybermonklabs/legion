@@ -25,9 +25,10 @@ var ErrRecordsSettings = errors.New("stores: the session records have unsafe set
 // Record is a key's exact stored bytes and conditional revision under one store and the same connections.
 // A zero revision means the leader's index confirms no entry. A marker retains its own revision.
 type Record struct {
-	Key     string
-	StoreID string
-	Value   bus.StreamValue
+	Key      string
+	StoreID  string
+	Recovery Recovery
+	Value    bus.StreamValue
 
 	connection reconnects
 }
@@ -69,7 +70,7 @@ func (s *Store) readRecord(ctx context.Context, key string, again bool) (Record,
 		_, session, _ := strings.Cut(key, ".")
 		s.absences.note(session, *asked, connection)
 	}
-	return Record{Key: key, StoreID: after.ID, Value: value, connection: connection}, nil
+	return Record{Key: key, StoreID: after.ID, Recovery: RecoveryOf(after), Value: value, connection: connection}, nil
 }
 
 func (s *Store) beforeRecordsInfo(ctx context.Context) (bus.StreamInfo, error) {

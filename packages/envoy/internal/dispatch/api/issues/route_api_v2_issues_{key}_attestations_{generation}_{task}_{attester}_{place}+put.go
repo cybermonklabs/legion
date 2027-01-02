@@ -12,7 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", Caller: routing.Caller{Kind: routing.CallerLegionDaemon, Record: "an attestation record"},
-		Sight: routing.SightPath, FullMembersOnly: true,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}},
+		Sight:    routing.SightPath, FullMembersOnly: true,
 		Description: "Write one attestation of the issue {actor, step, entry, attempt, source_head, read_head, verdict, " +
 			"report?, task_block_id?, attester_block_id?}, served alike at /api/v1 and /api/v2: the verdict the step at {place} " +
 			"(from 1) of task {attester} gave in the plan's generation {generation} (from 1) on the work of task {task}. " +

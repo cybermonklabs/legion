@@ -1,0 +1,8 @@
+{
+  "type": "milestone.recorded",
+  "payload": {
+    "issue": "ACME-12",
+    "id": "first-eval",
+    "removed": false
+  }
+}
