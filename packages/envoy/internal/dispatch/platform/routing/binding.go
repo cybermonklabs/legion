@@ -516,6 +516,17 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	return named.jsonType(), nil
 }
 
+// answerTypeAt is the type of the JSON that op answers with status: the one that its Answers.Also
+// states for it, and its output's for every other status.
+func (op Operation[I, O]) answerTypeAt(status int) (reflect.Type, error) {
+	for _, also := range op.Answers.Also {
+		if also.Status == status {
+			return reflect.TypeOf(also.Body), nil
+		}
+	}
+	return answerType(reflect.TypeFor[O]())
+}
+
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
@@ -535,8 +546,8 @@ type Answer[O any] struct {
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
-// content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
-// body, and the output's stays empty.
+// content type; a Body that is an any into the form that op states for the status; a stream into its
+// frames, each ending at a blank line. An answer 204 or 304 has no body, and the output's stays empty.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	return op.decode(status, header, body, true)
 }
@@ -581,7 +592,7 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
 		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-		typ, err := answerType(value.Type())
+		typ, err := op.answerTypeAt(status)
 		if err != nil {
 			return answer, err
 		}
