@@ -205,13 +205,16 @@ type Dispatch interface {
 // conversation again, and has sent all of them when Open returns. When the program does not know the
 // conversation, the error is ErrConversationGone.
 //
-// Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
-// An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
-// not return. When the adapter answers that the program behind it has ended, Ask returns an
-// ErrNoFurtherTurn, and the runner ends the program.
+// Ask sends a request that changes nothing, also after a client changed a setting, and that the program
+// itself must answer, also during a turn. An adapter that stands before the program cannot answer it alone,
+// so Ask of a program that hangs does not return. When the adapter answers that the program behind it has
+// ended, Ask returns an ErrNoFurtherTurn, and the runner ends the program.
 //
 // Withholds names the program's commands that no client may use, each with the reason that the client
 // gets. A message that begins with one never goes in, and the clients do not see the command.
+//
+// PlanSetting names the program's setting whose value "plan" is its plan mode. No client can choose that
+// value or sees it offered, because no tool of an agent of Legion leaves the plan mode.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
@@ -263,6 +266,7 @@ type Program interface {
 	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
+	PlanSetting() acp.SessionConfigId
 	Takes(block acp.ContentBlock) bool
 	Asks() bool
 	Keeps() bool
@@ -289,6 +293,14 @@ type Settler interface {
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
 	Compacted() bool
+}
+
+// Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can
+// change nothing: no tool of it writes, and it reaches no tool server of the agent. When the program
+// answers with a copy that can do more, Fork deletes that and returns an error. A Program without Fork
+// offers no side question.
+type Forker interface {
+	Fork(ctx context.Context, session *acpclient.Session) (*acpclient.Session, acp.UnstableForkSessionResponse, error)
 }
 
 // ToolCall is what one update tells of a tool call. A zero field says nothing, and what an earlier update
