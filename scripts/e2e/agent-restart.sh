@@ -13,7 +13,7 @@
 #                 480)); while [ "$(date +%s)" -lt "$end" ]; do date +%s.%N >>{{TURN}}; sleep 1; done`, and then to
 #                 report. The script puts a file of its own for {{TURN}}
 #   save-failure  the store that keeps the agent's conversation outside its pod refuses each write while the agent
-#                 works. It has one run for each entry of SAVES in lib/agent-restart-save.sh, each in DIR/RUN. --run RUN
+#                 works. It has one run for each entry of saves in lib/agent-restart-save.sh, each in DIR/RUN. --run RUN
 #                 does that run alone
 #   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below
 #                 and of STOPS and BARS in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, each with an issue
