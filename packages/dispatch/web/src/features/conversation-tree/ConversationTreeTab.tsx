@@ -1053,10 +1053,10 @@ function ReadersTree({
       held.setKind(key, kind, rest, place === "here" ? undefined : place);
     };
     const reachable = (key: string) => kindsReachable(key, parentOf, linesNow.current.kindsAt);
-    const closeTo = (target: string | undefined) => {
-      if (target === undefined) return;
-      setSelected(target);
-      focusRowSoon(target);
+    const discard = (key: string) => {
+      const back = previousOf(key);
+      if (back !== undefined) select(back, false);
+      linesNow.current.lines.remove(key);
     };
     return {
       keyDown: (key: string, event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1118,13 +1118,12 @@ function ReadersTree({
         if (event.key === "Escape") {
           event.preventDefault();
           if (holdsNoWords(line) && line.stored === undefined) {
-            const back = previousOf(key);
-            held.remove(key);
-            closeTo(back);
+            discard(key);
             return;
           }
           held.leave(key);
-          closeTo(key);
+          setSelected(key);
+          focusRowSoon(key);
           return;
         }
         if (
@@ -1135,9 +1134,7 @@ function ReadersTree({
           line.create === undefined
         ) {
           event.preventDefault();
-          const back = previousOf(key);
-          held.remove(key);
-          closeTo(back);
+          discard(key);
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
@@ -1151,7 +1148,7 @@ function ReadersTree({
         else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
-  }, [focusRowSoon]);
+  }, [focusRowSoon, select]);
 
   useTreeKeys({
     acts,
