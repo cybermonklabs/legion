@@ -112,6 +112,13 @@ export function singleQuery(ask: Ask, name: string): string | undefined {
   return values[0];
 }
 
+export function onePage<Row>(ask: Ask, rows: readonly Row[]) {
+  const limit = Number(singleQuery(ask, "limit") ?? 50);
+  const offset = Number(singleQuery(ask, "offset") ?? 0);
+  if (offset + limit < rows.length) throw new UnmodelledQuery("expected every row on one page");
+  return { items: rows.slice(offset), limit, offset, total: rows.length };
+}
+
 export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

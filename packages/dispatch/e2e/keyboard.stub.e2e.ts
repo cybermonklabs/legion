@@ -18,7 +18,7 @@ import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
-  request: "GET //stub/api/v1/issues?open=true&project=CORE",
+  request: "GET //stub/api/v2/issues?limit=250&offset=0&open=true&project=CORE",
   row: "board focus roves with j/k/h/l over cards, empty columns and the Done rail, and ? lists the Board and Project scopes",
 });
 
