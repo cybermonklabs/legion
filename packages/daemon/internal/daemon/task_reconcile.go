@@ -4290,6 +4290,19 @@ func fillTaskReturnFacts(snapshot dispatch.WorkflowSnapshot, facts *taskgraph.Is
 func (w *workflowRuntime) returnSelectedTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot,
 	slot dispatch.WorkflowTaskSlot, action taskgraph.Action,
 ) error {
+	if failed, selected := taskAttemptOf(snapshot, action.Attempt); selected {
+		for _, other := range snapshot.Attempts {
+			if !other.Current || other.Report == nil || other.TaskKey == slot.Key || other.Definition.Role != failed.Definition.Role {
+				continue
+			}
+			for _, candidate := range snapshot.Tasks {
+				if candidate.Key == other.TaskKey {
+					slot, action.Attempt = candidate, other.ID
+				}
+			}
+			break
+		}
+	}
 	attempt, found := taskAttemptOf(snapshot, action.Attempt)
 	if !found || attempt.Report == nil || attempt.TeamProject != w.dispatchProject {
 		return store.ErrTaskCustodyChanged
