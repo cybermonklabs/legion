@@ -1,0 +1,5 @@
+at() { python3 -I -c 'import sys, urllib.parse as u; print(u.urlunsplit(u.urlsplit(sys.argv[1])._replace(path="/" + sys.argv[2])))' "$LEGION_TEST_PG_DSN" "$1"; }
+export PGOPTIONS='-c statement_timeout=0 -c idle_in_transaction_session_timeout=0 -c transaction_timeout=0 -c lock_timeout=0'
+echo "WROTE|by kind in the last load"; psql "$(at tenfold)" -XAtq -F'|' -c "set max_parallel_workers_per_gather = 8; select 'TUPLES', from_kind, kind, to_kind, from_id like 'FILL%', count(*) from graph_tuples where source_event > (select id from events where type = 'project.created' and issue_key is null and payload ->> 'key' = 'TEN' limit 1) and at > now() - interval '40 minutes' group by 1, 2, 3, 4, 5 order by 6 desc limit 25"
+date -u +%H:%M:%SZ; psql "$(at full)" -Xq -c '\timing on' -c "set session_replication_role = replica" -c "update artifact_versions set search = '' where search is null and mime is null" -c "set maintenance_work_mem = '2GB'" -c "vacuum (freeze, analyze, parallel 4) artifact_versions" -c "checkpoint" -c "select count(*) as waiting from artifact_versions where search is null and mime is null"
+source tenfold/hour.sh
