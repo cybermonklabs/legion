@@ -34,33 +34,70 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	return view
 }
 
-func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
-	var evidence json.RawMessage
-	err := q.QueryRow(ctx, `select to_jsonb(e) from ci_window_evidence_stamp($1, $2) e`, repo, sha).Scan(&evidence)
-	return evidence, err
+func readWindowEvidences(ctx context.Context, q store.Queryer, refs []cievents.HeadRef) ([]json.RawMessage, error) {
+	repos, shas := make([]string, len(refs)), make([]string, len(refs))
+	for i, ref := range refs {
+		repos[i], shas[i] = ref.Repo, ref.SHA
+	}
+	rows, err := q.Query(ctx, `select to_jsonb(e) from unnest($1::text[], $2::text[]) with ordinality as h (repo, sha, n)
+		cross join lateral ci_window_evidence_stamp(h.repo, h.sha) e order by h.n`, repos, shas)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
+}
+
+type windowRead struct {
+	head cievents.Head
+	view cievents.WindowChecks
 }
 
 func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
+	records, err := readWindowRecords(ctx, pool, reader, []cievents.HeadRef{{Repo: repo, SHA: sha}}, verdictAppID)
+	if err != nil {
+		return cievents.Head{}, cievents.WindowChecks{}, err
+	}
+	return records[0].head, records[0].view, nil
+}
+
+func readWindowRecords(ctx context.Context, pool *store.Pool, reader cievents.Reader, refs []cievents.HeadRef, verdictAppID string) ([]windowRead, error) {
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
-		return cievents.Head{}, cievents.WindowChecks{}, err
+		return nil, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	evidence, err := readWindowEvidence(ctx, tx, repo, sha)
+	evidence, err := readWindowEvidences(ctx, tx, refs)
 	if err != nil {
-		return cievents.Head{}, cievents.WindowChecks{}, err
+		return nil, err
 	}
+	heads, err := readHeadsBy(ctx, tx, reader, refs)
+	if err != nil {
+		return nil, err
+	}
+	records := make([]windowRead, len(refs))
+	for i, head := range heads {
+		records[i].head = head
+		if head.Known {
+			records[i].view = windowView(head, verdictAppID)
+			records[i].view.Evidence = evidence[i]
+		}
+	}
+	return records, tx.Commit(ctx)
+}
+
+func readHeadsBy(ctx context.Context, tx pgx.Tx, reader cievents.Reader, refs []cievents.HeadRef) ([]cievents.Head, error) {
 	switch reader.(type) {
 	case cievents.StoreReader, *cievents.StoreReader:
-		reader = cievents.StoreReader{Queryer: tx}
+		return cievents.ReadHeads(ctx, tx, refs)
 	}
-	head, err := reader.Read(ctx, repo, sha)
-	if err != nil || !head.Known {
-		return head, cievents.WindowChecks{}, err
+	heads := make([]cievents.Head, len(refs))
+	for i, ref := range refs {
+		var err error
+		if heads[i], err = reader.Read(ctx, ref.Repo, ref.SHA); err != nil {
+			return nil, err
+		}
 	}
-	view := windowView(head, verdictAppID)
-	view.Evidence = evidence
-	return head, view, tx.Commit(ctx)
+	return heads, nil
 }
 
 func windowCheckLists(view cievents.WindowChecks) (failed, passed, running, strict []string) {
@@ -105,43 +142,55 @@ func windowEventStatuses(view cievents.WindowChecks) []mergewindow.CommitStatus 
 	return statuses
 }
 
+type windowObserved struct {
+	changed bool
+	refused bool
+	thenErr error
+}
+
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
-	if head == "" {
-		return false, errors.New("window checks observation names no head")
-	}
-	encoded, err := json.Marshal(in)
-	if err != nil {
-		return false, err
-	}
-	failed, _, _, _ := windowCheckLists(in)
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	observed, err := writeWindowObservation(ctx, tx, repo, number, head, in, then)
+	if err != nil {
+		return false, err
+	}
+	return observed.changed, errors.Join(observed.thenErr, tx.Commit(ctx))
+}
+
+func writeWindowObservation(ctx context.Context, tx pgx.Tx, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (windowObserved, error) {
+	if head == "" {
+		return windowObserved{}, errors.New("window checks observation names no head")
+	}
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return windowObserved{}, err
+	}
+	failed, _, _, _ := windowCheckLists(in)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
-	keepDelayedRead := func() (bool, error) {
+	keepDelayedRead := func() (windowObserved, error) {
 		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
-			return false, nil
+			return windowObserved{refused: true}, nil
 		}
 		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
-		if err != nil {
-			return false, err
-		}
-		return advanced, tx.Commit(ctx)
+		return windowObserved{changed: advanced, refused: true}, err
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
 		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
 		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
 	if err != nil {
-		return false, err
+		return windowObserved{}, err
 	}
 	if tag.RowsAffected() == 1 {
 		if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
-			return false, err
+			return windowObserved{}, err
 		}
-		return true, commitWindowObservation(ctx, tx, then)
+		thenErr, err := afterWindowObservation(ctx, tx, then)
+		return windowObserved{changed: true, thenErr: thenErr}, err
 	}
 	var replace, unread bool
 	if err := tx.QueryRow(ctx, `
@@ -150,18 +199,18 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		if errors.Is(err, pgx.ErrNoRows) {
 			return keepDelayedRead()
 		}
-		return false, err
+		return windowObserved{}, err
 	}
 	var current bool
 	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
-		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
+		return windowObserved{}, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
 	if !current {
 		return keepDelayedRead()
 	}
 	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
 	if err != nil {
-		return false, err
+		return windowObserved{}, err
 	}
 	switch {
 	case replace:
@@ -174,7 +223,8 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head)
 	}
 	if err != nil {
-		return false, err
+		return windowObserved{}, err
 	}
-	return replace || unread || advanced, commitWindowObservation(ctx, tx, then)
+	thenErr, err := afterWindowObservation(ctx, tx, then)
+	return windowObserved{changed: replace || unread || advanced, thenErr: thenErr}, err
 }

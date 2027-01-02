@@ -14,6 +14,7 @@ var (
 	CommentReopened        = declareEventPayloadRead("comment.reopened", readCommentEventPayload)
 	CommentResolved        = declareEventPayloadRead("comment.resolved", readCommentEventPayload)
 	CommentWithdrawn       = declareEventPayload[CommentWithdrawnEventPayload]("comment.withdrawn")
+	CommentWritten         = declareEventPayload[CommentWrittenEventPayload]("comment.written")
 	SuggestionAccepted     = declareEventPayloadRead("suggestion.accepted", readCommentEventPayload)
 	SuggestionRejected     = declareEventPayloadRead("suggestion.rejected", readCommentEventPayload)
 )

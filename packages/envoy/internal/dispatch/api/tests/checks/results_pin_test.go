@@ -779,7 +779,9 @@ func TestAResultWithoutAVersionWhileAnIndexIsOwed(t *testing.T) {
 	leaves := func(edited, document string, ops []map[string]any, rows []row) {
 		t.Helper()
 		ops = append(ops, map[string]any{"op": "insert", "after": "end", "markdown": strings.Repeat("A paragraph of its own.\n\n", blockBound+1)})
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{"ops": ops}, "alice"); response.Code != http.StatusOK {
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{
+			"ops": ops, "precondition": apitest.UploadBase(t, handler, document),
+		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("the edit of %s: status=%d body=%s, want 200", edited, response.Code, response.Body)
 		}
 		if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {

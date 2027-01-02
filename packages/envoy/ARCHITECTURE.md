@@ -1767,6 +1767,12 @@ The six share one module, which pins their dependency versions, and one image; t
   Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
   Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
+- Before the secrets broker hands out a login that names projects, it has Dispatch record the login in the session's row of `agent_sessions` (`RecordIssuedLogin`, at `POST /api/internal/access/logins`).
+  Dispatch hides an agent by the projects that its row names, so the row has to name them before the agent can get or send a message.
+  The record is what the first request under the login stores, so that request finds it written, and it records the login itself where the broker could not.
+  It also ties the session to the login's person (`session_owners`), so that nobody else's token can name the agent before the agent's first request.
+  A session that is another person's stays theirs until that request, which asks the broker who holds the session's name.
+
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
   A row in `agent_sessions` alone is no such record, because a migration gave one to each agent that the listener listed, also to one that never used Dispatch.
@@ -2313,9 +2319,11 @@ The six share one module, which pins their dependency versions, and one image; t
   Its statement asks a function that runs as the tables' owner (`dispatch_session_of_another`), so either pool gives the same answer.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
+  The key of a write stays on the system pool: its claim, the renewal of its lease, its kept answer, its release, and the note that a write outside the database begins.
+  Only what has to commit with the write is in the handler's own transaction: the mark that the write committed, and the point from which a repeat goes on.
+  It runs there as the tables' owner, under `store.OwnerMaintainsRequestKeys`.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
   A route that moves loses its file in the same change, and a new route gets none: the test cannot tell a new route from an old one, so a reviewer looks for that.
-  The one exception is a new route that takes an `Idempotency-Key`: it gets a file, and moves once the tables of the kept answers are closed to requests.
   Each route that moves brings a test that sends it beside a request pool in each state of row security (`testserver.InEachRowSecurityState`), and then hides the rows that it reads from the role of requests (`storetest.HideFromRequests`), as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
   Without the second part, a statement that still runs as the tables' owner stays unseen.
   Hiding the rows shows nothing for a route that reads only through a function that runs as the tables' owner: there the test requires the role of each of its statements (`storetest.RequestRoles`).
@@ -2738,6 +2746,39 @@ The six share one module, which pins their dependency versions, and one image; t
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
+
+- A batch of Dispatch's CI intake holds up to 400 messages, because its check of the position and its waits for the disk cost the same for each size (`ciFetchMax`).
+  The intake applies it in groups of statements, one round trip a group, because the database's round trip and not its work limits how many events a second it writes (`cievents/apply_group.go`).
+  A handler with a `Plan` gives its reads, its decision and its writes apart, and names the keys of every row that it reads or writes.
+  A message goes into the round after the highest round of all earlier messages that share a key with it, so each message still reads what the messages before it in the stream wrote.
+  A `Plan` that leaves out a key makes two messages of one row read the same old state, so a new read or write of a handler needs its key.
+  A message stands alone, between the groups, where its kind has no handler, more than one, or one without a `Plan`.
+  The first group starts with a savepoint.
+  Where the database refuses a statement of a group, or another transaction stored a row between the batch's read and its write, the intake goes back to that savepoint and applies the messages from there in pieces of 100, and one at a time in a piece that goes back again, so one refused message costs its batch time and no other message its apply.
+  A lock conflict does not go back: it ends the batch, which is delivered again.
+  Neighbouring receipts are one insert, and of two copies of a receipt only the first goes into it.
+  The locks of all their objects are taken before it, in the order of the keys, because the insert copies the claim that the repair holds on an object: a claim that is given back meanwhile must not stay on the new receipt.
+  Where another message stands between the receipts of a batch, they are several inserts, so the locks of all of them are taken before the first group: taken insert by insert, they would stand in another order than the repair's.
+  A receipt that names no stream for its copy comes from a listener before the dedicated streams, and is accepted only on `ENVOY_NOTIFICATIONS`, so its copy is on that stream too.
+
+- The merge window's view of a head is not part of the batch in which the CI intake writes the head's events.
+  The intake's loop notes each head that a committed batch changed, and one worker beside the loops writes the views of up to 20 noted heads at a time (`delivery/ci_event_window_views.go`).
+  The views of a round are one transaction with a savepoint for each view, because a commit's wait for the disk costs more than a view (`delivery/ci_event_window_round.go`).
+  The round holds the rows of its views until it commits, and the merge window's own writes lock the same rows in another order.
+  So only the first view of a round waits for a lock, and for 2 seconds at most, because one pull request whose row is held must not hold up the views of all others.
+  Its head is then put off and tried again, and the other views go on without it.
+  A later view gives way after 10 ms: the round commits what it has, and that view is the first of the next round.
+  PostgreSQL also looks for a deadlock from the side of a write that has waited `deadlock_timeout` for a row of the round, and would end that write if the round waited too at that moment, so a round older than half of that time takes no further lock.
+  An event of a head between the read and the write of a round refuses its view.
+  A round takes the refused heads after all others, because a head that still changes has running CI and cannot merge yet, while a quiet one can need only its last view.
+  A head with many events could still lose each round.
+  After each round the worker therefore takes the oldest head that was refused and has waited more than 2 seconds (`windowViewsAloneAfter`), and reads and writes it alone, because one head is read faster than 20.
+  It takes no lock on the head before the read, because the intake would wait for it.
+  The deferred trigger of a view's cause locks its pull request's facts, so the round runs it with its view and not at the commit, where it would wait while the round holds every row.
+  While a view is behind its record, the merge window has the head's checks as unread, because a view is read only while its `ci_head_evidence` generation is the record's (`ci_window_evidence_current`).
+  A view is refused too while a receipt of its head has no copy.
+  The worker does not keep such a head noted, because the intake notes it again with the message that covers the receipt, also where that message is a marker that names no head itself.
+  The noted heads are in memory only, so each bind of one of the intake's three durables (`dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`) reads the open heads whose view is behind and notes them.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.
@@ -5741,6 +5782,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
   A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
 
+- After a session's move to the new path ends, its program may ask the listener for the old path for 30 more minutes (`sessionpath.LateAfter`), and only then does it count as left behind.
+  That refusal is the right answer and comes again with each try, so an alarm on the number of refusals would limit how many sessions can move at one time.
+  The time runs from the moment at which the hub stored the closed record, not from the first refusal, so a listener that starts anew does not begin the 30 minutes again.
+  After a way back that was refused it runs from the change to the new path, since the record of the way back has replaced the one that told the end.
+
 - A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
   Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
   One with a lower number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
@@ -6115,6 +6161,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A person who becomes a limited member also ends the tokens of machines that are held for them (`oauthwire.Claims.HeldFor`), but one who loses a project does not, since a machine has its projects by the operator's entry.
   It knows a loss by its id, so one that is told again ends nothing.
   It keeps each for 40 days, since a Dispatch that is restored from a backup has forgotten it.
+
+- The secrets broker tells Dispatch of each login that names projects, public ones too, after it has committed the login and before it answers the trade (`projectaccess.Logins`).
+  A trade that is refused is thus told to nobody, and the claim on the session's name has already refused one that would put another person on somebody's agent.
+  The login goes out whatever Dispatch answers, since a broker that refused it would stop every agent whenever Dispatch is away.
+  The first login that Dispatch does not take waits a second at most, and while one is behind, the later ones do not wait.
+  Every 2 seconds the next of those that are behind is told, in turn, and the others right after it once Dispatch answers.
+  One that has waited for an hour when its turn comes is given up.
+  A broker that restarts has forgotten them, and tells Dispatch of each at the login's next renewal, which comes before the login ends.
+  A login that names no project is not told: no project hides its agent, and a row that names none would show an agent that Dispatch does not know.
 
 - The secrets broker counts the losses of each person and of each project (`internal/cipher/accesscount`), so that no answer of Dispatch from before a loss gives a token after it.
   A trade reads the counts of the people and the projects that it asks Dispatch about.

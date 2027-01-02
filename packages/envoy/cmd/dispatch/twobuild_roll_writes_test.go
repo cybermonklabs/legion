@@ -92,7 +92,7 @@ func TestBothBuildsWriteOneDatabaseAtOnce(t *testing.T) {
 		var requests []rollRequest
 		for round := 1; round <= rounds; round++ {
 			requests = append(requests,
-				rollRequest{http.MethodPost, "/api/v1/artifacts/" + writer.document + "/edits", paragraphEdit(t, "- [ ] "+writer.spec(round)), http.StatusOK},
+				rollRequest{http.MethodPost, "/api/v2/artifacts/" + writer.document + "/edits", paragraphEdit(t, "- [ ] "+writer.spec(round)), http.StatusOK},
 				rollRequest{http.MethodPatch, "/api/v1/issues/" + other.key, jsonBody(t, map[string]string{"title": "Roll " + writer.title(round)}), http.StatusOK},
 				rollRequest{http.MethodPost, "/api/v1/issues/" + other.key + "/comments", jsonBody(t, map[string]string{"body": "A comment " + writer.comment(round)}), http.StatusCreated},
 			)
