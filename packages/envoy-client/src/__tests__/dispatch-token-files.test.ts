@@ -92,7 +92,6 @@ const READS: Readonly<Record<string, unknown>> = {
   "/api/v2/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
-  "/api/v1/issues/DSP-1/references": { members: [], truncated: false },
   "/api/v1/issues/DSP-1/coverage": {
     issue: "DSP-1",
     spec_artifact_id: null,
@@ -100,7 +99,7 @@ const READS: Readonly<Record<string, unknown>> = {
     requirements: [],
     gaps: [],
   },
-  "/api/v1/references": { node: { kind: "issue", id: "DSP-1" }, edges: [] },
+  "/api/v2/references": { node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 },
 };
 
 function dispatchAnswer(call: FakeDispatchCall): Response {

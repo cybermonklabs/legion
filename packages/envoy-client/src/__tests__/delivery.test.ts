@@ -2049,7 +2049,7 @@ describe("renderInbound dispatch events", () => {
       )
     ).toMatchObject({
       skip: false,
-      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, every reply does while you hold the issue's claim (until you release it with dispatch claim --release), and every reply does while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
+      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, and so does every reply while you hold the issue's claim (dispatch claim --release ends that for later replies) or while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
     });
     expect(
       renderInbound(

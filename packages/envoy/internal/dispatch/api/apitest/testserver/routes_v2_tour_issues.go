@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -283,10 +283,18 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,
-			Setup: onIssue(nil, func(_ *testing.T, _ *RouteTour, issue apitest.TourIssue) any {
-				return map[string]any{"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}}}
-			}),
-			Missing: issueMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				request := OutageByItsDaemon(t, tour, tour.ProjectOf(t, issue), map[string]any{
+					"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}},
+				})
+				request.Path["key"] = issue.Key
+				return request
+			},
+			Missing: []TourMissing{{
+				Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound,
+				As: func(*testing.T, *RouteTour, string) TourCaller { return alice },
+			}},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
@@ -551,7 +559,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
 	}
-	decisions := apitest.DecodeBody[issues.IssueDecisionsForTest](t, read).Decisions
+	decisions := apitest.DecodeBody[nodes.IssueDecisionsForTest](t, read).Decisions
 	if len(decisions) != 1 {
 		t.Fatalf("the decisions of %s are %+v, want the one the tour wrote", issue.Key, decisions)
 	}

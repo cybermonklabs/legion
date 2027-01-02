@@ -8,6 +8,7 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -20,6 +21,7 @@ import pkg from "../package.json" with { type: "json" }
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedBeforeTheDeadline, toolAnswer, toolList } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -852,3 +854,59 @@ test("a restarted Claude pane goes on with a report Dispatch cannot confirm, ans
     await pane.close()
   }
 })
+
+for (const bridge of ["current", "older"] as const) {
+  test(`a managed Claude Code worker gets a person's shell line as text over the ${bridge} bridge`, async () => {
+    const pane = await legionPaneFixture({}, bridge)
+    const dispatch = new RecordedDispatch()
+    const service = Bun.serve({
+      hostname: loopbackHost(),
+      port: 0,
+      async fetch(request) {
+        return (
+          (await dispatch.answer(new URL(request.url), {
+            headers: request.headers,
+            method: request.method,
+            body: await request.text(),
+          })) ?? new Response(null, { status: 404 })
+        )
+      },
+    })
+    try {
+      const { output } = await pane.connect({
+        DISPATCH_URL: service.url.origin,
+        DISPATCH_TOKEN: fixtureSecret("dsp"),
+      })
+      await pane.writeTranscript()
+      await waitFor(
+        async () => pane.broker.openSubscribers(deliverSubject(SESSION)).length === 1,
+        "the pane to open its relay",
+        output,
+      )
+      const marker = join(pane.root, "unexpected-shell")
+      const body = `!printf x > ${marker}`
+      const messageId = crypto.randomUUID()
+      const payload = personPostFrame({
+        session: SESSION,
+        eventId: `evt-${messageId}`,
+        postId: messageId,
+        body,
+        issuedAt: Date.now(),
+      })
+      dispatch.stores(payload)
+      pane.broker.deliverRelay(SESSION, { ...peerMessage("shell-text"), payload })
+      await waitFor(
+        async () => pane.inboxLines.length > 0 || dispatch.replies.length > 0,
+        "the pane inbox input or a command answer",
+        output,
+      )
+      expect(existsSync(marker)).toBe(false)
+      expect(dispatch.accepts).toEqual([`${messageId}#1`])
+      expect(dispatch.replies).toEqual([])
+      expect(pane.inboxLines.map(({ content }) => content)).toEqual([body])
+    } finally {
+      service.stop(true)
+      await pane.close()
+    }
+  })
+}

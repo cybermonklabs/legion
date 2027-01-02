@@ -36,7 +36,9 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -47,8 +49,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -58,6 +58,7 @@ import type { BriefCounts } from "../IssueThreeThings";
 import type { OutlineRequest } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
+import { NoTooltips } from "../NoTooltips";
 import { TWO_THREADS } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
@@ -320,7 +321,7 @@ function drawBody(
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
-  const view = render(page(true));
+  const view = render(page(true), { wrapper: NoTooltips });
   return {
     client,
     read,

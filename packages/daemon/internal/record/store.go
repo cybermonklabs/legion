@@ -701,12 +701,9 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		order by head.state_seq limit 1) outbox
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
-// claimRowSQL takes the row's lease and writes, once, when the outbox first took it to run it. A
-// row that already has attempts and no first attempt recorded made that attempt before this column
-// existed, so the claim leaves it null rather than stamping its own time over a moment that was
-// earlier: a reader of the bound falls back to created_at for such a row.
-var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8,
-		first_attempt_at = coalesce(outbox.first_attempt_at, case when outbox.attempts = 0 then $1 end)
+// claimRowSQL takes the row's lease. It writes no first attempt: a claim asks no one, and the first
+// publish of the row writes that (StampFirstAttempt).
+var claimRowSQL builtSQL = `update outbox set lease_token = $7, lease_until = $8
 		where outbox.id = $6 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 

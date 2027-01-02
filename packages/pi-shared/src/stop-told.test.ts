@@ -625,6 +625,17 @@ test("a withdrawn attempt that was sent again is told as withdrawn, whatever bec
   }
 });
 
+test("a saved withdrawal reads the attempt of its own target where the post was edited to name the session twice", async () => {
+  const other = { target: "role:reviewer", session_id: SESSION, attempt: 1, withdrawn_at: AT };
+  const own = { target: `session:${SESSION}`, attempt: 1, accepted_at: AT };
+  const run = start(completions({ outcome: withdrawn }), () =>
+    thread(other, "Ship it?", [own, { target: "role:reviewer", attempt: 2, accepted_at: AT }])
+  );
+  await run.settle();
+  expect(run.notices).toEqual([STOP_NOT_SAVED]);
+  expect(run.saved).toEqual(["stop-not-known"]);
+});
+
 test("a withdrawn attempt that was sent again and has ended at Dispatch is told nothing more", async () => {
   for (const shown of [
     { state: "failed", accepted_at: AT, error: STOP_WITHDREW },

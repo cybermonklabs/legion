@@ -14,8 +14,8 @@ import { api } from "../api/client";
 import { repoParams, storedRepoParams } from "../api/paths";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { ArchitectureSourcesSection } from "../features/settings/ArchitectureSourcesSection";
-import { NOT_OWNER_NAME } from "../features/settings/classes";
 import { ProjectsSection } from "../features/settings/ProjectsSection";
+import { NOT_OWNER_NAME } from "../theme/settings-classes";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

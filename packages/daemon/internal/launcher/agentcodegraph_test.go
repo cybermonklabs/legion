@@ -75,7 +75,7 @@ func TestTheCodeGraphIndexIsBuiltBesideTheAgentAndEndsWithIt(t *testing.T) {
 				t.Fatalf("the start of the agent run: %q; the launcher's log:\n%s", result.Error, a.log.String())
 			}
 			conversation := a.conversation(t)
-			if asked, want := buildAsked(t, a.work), "worker-shim host warm-codegraph-pod-run "+a.work+" "+runName(tc.role, generation); asked != want {
+			if asked, want := buildAsked(t, a.work), "pane-host warm-codegraph-pod-run "+a.work+" "+runName(tc.role, generation); asked != want {
 				t.Errorf("the launcher asked for the index with %q, want %q", asked, want)
 			}
 			if answer, ok := a.prompt(t, generation, conversation, "say what you are").(launcherwire.TurnStarted); !ok {
@@ -255,7 +255,7 @@ func TestTheMemoryGuardMayEndTheBuildOfALauncherCommandAndNotTheCommand(t *testi
 	pod.add(
 		guardProcess{pid: agentInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", "tester"}, ns: testerNamespace},
 		guardProcess{pid: commandInit, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--" + OwnHomeFlag, "--role", "tester"}, ns: namespace},
-		guardProcess{pid: command, ppid: commandInit, exe: exe, args: []string{exe, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, "/legion/workspaces/legion-209"}, ns: namespace},
+		guardProcess{pid: command, ppid: commandInit, exe: exe, args: []string{exe, paneHostArgument, shimwire.OpWarmCodegraphPodRun, "/legion/workspaces/legion-209"}, ns: namespace},
 		guardProcess{pid: build, ppid: command, exe: node, args: []string{node, "/opt/codegraph/lib/dist/bin/codegraph.js", "init"}, ns: namespace, anon: 900 * guardMiB},
 		guardProcess{pid: git, ppid: build, exe: "/usr/bin/git", args: []string{"git", "ls-files"}, ns: namespace},
 	)

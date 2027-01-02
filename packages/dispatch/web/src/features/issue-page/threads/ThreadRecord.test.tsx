@@ -1256,8 +1256,13 @@ describe("a mention that could not be delivered", () => {
       const window = stubWindow(1440);
       answerThreads(pages);
       answerRequests(
-        http.get("/api/v1/agents/known", () =>
-          Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+        http.get("/api/v2/known-sessions", () =>
+          Response.json({
+            items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+            limit: 100,
+            offset: 0,
+            total: 1,
+          })
         )
       );
       const drawn = drawThreads(threadsAt(root));
@@ -1324,8 +1329,13 @@ describe("a mention that could not be delivered", () => {
         }),
       });
       answerRequests(
-        http.get("/api/v1/agents/known", () =>
-          Response.json({ sessions: [{ session_id: MARLIN.session, title: MARLIN.title }] })
+        http.get("/api/v2/known-sessions", () =>
+          Response.json({
+            items: [{ session_id: MARLIN.session, title: MARLIN.title }],
+            limit: 100,
+            offset: 0,
+            total: 1,
+          })
         )
       );
       const drawn = drawThreads(threadsAt(REMARK.comment.id));

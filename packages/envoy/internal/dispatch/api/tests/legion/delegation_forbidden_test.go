@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -238,7 +238,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated body parties")
-		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 		mentionRows := func(t *testing.T, id string) int {
 			t.Helper()
 			var rows int
@@ -308,10 +308,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		listener := apitest.NewRoleRouteListener(t)
 		rig := testserver.NewDelegationAPIRigWithRoles(t, listener)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated role reply authorization")
-		holder := delegationSecondSubject(t, rig, "acme-other-role-holder", ciphertest.DelegationAccount)
-		if holder.Person != rig.Person {
-			t.Fatalf("role holder owner = %q; want the subject's owner %q", holder.Person, rig.Person)
-		}
+		holder := rig.ActingFor(cipherfake.Token{Session: "acme-other-role-holder", Person: rig.Person})
 		const role = "acme-delegation-reviewer"
 		listener.Claim(role, holder.Subject, true)
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {

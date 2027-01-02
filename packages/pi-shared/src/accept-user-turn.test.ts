@@ -577,7 +577,7 @@ describe("a person's direct post", () => {
       Array.from({ length: 4 }, () => `PUT /api/v2/comments/${MESSAGE}/deliveries/1/state`)
     );
     expect(waits).toEqual([1_250, 2_500, 5_000]);
-    expect(USER_TURN_ACCEPT_TIMEOUT_MS).toEqual({ message: 10_000, comment: 18_750 });
+    expect(USER_TURN_ACCEPT_TIMEOUT_MS).toEqual({ comment: 18_750 });
   });
 
   // If this test fails because it is brittle, delete it.
