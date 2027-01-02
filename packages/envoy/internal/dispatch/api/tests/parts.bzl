@@ -411,6 +411,15 @@ _PARTS = {
             "git",
         ],
     ),
+    "failed_history_producer_test": _part(
+        ["failed_history_producer"],
+        check = _SKIPS_CHECK,
+        env = {"LEGION_TEST_FAILED_HISTORY_ARTIFACTS": "$${TMPDIR}"},
+        tools = [
+            "failed_history_producer",
+            "jj",
+        ],
+    ),
     "hidden_full_answers_test": _part(
         ["hidden_full_answers"],
         check = _SKIPS_CHECK,
@@ -826,8 +835,6 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
-            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
-            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
