@@ -37,7 +37,7 @@ const NAMED_ICON_ROWS = [
     ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right", "chevron-up"],
   ],
   ["icons-solid", ["dots", "funnel", "info", "sliders", "triangle-right", "triangle-down"]],
-  ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
+  ["icons-signs", ["check", "check-box", "clock-paused", "pencil", "square-plus", "warning"]],
   ["icons-marks", ["arrow-left", "arrow-up-right", "calendar", "grip", "rows", "shift"]],
   ["icons-places", ["inbox", "agents", "priorities", "project", "settings"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];

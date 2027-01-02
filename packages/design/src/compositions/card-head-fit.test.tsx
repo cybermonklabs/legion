@@ -14,7 +14,7 @@ function drawnIn(room: number, title: string): string {
     font: "",
     measureText: (words: string) => ({ width: words.length * UNIT }),
   })) as unknown as HTMLCanvasElement["getContext"]);
-  const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     () => new DOMRect(0, 0, room, 20)
   );
   try {
