@@ -83,7 +83,7 @@ Read the kept role lanes separately if the listener reports a deferred role copy
 An absent metric sample or an unreadable queue means the backlog is unknown.
 
 1. Apply the compatible schema and stream configuration before starting new writers.
-   Verify the notification stream supports atomic publication on its leader.
+   Verify that `allow_atomic` stays false on `ENVOY_NOTIFICATIONS`: the stream takes no atomic batches.
 2. Establish the floor with a complete list of writer identities and immutable running image digests.
    List Kubernetes contexts with `kubectl config get-contexts -o name`.
    For each deployment's contexts, use `kubectl --context <context> -n <namespace> get deployment,replicaset,pod,job,cronjob -o json` to read the workload specs, current pod `status.containerStatuses[].imageID` and configured service accounts.
@@ -117,7 +117,7 @@ An absent metric sample or an unreadable queue means the backlog is unknown.
    Unset the hold setting in a later worker rollout once the listener is serving.
    Prove a guarded routine copy reaches an eligible ordinary session and a deliberately addressed message still reaches a controller.
 4. Re-read the pending counts and age while the new worker drains the lanes.
-   If gate errors persist, check worker startup, role-writer authority and atomic stream permissions before retrying.
+   If gate errors persist, check worker startup, role-writer authority and stream permissions before retrying.
    Keep pending rows and parked copies in custody while correcting the failure.
 
 Delivery intents stop retrying at 24 hours and then record failure.

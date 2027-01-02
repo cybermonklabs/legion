@@ -868,28 +868,33 @@ func storeArchitectFixtureWithoutEpoch(t *testing.T, client *bus.Client, gate *d
 	duplicate := fmt.Sprintf("%s%x", bus.ControllerDeliveryDuplicates, sha256.Sum256(key))
 	body, err := json.Marshal(item)
 	require.NoError(t, err)
-	commit := []*natsgo.Msg{
-		{Subject: bus.ControllerDeliveryPermits + permit.ID, Data: []byte(bus.DeliveryPermitCommitted), Header: natsgo.Header{
-			natsgo.ExpectedLastSubjSeqHdr: {strconv.FormatUint(permit.Sequence, 10)},
-		}},
-		{Subject: duplicate, Data: []byte(permit.ID), Header: natsgo.Header{natsgo.ExpectedLastSubjSeqHdr: {"0"}}},
-		{Subject: item.Topic, Data: body, Header: natsgo.Header{natsgo.MsgIdHdr: {msgID}, "Nats-Batch-Commit": {"1"}}},
-	}
-	var ack natsgo.PubAck
-	for i, msg := range commit {
+	// The writes of a permit's commit, one at a time: the marker, the seal, the effect held to the
+	// seal, and the committed record that names the effect.
+	permitSubject := bus.ControllerDeliveryPermits + permit.ID
+	write := func(msg *natsgo.Msg) natsgo.PubAck {
 		msg.Header.Set(natsgo.ExpectedStreamHdr, bus.Stream)
-		msg.Header.Set("Nats-Batch-Id", permit.ID)
-		msg.Header.Set("Nats-Batch-Sequence", strconv.Itoa(i+1))
 		answer, err := client.Conn.RequestMsgWithContext(ctx, msg)
 		require.NoError(t, err)
-		if i < len(commit)-1 {
-			require.Empty(t, answer.Data, "JetStream must stage this witness without settling the batch")
-		} else {
-			require.NoError(t, json.Unmarshal(answer.Data, &ack))
-			require.Equal(t, bus.Stream, ack.Stream, "raw broker acknowledgement: %s", answer.Data)
-			require.Greater(t, ack.Sequence, permit.Sequence)
-		}
+		var ack natsgo.PubAck
+		require.NoError(t, json.Unmarshal(answer.Data, &ack))
+		require.Equal(t, bus.Stream, ack.Stream, "raw broker acknowledgement: %s", answer.Data)
+		return ack
 	}
+	write(&natsgo.Msg{Subject: duplicate, Data: []byte(permit.ID), Header: natsgo.Header{natsgo.ExpectedLastSubjSeqHdr: {"0"}}})
+	seal := write(&natsgo.Msg{Subject: permitSubject, Data: []byte("sealed"), Header: natsgo.Header{
+		natsgo.ExpectedLastSubjSeqHdr:   {strconv.FormatUint(permit.Sequence, 10)},
+		"Envoy-Delivery-Effect-Subject": {item.Topic},
+	}})
+	ack := write(&natsgo.Msg{Subject: item.Topic, Data: body, Header: natsgo.Header{
+		natsgo.MsgIdHdr:                               {msgID},
+		natsgo.ExpectedLastSubjSeqHdr:                 {strconv.FormatUint(seal.Sequence, 10)},
+		"Nats-Expected-Last-Subject-Sequence-Subject": {permitSubject},
+	}})
+	require.Greater(t, ack.Sequence, permit.Sequence)
+	write(&natsgo.Msg{Subject: permitSubject, Data: []byte(bus.DeliveryPermitCommitted), Header: natsgo.Header{
+		natsgo.ExpectedLastSubjSeqHdr:    {strconv.FormatUint(seal.Sequence, 10)},
+		"Envoy-Delivery-Effect-Sequence": {strconv.FormatUint(ack.Sequence, 10)},
+	}})
 	require.NoError(t, gate.FinishReservation(ctx, permit, bus.DeliveryPermitCommitted))
 	return ack.Sequence
 }

@@ -106,41 +106,45 @@ func (c *Client) ReadControllerArchitectCopy(ctx context.Context, request Contro
 	if err != nil || epoch == 0 || epoch > math.MaxInt64 || strconv.FormatUint(epoch, 10) != epochText || header.Get(nats.MsgIdHdr) != stored.MsgID {
 		return proof, errors.New("the architect copy has no valid delivery epoch or message ID")
 	}
+	permitSubject := header.Get(expectedLastSubjectSequenceSubject)
+	permitID, held := strings.CutPrefix(permitSubject, ControllerDeliveryPermits)
+	if !held || !ConcreteSubject(permitID) || strings.Contains(permitID, ".") {
+		return proof, errors.New("the architect copy was not stored under a delivery permit")
+	}
+	sealSequence, err := strconv.ParseUint(header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
+	if err != nil || sealSequence == 0 || sealSequence >= request.Sequence {
+		return proof, errors.New("the architect copy names no seal of its delivery permit")
+	}
 	duplicate := automaticDeliveryDuplicate(request.SessionID, nats.Msg{Subject: subject, Header: header})
-	witness, err := c.NextStoredMessage(ctx, duplicate, request.Sequence-1)
+	marker, err := c.LastStoredMessage(ctx, duplicate)
 	if err != nil {
 		return proof, fmt.Errorf("read the architect copy's duplicate witness: %w", err)
 	}
-	if witness.Sequence != request.Sequence-1 {
-		return proof, errors.New("the architect copy's duplicate witness is missing")
+	if string(marker.Data) != permitID || marker.Sequence >= sealSequence {
+		return proof, errors.New("the architect copy and its duplicate witness do not belong to the same permit")
 	}
-	permitID := string(witness.Data)
-	if !ConcreteSubject(permitID) || strings.Contains(permitID, ".") {
-		return proof, errors.New("the architect copy's witness contains an invalid permit")
-	}
-	witnessHeader, err := nats.DecodeHeadersMsg(witness.HeaderBlock)
+	seal, err := c.NextStoredMessage(ctx, permitSubject, sealSequence)
 	if err != nil {
-		return proof, fmt.Errorf("decode the architect copy's duplicate witness: %w", err)
+		return proof, fmt.Errorf("read the architect copy's permit seal: %w", err)
 	}
-	if header.Get(batchID) != permitID || header.Get(batchSequence) != "3" || header.Get(batchCommit) != "1" ||
-		witnessHeader.Get(batchID) != permitID || witnessHeader.Get(batchSequence) != "2" {
-		return proof, errors.New("the architect copy and its duplicate witness do not belong to the same commit")
+	sealHeader, err := nats.DecodeHeadersMsg(seal.HeaderBlock)
+	if err != nil {
+		return proof, fmt.Errorf("decode the architect copy's permit seal: %w", err)
 	}
-	permit, err := c.NextStoredMessage(ctx, ControllerDeliveryPermits+permitID, request.Sequence-2)
+	permitSequence, err := strconv.ParseUint(sealHeader.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
+	if seal.Sequence != sealSequence || string(seal.Data) != string(deliveryPermitSealed) || sealHeader.Get(deliveryEffectSubjectHeader) != subject ||
+		err != nil || permitSequence == 0 || permitSequence >= sealSequence {
+		return proof, errors.New("the architect copy's committed permit has no valid reservation")
+	}
+	committed, err := c.LastStoredMessage(ctx, permitSubject)
 	if err != nil {
 		return proof, fmt.Errorf("read the architect copy's committed permit: %w", err)
 	}
-	if permit.Sequence != request.Sequence-2 || string(permit.Data) != string(DeliveryPermitCommitted) {
+	if string(committed.Data) != string(DeliveryPermitCommitted) {
 		return proof, errors.New("the architect copy's committed permit is missing")
 	}
-	permitHeader, err := nats.DecodeHeadersMsg(permit.HeaderBlock)
-	if err != nil {
-		return proof, fmt.Errorf("decode the architect copy's committed permit: %w", err)
-	}
-	permitSequence, err := strconv.ParseUint(permitHeader.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
-	if err != nil || permitSequence == 0 || permitSequence >= permit.Sequence ||
-		permitHeader.Get(batchID) != permitID || permitHeader.Get(batchSequence) != "1" {
-		return proof, errors.New("the architect copy's committed permit has no valid reservation")
+	if effect, err := committedEffectSequence(committed); err != nil || effect != request.Sequence {
+		return proof, errors.New("the architect copy's committed permit names another effect")
 	}
 	stream, err = c.StreamID(ctx)
 	if err != nil || stream != request.StreamID {

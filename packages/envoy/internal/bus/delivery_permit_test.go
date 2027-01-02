@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -16,7 +17,7 @@ import (
 
 func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
 	t.Parallel()
-	for _, change := range []string{"cancel", "delete", "cursor_moved", "no_change"} {
+	for _, change := range []string{"cancel", "delete", "no_change"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := testwait.Context(t)
 			_, uri := testnats.Start(t)
@@ -27,7 +28,7 @@ func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
 			}
 			stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
 				Name: Stream, Subjects: StreamCarriedSubjects(), Storage: jetstream.FileStorage,
-				Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
+				Retention: jetstream.LimitsPolicy,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -64,12 +65,10 @@ func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
 			}
 			answers := make(chan result, 1)
 			go func() {
-				ack, err := client.CommitDeliveryPermit(ctx, permit, nats.Msg{
-					Subject: target, Header: expectLastSubjectSequence(base.Sequence), Data: []byte("complete"),
-				})
+				ack, err := client.CommitDeliveryPermit(ctx, permit, nats.Msg{Subject: target, Data: []byte("complete")})
 				answers <- result{ack, err}
 			}()
-			testwait.Eventually(t, "the staged batch to reach its final broker write", func() bool { return blocked.Sent() == 1 })
+			testwait.Eventually(t, "the sealed permit's effect to reach its broker write", func() bool { return blocked.Sent() == 1 })
 			wantCursor := "claiming"
 			switch change {
 			case "cancel":
@@ -77,16 +76,11 @@ func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
 					t.Fatalf("cancel before commit: %q, %v", result, err)
 				}
 			case "delete":
-				if err := stream.DeleteMsg(ctx, permit.Sequence); err != nil {
+				if err := stream.Purge(ctx, jetstream.WithPurgeSubject(permitSubject)); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := stream.GetLastMsgForSubject(ctx, permitSubject); !errors.Is(err, jetstream.ErrMsgNotFound) {
 					t.Fatalf("the permit has gone, expected verified absence: %v", err)
-				}
-			case "cursor_moved":
-				wantCursor = "different claim"
-				if _, err := reader.PublishCursorAt(ctx, target, []byte(wantCursor), base.Sequence); err != nil {
-					t.Fatal(err)
 				}
 			case "no_change":
 				wantCursor = "complete"
@@ -109,6 +103,39 @@ func TestAReservedNotificationCommitNeedsItsStoredPermit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("an effect with its own sequence condition", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		_, uri := testnats.Start(t)
+		client := serverClient(t, uri)
+		js, err := jetstream.New(client.Connection())
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
+			Name: Stream, Subjects: StreamCarriedSubjects(), Storage: jetstream.MemoryStorage,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := KeptRoleOrdinaryCursorSubject("fenced-ordinary-role")
+		base, err := js.Publish(ctx, target, []byte("claiming"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		permit, err := client.PrepareDeliveryPermit(ctx, "fenced")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.CommitDeliveryPermit(ctx, permit, nats.Msg{
+			Subject: target, Header: expectLastSubjectSequence(base.Sequence), Data: []byte("complete"),
+		}); err == nil {
+			t.Fatal("a commit without the stream's last sequence took an effect with its own sequence condition")
+		}
+		info, err := stream.Info(ctx)
+		if err != nil || info.State.LastSeq != permit.Sequence {
+			t.Fatalf("the refused commit wrote to the stream: %+v, %v", info, err)
+		}
+	})
 }
 
 func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
@@ -124,7 +151,6 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 	}
 	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
 		Name: Stream, Subjects: StreamCarriedSubjects(), Storage: jetstream.MemoryStorage,
-		AllowAtomicPublish: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -208,20 +234,26 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 				t.Errorf("attempt %d, item %d: got %v, want %v", attempt, i, got, want)
 			}
 		}
-		outcome := testwait.Receive(t, "the mixed batch outcome", sends.Outcome)
-		if outcome.Sent != 3 || outcome.Stored != 1 {
-			t.Errorf("attempt %d: got %+v, want three handoffs and one accepted item before the first suppression", attempt, outcome)
+		// The second attempt finds each marker of the first, whose permit committed, so it hands
+		// no effect to NATS.
+		wantSent := 3
+		if attempt == 2 {
+			wantSent = 0
 		}
-		reserved := testwait.Receive(t, "one reservation request for the four recipients", reservations)
-		finished := testwait.Receive(t, "one finish request for the admitted recipients", settlements)
-		if len(reserved.Reservations) != 4 || len(finished.Results) != 2 {
-			t.Fatalf("attempt %d: got %d reservations and %d results, want 4 and 2", attempt, len(reserved.Reservations), len(finished.Results))
+		outcome := testwait.Receive(t, "the mixed batch outcome", sends.Outcome)
+		if outcome.Sent != wantSent || outcome.Stored != 1 {
+			t.Errorf("attempt %d: got %+v, want %d handoffs and one accepted item before the first suppression", attempt, outcome, wantSent)
+		}
+		reserved := testwait.Receive(t, "one reservation request for the five effects", reservations)
+		finished := testwait.Receive(t, "one finish request for the admitted effects", settlements)
+		if len(reserved.Reservations) != 5 || len(finished.Results) != 3 {
+			t.Fatalf("attempt %d: got %d reservations and %d results, want 5 and 3", attempt, len(reserved.Reservations), len(finished.Results))
 		}
 		wantResult := DeliveryPermitCommitted
 		if attempt == 2 {
 			wantResult = DeliveryPermitCanceled
 		}
-		for i, pos := range []int{0, 3} {
+		for i, pos := range []int{0, 3, 4} {
 			if got := finished.Results[i]; got.Permit != reserved.Reservations[pos].Permit || got.Result != wantResult {
 				t.Errorf("attempt %d: finish result %d = %+v, want %s for reservation %d", attempt, i, got, wantResult, pos)
 			}
@@ -262,31 +294,37 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 	sends := sender.PublishAutomaticBatchUntil(ctx, []AutomaticDeliveryBatchItem{
 		item("ses_reader", "race-first"), item("ses_reader", "race-last"),
 	}, nil)
-	testwait.Receive(t, "the atomic commit frame held after the first effect was staged", held.Held())
-	reserved := testwait.Receive(t, "the broker permit bound for the two effects", reservations)
-	if len(reserved.Reservations) != 1 {
-		t.Fatalf("got %d reservations for one recipient", len(reserved.Reservations))
+	testwait.Receive(t, "the second effect held after the first was stored", held.Held())
+	reserved := testwait.Receive(t, "the broker permits bound for the two effects", reservations)
+	if len(reserved.Reservations) != 2 {
+		t.Fatalf("got %d reservations for two effects", len(reserved.Reservations))
 	}
-	permit := reserved.Reservations[0].Permit
+	first, permit := reserved.Reservations[0].Permit, reserved.Reservations[1].Permit
 	if result, err := client.ResolveDeliveryPermit(ctx, permit); err != nil || result != DeliveryPermitCanceled {
-		t.Fatalf("cancel the admission while the commit is held: %s, %v", result, err)
+		t.Fatalf("resolve the held effect's permit: %s, %v", result, err)
 	}
 	held.Release()
-	for _, answer := range sends.Answers {
-		if err := testwait.Receive(t, "the atomic batch canceled before commit", answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrBatchStopped) {
-			t.Errorf("canceled copy answered %v, want ErrUnsent and ErrBatchStopped", err)
-		}
+	if err := testwait.Receive(t, "the effect stored before the resolve", sends.Answers[0]); err != nil {
+		t.Errorf("the stored copy answered %v", err)
 	}
-	outcome := testwait.Receive(t, "the canceled batch outcome", sends.Outcome)
-	if outcome.Sent != 2 || outcome.Stored != 0 {
-		t.Errorf("canceled batch = %+v, want two handoffs and no storage", outcome)
+	if err := testwait.Receive(t, "the effect whose permit was canceled", sends.Answers[1]); !errors.Is(err, ErrUnsent) || !errors.Is(err, ErrBatchStopped) {
+		t.Errorf("canceled copy answered %v, want ErrUnsent and ErrBatchStopped", err)
 	}
-	finished := testwait.Receive(t, "the canceled permit's finish request", settlements)
-	if len(finished.Results) != 1 || finished.Results[0] != (ControllerDeliveryFinishRequest{Permit: permit, Result: DeliveryPermitCanceled}) {
-		t.Errorf("finish after the broker canceled the batch = %+v", finished.Results)
+	outcome := testwait.Receive(t, "the partly canceled batch outcome", sends.Outcome)
+	if outcome.Sent != 2 || outcome.Stored != 1 {
+		t.Errorf("partly canceled batch = %+v, want two handoffs and one stored effect", outcome)
 	}
+	finished := testwait.Receive(t, "the two permits' finish request", settlements)
+	if want := []ControllerDeliveryFinishRequest{{Permit: first, Result: DeliveryPermitCommitted}, {Permit: permit, Result: DeliveryPermitCanceled}}; !slices.Equal(finished.Results, want) {
+		t.Errorf("finish after the broker canceled the second effect = %+v, want %+v", finished.Results, want)
+	}
+	raced, err := client.NextStoredMessage(ctx, subject, start)
+	if err != nil || raced.MsgID != "ses_reader-race-first" {
+		t.Fatalf("read the effect stored before the resolve: %+v, %v", raced, err)
+	}
+	start = raced.Sequence + 1
 	if _, err := client.NextStoredMessage(ctx, subject, start); !errors.Is(err, nats.ErrMsgNotFound) {
-		t.Fatalf("read past the original copies after canceling the new batch: %v", err)
+		t.Fatalf("read past the stored effect after canceling the second: %v", err)
 	}
 
 	t.Run("lost reservation reply", func(t *testing.T) {
@@ -345,8 +383,10 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 			if row.stall {
 				suffix = "stalled"
 			}
-			const pendingPermits, commitWitnesses, markersAndEffects = 2, 2, 6
-			commitAck := proxy.WithholdPublishAck(Stream, info.State.LastSeq+pendingPermits+commitWitnesses+markersAndEffects)
+			// Each of the three effects has a pending record, a marker, a seal, the effect and a
+			// committed record: the last of these fifteen writes is a committed record.
+			const effects, writesPerEffect = 3, 5
+			commitAck := proxy.WithholdPublishAck(Stream, info.State.LastSeq+effects*writesPerEffect)
 			defer commitAck.Drop()
 			attempt, cancel := context.WithCancel(ctx)
 			defer cancel()
@@ -356,9 +396,9 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 				item("ses_reader", suffix+"-last"),
 			}, nil)
 			testwait.Receive(t, "JetStream to commit and the proxy to withhold its final reply", commitAck.Held())
-			reserved := testwait.Receive(t, "the two permits bound for the committed batch", reservations)
-			if len(reserved.Reservations) != 2 {
-				t.Fatalf("reserved %d recipients, want two", len(reserved.Reservations))
+			reserved := testwait.Receive(t, "the three permits bound for the committed batch", reservations)
+			if len(reserved.Reservations) != effects {
+				t.Fatalf("reserved %d effects, want %d", len(reserved.Reservations), effects)
 			}
 			for session, expected := range map[string][]string{
 				"ses_reader":       {suffix + "-first", suffix + "-last"},
@@ -377,12 +417,25 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 					t.Fatalf("read past the committed copies at %s: %v", subject, err)
 				}
 			}
-			firstPermit := ControllerDeliveryPermits + reserved.Reservations[0].Permit.ID
+			unconfirmed := -1
+			for i, reservation := range reserved.Reservations {
+				last, err := client.LastStoredMessage(ctx, ControllerDeliveryPermits+reservation.Permit.ID)
+				if err != nil || string(last.Data) != string(DeliveryPermitCommitted) {
+					t.Fatalf("read permit %d's committed record: %+v, %v", i, last, err)
+				}
+				if last.Sequence == info.State.LastSeq+effects*writesPerEffect {
+					unconfirmed = i
+				}
+			}
+			if unconfirmed < 0 {
+				t.Fatal("UNKNOWN: no permit's committed record holds the withheld acknowledgement")
+			}
 			pass := 1
 			if row.stall {
 				pass = 0
 			}
-			unread := proxy.WithholdAfter(storedMessageAPI, firstPermit, pass)
+			// Only the permit whose committed record went unconfirmed is read again.
+			unread := proxy.WithholdAfter(storedMessageAPI, ControllerDeliveryPermits, pass)
 			defer unread.Drop()
 			cancel()
 			if row.stall {
@@ -390,16 +443,16 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 			}
 			for i, answer := range sends.Answers {
 				var want error
-				if row.stall && i != 1 {
+				if row.stall && i == unconfirmed {
 					want = ErrUnacknowledged
 				}
 				if got := testwait.Receive(t, "the stored effect's answer after the lost acknowledgement", answer); !errors.Is(got, want) {
 					t.Fatalf("committed effect %d answered %v, want %v", i, got, want)
 				}
 			}
-			wantStored := 3
+			wantStored := effects
 			if row.stall {
-				wantStored = 0
+				wantStored = unconfirmed
 			}
 			outcome := testwait.Receive(t, "the committed batch outcome", sends.Outcome)
 			if outcome.Sent != 3 || outcome.Stored != wantStored {
@@ -408,7 +461,7 @@ func TestAutomaticDeliveryBatchKeepsOrdinaryCopiesInOrder(t *testing.T) {
 			finished := testwait.Receive(t, "the readable permits' committed settlement", settlements)
 			want := reserved.Reservations
 			if row.stall {
-				want = want[1:]
+				want = slices.Delete(slices.Clone(want), unconfirmed, unconfirmed+1)
 			}
 			if len(finished.Results) != len(want) {
 				t.Fatalf("finished %d permits, want %d", len(finished.Results), len(want))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,7 +36,6 @@ func startAutomaticBatchRig(t *testing.T) *automaticBatchRig {
 	}
 	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{
 		Name: Stream, Subjects: StreamCarriedSubjects(), Storage: jetstream.MemoryStorage,
-		AllowAtomicPublish: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -163,20 +163,21 @@ func TestAWindowsStopDecidesEachAutomaticBatchAnswerNotGivenBeforeIt(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	const pendingPermit, commitWitness, markersAndEffects = 1, 1, 4
-	commitAck := proxy.WithholdPublishAck(Stream, info.State.LastSeq+pendingPermit+commitWitness+markersAndEffects)
+	// Two pending records, two markers and two seals come before the effects; the answer for the
+	// second effect is withheld, so no committed record follows.
+	const pendingPermits, markersAndSeals, effects = 2, 4, 2
+	commitAck := proxy.WithholdPublishAck(Stream, info.State.LastSeq+pendingPermits+markersAndSeals+effects)
 	defer commitAck.Drop()
 	w := sender.WindowUntil(nil)
 	sends := w.PublishAutomaticBatch(ctx, []AutomaticDeliveryBatchItem{
 		automaticCopy("ses_reader", "stop-first"), automaticCopy("ses_reader", "stop-last"),
 	})
-	testwait.Receive(t, "JetStream to commit and the proxy to withhold its answer", commitAck.Held())
-	reserved := testwait.Receive(t, "the reservation of the batch's recipient", rig.reservations)
-	if len(reserved.Reservations) != 1 {
-		t.Fatalf("reserved %d recipients, want one", len(reserved.Reservations))
+	testwait.Receive(t, "JetStream to store the second effect and the proxy to withhold its answer", commitAck.Held())
+	reserved := testwait.Receive(t, "the reservation of the batch's effects", rig.reservations)
+	if len(reserved.Reservations) != 2 {
+		t.Fatalf("reserved %d effects, want two", len(reserved.Reservations))
 	}
-	permit := reserved.Reservations[0].Permit
-	unread := proxy.Withhold(storedMessageAPI, ControllerDeliveryPermits+permit.ID)
+	unread := proxy.Withhold(storedMessageAPI, ControllerDeliveryPermits)
 	defer unread.Drop()
 	testwait.Returns(t, "the window's stop", w.Stop)
 	for i, answer := range sends.Answers {
@@ -190,7 +191,11 @@ func TestAWindowsStopDecidesEachAutomaticBatchAnswerNotGivenBeforeIt(t *testing.
 	testwait.Receive(t, "the recovery's read of the permit, held past the stop", unread.Held())
 	unread.Release()
 	finished := testwait.Receive(t, "the recovery's settlement after the stop", rig.settlements)
-	if want := (ControllerDeliveryFinishRequest{Permit: permit, Result: DeliveryPermitCommitted}); len(finished.Results) != 1 || finished.Results[0] != want {
-		t.Fatalf("the settlement after the stop = %+v, want only %+v", finished.Results, want)
+	want := []ControllerDeliveryFinishRequest{
+		{Permit: reserved.Reservations[0].Permit, Result: DeliveryPermitCommitted},
+		{Permit: reserved.Reservations[1].Permit, Result: DeliveryPermitCommitted},
+	}
+	if !slices.Equal(finished.Results, want) {
+		t.Fatalf("the settlement after the stop = %+v, want %+v", finished.Results, want)
 	}
 }

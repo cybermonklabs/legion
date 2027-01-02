@@ -2838,8 +2838,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only fan-out's storing login (`natsgrant.Fanout`) sets one of the 24 readers back or pulls from it.
   That grant holds no direct get, since a server that is behind can answer one, and no right on a reply prefix but its own.
 
-- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) and the atomic batch setting (`allow_atomic`) of `ENVOY_NOTIFICATIONS` as it reads them right before each write.
-  A start with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` turns `allow_atomic` on (`ensureControllerDeliveryStream`) and leaves the stream's generation stamp as it is: only the writer's own write stamps the generation, so a stream left to the retention durable stays left until that durable exists.
+- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and `allow_atomic` stays false: the stream takes no atomic batches.
+  A controller delivery permit is stored in single writes, each with its expected sequence (`internal/bus/delivery_permit.go`): the duplicate marker, a seal that replaces the pending record, the effect, which the stream stores only while the seal is the last record of the permit's subject, and the committed record that names the effect.
+  A resolve that finds the seal closes it, looks for the effect between the seal and the close, and records committed where it finds it and canceled where not, so a permit ends committed exactly where its effect is stored.
   An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.
   The writer makes that read itself and takes no setting from its caller, because a start can wait for the stream's leader, and a switch of retention reads its durables, between the caller's own read and the write.
   A stream update has no compare-and-swap, so a change that somebody makes between the writer's read and its write can still be undone.

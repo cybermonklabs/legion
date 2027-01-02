@@ -466,7 +466,7 @@ func startGatedOutboxPair(t *testing.T) (*dispatchPair, *sessionRig) {
 	t.Helper()
 	pair := newPair(t)
 	rig := newSessionRig(t, pair.nats)
-	allowAtomicPublish(t, rig.conn)
+	takeNoAtomicBatches(t, rig.conn)
 	pair.start(t, map[string]string{envoybustest.ControllerDeliveryGateEnvVar: "on"})
 	return pair, rig
 }

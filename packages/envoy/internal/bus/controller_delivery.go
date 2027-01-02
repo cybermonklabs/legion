@@ -314,7 +314,7 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 			return StoredAck{}, errors.Join(ErrUnacknowledged, sendErr, err)
 		}
 		if result == DeliveryPermitCommitted {
-			ack, sendErr = c.readCommittedDelivery(record, permit, effect, duplicate != "")
+			ack, sendErr = c.readCommittedDelivery(record, permit, effect)
 		}
 	}
 	if err := c.FinishControllerDelivery(record, permit, result); err != nil {
@@ -324,10 +324,10 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 		sendErr = canceledAfter(sendErr)
 	}
 	if result == DeliveryPermitCanceled && duplicate != "" {
-		previous, err := c.LastStoredMessage(record, duplicate)
-		if err == nil {
-			ack, sendErr = c.readDeliveryEffect(record, previous.Sequence+1, effect, true)
-		} else if !errors.Is(err, nats.ErrMsgNotFound) {
+		sequence, marked, err := c.markedEffect(record, duplicate, permit)
+		if err == nil && marked {
+			ack, sendErr = c.readDeliveryEffect(record, sequence, effect, true)
+		} else if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 			sendErr = errors.Join(ErrUnacknowledged, sendErr, err)
 		} else if storedByAnotherWrite(sendErr) {
 			ack, sendErr = c.readStoredDuplicate(record, session, effect, sendErr)
@@ -375,7 +375,7 @@ func (e *permitCanceledError) Unwrap() []error {
 	return []error{ErrDeliveryPermitLost, e.denied}
 }
 
-func (c *Client) readCommittedDelivery(ctx context.Context, permit DeliveryPermit, effect nats.Msg, hasDuplicateMarker bool) (StoredAck, error) {
+func (c *Client) readCommittedDelivery(ctx context.Context, permit DeliveryPermit, effect nats.Msg) (StoredAck, error) {
 	witness, err := c.LastStoredMessage(ctx, ControllerDeliveryPermits+permit.ID)
 	if err != nil {
 		return StoredAck{}, fmt.Errorf("%w: read committed delivery permit: %w", ErrUnacknowledged, err)
@@ -383,9 +383,9 @@ func (c *Client) readCommittedDelivery(ctx context.Context, permit DeliveryPermi
 	if witness.Sequence <= permit.Sequence || string(witness.Data) != string(DeliveryPermitCommitted) {
 		return StoredAck{}, ErrDeliveryPermitLost
 	}
-	sequence := witness.Sequence + 1
-	if hasDuplicateMarker {
-		sequence++
+	sequence, err := committedEffectSequence(witness)
+	if err != nil {
+		return StoredAck{}, err
 	}
 	return c.readDeliveryEffect(ctx, sequence, effect, false)
 }
@@ -472,13 +472,10 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 	}, forwardDeadline, beforePublish)
 }
 
-const jsAtomicPublishContainsDuplicateMessage = 10201
-
 const automaticDuplicateProbe = ControllerDeliveryDuplicates + "probe"
 
 func storedByAnotherWrite(err error) bool {
-	var apiErr *nats.APIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode == jsAtomicPublishContainsDuplicateMessage
+	return errors.Is(err, errStoredByAnotherWrite)
 }
 
 func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect nats.Msg, refusal error) (StoredAck, error) {
@@ -515,8 +512,8 @@ func (c *Client) admittedOnOtherForm(ctx context.Context, session string, stored
 	}
 	other := effect
 	other.Subject = stored.Subject
-	marker, err := c.LastStoredMessage(ctx, automaticDeliveryDuplicate(session, other))
-	return err == nil && marker.Sequence+1 == stored.Sequence
+	sequence, marked, err := c.markedEffect(ctx, automaticDeliveryDuplicate(session, other), DeliveryPermit{})
+	return err == nil && marked && sequence == stored.Sequence
 }
 
 func otherSessionForm(stored, subject, session string) bool {

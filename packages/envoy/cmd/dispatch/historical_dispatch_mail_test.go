@@ -78,7 +78,7 @@ func setupHistoricalMailTest(t *testing.T, viaProxy bool) historicalMailTestRig 
 	require.NoError(t, err)
 	info, err := stream.Info(ctx)
 	require.NoError(t, err)
-	info.Config.AllowAtomicPublish = true
+	info.Config.AllowAtomicPublish = false
 	stream, err = js.UpdateStream(ctx, info.Config)
 	require.NoError(t, err)
 	name, ok := bus.SessionConsumerName(historicalTestSession)

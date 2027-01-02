@@ -65,7 +65,7 @@ func TestControllerDeliveryService(t *testing.T) {
 	require.NoError(t, err)
 	streamInfo, err := streamHandle.Info(ctx)
 	require.NoError(t, err)
-	streamInfo.Config.AllowAtomicPublish = true
+	streamInfo.Config.AllowAtomicPublish = false
 	_, err = streams.UpdateStream(ctx, streamInfo.Config)
 	require.NoError(t, err)
 	js, err := conn.JetStream()

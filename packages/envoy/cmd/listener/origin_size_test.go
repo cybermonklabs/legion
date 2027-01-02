@@ -74,10 +74,9 @@ func provisionOriginSizeNoticeStream(t *testing.T, url string) {
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
 	_, err = js.CreateStream(testwait.Context(t), jetstream.StreamConfig{
-		Name:               bus.Stream,
-		Subjects:           bus.StreamCarriedSubjects(),
-		Storage:            jetstream.MemoryStorage,
-		AllowAtomicPublish: true,
+		Name:     bus.Stream,
+		Subjects: bus.StreamCarriedSubjects(),
+		Storage:  jetstream.MemoryStorage,
 	})
 	require.NoError(t, err)
 }

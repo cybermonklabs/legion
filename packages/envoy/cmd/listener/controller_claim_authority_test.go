@@ -40,7 +40,7 @@ func testControllerClaimAuthorityRecovery(t *testing.T, renew bool) {
 	require.NoError(t, err)
 	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
 		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.FileStorage,
-		Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
+		Retention: jetstream.LimitsPolicy,
 	})
 	require.NoError(t, err)
 	claims := bustest.OpenTestBucket(t, reader, nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: nats.FileStorage})
@@ -91,7 +91,7 @@ func testControllerClaimAuthorityRecovery(t *testing.T, renew bool) {
 		ack, err := sender.CommitDeliveryPermit(ctx, permit, nats.Msg{Subject: target, Data: []byte("old routine delivery")})
 		delivered <- sendResult{ack: ack, err: err}
 	}()
-	testwait.Eventually(t, "the final atomic publish to wait before reaching JetStream", func() bool { return relay.Sent() == 1 })
+	testwait.Eventually(t, "the effect's write to wait before reaching JetStream", func() bool { return relay.Sent() == 1 })
 
 	fixed := listenerwire.ControllerClaimChange{
 		ID: "pending-claim-from-vanished-writer", Role: role, Key: role, OldHolder: oldHolder, NewHolder: newHolder,

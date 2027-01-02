@@ -48,8 +48,8 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 	require.NoError(t, err)
 	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
 		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.FileStorage,
-		Retention: jetstream.LimitsPolicy, AllowAtomicPublish: true,
-		Metadata: map[string]string{bus.StreamIDMetadataKey: "historical-mail-inventory-fixture"},
+		Retention: jetstream.LimitsPolicy,
+		Metadata:  map[string]string{bus.StreamIDMetadataKey: "historical-mail-inventory-fixture"},
 	})
 	require.NoError(t, err)
 	client := bustest.Client(t, server.AdminURL, answeredClient(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
@@ -504,12 +504,12 @@ func enableRoleFixtureAtomicPublishing(t *testing.T, client *bus.Client) {
 	require.NoError(t, err)
 	current, err := notifications.Info(ctx)
 	require.NoError(t, err)
-	current.Config.AllowAtomicPublish = true
+	current.Config.AllowAtomicPublish = false
 	notifications, err = js.UpdateStream(ctx, current.Config)
 	require.NoError(t, err)
 	current, err = notifications.Info(ctx)
 	require.NoError(t, err)
-	require.True(t, current.Config.AllowAtomicPublish)
+	require.False(t, current.Config.AllowAtomicPublish)
 }
 
 func TestAnUnconfirmedHistoricalKeptClaimDoesNotHoldLaterCustody(t *testing.T) {

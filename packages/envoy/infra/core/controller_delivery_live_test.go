@@ -37,7 +37,7 @@ func TestControllerDeliveryCrossesLiveAccountLayouts(t *testing.T) {
 			require.Equal(t, natslayout.JetStreamAccount, rig.s.account(t, store.Conn))
 			stream, err := rigJetStream(t, store.Conn).CreateStream(ctx, jetstream.StreamConfig{
 				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage,
-				Retention: jetstream.LimitsPolicy, AllowDirect: true, AllowAtomicPublish: true,
+				Retention: jetstream.LimitsPolicy, AllowDirect: true,
 			})
 			require.NoError(t, err)
 
