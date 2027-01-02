@@ -84,6 +84,7 @@ const (
 type programs struct {
 	dir        string
 	cluster    *testnats.Cluster
+	all        rolestoretest.Servers
 	issuer     *oidctest.Issuer
 	key        *oidctest.Key
 	http       *http.Client
@@ -139,6 +140,8 @@ func (p *programs) startAll(t *testing.T) {
 
 func firstServer(servers []string) string { return servers[0] }
 
+func everyServer(servers []string) string { return strings.Join(servers, ",") }
+
 func startHub(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
 	return startHubOn(t, side, hubServers, 1, firstServer)
@@ -160,18 +163,61 @@ func startServers(t *testing.T, count int, keys testnats.CalloutKeys, static tes
 
 func startHubOn(t *testing.T, side roles.GroupSide, count, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
+	p, admin := newPrograms(t)
+	cluster := startServers(t, count, p.hubKeys, admin)
+	p.cluster, p.servers, p.all = cluster, cluster.Servers, cluster
+	p.provisions(t, side, copies, cluster.URLs(), hub)
+	return p
+}
+
+func startHubOfProcesses(t *testing.T) (*programs, testnats.HubProcesses) {
+	t.Helper()
+	p, admin := newPrograms(t)
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "hubprocess", Target: "../../testnats/cmd/hubprocess"})
+	servers := testnats.StartCalloutHubProcesses(t, binary, p.hubKeys, func(_, address string) string { return address }, admin)
+	urls := make([]string, len(servers))
+	for i, server := range servers {
+		urls[i] = server.URL()
+	}
+	p.all = servers
+	p.awaitPlaceForEveryCopy(t, urls[0])
+	p.provisions(t, roles.GroupListener, len(servers), urls, everyServer)
+	return p, servers
+}
+
+func (p *programs) awaitPlaceForEveryCopy(t *testing.T, server string) {
+	t.Helper()
+	admin, err := testnats.ConnectSeed(t, server, p.adminSeed)
+	require.NoError(t, err)
+	defer admin.Close()
+	stream, err := admin.JetStream()
+	require.NoError(t, err)
+	const place = "PLACE_FOR_EVERY_COPY"
+	testwait.Eventually(t, "the servers to take a stream with a copy on each", func() bool {
+		_, err := stream.AddStream(&nats.StreamConfig{Name: place, Subjects: []string{"place.for.every.copy"}, Replicas: p.all.Size()})
+		return err == nil
+	})
+	testwait.Eventually(t, "that stream to be gone", func() bool {
+		err := stream.DeleteStream(place)
+		return err == nil || errors.Is(err, nats.ErrStreamNotFound)
+	})
+}
+
+func newPrograms(t *testing.T) (*programs, testnats.StaticUser) {
+	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
 	p.key = p.issuer.PublishKey(t, "cluster-key")
 	p.hubKeys = testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	cluster := startServers(t, count, p.hubKeys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	servers := make([]string, count)
-	for i, server := range cluster.Servers {
-		servers[i] = server.URL()
-	}
-	p.cluster, p.servers, p.hub, p.adminSeed, p.copies = cluster, cluster.Servers, hub(servers), adminSeed, copies
-	admin, err := testnats.ConnectSeed(t, servers[0], adminSeed)
+	seed, key := testnats.User(t)
+	p.adminSeed = seed
+	return p, testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}}
+}
+
+func (p *programs) provisions(t *testing.T, side roles.GroupSide, copies int, servers []string, hub func(servers []string) string) {
+	t.Helper()
+	p.hub, p.copies = hub(servers), copies
+	admin, err := testnats.ConnectSeed(t, servers[0], p.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	require.NoError(t, bustest.Provision(admin, copies))
@@ -181,11 +227,10 @@ func startHubOn(t *testing.T, side roles.GroupSide, count, copies int, hub func(
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
 	_, err = p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: copies})
 	require.NoError(t, err)
-	rolestoretest.ProvisionMissing(t, cluster, admin)
+	rolestoretest.ProvisionMissing(t, p.all, admin)
 	served, err := contracts.RoleClaimOf(servedRole)
 	require.NoError(t, err)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService, Roles: []string{served.Key}}, roles.Group{Side: side})
-	return p
 }
 
 func program(t *testing.T, name, directory string) string {
@@ -298,7 +343,7 @@ func (p *programs) startListener(t *testing.T, settings ...string) {
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)
 	p.listener.WaitForOutput(t, `"msg":"role pass subscribed"`)
-	p.cluster.AwaitInterest(t, native.RolePassSubject)
+	p.all.AwaitInterest(t, native.RolePassSubject)
 	p.awaitReady(t, "the listener", p.listener.URL)
 }
 

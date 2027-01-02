@@ -61,7 +61,7 @@ func TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer(t *testing.
 
 func startSides(t *testing.T) (*programs, *session) {
 	t.Helper()
-	p := startProgramsOn(t, hubServers, func(servers []string) string { return strings.Join(servers, ",") })
+	p := startProgramsOn(t, hubServers, everyServer)
 	p.awaitEveryCopy(t)
 	return p, p.register(t, "epoch-1")
 }
@@ -255,7 +255,7 @@ func (p *programs) awaitEveryCopy(t *testing.T) {
 	t.Helper()
 	for _, stream := range p.names(t, "STREAM.NAMES") {
 		if stream != bustest.MarkerStream {
-			testnats.AwaitStreamCopies(t, p.stream, stream, len(p.cluster.Servers))
+			testnats.AwaitStreamCopies(t, p.stream, stream, p.all.Size())
 			for _, consumer := range p.names(t, "CONSUMER.NAMES."+stream) {
 				p.awaitCopiesOfConsumer(t, stream, consumer)
 			}
