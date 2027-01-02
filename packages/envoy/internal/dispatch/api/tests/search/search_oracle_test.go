@@ -428,9 +428,9 @@ func searchResultsBuildKind(index int) int {
 
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
-func searchWithoutUnkeptWindows(keep []string) string {
+func searchWindowOwners(items []string) string {
 	owners := []string{}
-	for _, item := range keep {
+	for _, item := range items {
 		switch kind, id, _ := strings.Cut(item, "/"); kind {
 		case "document":
 			owners = append(owners, "'"+id+"'")
@@ -438,8 +438,15 @@ func searchWithoutUnkeptWindows(keep []string) string {
 			owners = append(owners, "'comment/"+id+"'")
 		}
 	}
-	return "delete from embeddings where kind in ('document_block', 'comment_block') and split_part(id, '#', 1) <> all (array[" +
-		strings.Join(owners, ", ") + "]::text[])"
+	return "array[" + strings.Join(owners, ", ") + "]::text[]"
+}
+
+func searchWithoutUnkeptWindows(keep []string) string {
+	return "delete from embeddings where kind in ('document_block', 'comment_block') and split_part(id, '#', 1) <> all (" + searchWindowOwners(keep) + ")"
+}
+
+func searchWithoutWindowsOf(items []string) string {
+	return "delete from embeddings where kind in ('document_block', 'comment_block') and split_part(id, '#', 1) = any (" + searchWindowOwners(items) + ")"
 }
 
 func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) apitest.StatementAnswer {
@@ -473,32 +480,65 @@ type searchReferenceRead struct {
 	statement string
 	arguments []any
 	settings  []string
+	scratch   string
 }
 
-func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) []apitest.StatementAnswer {
+type searchReferenceGroup struct {
+	keep  []string
+	reads []searchReferenceRead
+}
+
+func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, groups []searchReferenceGroup) [][]apitest.StatementAnswer {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the references' transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes, searchWithoutUnkeptWindows(keep)} {
+	var kept []string
+	for _, group := range groups {
+		kept = append(kept, group.keep...)
+	}
+	slices.Sort(kept)
+	kept = slices.Compact(kept)
+	done := scratchTime("refs: drop and delete the unkept of all")
+	for _, statement := range []string{"set local statement_timeout = 0", apitest.SearchWithoutApproximateIndexes, searchWithoutUnkeptWindows(kept)} {
 		if _, err := store.ConnForTest(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	answers := make([]apitest.StatementAnswer, len(reads))
-	for index, read := range reads {
-		savepoint, err := tx.Begin(ctx)
+	done()
+	answers := make([][]apitest.StatementAnswer, len(groups))
+	for at, group := range groups {
+		within, err := tx.Begin(ctx)
 		if err != nil {
-			t.Fatalf("open the savepoint of reference %d: %v", index, err)
+			t.Fatalf("open the savepoint of reference group %d: %v", at, err)
 		}
-		answer := apitest.StatementAnswer{Rows: []string{}}
-		apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
-		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
-			t.Fatalf("end the savepoint of reference %d: %v", index, err)
+		if unkept := slices.DeleteFunc(slices.Clone(kept), func(item string) bool { return slices.Contains(group.keep, item) }); len(unkept) > 0 {
+			done := scratchTime("refs: group delete")
+			if _, err := store.ConnForTest(within).Exec(ctx, searchWithoutWindowsOf(unkept)); err != nil {
+				t.Fatalf("delete the windows reference group %d does not keep: %v", at, err)
+			}
+			done()
 		}
-		answers[index] = answer
+		answers[at] = make([]apitest.StatementAnswer, len(group.reads))
+		for index, read := range group.reads {
+			savepoint, err := within.Begin(ctx)
+			if err != nil {
+				t.Fatalf("open the savepoint of reference %d of group %d: %v", index, at, err)
+			}
+			answer := apitest.StatementAnswer{Rows: []string{}}
+			done := scratchTime("refs: read " + read.scratch)
+			apitest.RunSearchStatementIn(t, ctx, savepoint, read.statement, read.arguments, read.settings, answer.Read)
+			done()
+			if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
+				t.Fatalf("end the savepoint of reference %d of group %d: %v", index, at, err)
+			}
+			answers[at][index] = answer
+		}
+		if err := store.RollbackAndRelease(ctx, within); err != nil {
+			t.Fatalf("end the savepoint of reference group %d: %v", at, err)
+		}
 	}
 	return answers
 }
@@ -643,127 +683,147 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		statement int
 		form
 	}
-	candidates := map[form]apitest.StatementAnswer{}
-	candidatesOf := func(t *testing.T, at form) apitest.StatementAnswer {
-		t.Helper()
-		answer, read := candidates[at]
-		if !read {
-			done := scratchTime("candidates")
-			answer = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(at.project, at.filter))
-			done()
-			candidates[at] = answer
-		}
-		return answer
-	}
-	keptOf := func(t *testing.T, at form) []string {
-		t.Helper()
-		return slices.Sorted(slices.Values(searchKeptByKeywords(candidatesOf(t, at))))
-	}
 	var cases []referenceKey
+	var forms []form
 	for at, statement := range statements {
 		for _, project := range statement.projects {
 			for filter := range filters {
-				cases = append(cases, referenceKey{at, form{project, filter}})
+				key := referenceKey{at, form{project, filter}}
+				cases = append(cases, key)
+				if !slices.Contains(forms, key.form) {
+					forms = append(forms, key.form)
+				}
 			}
 		}
 	}
-	meaning := map[referenceKey]apitest.StatementAnswer{}
-	reference := func(t *testing.T, key referenceKey) apitest.StatementAnswer {
-		t.Helper()
-		if !statements[key.statement].meaning {
-			return candidatesOf(t, key.form)
+	scopeOf := func(project string) string {
+		if project == every {
+			return "every project"
 		}
-		if answer, read := meaning[key]; read {
-			return answer
-		}
-		kept := keptOf(t, key.form)
-		var group []referenceKey
-		var reads []searchReferenceRead
-		for _, other := range cases {
-			statement := statements[other.statement]
-			if !statement.meaning {
-				continue
-			}
-			if _, read := meaning[other]; read || !slices.Equal(keptOf(t, other.form), kept) {
-				continue
-			}
-			through := parametersOf(other.project, other.filter)
-			(*searchkit.SearchParametersLimitForTest(&through)) = 1 << 20
-			group = append(group, other)
-			reads = append(reads, searchReferenceRead{
-				statement: statement.selectText(mainAt4975Statements(mainKindsWithoutMessages((*searchkit.SearchParametersKindsForTest(&through))))),
-				arguments: apitest.MainAt4975Arguments(bindOf(other.statement)(through), true),
-				settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
+		return project
+	}
+	nameOf := func(key referenceKey) string {
+		return fmt.Sprintf("%s, %s, %s", statements[key.statement].name, scopeOf(key.project), filters[key.filter].name)
+	}
+	liveOf := func(key referenceKey) string {
+		parameters := parametersOf(key.project, key.filter)
+		return statements[key.statement].selectText(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&parameters)), oneList))
+	}
+	lists := make([]apitest.StatementAnswer, len(forms))
+	done := scratchTime("phase: keyword lists")
+	if !t.Run("main's keyword lists", func(t *testing.T) {
+		for at, each := range forms {
+			t.Run(fmt.Sprintf("%s, %s", scopeOf(each.project), filters[each.filter].name), func(t *testing.T) {
+				t.Parallel()
+				lists[at] = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(each.project, each.filter))
 			})
 		}
-		done := scratchTime("meaning refs (group)")
-		answers := readMeaningReferences(t, ctx, fixture.database, kept, reads)
-		done()
-		scratchMu.Lock()
-		scratchCounts["meaning refs (reads)"] += len(reads)
-		scratchMu.Unlock()
-		for at, answer := range answers {
-			meaning[group[at]] = answer
-		}
-		answer, read := meaning[key]
-		if !read {
-			t.Fatalf("no read of main's meaning statements answered %+v, so its subtests have no reference", key)
-		}
-		return answer
+	}) {
+		return
 	}
-	for _, key := range cases {
+	done()
+	listOf := func(at form) apitest.StatementAnswer { return lists[slices.Index(forms, at)] }
+	references := make([]apitest.StatementAnswer, len(cases))
+	scratchShort := make([]apitest.StatementAnswer, len(cases))
+	var groups []searchReferenceGroup
+	var grouped [][]int
+	for at, key := range cases {
 		statement := statements[key.statement]
-		scope := "every project"
-		if key.project != every {
-			scope = key.project
+		if !statement.meaning {
+			references[at] = listOf(key.form)
+			continue
 		}
-		settings := settingsOf(key.statement, key.project)
-		bind := bindOf(key.statement)
+		kept := slices.Sorted(slices.Values(searchKeptByKeywords(listOf(key.form))))
+		group := slices.IndexFunc(groups, func(each searchReferenceGroup) bool { return slices.Equal(each.keep, kept) })
+		if group < 0 {
+			group = len(groups)
+			groups = append(groups, searchReferenceGroup{keep: kept})
+			grouped = append(grouped, nil)
+		}
+		for _, limit := range []int{1 << 20, 50 + searchkit.SearchDefaultLimit} {
+			through := parametersOf(key.project, key.filter)
+			(*searchkit.SearchParametersLimitForTest(&through)) = limit
+			name, slot := "full", at
+			if limit != 1<<20 {
+				name, slot = "short", -1-at
+			}
+			groups[group].reads = append(groups[group].reads, searchReferenceRead{
+				statement: statement.selectText(mainAt4975Statements(mainKindsWithoutMessages((*searchkit.SearchParametersKindsForTest(&through))))),
+				arguments: apitest.MainAt4975Arguments(bindOf(key.statement)(through), true),
+				settings:  append(settingsOf(key.statement, key.project), "set local statement_timeout = 0"),
+				scratch:   name,
+			})
+			grouped[group] = append(grouped[group], slot)
+		}
+	}
+	if len(groups) > 0 {
+		done := scratchTime("phase: references")
+		for group, answers := range readMeaningReferences(t, ctx, fixture.database, groups) {
+			for index, answer := range answers {
+				if at := grouped[group][index]; at >= 0 {
+					references[at] = answer
+				} else {
+					scratchShort[-1-at] = answer
+				}
+			}
+		}
+		done()
+		scratchLog("%s groups=%d", t.Name(), len(groups))
+		for at, key := range cases {
+			if !statements[key.statement].meaning {
+				continue
+			}
+			full, short := references[at], scratchShort[at]
+			same := full.Total == short.Total && full.Reachable == short.Reachable && slices.Equal(full.Items[:min(len(full.Items), len(short.Items))], short.Items) && len(short.Items) == min(len(full.Items), 50+searchkit.SearchDefaultLimit)
+			scratchLog("SHORTREF %s same=%v full total=%d reachable=%d items=%d short total=%d reachable=%d items=%d", nameOf(key), same, full.Total, full.Reachable, len(full.Items), short.Total, short.Reachable, len(short.Items))
+		}
+	}
+	type wholeAnswer struct {
+		bind  func(searchkit.SearchParameters) []any
+		added []string
+	}
+	wholes := make([]wholeAnswer, len(cases))
+	done = scratchTime("phase: whole answers")
+	if !t.Run("each form's whole answer", func(t *testing.T) {
+		for at, key := range cases {
+			t.Run(nameOf(key), func(t *testing.T) {
+				t.Parallel()
+				parameters := parametersOf(key.project, key.filter)
+				bind := bindOf(key.statement)
+				read := testserver.Bm25ReadBinding(t, ctx, fixture.database, parameters)
+				whole := parameters
+				(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
+				reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, liveOf(key), read(bind(whole)), settingsOf(key.statement, key.project))
+				requireWholeAnswer(t, reachable)
+				wholes[at] = wholeAnswer{
+					bind:  func(page searchkit.SearchParameters) []any { return read(bind(page)) },
+					added: re9AddedIssues(t, ctx, fixture.database, reachable.Items, references[at].Items, (*searchkit.SearchParametersTextForTest(&parameters))),
+				}
+			})
+		}
+	}) {
+		return
+	}
+	done()
+	scratchLog("%s pages start", t.Name())
+	for at, key := range cases {
+		statement := statements[key.statement]
 		filter := filters[key.filter]
 		parameters := parametersOf(key.project, key.filter)
-		live := statement.selectText(searchkit.SearchKindsStatementsOfForTest((*searchkit.SearchParametersKindsForTest(&parameters)), oneList))
-		var added []string
-		var addedRead bool
+		live, settings := liveOf(key), settingsOf(key.statement, key.project)
 		for _, offset := range offsetsOf(filter) {
-			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, offset %d", nameOf(key), offset), func(t *testing.T) {
+				t.Parallel()
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
-				done := scratchTime("bm25 page")
-				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
-				done()
-				done = scratchTime("reference")
-				original := reference(t, key)
-				done()
-				if !addedRead {
-					whole := parameters
-					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
-					done := scratchTime("whole bm25")
-					wholeArguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole))
-					done()
-					done = scratchTime("whole read")
-					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, wholeArguments, settings)
-					done()
-					requireWholeAnswer(t, reachable)
-					done = scratchTime("re9")
-					added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
-					done()
-					addedRead = true
-				}
-				want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
+				want := references[at].Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
 				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 {
-					done := scratchTime("path")
-					path := testserver.SearchPathOf(t, fixture.database, page)
-					done()
-					if path == searchkit.SearchBM25WideForTest {
+					if testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
 						want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
 					}
 				}
-				done = scratchTime("page read")
-				got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-				done()
-				done = scratchTime("present")
-				testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
-				done()
+				got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, wholes[at].bind(page), settings)
+				testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, wholes[at].added, !statement.meaning)
 				switch filter.total {
 				case totalEvery:
 					matches := int64(searchResultsItems)

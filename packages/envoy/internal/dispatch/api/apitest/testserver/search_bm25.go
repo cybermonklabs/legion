@@ -31,6 +31,14 @@ func PresentSearchArguments(t testing.TB, ctx context.Context, database *store.S
 
 func Bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, arguments []any) []any {
 	t.Helper()
+	return Bm25ReadBinding(t, ctx, database, parameters)(arguments)
+}
+
+// Bm25ReadBinding runs the bm25 read and the capped count of parameters once, and returns what binds
+// them into a statement's arguments. The read takes no offset or limit of the page, so every page of
+// the same search can bind the one read.
+func Bm25ReadBinding(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) func(arguments []any) []any {
+	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
@@ -48,7 +56,9 @@ func Bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	if read, err = searchkit.CountBM25ForTest(ctx, tx, parameters, read); err != nil {
 		t.Fatalf("run the capped count for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
-	return searchkit.SearchBM25StatementArgumentsForTest(arguments, read, true)
+	return func(arguments []any) []any {
+		return searchkit.SearchBM25StatementArgumentsForTest(arguments, read, true)
+	}
 }
 
 func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) []any {
