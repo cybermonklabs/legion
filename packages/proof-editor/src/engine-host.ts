@@ -4,6 +4,7 @@ import { type DocumentJSON, documentFromJSON } from "./document-json.js";
 import { createEngineWriting, type EngineWriting } from "./engine-writing.js";
 import type { HeadlessProofEditor } from "./lib-headless.js";
 import { lineFeedText } from "./line-feeds.js";
+import { withoutUnwrittenMarks } from "./read-back.js";
 
 export type Seat = "line" | "cell" | "item" | "open task" | "done task";
 
@@ -645,7 +646,7 @@ export class EngineHost {
       if (part.inside.block === undefined) return refused("stored");
       if (beginsAnew(text, part.inside)) return refused("first word");
       if (part.inside.nested && text.includes("\n")) return refused("written");
-      const block = documentFromJSON(this.#engine.schema, part.inside.block);
+      const block = withoutUnwrittenMarks(documentFromJSON(this.#engine.schema, part.inside.block));
       inside = this.#stretch(part.inside, block);
       text = held(text, inside);
       const why = yield* this.#refusal(part, inside, block);

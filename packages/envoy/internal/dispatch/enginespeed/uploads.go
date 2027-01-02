@@ -219,6 +219,9 @@ func (s *subject) uploadParts(r reader, text string, letterFrom int, skip string
 		out.whole = why
 		return out
 	}
+	if _, copied := r.(goReader); !copied {
+		c.part("take the marks off", func() { s = s.withoutMarks(places) })
+	}
 	out := uploaded{places: len(places)}
 	type done struct {
 		blocks []*pmdoc.Node
