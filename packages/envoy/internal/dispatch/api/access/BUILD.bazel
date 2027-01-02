@@ -173,7 +173,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/core/checkkit",
-        "//packages/envoy/internal/dispatch/api/core/sightkit",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asks/routes",
