@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// authorizeStoredPlanEdit answers the kept answer of a text edit sent again only to a writer that may still
-// make that edit. It records no session, because the edit was made before.
 func (s *Server) authorizeStoredPlanEdit(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
 	input := core.PlanRecordInput(request.Body.(plans.PlanRecordInput))
 	if input.PreviousVersion == nil {
@@ -110,8 +108,6 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, record)
 }
 
-// planPut is one write of the plan id of issue. Where unchanged is nil, the write takes no text edit, and
-// a task-form write is never answered as unchanged.
 type planPut struct {
 	issue, id string
 	input     core.PlanRecordInput
@@ -579,8 +575,6 @@ func refuseLegacyPlanWrite(ctx context.Context, tx pgx.Tx, writer core.IssueWrit
 	return positionalPlanRefusal(writer, issue, project)
 }
 
-// positionalPlanRefusal is the refusal of a positional plan for an issue whose task workflow selects its
-// plan. The issue's proven daemon sent plan input that cannot apply; any other writer selects no task plan.
 func positionalPlanRefusal(writer core.IssueWriter, issue, project string) error {
 	if !writer.ProvesProjectDaemon(project) {
 		return core.Errorf(apicode.StepWriter, "the issue's proven daemon selects its task plan")
