@@ -585,48 +585,52 @@ func TestReviewAgentHelper(t *testing.T) {
 	if !ok {
 		return
 	}
+	fail := func(err error) {
+		fmt.Fprintf(os.Stderr, "%s error=%v\n", label, err)
+		os.Exit(1)
+	}
 	cwd, err := os.Getwd()
-	fmt.Printf("%s pwd=%s\n", label, cwd)
+	fmt.Fprintf(os.Stderr, "%s pwd=%s\n", label, cwd)
 	if err != nil {
-		fmt.Printf("%s pwd-error=%v\n", label, err)
+		fmt.Fprintf(os.Stderr, "%s pwd-error=%v\n", label, err)
 	}
 	told := os.Getenv("LEGION_WORKSPACE")
-	fmt.Printf("%s workspace=%s\n", label, told)
-	fmt.Printf("%s project-config=%s\n", label, nearestProjectConfig(cwd))
+	fmt.Fprintf(os.Stderr, "%s workspace=%s\n", label, told)
+	fmt.Fprintf(os.Stderr, "%s project-config=%s\n", label, nearestProjectConfig(cwd))
 	if head := os.Getenv(workspace.ReviewHeadEnv); head != "" {
 		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told, head, "notes.txt")
 		if err != nil {
-			t.Fatal(err)
+			fail(err)
 		}
-		fmt.Printf("%s file=%q\n", label, data)
+		fmt.Fprintf(os.Stderr, "%s file=%q\n", label, data)
 	}
 	if base := os.Getenv(workspace.ReviewBaseEnv); base != "" {
 		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told, base, "notes.txt")
 		if err != nil {
-			t.Fatal(err)
+			fail(err)
 		}
-		fmt.Printf("%s base-file=%q\n", label, data)
+		fmt.Fprintf(os.Stderr, "%s base-file=%q\n", label, data)
 	}
 	if ref := os.Getenv(workspace.ReviewBaseRefEnv); ref != "" {
-		fmt.Printf("%s base-ref=%s\n", label, ref)
+		fmt.Fprintf(os.Stderr, "%s base-ref=%s\n", label, ref)
 	}
 	if os.Getenv(workspace.ReviewComparisonEnv) != "" || label == "agent-authenticated-legacy" {
 		diff, err := workspace.ReadWorkerReviewPullDiff(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told,
 			os.Getenv(workspace.ReviewBaseEnv), os.Getenv(workspace.ReviewHeadEnv), "", os.Environ())
 		if err != nil {
-			t.Fatal(err)
+			fail(err)
 		}
-		fmt.Printf("%s comparison-from=%s\n", label, diff.From)
-		fmt.Printf("%s comparison-patch=%q\n", label, diff.Patch)
-		fmt.Printf("%s comparison-content=%t\n", label, strings.Contains(string(diff.Patch), "\n base\n+first\n+finished\n"))
+		fmt.Fprintf(os.Stderr, "%s comparison-from=%s\n", label, diff.From)
+		fmt.Fprintf(os.Stderr, "%s comparison-patch=%q\n", label, diff.Patch)
+		fmt.Fprintf(os.Stderr, "%s comparison-content=%t\n", label, strings.Contains(string(diff.Patch), "\n base\n+first\n+finished\n"))
 	}
 	entries, err := os.ReadDir(reviews)
 	if err != nil {
-		fmt.Printf("%s reviews-error=%v\n", label, err)
+		fmt.Fprintf(os.Stderr, "%s reviews-error=%v\n", label, err)
 	} else {
-		fmt.Printf("%s reviews=%d\n", label, len(entries))
+		fmt.Fprintf(os.Stderr, "%s reviews=%d\n", label, len(entries))
 		if os.WriteFile(filepath.Join(reviews, "planted-by-"+label), []byte("x"), 0o644) == nil {
-			fmt.Printf("%s planted=written\n", label)
+			fmt.Fprintf(os.Stderr, "%s planted=written\n", label)
 		}
 	}
 	os.Exit(0)

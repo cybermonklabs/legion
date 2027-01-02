@@ -499,6 +499,7 @@ func TestAnAnswerOfAnEndedConnectionReachesNoCallOfTheNextOne(t *testing.T) {
 func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)
+	m.cfg.runAgent = runAsAgent
 	m.acknowledged = make(chan struct{})
 	fromLauncher, toLauncher := net.Pipe()
 	defer func() { _, _ = fromLauncher.Close(), toLauncher.Close() }()
@@ -529,7 +530,7 @@ func TestTheEndOfTheConnectionEndsEveryCallOfTheRunner(t *testing.T) {
 	if err := writer.WriteFrame(shimwire.LauncherHelloAck{AgentRuns: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.WriteFrame(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/true"}}); err != nil {
+	if err := writer.WriteFrame(ofCommand(shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/true"}}, filepath.Join(t.TempDir(), "state"))); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the start reaching the launcher's child", held)

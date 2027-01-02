@@ -613,7 +613,7 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 		t.Fatalf("the agent never said its commands were ready; the launcher's log:\n%s", log.String())
 	}
 	childWith := func(parent int, argument string, below bool) int {
-		seen := map[int][]string{}
+		seen := map[int]string{}
 		for parents := []int{parent}; len(parents) > 0; parents = parents[1:] {
 			children, err := procchildren.Of(parents[0])
 			if err != nil && parents[0] != parent {
@@ -627,7 +627,8 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 				if err == nil && slices.Contains(args, argument) {
 					return pid
 				}
-				seen[pid] = args
+				stat, statErr := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+				seen[pid] = fmt.Sprintf("%q (%v), stat %q (%v)", args, err, stat, statErr)
 				if below {
 					parents = append(parents, pid)
 				}
