@@ -73,7 +73,7 @@ func TestARunThatANewerOneReplacedChangesNothing(t *testing.T) {
 
 // A run names its side question on its row only while it holds the row rewriting: the question of
 // a run that a newer one replaced, or of one that wrote its outcome, fails with ErrRunEnded, which
-// rolls the message's transaction back, and changes nothing.
+// rolls the post's transaction back, and changes nothing.
 func TestARunNamesItsQuestionOnlyWhileItHoldsItsRowRewriting(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -115,7 +115,7 @@ func TestARunNamesItsQuestionOnlyWhileItHoldsItsRowRewriting(t *testing.T) {
 	named := func() string {
 		t.Helper()
 		var message *string
-		if err := database.Pool.QueryRow(ctx, `select question_message::text from ask_rewrites where ask_id = $1`, id).Scan(&message); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select question_comment::text from ask_rewrites where ask_id = $1`, id).Scan(&message); err != nil {
 			t.Fatalf("read the run's question: %v", err)
 		}
 		if message == nil {
