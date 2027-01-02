@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, openSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -60,7 +60,46 @@ export async function startBroker(settings: BrokerSettings) {
   const dispatchAtListener = token(settings.dispatch, listenerAudience, "dispatch-listener");
 
   const address = `127.0.0.1:${freePort()}`;
-  const url = `http://${address}`;
+  const registrations = `${directory}/registrations.jsonl`;
+  const refused = new Set<string>();
+  const front = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 255,
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      const body = request.body ? await request.arrayBuffer() : undefined;
+      const registers = request.method === "POST" && pathname === "/v1/oauth/exchange/pod-sessions";
+      const said = registers ? JSON.parse(Buffer.from(body ?? []).toString("utf8") || "{}") : {};
+      const note = (status: number, by: string) =>
+        appendFileSync(
+          registrations,
+          `${JSON.stringify({ at: new Date().toISOString(), session: said.session, thumbprint: said.thumbprint, status, by })}\n`
+        );
+      if (registers && /^keys-.*refused/.test(process.env.CASE_NAME ?? "") && !refused.has(said.session)) {
+        refused.add(said.session);
+        note(503, "the run");
+        return Response.json({ error: "unavailable" }, { status: 503 });
+      }
+      // A case writes this file while it wants each registration refused for good.
+      if (registers && existsSync(`${directory}/refuses-registrations`)) {
+        note(403, "the run");
+        return Response.json({ error: "access_denied" }, { status: 403 });
+      }
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      headers.delete("accept-encoding");
+      const answer = await fetch(`http://${address}${pathname}${search}`, {
+        method: request.method,
+        headers,
+        body,
+        redirect: "manual",
+      });
+      if (registers) note(answer.status, "the broker");
+      return new Response(answer.body, { status: answer.status, headers: answer.headers });
+    },
+  });
+  const url = `http://127.0.0.1:${front.port}`;
   const daemon = subject(settings.daemon);
   const workers = subject(settings.workers);
   const controller = settings.controllerPod ?? `legion-${project.toLowerCase()}-controller`;
