@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -53,11 +54,7 @@ func (s *Server) GetArtifactText(w http.ResponseWriter, r *http.Request) {
 	s.WriteArtifactText(w, r, func(err error) error { return err })
 }
 
-type OutsideSchemaText struct {
-	Code        string `json:"code"`
-	DeleteCount *int64 `json:"delete_count"`
-	Error       string `json:"error"`
-}
+type OutsideSchemaText = documents.OutsideSchemaText
 
 func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFound func(error) error) {
 	withBlocks := r.URL.Query().Get("blocks") == "true"
@@ -97,27 +94,35 @@ func (s *Server) WriteArtifactText(w http.ResponseWriter, r *http.Request, notFo
 }
 
 func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, outside *core.OutsideSchemaDocument, notFound func(error) error) {
-	deletes := outside.DeleteCount
-	if deletes == nil {
-		var err error
-		if deletes, err = s.documentDeleteCount(r.Context(), outside.ArtifactID); err != nil {
-			s.WriteHandlerError(w, r, notFound(err))
-			return
-		}
+	body, err := s.outsideSchemaText(r.Context(), outside)
+	if err != nil {
+		s.WriteHandlerError(w, r, notFound(err))
+		return
 	}
 	core.WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
-		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
+		body.Code = name
+		return body
 	})
 	s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside.Cause)
 }
 
+func (s *Server) outsideSchemaText(ctx context.Context, outside *core.OutsideSchemaDocument) (OutsideSchemaText, error) {
+	body := OutsideSchemaText{DeleteCount: outside.DeleteCount, Error: outside.Error()}
+	if body.DeleteCount != nil {
+		return body, nil
+	}
+	var err error
+	body.DeleteCount, err = s.documentDeleteCount(ctx, outside.ArtifactID)
+	return body, err
+}
+
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (documentkit.ArtifactText, error) {
-	return documentkit.Of(s.Server).DocumentText(r.Context(), artifactID, "", withBlocks, !documentkit.ReadsAsks(r))
+	return documentkit.Of(s.Server).DocumentText(r.Context(), artifactID, "", withBlocks, !documentkit.ReadsAsks(r.Header))
 }
 
 func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
 	var deletes int64
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
+	if err := s.StoreOf(ctx).Pool.QueryRow(ctx, `
 		select coalesce(d.delete_count, 0) from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.id = $1
 	`, artifactID).Scan(&deletes); err != nil {
 		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
