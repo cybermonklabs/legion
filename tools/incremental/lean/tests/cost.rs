@@ -654,6 +654,181 @@ fn what_a_module_declares_is_read_again_where_another_result_comes_later_in_the_
     }
 }
 
+/// The lines of the source of a module that imports these.
+fn lines(header: &str, imports: &[&str], more: &str) -> String {
+    format!("{header}{}{more}", imports.iter().map(|name| format!("import {name}\n")).collect::<String>())
+}
+
+/// Two modules below declare one name. A file without the `module` header can not import both, and one with it can where it sees
+/// neither name. So what counts below a module is another thing once it loses the header, over the same modules.
+#[test]
+fn a_module_that_loses_its_header_is_held_against_what_is_below_it_anew() {
+    let project = Project::new("header-goes", "-- one\n", 4);
+    let has = |header: &str| project.write("Use.M3", &lines(header, &["Use.M0", "Use.M1"], ""));
+    project.write("Use.M0", "module\n-- declares name\n");
+    project.write("Use.M1", "module\n");
+    project.write("Use.M2", "module\n");
+    has("");
+    assert_eq!(project.run().0.len(), 4);
+    has("module\n");
+    assert_eq!(names(&project.run().0), ["Use.M3"]);
+    project.write("Use.M1", "module\n-- declares name\n");
+    project.run();
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    has("");
+    assert_eq!(names(&project.run().0), ["Use.M3"], "its old result is from before the two declared one name");
+    assert_eq!(project.run().0, BTreeMap::new(), "nothing changed again");
+}
+
+/// A module below reads the clock by a function that does not report it. That counts for a module that may be strict alone.
+#[test]
+fn a_module_that_is_strict_or_not_is_held_against_what_is_below_it_anew() {
+    let project = Project::new("strict", "-- one\n", 4);
+    let is = |more: &str| project.write("Use.M3", &lines("", &["Use.M0"], more));
+    let (plain, strict) = ("", "set_option usage.strict true\n");
+    let quiet = || assert_eq!(project.run().0, BTreeMap::new(), "nothing changed");
+    project.write("Use.M0", "-- two\n");
+    is(strict);
+    assert_eq!(project.run().0.len(), 5);
+    is(plain);
+    assert_eq!(names(&project.run().0), ["Use.M3"]);
+    project.write("Use.M0", "-- reads the clock\n");
+    assert_eq!(names(&project.run().0), ["Use.M0"], "it is no matter for one that is not strict");
+    quiet();
+    is(strict);
+    assert_eq!(names(&project.run().0), ["Use.M3"], "its old result is from before the one below read the clock");
+    quiet();
+    is(plain);
+    assert_eq!(project.run().0, BTreeMap::new(), "its result of before holds");
+    quiet();
+}
+
+/// What the store remembers of answers, and no result: what the plug-in said and on what that rests, where two records differ, and
+/// which records were held against which modules.
+const REMEMBERED: [&str; 5] = ["layers", "differs-", "keeps-", "refused-", "stamps"];
+
+/// Forgets all that the store remembers of answers. Gives how many files that was.
+fn forget(project: &Project) -> usize {
+    let there = fs::read_dir(project.0.join("store")).unwrap().map(|file| file.unwrap().path());
+    let is_of = |path: &PathBuf| {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        REMEMBERED.iter().any(|one| name.starts_with(one))
+    };
+    let all: Vec<PathBuf> = there.filter(is_of).collect();
+    for path in &all {
+        if path.is_dir() { fs::remove_dir_all(path).unwrap() } else { fs::remove_file(path).unwrap() }
+    }
+    all.len()
+}
+
+/// What became of each module in the last build, and why, without the paths and the records, which are others in each project.
+fn decided(project: &Project) -> BTreeMap<String, String> {
+    let text = fs::read_to_string(project.0.join("decisions")).unwrap();
+    let rows = text.lines().skip(1).map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let why = |row: &Value| row["why"]["changed"]["question"].to_string();
+    rows.map(|row| (row["unit"].as_str().unwrap().to_owned(), format!("{}, {}", row["is"], why(&row)))).collect()
+}
+
+/// What the source of a module has beside its imports, of which an edit changes one.
+#[derive(Clone, Default)]
+struct Source {
+    has_header: bool,
+    is_strict: bool,
+    /// The place of its line in [`OWN`].
+    own: usize,
+    /// The modules that it imports, as bits.
+    below: usize,
+}
+
+/// The line that a module has of its own. Those that matter to who imports it come more often.
+const OWN: [&str; 6] =
+    ["", "-- declares name\n", "-- reads the clock\n", "-- declares name\n", "-- not all\n", "-- looks for item\n"];
+
+impl Source {
+    fn text(&self) -> String {
+        let below: Vec<String> =
+            (0..8).filter(|one| self.below >> one & 1 == 1).map(|one| format!("Use.M{one}")).collect();
+        let below: Vec<&str> = below.iter().map(String::as_str).collect();
+        let strict = if self.is_strict { "set_option usage.strict true\n" } else { "" };
+        lines(if self.has_header { "module\n" } else { "" }, &below, &format!("{}{strict}", OWN[self.own]))
+    }
+}
+
+/// How often modules compiled in such a walk, how often they did not, and how many files the one forgot.
+type Counts = [usize; 3];
+
+/// Random edits, one on top of the other, of two projects that are the same, each built after every one of them: one that
+/// remembers, and one that forgets before each build. They have to decide the same, for the same reasons.
+fn walk(seed: u64) -> Counts {
+    const COUNT: usize = 5;
+    let of = |name: &str| Project::new(&format!("{name}-{seed}"), "-- one\n", COUNT);
+    let [remembers, forgets] = ["remembers", "forgets"].map(of);
+    let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ seed << 7;
+    let mut dice = move |sides: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 33) as usize % sides
+    };
+    // Each imports all before it at first, and an edit changes one thing, so that many leave the list of a module as it is.
+    let mut sources: Vec<Source> = (0..COUNT).map(|at| Source { below: (1 << at) - 1, ..Source::default() }).collect();
+    let mut counts = Counts::default();
+    for step in 0..40 {
+        // A step in four changes no source, and then what is remembered of the step before counts.
+        let at = dice(COUNT);
+        let what = dice(8);
+        match what {
+            0 | 1 => sources[at].has_header ^= true,
+            2 => sources[at].is_strict ^= true,
+            3 | 4 => sources[at].own = dice(OWN.len()),
+            5 if at > 0 => sources[at].below ^= 1 << dice(at),
+            _ => {}
+        }
+        let item = dice(8);
+        let mut all = Vec::new();
+        for project in [&remembers, &forgets] {
+            for (module, source) in sources.iter().enumerate().filter(|(module, _)| step == 0 || *module == at) {
+                project.write(&format!("Use.M{module}"), &source.text());
+            }
+            let file = project.0.join("root/item");
+            match item {
+                0 => fs::write(file, "here").unwrap(),
+                1 => drop(fs::remove_file(file)),
+                _ => {}
+            }
+            if std::ptr::eq(project, &forgets) && step > 0 {
+                counts[2] += forget(project);
+            }
+            let decisions = project.0.join("decisions");
+            let (_, log, _, [_, said]) = project.try_of(&["--decisions", decisions.to_str().unwrap()], &[]);
+            let said = said.replace(&*project.0.to_string_lossy(), "");
+            all.push((log.into_keys().collect::<Vec<_>>(), decided(project), said));
+        }
+        let now: Vec<String> = sources.iter().map(Source::text).collect();
+        let of = |one: usize| (&all[one].0, &all[one].1);
+        assert_eq!(of(0), of(1), "walk {seed}, step {step}: {now:?}\n{}\n{}", all[0].2, all[1].2);
+        counts[0] += all[0].0.len();
+        counts[1] += all[0].1.len() - all[0].0.len();
+    }
+    counts
+}
+
+/// A build that remembers what earlier ones asked decides as one that asks for everything anew, whatever changes between them:
+/// what a module has in its own source, what it imports, what those declare and read, and a file that a compile looked for.
+///
+/// These four walks are some of 24 that were tried, each with 150 steps. In two of them a module loses its header, and in two it
+/// is strict no more, over modules for which that matters, and each finds it within 25 steps where the program forgets that.
+#[test]
+fn what_is_remembered_changes_no_decision() {
+    let counts = std::thread::scope(|scope| {
+        let walks = [2, 14, 16, 22].map(|seed| scope.spawn(move || walk(seed)));
+        walks.map(|walk| walk.join().unwrap())
+    });
+    let [ran, kept, forgotten] = [0, 1, 2].map(|at| counts.iter().map(|one| one[at]).sum::<usize>());
+    println!("{ran} modules compiled, {kept} did not, and {forgotten} files were forgotten");
+    assert!(ran > 100 && kept > 300 && forgotten > 300, "it shows little: {ran}, {kept}, {forgotten}");
+}
+
 /// A project in which no library makes native code starts no C compiler. Where a library does, the C compiler starts, so the
 /// mark that it leaves can be seen.
 #[test]

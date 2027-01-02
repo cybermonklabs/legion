@@ -2,18 +2,22 @@
 """Random edits of the projects of `losses.py`, one on top of the other, each held against a build from nothing.
 
     walks.py --work DIR --toolchain DIR [--lake SETTING...] [--program NAME=COMMAND...] [--control NAME=COMMAND...]
-        [--walks N] [--steps N] [--from N] [--lanes N] [--jobs N] [--wrap COMMAND] [CASE...]
+        [--alike NAME=NAME...] [--walks N] [--steps N] [--from N] [--lanes N] [--jobs N] [--wrap COMMAND] [CASE...]
 
 A walk begins with the project of three cases, of those that are named or of all, built. In each step it makes one change more to
 the sources as they were at first, or takes one of its changes back, so that at most `HELD` hold at once, and builds. So a program
 has results of many states to choose from, some of which failed. A change is one that `losses.drops` makes, or two imports change
-places, a command moves to another module, a number is another one, a definition is made private or protected, an import has
-another form, or a module imports one more of another case. Many of these fail, and then the same modules have to fail as from
+places, a command moves to another module or comes there too, a number is another one, a definition is made private or protected,
+an import has another form, a module gets the `module` header or loses it, or is strict, or it imports one more of another case.
+Many of these fail, and then the same modules have to fail as from
 nothing.
 
 The programs are those of `run_edits.py`. A walk is the same whenever it is made again with its number and the same cases. After a
 step that left something wrong the sources before and after it are in DIR/wrong, and the walk goes on from a build from nothing.
 It fails if that happens to a program that is no control, if a control does not do it, or if no module was kept.
+
+`--alike` names two programs that have to compile the same modules in each step, such as one that remembers what earlier builds
+asked, and one that does not. Where one of them is a control, they have to differ somewhere.
 """
 
 import argparse
@@ -67,10 +71,15 @@ def changes(case):
         after = text[start + len(lost) :][:12]
         yield Change(module, lost + after, after)
         if what.startswith(f"{module} loses") and lost.endswith("\n") and not re.match(r"(public |meta )*import |module\b", lost):
-            for other in imported - {module}:
+            for other in sorted(imported - {module}):
                 if other in texts:
                     yield Change(module, lost, "", other)
+                    yield Change(module, lost, lost, other)
     for module, text in texts.items():
+        begins = text[:24]
+        yield Change(module, begins, begins.removeprefix("module\n") if begins.startswith("module\n") else "module\n" + begins)
+        if block := IMPORTS.search(text):
+            yield Change(module, block[1], block[1] + "\nset_option usage.strict true\n")
         if module in imported:
             for found in re.finditer(r"\b\d+\b", text):
                 yield Change(module, text[found.start() : found.end() + 8], str(int(found[0]) + 4) + text[found.end() : found.end() + 8])
@@ -153,7 +162,7 @@ def walk(lane, number, options, work):
     one = Walk(number, options.steps, options.cases)
     write_to = lambda cases: lambda root: write(cases, root)
     counts = {program.name: {"steps": 0, "ran": 0, "kept": 0, "compared": 0, "failed": 0} for program in lane.programs}
-    wrong, broken, before, failed = [], set(), one.texts(), False
+    wrong, broken, before, failed, unlike = [], set(), one.texts(), False, []
     for program in lane.programs:
         program.clear()
         write(before, program.tree)
@@ -165,6 +174,7 @@ def walk(lane, number, options, work):
         failed = bool(fresh.exit)
         if fresh.stopped():
             return {"walk": number, "unknown": f"step {step}, {one.says()}: from nothing {fresh.stopped()}"}
+        ran, was_broken = {}, set(broken)
         for program in lane.programs:
             if program.name in broken:
                 program.clear()
@@ -177,6 +187,7 @@ def walk(lane, number, options, work):
             differs = {module: sorted(part for part in ours.parts.get(module, {}).keys() | fresh.parts.get(module, {}).keys()
                                       if ours.parts.get(module, {}).get(part) != fresh.parts.get(module, {}).get(part))
                        for module in reached if ours.parts.get(module) != fresh.parts.get(module)}
+            ran[program.name] = sorted(ours.ran)
             count = counts[program.name]
             count["steps"] += 1
             count["ran"] += len(ours.ran)
@@ -190,8 +201,12 @@ def walk(lane, number, options, work):
                 losses.write_project(now, place / "after")
                 wrong.append({"program": program.name, "walk": number, "step": step, "changes": one.says(), "differs": differs, "ran": ours.ran, "kept wrongly": sorted(differs.keys() - ours.ran.keys()),
                               "stopped": ours.stopped(), "it said": complaints(ours.said) if ours.exit else "", "from nothing": complaints(fresh.said) if fresh.exit else ""})
+        # one that began anew in this step has another past than the other one
+        for a, b in options.alike:
+            if ran[a] != ran[b] and not {a, b} & was_broken:
+                unlike.append({"programs": [a, b], "step": step, "changes": one.says(), a: ran[a], b: ran[b]})
         before = now
-    return {"walk": number, "cases": [case.name for case in one.cases], "counts": counts, "wrong": wrong}
+    return {"walk": number, "cases": [case.name for case in one.cases], "counts": counts, "wrong": wrong, "unlike": unlike}
 
 
 def main():
@@ -201,6 +216,7 @@ def main():
     parser.add_argument("--lake", nargs="+", choices=[*LAKE, "none"], default=["lake"])
     for name in ("program", "control"):
         parser.add_argument(f"--{name}", type=named, action="append", default=[], metavar="NAME=COMMAND")
+    parser.add_argument("--alike", type=lambda text: tuple(text.split("=")), action="append", default=[], metavar="NAME=NAME")
     parser.add_argument("--wrap", default="")
     for name, usual in (("jobs", 4), ("lanes", 1), ("walks", 20), ("steps", 20), ("from", 0)):
         parser.add_argument(f"--{name}", type=int, default=usual)
@@ -209,6 +225,8 @@ def main():
     if unknown := set(options.cases) - losses.CASES.keys():
         sys.exit(f"there is no case {sorted(unknown)}")
     options.programs = {name: [*LAKE[name], "lake", "build", "-v"] for name in options.lake if name != "none"} | dict(options.program) | dict(options.control)
+    if unknown := {name for pair in options.alike for name in pair} - options.programs.keys():
+        sys.exit(f"there is no program {sorted(unknown)}")
     work = pathlib.Path(options.work).resolve()
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -233,6 +251,9 @@ def main():
             print(f"walk {row['walk']}: {row['unknown']}" if "unknown" in row else f"walk {row['walk']}, {row['cases']}: {row['counts']}", flush=True)
             for one in row.get("wrong", []):
                 print(f"    WRONG, {one['program']}, step {one['step']}: kept wrongly {one['kept wrongly']}; differs {one['differs']}; {one['changes']}", flush=True)
+            for one in row.get("unlike", []):
+                a, b = one["programs"]
+                print(f"    UNLIKE, {a} and {b}, step {one['step']}: {one[a]}, {one[b]}; {one['changes']}", flush=True)
     unknown = [row["walk"] for row in rows if "unknown" in row]
     print(f"{len(rows)} walks, not judged {unknown}")
     good = not unknown
@@ -241,6 +262,12 @@ def main():
         wrong = [(one["walk"], one["step"]) for row in rows for one in row.get("wrong", []) if one["program"] == name]
         print(f"{name}: {total}; {'a control, ' if name in dict(options.control) else ''}wrong after {len(wrong)} steps: {wrong[:40]}")
         good &= total["kept"] > 0 and (bool(wrong) if name in dict(options.control) else not wrong)
+    for a, b in options.alike:
+        steps = sum(row["counts"][a]["steps"] for row in rows if "counts" in row)
+        many = [(row["walk"], one["step"]) for row in rows for one in row.get("unlike", []) if one["programs"] == [a, b]]
+        is_control = bool({a, b} & dict(options.control).keys())
+        print(f"{a} and {b}: {'a control, ' if is_control else ''}not alike in {len(many)} of {steps} steps: {many[:40]}")
+        good &= steps > 0 and bool(many) == is_control
     return 0 if good else 1
 
 

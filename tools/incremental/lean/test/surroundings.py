@@ -844,7 +844,65 @@ def unsaid(what, head, more=None, is_said_before=False, **settings):
     )
 
 
+HEADER = "module\n\n"
+# two modules that declare one name or not, and a third that imports both through others, so that only a file without the header sees it
+ONE_NAME = {
+    "Garden/P.lean": HEADER + "public def Garden.d : Nat := 1\n",
+    "Garden/Q.lean": HEADER + "public def Garden.e : Nat := 2\n",
+    "Garden/M.lean": HEADER + "import Garden.P\n\npublic def Garden.m : Nat := 1\n",
+    "Garden/N.lean": HEADER + "import Garden.Q\n\npublic def Garden.n : Nat := 1\n",
+    "Garden/Look.lean": "import Garden.M\nimport Garden.N\n\ntheorem Garden.look : Garden.m = Garden.m := rfl\n",
+    "Garden.lean": "import Garden.Look\nimport Garden.B\n",
+}
+QUIET = "Garden.A", "Garden.B", "Garden.Look"
+
+
+def header_goes():
+    """`Look` gets the header, then two modules below it declare one name, and then the header goes."""
+    plain = ONE_NAME["Garden/Look.lean"]
+    return Case(
+        "a module loses the header, and two below it have come to declare one name meanwhile",
+        files() | ONE_NAME,
+        [
+            ("it gets the header", write("Garden/Look.lean", HEADER + plain)),
+            ("the two declare one name", write("Garden/Q.lean", HEADER + "public def Garden.d : Nat := 2\n")),
+            ("nothing changes", nothing),
+            ("it loses the header", write("Garden/Look.lean", plain)),
+            ("nothing changes then", nothing),
+            ("it gets it again", write("Garden/Look.lean", HEADER + plain)),
+            ("the two do not any more", write("Garden/Q.lean", ONE_NAME["Garden/Q.lean"])),
+            ("nothing changes after that", nothing),
+            ("it loses it again", write("Garden/Look.lean", plain)),
+            ("nothing changes at the end", nothing),
+        ],
+        kept=dict.fromkeys(("nothing changes after that", "nothing changes at the end"), QUIET),
+        found_by=("state",),
+    )
+
+
+def strict_or_not():
+    """Of two functions that read a clock and do not report it, Lake holds that they are no matter but for a strict importer."""
+    module = lambda tick: f"def Garden.k : Nat := 1\n\ndef Garden.tick : BaseIO Nat := {tick}\n"
+    plain = "import Garden.K\n\ntheorem Garden.look : Garden.k = 1 := rfl\n"
+    strict = plain.replace("theorem", "set_option usage.strict true in\ntheorem")
+    return Case(
+        "a module is strict and then is not, over one that reads a clock",
+        files(**{"Garden/K.lean": module("IO.monoNanosNowUnobserved"), "Garden/Look.lean": plain}),
+        [
+            ("nothing changes", nothing),
+            ("it is strict", write("Garden/Look.lean", strict)),
+            ("nothing changes then", nothing),
+            ("it is not", write("Garden/Look.lean", plain)),
+            ("nothing changes after that", nothing),
+            ("nothing changes at the end", nothing),
+        ],
+        kept=dict.fromkeys(("nothing changes", "it is not", "nothing changes after that", "nothing changes at the end"), (*QUIET, "Garden.K")),
+    )
+
+
 CASES = {
+    "header-goes": header_goes(),
+    "strict-or-not": strict_or_not(),
     "file-absent": Case(
         "a module looks for a file that is not there",
         files(**{"Garden/Look.lean": WITH + SAY('← System.FilePath.pathExists "nowhere.txt"')}),

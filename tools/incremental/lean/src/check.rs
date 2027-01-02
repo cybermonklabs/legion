@@ -24,7 +24,7 @@
 use crate::compile::{compile_identity, setup_of};
 use crate::graph::{Edge, Graph};
 use crate::heads::record_of;
-use crate::plug::Lake;
+use crate::plug::{BELOW, Lake};
 use crate::project::Project;
 use incremental::drive::End;
 use incremental::engine::Engine;
@@ -111,7 +111,7 @@ fn by_keys(why: &Why) -> Option<String> {
     match why {
         Why::Used { key: Some(_), .. } => Some("an import gives something else under a key that it used".to_owned()),
         Why::Used { key: None, .. } => Some("an import changed, and it counts as using all of its imports".to_owned()),
-        Why::Changed { question: Question::Own(kind, _), .. } if kind == "below" => {
+        Why::Changed { question: Question::Own(kind, _), .. } if kind.starts_with(BELOW) => {
             Some("what no key says of the modules below it changed".to_owned())
         }
         Why::Changed { .. } | Why::NoRecord => None,

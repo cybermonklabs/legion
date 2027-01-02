@@ -12,7 +12,7 @@
 
 use crate::compile::Compiled;
 use crate::contrib;
-use crate::graph::{Graph, side_by_side};
+use crate::graph::{Graph, Node, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::hold;
 use crate::keys::{self, wrong};
@@ -40,9 +40,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
-/// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it. It is
-/// public because the maker of the records is known before the project is loaded ([`incremental::engine::Ready`]).
-pub const VERSION: &str = "6";
+/// Goes up with each change of what a key means, of what a module's compile gets, of what is recorded of it, or of what an answer
+/// that the engine keeps rests on. It is public because the maker of the records is known before the project is loaded
+/// ([`incremental::engine::Ready`]).
+pub const VERSION: &str = "7";
+
+/// How the kind of the question of [`about_below`] begins.
+pub const BELOW: &str = "below";
 
 /// For how many modules files come here at once from where they compiled. Each file has a process of Lake's client.
 const BRINGS: usize = 64;
@@ -401,7 +405,7 @@ impl Shared {
     fn asks(&self, node: usize) -> Asks {
         let at = node;
         let node = &self.graph.nodes[node];
-        let mut asks = vec![own("toolchain", ""), own("inputs", &node.name), own("below", &node.name)];
+        let mut asks = vec![own("toolchain", ""), own("inputs", &node.name), about_below(node)];
         if let Some(module) = node.module {
             let source = self.project.name(&self.project.modules[module].source);
             asks.push(Question::File(source.to_string_lossy().into_owned()));
@@ -504,7 +508,7 @@ impl Shared {
         ran.asked.extend(there.into_iter().chain(here.into_iter().map(Input::asked)));
         ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
-        ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
+        ran.asked.push(Asked::Got(about_below(&self.graph.nodes[node]), Self::below_text(&below[0])));
         ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ").into()) };
         ran.observed_by = Some(Observer::PlugIn);
         (ran, less)
@@ -899,6 +903,18 @@ impl Lake {
     }
 }
 
+/// The question what is below a module that the keys do not say ([`Shared::below_text`]).
+///
+/// The engine keeps its answer for as long as the list of the modules below stays the same, and the lines of the module that
+/// import them are in that list. But what counts there is another thing for a module with the `module` header and for one that
+/// may be strict ([`crate::heads::Heads::below`]), and a module can become such a one over the same list. So the question says
+/// which of these it is about.
+fn about_below(node: &Node) -> Question {
+    let header = if node.is_module { ", as a module" } else { "" };
+    let strict = if node.is_strict { ", strict" } else { "" };
+    own(&format!("{BELOW}{header}{strict}"), &node.name)
+}
+
 /// An answer that rests on these questions and on nothing else. The engine keeps it for as long as theirs stay the same.
 fn resting(answer: Answer, rests_on: Vec<Question>) -> Given {
     Given::Full(Full {
@@ -1086,9 +1102,12 @@ impl Plugin for Lake {
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
         // What is below many modules is found for all of them at once.
-        let is_below = |question: &Question| matches!(question, Question::Own(kind, _) if kind == "below");
+        // Of a module that is another one now, which the question says, nobody knows it any more.
         let node = |question: &Question| match question {
-            Question::Own(_, name) if is_below(question) => self.shared.node(name),
+            Question::Own(kind, name) if kind.starts_with(BELOW) => {
+                let node = self.shared.node(name)?;
+                (about_below(&self.shared.graph.nodes[node]) == *question).then_some(node)
+            }
             _ => None,
         };
         let nodes: Vec<usize> = questions.iter().filter_map(node).collect();

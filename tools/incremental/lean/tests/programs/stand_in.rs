@@ -34,6 +34,12 @@ const DECLARES: &str = "-- declares ";
 /// The start of a line of a source whose compile makes a file where none is, and does not say so. The path is the rest.
 const MAKES: &str = "-- makes ";
 
+/// The line of a source that has the `module` header.
+const HEADER: &str = "module";
+
+/// The line of a source whose compile reads the clock by a function that does not report it, as most modules of Lean do.
+const CLOCK: &str = "-- reads the clock";
+
 /// The line of a source whose compile ends with an error.
 const FAILS: &str = "-- fails";
 
@@ -88,6 +94,10 @@ fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn has(source: &str, line: &str) -> bool {
+    source.lines().any(|one| one == line)
+}
+
 fn imports(source: &str) -> Vec<&str> {
     source.lines().filter_map(|line| line.strip_prefix("import ")).collect()
 }
@@ -129,7 +139,7 @@ fn lakeside() {
         let header = |source: &Value| {
             let text = fs::read_to_string(source.as_str().unwrap()).unwrap();
             let imports: Vec<Value> = imports(&text).iter().map(|module| json!({"module": module})).collect();
-            json!({"sha256": sha256(text.as_bytes()), "size": text.len(), "imports": imports})
+            json!({"sha256": sha256(text.as_bytes()), "size": text.len(), "module": has(&text, HEADER), "imports": imports})
         };
         println!("{}", json!({"headers": sources.as_array().unwrap().iter().map(header).collect::<Vec<_>>()}));
     }
@@ -222,6 +232,15 @@ fn lean(args: &[String]) {
     for file in ["-o", "-i", "-c"] {
         fs::write(after(file), &source).unwrap();
     }
+    if has(&source, HEADER) {
+        let olean = after("-o");
+        let stem = olean.strip_suffix(".olean").unwrap();
+        for file in
+            [format!("{olean}.server"), format!("{olean}.private"), format!("{stem}.ir.sig"), format!("{stem}.ir")]
+        {
+            fs::write(file, &source).unwrap();
+        }
+    }
     fs::write(given("--qtimes="), "").unwrap();
     let looks = source.lines().filter_map(|line| line.strip_prefix(LOOKS_FOR)).map(|path| looked_for(path, None));
     let reads: Vec<Value> = source.lines().filter_map(reads).chain(looks).collect();
@@ -234,7 +253,13 @@ fn lean(args: &[String]) {
         let declared = source.lines().filter_map(declared);
         rows.constants.extend(declared.map(|name| (name.to_owned(), records::Constant::definition(0))));
     };
-    let mut record = records::plain(name, give).imports(&imports).olean(olean);
+    let record =
+        if has(&source, HEADER) { records::with_header(name, give, |_| {}) } else { records::plain(name, give) };
+    let mut record = record.imports(&imports).olean(olean);
+    if has(&source, CLOCK) {
+        record.flags |= leanplug::contrib::flag::SEALED_READ;
+        record.readers.push("toolchainOnly.IO.monoNanosNowUnobserved".to_owned());
+    }
     // A source that says so leaves a record that does not say all that its compile read.
     if source.contains(NOT_ALL) {
         record.flags = 0;

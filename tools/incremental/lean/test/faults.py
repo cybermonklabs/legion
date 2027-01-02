@@ -47,6 +47,13 @@ FAULTS = {
             )
         ],
     ),
+    "state": (
+        "what is below a module is the same whether that one has the `module` header or may be strict",
+        [
+            ("plug.rs", "let header = if node.is_module {", 'let header = if node.is_module && !crate::fault("state") {'),
+            ("plug.rs", "let strict = if node.is_strict {", 'let strict = if node.is_strict && !crate::fault("state") {'),
+        ],
+    ),
     "clash": (
         "the import takes any two declarations of one name together",
         [("heads.rs", 'refused.map(|all| names(all).join(", "))', 'refused.filter(|_| !crate::fault("clash")).map(|all| names(all).join(", "))')],
@@ -362,7 +369,7 @@ OF_GONE = {"nolook", "allgone"}
 OF_LINKS = {"copies"}
 # and those that only `midrun.py` finds: they change only what a run says of its lakefile, and no end of a build
 OF_MIDRUN = {"lakefile-unsaid", "lakefile-said", "lakefile-made"}
-OF_SURROUNDINGS = {"by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled", "heartbeats"}
+OF_SURROUNDINGS = {"state", "by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled", "heartbeats"}
 
 
 def names():
