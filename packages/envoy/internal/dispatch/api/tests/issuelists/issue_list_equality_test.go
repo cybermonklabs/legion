@@ -492,24 +492,39 @@ func factsResolvedApart(t *testing.T) string {
 //
 //nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
+	requireNoShapeReadsMoreThanMainsText(t, []listingShape{
+		{"an unfiltered page of 50", "/api/v1/issues?limit=50", false},
+		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50", false},
+		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50", false},
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.
+func TestNoListingOfAPriorityReadsMoreThanMainsText(t *testing.T) {
+	requireNoShapeReadsMoreThanMainsText(t, []listingShape{
+		{"a priority's list", "/api/v1/issues?advances={priority}", true},
+		{"a priority's open list", "/api/v1/issues?advances={priority}&open=true", true},
+		{"a priority's page of 50", "/api/v1/issues?advances={priority}&limit=50", false},
+	})
+}
+
+type listingShape struct {
+	name, target string
+	cheaper      bool
+}
+
+func requireNoShapeReadsMoreThanMainsText(t *testing.T, shapes []listingShape) {
+	t.Helper()
 	corpus := seedListCorpus(t)
 	attachListCorpusComponents(t, corpus)
 	trace := &testserver.SpeedTrace{}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: corpus.database, Tracer: trace, Identity: apitest.HeaderIdentity(corpus.database)})
 	custom := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_custom_plan", 4)}})
 	genericPlan := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: apitest.PlanCacheStore(t, corpus.database, "force_generic_plan", 4)}})
-	largest := corpus.priorities[0]
-	for _, shape := range []struct {
-		name, target string
-		cheaper      bool
-	}{
-		{"an unfiltered page of 50", "/api/v1/issues?limit=50", false},
-		{"the open issues' page of 50", "/api/v1/issues?open=true&limit=50", false},
-		{"a project's page of 50", "/api/v1/issues?project=PRD02&limit=50", false},
-		{"a priority's list", "/api/v1/issues?advances=" + largest, true},
-		{"a priority's open list", "/api/v1/issues?advances=" + largest + "&open=true", true},
-		{"a priority's page of 50", "/api/v1/issues?advances=" + largest + "&limit=50", false},
-	} {
+	for _, shape := range shapes {
+		shape.target = strings.ReplaceAll(shape.target, "{priority}", corpus.priorities[0])
 		_, listing := compareWithMergeBase(t, handler, trace, custom, genericPlan, shape.target)
 		main := mainListing(t, listing)
 		_, sent := listingStatementsSent(t, handler, trace, shape.target)

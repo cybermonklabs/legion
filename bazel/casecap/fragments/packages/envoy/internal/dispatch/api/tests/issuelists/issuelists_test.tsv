@@ -18,7 +18,6 @@
 ["TestListIssuesServesTheRequestedPage"]	300
 ["TestListIssuesWithoutPagingAnswersEveryIssue"]	300
 ["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
-["TestNoListingShapeReadsMoreThanMainsText"]	300
 ["TestPrioritiesReadKeepsItsPlans"]	300
 ["TestPrioritiesReadSpeed"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300
