@@ -132,7 +132,7 @@ judge_start() {
 # shellcheck disable=SC2016
 two_tasks='
   [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
-  [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
+  [$published[0][] | select(.payload.kind? == "task-waiting" and (.payload.attempt as $a | any($attempts[]; .id == $a)))] as $notices |
   ($notices[0].payload.attempt? // null) as $one |
   (first($attempts[] | select(.id == $one)) // null) as $first |
   (first($attempts[] | select(.id != $one)) // null) as $second |
