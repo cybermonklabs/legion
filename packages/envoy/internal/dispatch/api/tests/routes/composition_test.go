@@ -168,13 +168,14 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 // TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites: a server starts with an operation in the
 // place of a row where the operation states each rule that the row has for a repeat under one
 // Idempotency-Key. It does not start where the row has a rule that no operation can state, or has a
-// KeptAnswer or a hook that the operation leaves out, and its refusal names the address and the rule.
+// KeptAnswer, a Resumes or a hook that the operation leaves out, and its refusal names the address and the rule.
 func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 	t.Parallel()
 	const (
 		cannotState = "api.Register: an operation takes the place of a row that states a rule for repeated writes which no operation can state, so the row must stay: "
 		leavesOut   = "api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): "
-		givesNoHook = "api.Register: an operation takes the place of a row that states a rule for repeated writes, and its binding gives no hook for that rule: "
+		leavesRule  = "api.Register: an operation takes the place of a row that states a rule for repeated writes, and leaves that rule out: "
+		reports     = "PUT /api/v2/issues/{key}/runs/{run}/reports "
 	)
 	ofIssue := routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue}
 	stating := func(policy routing.Policy, names routing.KeptAnswer) routing.Policy {
@@ -205,15 +206,20 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 			routing.Policy{Sight: routing.SightOpenOnly, Scope: routing.ScopeSession, KeptAnswer: routing.KeptNoProject}, cannotState + "POST /api/v2/definitions (Recovery)"},
 		{"a row with a KeyedFor that the operation gives", http.MethodPost, "/issues/{key}/check-in/reminders", selecting[keyInPath], stating(ofIssue, routing.KeptReminder), ""},
 		{"a row with a KeyedFor that the operation leaves out", http.MethodPost, "/issues/{key}/check-in/reminders", byKey, stating(ofIssue, routing.KeptReminder),
-			givesNoHook + "POST /api/v2/issues/{key}/check-in/reminders (KeyedFor)"},
+			leavesRule + "POST /api/v2/issues/{key}/check-in/reminders (KeyedFor)"},
 		{"a row with Reread", http.MethodPost, "/comments/{id}/replies", byID,
 			routing.Policy{Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, IDs: anID}, cannotState + "POST /api/v2/comments/{id}/replies (Reread)"},
 		{"a row with a WithholdsStoredSuccess that the operation gives", http.MethodPost, "/issues/{key}/risks", withholding[keyInPath], ofIssue, ""},
 		{"a row with a WithholdsStoredSuccess that the operation leaves out", http.MethodPost, "/issues/{key}/risks", byKey, ofIssue,
-			givesNoHook + "POST /api/v2/issues/{key}/risks (WithholdsStoredSuccess)"},
-		{"a row with AuthorizeBeforeRun", http.MethodPut, "/going-runs/{id}/reversal", byID,
-			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment, IDs: anID, KeptAnswer: routing.KeptNoProject},
+			leavesRule + "POST /api/v2/issues/{key}/risks (WithholdsStoredSuccess)"},
+		{"a row with AuthorizeBeforeRun and a Resumes that the operation states", http.MethodPut, "/going-runs/{id}/reversal", byID,
+			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment, IDs: anID, KeptAnswer: routing.KeptNoProject, Resumes: true},
 			cannotState + "PUT /api/v2/going-runs/{id}/reversal (AuthorizeBeforeRun)"},
+		{"a row with a Resumes that the operation leaves out", http.MethodPut, "/going-runs/{id}/reversal", byID,
+			routing.Policy{Sight: routing.SightOwn, Scope: routing.ScopeDeployment, IDs: anID, KeptAnswer: routing.KeptNoProject},
+			cannotState + "PUT /api/v2/going-runs/{id}/reversal (AuthorizeBeforeRun); " + leavesRule + "PUT /api/v2/going-runs/{id}/reversal (Resumes)"},
+		{"a row with BeforeClaim and KeepsDecision", http.MethodPut, "/issues/{key}/runs/{run}/reports", ruled[runInPath], ofIssue,
+			cannotState + strings.Join([]string{reports + "(Recovery)", reports + "(BeforeClaim)", reports + "(AuthorizeBeforeRun)", reports + "(KeepsDecision)"}, "; ")},
 	} {
 		t.Run(started.why, func(t *testing.T) {
 			binding := started.bind(started.method, started.path, started.policy)
@@ -226,6 +232,11 @@ func TestAnOperationTakesARowsPlaceWithItsRulesForRepeatedWrites(t *testing.T) {
 
 type keyInPath struct {
 	Key string `path:"key"`
+}
+
+type runInPath struct {
+	Key string `path:"key"`
+	Run string `path:"run"`
 }
 
 func ruled[I any](method, path string, policy routing.Policy) routing.Binding {
