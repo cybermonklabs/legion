@@ -251,8 +251,8 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 // (recordBatch): the current holder publishes the event with one lookup-path row, then the former
 // holder records outcomes of the same event that carry others - one that reached every
 // destination, as a send the former holder made before it lost the hold, and one held back - and
-// only the publishing batch's row is written. A row written after the catch-up pass passed the
-// event would be listed by the session's full read and never by its after read.
+// only the publishing batch's row is written. A row written more than a minute after the event was
+// published would be listed by the session's full read and never by its after read.
 func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

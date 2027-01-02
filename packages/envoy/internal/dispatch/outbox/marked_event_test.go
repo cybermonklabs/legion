@@ -979,8 +979,8 @@ func roleForwarded(publisher *recordingPublisher, event int64) bool {
 	})
 }
 
-// A try on the lookup path records a row of each recipient it reached, and the catch-up pass one of
-// each session an older outbox reached. Once a holder has settled the event, those rows stand
+// A try on the lookup path records a row of each recipient it reached, and an older release left a
+// row of each session that an older outbox had reached. Once a holder has settled the event, those rows stand
 // beside the settled ones, and only the settled recipients that nothing reached get a copy. The
 // try's own record can also come after the settling, from a holder that lost the hold as it sent.
 func TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached(t *testing.T) {
@@ -1034,7 +1034,7 @@ func TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached(t *testing
 				insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
 				select id, 'session', $2, 'published', 3, true, false, created_at, false from events where id = $1
 			`, event.ID, caughtUp); err != nil {
-				t.Fatalf("write the catch-up pass's row: %v", err)
+				t.Fatalf("write the row that an older release left: %v", err)
 			}
 			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the event due: %v", err)
