@@ -22,12 +22,14 @@ type PieceForm struct {
 }
 
 // PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
-// each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last
-// construct is not closed in the piece, and Links that the piece held a link definition. Elements,
+// each of Blocks starts, or -1 for a block that no byte stands for and for a table right after the
+// lines of a paragraph. Open says that the last construct is not closed in the piece, and Links that
+// the piece held a link definition. Open is false for a text that is nested too deep to read. Elements,
 // Nodes and Cells are what the size limits count.
 //
 // A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
-// so that a caller can count the tasks of a document that the schema refuses.
+// so that a caller can count the tasks of a document that the schema refuses. Where its links would
+// add more than MaxDocumentBytes of addresses, it keeps the lists alone, without text.
 type PieceReading struct {
 	Blocks                 []*Node
 	Starts                 []int
@@ -56,42 +58,28 @@ func ReadPiece(markdown string, form PieceForm) PieceReading {
 	if read.Refused != nil {
 		return read
 	}
-	referred := form.labelsBeside(read.Blocks)
-	if len(referred) == 0 || !strings.Contains(markdown, "[^") {
+	referred := labelsBut(referredLabels(markdown, form.Footnotes), FootnoteDefinitionLabels(documentOf(read.Blocks)))
+	if len(referred) == 0 {
 		return read
 	}
 	referring := form.read(WithStandInDefinitions(markdown, referred))
 	if referring.Refused != nil {
 		return read
 	}
-	kept, ok := withoutStandIns(documentOf(referring.Blocks), referred)
-	if !ok || !sameButReferences(read.Blocks, kept.Children) {
+	doc := documentOf(referring.Blocks)
+	if form.Stored {
+		if !cutStandIns(doc, referred) || len(doc.Children) != len(read.Blocks) {
+			return read
+		}
+	} else if kept, ok := withoutStandIns(doc, referred); !ok || !sameButReferences(read.Blocks, kept.Children) {
 		return read
 	}
 	added := form.read(WithStandInDefinitions("", referred))
-	read.Blocks = kept.Children
+	read.Blocks = doc.Children
 	read.Elements = referring.Elements - added.Elements
 	read.Nodes = referring.Nodes - added.Nodes
 	read.Cells = referring.Cells - added.Cells
 	return read
-}
-
-func (form PieceForm) labelsBeside(blocks []*Node) []string {
-	if len(form.Footnotes) == 0 {
-		return nil
-	}
-	held := map[string]bool{}
-	for _, label := range FootnoteDefinitionLabels(documentOf(blocks)) {
-		held[FootnoteLabelKey(label)] = true
-	}
-	var beside []string
-	for _, label := range form.Footnotes {
-		if key := FootnoteLabelKey(label); !held[key] {
-			held[key] = true
-			beside = append(beside, label)
-		}
-	}
-	return beside
 }
 
 func documentOf(blocks []*Node) *Node { return &Node{Type: "doc", Children: blocks} }
@@ -218,23 +206,25 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 	if !form.Stored {
 		return
 	}
-	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
-		if block.Kind() == ast.KindLinkReferenceDefinition {
-			read.Links = true
+	addresses := 0
+	for node := root; node != nil; node = nextInTree(root, node) {
+		read.Links = read.Links || node.Kind() == ast.KindLinkReferenceDefinition
+		if use, ok := referenceUseOf(node); ok {
+			addresses += len(use.destination) + len(use.title)
 		}
 	}
 	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
 	if front != nil {
 		read.Blocks, read.Starts = append(read.Blocks, front), append(read.Starts, mark)
 	}
-	labels := footnoteLabels(root)
+	kept := readableText{source: source[rest:], labels: footnoteLabels(root), listsOnly: addresses > MaxDocumentBytes}
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
-		start := sourceStart(block)
-		if start >= 0 {
-			start = at(start)
-		}
-		for _, node := range readableBlocks(block, source[rest:], labels) {
-			read.Blocks, read.Starts = append(read.Blocks, node), append(read.Starts, start)
+		for _, readable := range kept.blocks(block) {
+			start := readable.start
+			if start >= 0 {
+				start = at(start)
+			}
+			read.Blocks, read.Starts = append(read.Blocks, readable.node), append(read.Starts, start)
 		}
 	}
 }
@@ -245,28 +235,49 @@ func refusedBlocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudge
 	return root, err
 }
 
-func readableBlocks(block ast.Node, source []byte, labels map[int]string) []*Node {
-	if node := readableBlock(block, source, labels); node != nil {
-		return []*Node{node}
+// readableText is a refused text whose blocks are read one by one. Each link that names a definition
+// gets a copy of its address, so a short text can grow without a limit: listsOnly leaves out all text
+// then, and keeps the lists with their checkboxes.
+type readableText struct {
+	source    []byte
+	labels    map[int]string
+	listsOnly bool
+}
+
+type readableNode struct {
+	node  *Node
+	start int
+}
+
+func (r readableText) blocks(block ast.Node) []readableNode {
+	if !r.listsOnly {
+		if node := readableBlock(block, r.source, r.labels); node != nil {
+			return []readableNode{{node, sourceStart(block)}}
+		}
 	}
-	var inside []*Node
+	var inside []readableNode
 	switch block.(type) {
 	case *ast.List, *ast.ListItem, *ast.Blockquote, *extensionast.Footnote, *typedDirective:
 		for child := block.FirstChild(); child != nil; child = child.NextSibling() {
-			inside = append(inside, readableBlocks(child, source, labels)...)
+			inside = append(inside, r.blocks(child)...)
 		}
 	}
+	shell := &Node{Type: blockType(block)}
 	switch block := block.(type) {
 	case *ast.List:
-		return []*Node{{Type: blockType(block), Children: inside}}
 	case *ast.ListItem:
 		attrs := tightListItemCore
 		if checkbox := taskCheckbox(block); checkbox != nil {
 			attrs.Checked = Some(checkbox.IsChecked)
 		}
-		return []*Node{{Type: blockType(block), Attrs: Attrs{Core: attrs}, Children: inside}}
+		shell.Attrs.Core = attrs
+	default:
+		return inside
 	}
-	return inside
+	for _, child := range inside {
+		shell.Children = append(shell.Children, child.node)
+	}
+	return []readableNode{{shell, sourceStart(block)}}
 }
 
 func readableBlock(block ast.Node, source []byte, labels map[int]string) (node *Node) {
@@ -285,8 +296,9 @@ func readableBlock(block ast.Node, source []byte, labels map[int]string) (node *
 	return node
 }
 
-// WritePiece writes blocks as form says. before holds the lists right before blocks, which decide
-// the marker of a list that blocks start with. They are not written. A rule that a piece opens the
+// WritePiece writes blocks as form says. before holds the lists right before blocks, with the
+// paragraphs between them that write nothing. They decide the marker of a list that blocks start with,
+// and are not written. An empty paragraph alone has no text. A rule that a piece opens the
 // document with is written as ***: what follows the piece can hold a ---, and the text up to there
 // would read as front matter.
 func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
@@ -297,8 +309,12 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	if err := validateWithin(doc, form.Parent); err != nil {
 		return PieceWriting{Refused: err}
 	}
-	if !form.Whole && holdsOnlyAnEmptyParagraph(doc) {
-		return PieceWriting{Starts: []int{0}, Same: true}
+	if !form.Whole && len(blocks) == 1 && writtenClass(blocks[0]) == blockEmptyParagraph {
+		writing := PieceWriting{Starts: []int{0}, Same: true}
+		if id := blocks[0].ID(); id != "" {
+			writing.Offsets = []BlockOffset{{ID: id, Type: blocks[0].Type}}
+		}
+		return writing
 	}
 	lead := form.standInsBefore(before)
 	around := slices.Concat(lead, blocks, form.standInDefinitions(blocks))
@@ -360,7 +376,7 @@ func (form PieceForm) standInsBefore(before []*Node) []*Node {
 		case isList(block):
 			item := &Node{Type: "list_item", Attrs: Attrs{Core: tightListItemCore}, Children: []*Node{stand}}
 			stand = &Node{Type: block.Type, Attrs: Attrs{Core: block.Attrs.Core}, Children: []*Node{item}}
-		case markerClass(block) == blockEmptyParagraph:
+		case writtenClass(block) == blockEmptyParagraph:
 			stand = &Node{Type: "paragraph"}
 		}
 		stands = append(stands, stand)
@@ -369,11 +385,21 @@ func (form PieceForm) standInsBefore(before []*Node) []*Node {
 }
 
 func (form PieceForm) standInDefinitions(blocks []*Node) []*Node {
+	if len(form.Footnotes) == 0 || !strings.Contains(referenceText(blocks), "^") {
+		return nil
+	}
+	held := map[string]bool{}
+	for _, label := range FootnoteDefinitionLabels(documentOf(blocks)) {
+		held[FootnoteLabelKey(label)] = true
+	}
 	var stands []*Node
-	for _, label := range form.labelsBeside(blocks) {
-		stands = append(stands, &Node{
-			Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: []*Node{standInParagraph()},
-		})
+	for _, label := range form.Footnotes {
+		if key := FootnoteLabelKey(label); !held[key] {
+			held[key] = true
+			stands = append(stands, &Node{
+				Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: []*Node{standInParagraph()},
+			})
+		}
 	}
 	return stands
 }
