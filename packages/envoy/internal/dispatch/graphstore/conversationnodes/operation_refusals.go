@@ -3,7 +3,6 @@ package conversationnodes
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -67,6 +66,9 @@ func StoreRefusal(err error) error {
 		return &Refusal{Code: apicode.NodeOperationInput, Detail: link.Error()}
 	case errors.As(err, &link):
 		return &Refusal{Code: apicode.NodeNeedsSource, Detail: link.Error()}
+	case errors.As(err, &unserved) && unserved.Requirement == "":
+		return refuse(apicode.NodeNeedsSource, "the check %s stands under a requirement that it does not serve: "+
+			"a check stands under a requirement only one it serves", Address(graphstore.KindCheck, unserved.ID))
 	case errors.As(err, &unserved):
 		return refuse(apicode.NodeNeedsSource, "the check %s stands under the requirement %s, which it does not serve: "+
 			"a check stands under a requirement only one it serves", Address(graphstore.KindCheck, unserved.ID),
@@ -79,7 +81,7 @@ func StoreRefusal(err error) error {
 		return &Refusal{
 			Code: apicode.RequirementHasChecks, Checks: checks,
 			Detail: fmt.Sprintf("this write leaves checks of %s that serve no requirement that is not gone: %s; "+
-				"delete or move them in the same write, or keep a requirement they serve", stranded.Issue, strings.Join(checks, ", ")),
+				"delete or move them in the same write, or keep a requirement they serve", stranded.Issue, stranded.Listed(checks)),
 		}
 	}
 	return err

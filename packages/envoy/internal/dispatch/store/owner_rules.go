@@ -15,6 +15,14 @@ import (
 // OwnerReadsAccess resolves authoritative grants without relying on the caller's content visibility.
 const OwnerReadsAccess ownerrule.Rule = "resolve what a caller sees"
 
+// OwnerJudgesGraphWrites has the server decide about a write of the graph by every row that the write stands on: whether the
+// state, the author, the project and the visibility held for a node allow it, whether the node's parent, links and place, the
+// nodes around it and the kinds of lenses do, which revision a node has, and what the write's event says of the node before and
+// after it. An answer gives the revision of a node that the caller reads, which is the same for every reader. Whether a node that
+// the caller names exists is read as the caller reads, but for a kind of lens, and no refusal names a node that only this rule
+// read.
+const OwnerJudgesGraphWrites ownerrule.Rule = "judge a write of the graph by every row that it stands on"
+
 // ErrOwnerRuleNotDeclared refuses an owner operation not declared by its route.
 var ErrOwnerRuleNotDeclared = errors.New("store: the route does not declare this owner rule")
 

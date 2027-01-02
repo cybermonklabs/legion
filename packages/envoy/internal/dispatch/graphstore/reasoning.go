@@ -278,6 +278,16 @@ func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string
 	return Write(ctx, tx, nil, moved)
 }
 
+// HoldsLink reports whether the store holds link now, whoever may read it.
+func HoldsLink(ctx context.Context, q store.Queryer, link Tuple) (held bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesGraphWrites, func(q store.Queryer) error {
+		current, err := CurrentOut(ctx, q, link.FromKind, link.FromID, []string{link.Name()})
+		held = slices.ContainsFunc(current, func(tuple Tuple) bool { return tuple.ToKind == link.ToKind && tuple.ToID == link.ToID })
+		return err
+	})
+	return held, err
+}
+
 func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
 	if pointer.Name() == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
@@ -285,11 +295,11 @@ func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID st
 	if err := store.ExecLockWait(ctx, tx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
 		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Name(), err)
 	}
-	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Name()})
+	held, err := HoldsLink(ctx, tx, pointer)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(held, func(tuple Tuple) bool { return tuple.ToKind == pointer.ToKind && tuple.ToID == pointer.ToID }) {
+	if !held {
 		return nil, ErrPointerNotHeld
 	}
 	if pointer.ToKind == toKind && pointer.ToID == toID {

@@ -72,7 +72,7 @@ func (b *batch) standsThere(ctx context.Context, key, parent nodeKey, under, aft
 	if err != nil {
 		return false, err
 	}
-	return graphstore.StandsAt(ctx, b.tx, place, key.kind, key.id)
+	return graphstore.StandsAt(ctx, b.judged, place, key.kind, key.id)
 }
 
 func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
@@ -80,7 +80,7 @@ func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after str
 	if err != nil {
 		return "", err
 	}
-	position, found, err := graphstore.PlaceRank(ctx, b.tx, place, key.kind, key.id, b.at)
+	position, found, err := graphstore.PlaceRank(ctx, b.judged, place, key.kind, key.id, b.at)
 	if err != nil {
 		return "", err
 	}

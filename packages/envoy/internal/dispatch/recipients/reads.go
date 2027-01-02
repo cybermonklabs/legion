@@ -1,6 +1,9 @@
 package recipients
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // MaxDepth bounds every walk along comments.reply_to, up to a thread's root and down from it, so a
 // malformed cycle (comments.reply_to has no acyclicity constraint) ends at the bound rather than
@@ -59,7 +62,16 @@ const (
 // policies, the last arm reads every version. A version's authors are a JSON array, or JSON null where a writer encoded a
 // nil list, which every Go reader of the column decodes as no authors; that arm reads null the same
 // way rather than failing on jsonb_array_elements' refusal of a scalar.
-const DocumentCreditsSQL = `
+const DocumentCreditsSQL = sessionListWalk + creatorCredits + `
+	union all
+	select l.key, credit.session_id, array[1, l.number, credit.position]::bigint[]
+	from lists l
+	cross join lateral jsonb_array_elements_text(l.sessions) with ordinality as credit(session_id, position)
+	where credit.session_id <> ''` + versionCredits + `
+		and not (select valid from index_stands)
+`
+
+const sessionListWalk = `
 	with recursive index_stands as (
 		select exists (
 			select from pg_catalog.pg_index
@@ -80,16 +92,15 @@ const DocumentCreditsSQL = `
 		cross join lateral (
 			` + nextSessionList + `uuid_send(l.artifact_id) and ` + versionSessionsHash + ` > l.hash` + firstByHash + `
 		) list
-	)
+	)`
+
+const creatorCredits = `
 	select d.key, a.created_by->>'id' as session_id, array[1, 0, 0]::bigint[] as rank
 	from documents d
 	join artifacts a on a.id = d.artifact_id and a.kind = 'doc'
-	where a.created_by->>'kind' = 'session' and a.created_by->>'id' <> ''
-	union all
-	select l.key, credit.session_id, array[1, l.number, credit.position]::bigint[]
-	from lists l
-	cross join lateral jsonb_array_elements_text(l.sessions) with ordinality as credit(session_id, position)
-	where credit.session_id <> ''
+	where a.created_by->>'kind' = 'session' and a.created_by->>'id' <> ''`
+
+const versionCredits = `
 	union all
 	select d.key, credit.author->>'id', array[1, v.number, credit.position]::bigint[]
 	from documents d
@@ -97,9 +108,14 @@ const DocumentCreditsSQL = `
 	join artifact_versions v on v.artifact_id = a.id
 	cross join lateral jsonb_array_elements(nullif(v.authors, 'null'::jsonb))
 		with ordinality as credit(author, position)
-	where not (select valid from index_stands)
-		and credit.author->>'kind' = 'session' and credit.author->>'id' <> ''
-`
+	where credit.author->>'kind' = 'session' and credit.author->>'id' <> ''`
+
+// UnderPolicies is sql, a read or a statement of this package, for a role that the row policies hold. It lists the same
+// sessions. DocumentCreditsSQL never takes its walk in such a role, but PostgreSQL plans the walk all the same, as reads of the
+// whole table. This text finds a document's versions by artifact_id alone.
+func UnderPolicies(sql string) string {
+	return strings.ReplaceAll(sql, DocumentCreditsSQL, creatorCredits+versionCredits+"\n")
+}
 
 // ThreadFollows reads the sessions that follow the thread of the root comment root (a text
 // expression of its id) or left it: each row is a session's id (session_id), whether it follows

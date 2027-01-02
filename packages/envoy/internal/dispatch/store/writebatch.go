@@ -19,6 +19,7 @@ type WriteBatch struct {
 	locks  queuedLocks
 	owners []Owner
 	rows   []*pgx.QueuedQuery
+	byRole map[*pgx.QueuedQuery]string
 
 	ownerRules []ownerrule.Rule
 	switches   []ownerSwitches
@@ -82,6 +83,19 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	queued := Queued{query: b.batch.Queue(sql, args...), what: what}
 	b.builds = append(b.builds, nil)
 	queued.Exec(nil)
+	return queued
+}
+
+// QueueByRole queues sql, which a transaction in a role of requests (RunsAsRequest) sends as requestSQL instead. Both texts take
+// args and answer the same rows.
+func (b *WriteBatch) QueueByRole(what, sql, requestSQL string, args ...any) Queued {
+	queued := b.Queue(what, sql, args...)
+	if requestSQL != sql && !b.asOwner {
+		if b.byRole == nil {
+			b.byRole = map[*pgx.QueuedQuery]string{}
+		}
+		b.byRole[queued.query] = requestSQL
+	}
 	return queued
 }
 
@@ -195,8 +209,8 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 			b.Queue(what, sql, args...)
 		}
 	}
-	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
-	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	queued, builds, rules, switches, byRole := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches, b.byRole
+	b.batch, b.builds, b.ownerRules, b.switches, b.byRole = pgx.Batch{}, nil, nil, nil, nil
 	for _, rule := range rules {
 		if err := checkOwnerRule(ctx, rule); err != nil {
 			return err
@@ -205,9 +219,15 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 	if len(queued) == 0 {
 		return nil
 	}
-	if len(switches) > 0 && requestRoleOf(tx) == nil {
-		queued, builds = withoutSwitches(queued, builds, switches)
-		switches = nil
+	if requestRoleOf(tx) == nil {
+		if len(switches) > 0 {
+			queued, builds = withoutSwitches(queued, builds, switches)
+			switches = nil
+		}
+	} else {
+		for query, sql := range byRole {
+			query.SQL = sql
+		}
 	}
 	measured, bytes := -1, 0
 	size := func(index int) (int, error) {

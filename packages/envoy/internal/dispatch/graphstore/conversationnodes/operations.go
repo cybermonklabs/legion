@@ -98,7 +98,10 @@ func (w Written) Address() string {
 type nodeKey struct{ kind, id string }
 
 type batch struct {
-	tx      pgx.Tx
+	tx pgx.Tx
+	// judged reads what the server decides by (store.OwnerJudgesGraphWrites). Whether a node that an op names exists is read
+	// on tx, so that a node hidden from the writer is refused as one that nobody has.
+	judged  store.Queryer
 	write   graphstore.WriteFunc
 	writer  model.Actor
 	issue   string
@@ -146,17 +149,20 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		return nil, fmt.Errorf("read the time of the write: %w", err)
 	}
 	b.at = b.at.UTC()
-	err = graphstore.WriteEach(ctx, tx, func(write graphstore.WriteFunc) error {
-		b.write = write
-		for index, op := range ops {
-			b.current = index
-			key, err := b.apply(ctx, op)
-			if err != nil {
-				return opRefusal(index, op, err)
+	err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesGraphWrites, func(q store.Queryer) error {
+		b.judged = q
+		return graphstore.WriteEach(ctx, tx, func(write graphstore.WriteFunc) error {
+			b.write = write
+			for index, op := range ops {
+				b.current = index
+				key, err := b.apply(ctx, op)
+				if err != nil {
+					return opRefusal(index, op, err)
+				}
+				b.made[index] = key
 			}
-			b.made[index] = key
-		}
-		return nil
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, StoreRefusal(err)
@@ -167,11 +173,18 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		if err != nil {
 			return nil, err
 		}
-		revision, err := graphstore.NodeRevision(ctx, tx, key.kind, key.id)
-		if err != nil {
-			return nil, err
+		written[index] = Written{Kind: key.kind, ID: key.id, Issue: issue, State: state}
+	}
+	err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesGraphWrites, func(q store.Queryer) (err error) {
+		for index, key := range b.made {
+			if written[index].Revision, err = graphstore.NodeRevision(ctx, q, key.kind, key.id); err != nil {
+				return err
+			}
 		}
-		written[index] = Written{Kind: key.kind, ID: key.id, Issue: issue, State: state, Revision: revision}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return written, nil
 }
@@ -293,7 +306,7 @@ func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (string
 	if revision, read := b.before[key]; read {
 		return revision, nil
 	}
-	revision, err := graphstore.NodeRevision(ctx, b.tx, key.kind, key.id)
+	revision, err := graphstore.NodeRevision(ctx, b.judged, key.kind, key.id)
 	if err != nil {
 		return "", err
 	}
@@ -311,7 +324,7 @@ func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationH
 	if err := store.ExecLockWait(ctx, b.tx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
 		return graphstore.ConversationHeld{}, fmt.Errorf("lock the %s %s: %w", key.kind, key.id, err)
 	}
-	held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id)
+	held, found, err := graphstore.ReadConversationNode(ctx, b.judged, key.kind, key.id)
 	if err != nil {
 		return graphstore.ConversationHeld{}, err
 	}
@@ -433,7 +446,7 @@ func (b *batch) writeNew(nodeType graphstore.NodeType, key, parent nodeKey, stat
 }
 
 func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held graphstore.ConversationHeld) error {
-	values, err := currentValues(ctx, b.tx, key)
+	values, err := currentValues(ctx, b.judged, key)
 	if err != nil {
 		return err
 	}
@@ -486,7 +499,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		if err != nil {
 			return err
 		}
-		beneath, err := graphstore.StandsUnder(ctx, b.tx, parent.kind, parent.id, key.kind, key.id)
+		beneath, err := graphstore.StandsUnder(ctx, b.judged, parent.kind, parent.id, key.kind, key.id)
 		if err != nil {
 			return err
 		}
@@ -495,7 +508,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 				"%[1]s stands beneath the %[2]s dispatch://%[2]s/%[3]s, or is that %[2]s, and a node cannot stand under itself: name a source that is not beneath it",
 				op.Under, key.kind, key.id)
 		}
-		placed, err := graphstore.CurrentOut(ctx, b.tx, key.kind, key.id, []string{graphstore.TuplePartOf})
+		placed, err := graphstore.CurrentOut(ctx, b.judged, key.kind, key.id, []string{graphstore.TuplePartOf})
 		if err != nil {
 			return err
 		}
@@ -557,7 +570,7 @@ func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphst
 			kinds = append(kinds, change.Name())
 		}
 	}
-	rows, err := b.tx.Query(ctx, graphstore.NewestWritersSQL, key.kind, key.id, kinds)
+	rows, err := b.judged.Query(ctx, graphstore.NewestWritersSQL, key.kind, key.id, kinds)
 	if err != nil {
 		return fmt.Errorf("read who wrote the values of %s %s: %w", key.kind, key.id, err)
 	}
@@ -613,15 +626,3 @@ func (b *batch) writeState(ctx context.Context, key nodeKey, held graphstore.Con
 	}
 	return b.write([]graphstore.Node{node}, nil)
 }
-
-//carry:part operation_fields.go
-
-//carry:part operation_addresses.go
-
-//carry:part operation_places.go
-
-//carry:part operation_links.go
-
-//carry:part operation_fields.go
-
-//carry:part operation_places.go
