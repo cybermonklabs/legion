@@ -1519,6 +1519,19 @@ test("the new owner is chosen from the people who have signed in, and the transf
   }
 });
 
+const coreSource: ArchitectureSource = {
+  branch: "main",
+  components: 0,
+  created_at: "2026-09-10T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  enabled: true,
+  last_commit: null,
+  last_error: null,
+  last_sync_at: null,
+  project: "CORE",
+  repo: "legion/legion",
+};
+
 test("the bare project path opens on Architecture when the project has sources, forwarding nothing, from one read", async () => {
   const user = userEvent.setup();
   const page = renderPage("/projects/CORE", undefined, "alice", 0, [
