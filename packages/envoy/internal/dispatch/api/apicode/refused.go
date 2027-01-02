@@ -19,6 +19,9 @@ type Refused struct {
 	// Input is the member of the request's body, or the key of its query, that the refusal rests on,
 	// and is empty for a refusal that rests on none.
 	Input string
+	// Body makes the body of a refusal that holds more than a code and a message, from the code's name at
+	// the version that answers, and is nil for every other refusal.
+	Body  func(name string) any
 	Cause error
 }
 
@@ -30,6 +33,11 @@ func (r *Refused) Unwrap() error { return r.Cause }
 // Refuse returns the refusal with the code and the formatted message.
 func Refuse(code Code, format string, args ...any) *Refused {
 	return &Refused{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// RefuseWithBody is Refuse for a refusal whose body holds more than a code and a message.
+func RefuseWithBody(code Code, message string, body func(name string) any) *Refused {
+	return &Refused{Code: code, Message: message, Body: body}
 }
 
 // RefuseInput is Refuse for a refusal that rests on input, a member of the request's body or a key of

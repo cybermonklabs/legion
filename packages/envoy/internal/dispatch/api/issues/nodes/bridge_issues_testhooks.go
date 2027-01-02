@@ -2,6 +2,8 @@
 
 package nodes
 
+import "github.com/sjawhar/envoy/dispatchops/issuemap"
+
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -9,36 +11,36 @@ type DecisionReadingForTest = decisionReading
 
 type IssueCollaboratorsForTest = issueCollaborators
 
-type IssueMapArrowForTest = issueMapArrow
+type IssueMapArrowForTest = issuemap.IssueMapArrow
 
 type IssueMapCardFieldsForTest struct {
-	IssueMapHead issueMapHead
+	IssueMapHead issuemap.IssueMapHead
 }
 
-type IssueMapCardForTest = issueMapCard
+type IssueMapCardForTest = issuemap.IssueMapCard
 
-type IssueMapHeadForTest = issueMapHead
+type IssueMapHeadForTest = issuemap.IssueMapHead
 
-type IssueMapLaneForTest = issueMapLane
+type IssueMapLaneForTest = issuemap.IssueMapLane
 
 type IssueMapLinkForTest = issueMapLink
 
 type IssueMapNodeForTest = issueMapNode
 
-type IssueMapOutsideForTest = issueMapOutside
+type IssueMapOutsideForTest = issuemap.IssueMapOutside
 
 type IssueMapOutsideIssueForTest = issueMapOutsideIssue
 
 var IssueMapPrioritiesStatementForTest = issueMapPrioritiesStatement
 
-type IssueMapResponseForTest = issueMapResponse
+type IssueMapResponseForTest = issuemap.IssueMapResponse
 
-type IssueMapTooLargeForTest = issueMapTooLarge
+type IssueMapTooLargeForTest = issuemap.IssueMapTooLarge
 
 var IssueMapWalkStatementForTest = issueMapWalkStatement
 
 var LayoutIssueMapForTest = layoutIssueMap
 
-func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
-	return &issueMapCard{issueMapHead: f.IssueMapHead}
+func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issuemap.IssueMapCard {
+	return &issuemap.IssueMapCard{IssueMapHead: f.IssueMapHead}
 }

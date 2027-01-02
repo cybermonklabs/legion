@@ -12,12 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const taskTextRequestBytes = 16 << 20
-
-var (
-	taskTextBodyLimit = core.BodyLimitOf(taskTextRequestBytes, core.Errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", taskTextRequestBytes))
-	errTaskTextStale  = core.Errorf(apicode.RunReportConflict, report.TaskTextStale)
-)
+var errTaskTextStale = core.Errorf(apicode.RunReportConflict, report.TaskTextStale)
 
 func bindTaskText(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt string, number int64,
 	given *report.TaskText, confirmed report.Confirmation) (*report.SavedTaskText, error) {

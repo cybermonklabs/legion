@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/issuemap"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -54,36 +55,47 @@ var issueMapPrioritiesStatement = `
 	from subjects s join issues i on i.key = s.key
 	` + refs.IssuePriorityJoinOn("i.key")
 
-type issueMapTooLarge struct {
-	Code  string `json:"code"`
-	Error string `json:"error"`
-	Found int    `json:"found"`
-	Limit int    `json:"limit"`
-}
-
 type issueMapRows struct {
 	nodes   []issueMapNode
 	links   []issueMapLink
 	outside map[string]issueMapOutsideIssue
 }
 
+// IssueMapOperations binds the operation of the map to a handler that runs on the server that server
+// answers.
+func IssueMapOperations(server func() *core.Server) []routing.Binding {
+	return []routing.Binding{
+		routing.Bind(issuemap.Read, func(ctx context.Context, in *issuemap.ReadInput) (*issuemap.Answer, error) {
+			answer, err := (&Server{Server: server()}).issueMap(ctx, in.Key)
+			if err != nil {
+				return nil, err
+			}
+			return &issuemap.Answer{Body: answer}, nil
+		}, routing.Hooks{}),
+	}
+}
+
 func (s *Server) getIssueMap(w http.ResponseWriter, r *http.Request) {
-	ctx, key := r.Context(), r.PathValue("key")
-	rows, err := s.readIssueMap(ctx, key)
+	answer, err := s.issueMap(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if len(rows.nodes) > s.IssueMapWalkLimit {
-		found, limit := len(rows.nodes), s.IssueMapWalkLimit
-		core.WriteBody(w, r, apicode.MapTooLarge, 0, func(name string) any {
-			return issueMapTooLarge{Code: name,
-				Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit),
-				Found: found, Limit: limit}
-		})
-		return
+	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) issueMap(ctx context.Context, key string) (issuemap.IssueMapResponse, error) {
+	rows, err := s.readIssueMap(ctx, key)
+	if err != nil {
+		return issuemap.IssueMapResponse{}, err
 	}
-	routing.WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
+	if found, limit := len(rows.nodes), s.IssueMapWalkLimit; found > limit {
+		message := fmt.Sprintf("issue map walk found %d issues, above the limit of %d", found, limit)
+		return issuemap.IssueMapResponse{}, apicode.RefuseWithBody(apicode.MapTooLarge, message, func(name string) any {
+			return issuemap.IssueMapTooLarge{Code: name, Error: message, Found: found, Limit: limit}
+		})
+	}
+	return layoutIssueMap(key, rows.nodes, rows.links, rows.outside), nil
 }
 
 func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {

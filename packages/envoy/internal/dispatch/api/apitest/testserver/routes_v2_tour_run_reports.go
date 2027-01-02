@@ -30,6 +30,7 @@ func runReportTourSteps() []TourStep {
 		internal        bool
 	}{
 		{http.MethodPut, launches, false, false, false},
+		{http.MethodPut, launches, false, false, true},
 		{http.MethodDelete, launches, true, false, false},
 		{http.MethodPut, submission, true, false, false},
 		{http.MethodGet, run + "/report", true, true, false},

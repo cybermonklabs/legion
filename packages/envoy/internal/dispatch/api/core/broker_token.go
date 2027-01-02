@@ -227,3 +227,25 @@ func (s *Server) CallerResolvesAgain(r *http.Request) error {
 		return s.BrokerCallerStands(store.WithSystemWork(r.Context()), r.Context(), s.Deps.Store.Pool, r)
 	})
 }
+
+// RecheckBrokerWriter has the broker confirm the token of r again, for a write that asked another service after the
+// caller was admitted as prior. A request with no broker token passes.
+func (s *Server) RecheckBrokerWriter(r *http.Request, prior model.Actor) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		return nil
+	}
+	if s.Deps.BrokerTokens == nil || prior.Credential == nil {
+		return ErrNoBrokerConfigured()
+	}
+	defer AuthTimeOf(r.Context()).Span()()
+	return s.AskCredential(r, func() error {
+		caller, err := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, prior.Credential.KeyThumbprint)
+		if err != nil {
+			return s.VerifyRefusal(r, err)
+		}
+		if err := RequireSameBrokerActor(caller, prior); err != nil {
+			return err
+		}
+		return CheckBrokerSessionAssignment(store.WithSystemWork(r.Context()), s.Deps.Store.Pool, caller)
+	})
+}

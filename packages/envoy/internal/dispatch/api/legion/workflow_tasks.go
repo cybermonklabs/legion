@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/runs"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
@@ -41,7 +42,7 @@ type IssueWorkflowRead struct {
 type workflowAttemptRead struct {
 	report.TaskAttempt
 	Definition legionkit.AttemptPlanTaskRead `json:"definition"`
-	Report     *core.RunReportRead           `json:"report,omitempty"`
+	Report     *runs.ReceiptWithTrees        `json:"report,omitempty"`
 }
 
 func needsLegacyTaskTake(r *http.Request) bool {
@@ -122,7 +123,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 			line.Definition.AttemptPlanTask = attempt.Definition
 			line.Definition.ReadTrees(trees)
 			if attempt.Report != nil {
-				line.Report = &core.RunReportRead{Receipt: *attempt.Report}
+				line.Report = &runs.ReceiptWithTrees{Receipt: *attempt.Report}
 				documentkit.ShapeHandoffBody(trees, line.Report.Body, &line.Report.FieldTrees)
 			}
 		}

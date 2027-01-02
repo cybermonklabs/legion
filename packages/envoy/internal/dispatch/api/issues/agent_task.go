@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/runs"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,64 +26,30 @@ var (
 	launchName           = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:[1-9][0-9]*$`)
 )
 
-type agentTaskQuery struct {
-	Reported []string `query:"reported"`
-}
-
-type taskLaunchTaken struct {
-	Code    string `json:"code"`
-	Error   string `json:"error"`
-	Attempt string `json:"attempt"`
-	Launch  int64  `json:"launch"`
-}
-
-func (s *Server) readAgentTask(w http.ResponseWriter, r *http.Request) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, s.readAgentTask)
-		return
-	}
-	writer, err := s.RequestWriter(r, nil)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	task, taken, err := s.agentTask(r, writer)
-	switch {
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-	case taken != nil:
-		core.WriteBody(w, r, apicode.TaskLaunchTaken, 0, func(name string) any {
-			return taskLaunchTaken{Code: name, Error: whyTaken(taken), Attempt: taken.Attempt, Launch: taken.Number}
-		})
-	default:
-		routing.WriteJSON(w, http.StatusOK, task)
-	}
-}
-
-func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task report.AgentTask, taken *workflowstore.SessionTaskLaunch, err error) {
-	session := r.PathValue("session_id")
+// agentTask is the task of session, and records the first read of its text. reported names the launches whose reports are
+// on their way.
+func (s *Server) agentTask(ctx context.Context, writer core.IssueWriter, session string, reported []string) (task report.AgentTask, err error) {
 	if writer.Caller.ID != session {
-		return task, nil, errOtherSessionsTask
+		return task, errOtherSessionsTask
 	}
-	reported := core.V2Query[agentTaskQuery](r).Reported
 	if slices.ContainsFunc(reported, func(launch string) bool { return !launchName.MatchString(launch) }) {
-		return task, nil, errNoLaunchName
+		return task, errNoLaunchName
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return task, nil, err
+		return task, err
 	}
-	launches, err := workflowstore.SessionTaskLaunches(r.Context(), pool, session)
+	launches, err := workflowstore.SessionTaskLaunches(ctx, pool, session)
 	if err != nil {
-		return task, nil, err
+		return task, err
 	}
 	waits := false
 	var refused error
 	var newest *workflowstore.SessionTaskLaunch
 	for i := range launches {
 		launch := &launches[i]
-		if sees, err := s.ReadsRow(r.Context(), routing.ProjectPathIssue, core.StepPath{"key": launch.Issue}); err != nil {
-			return task, nil, err
+		if sees, err := s.ReadsRow(ctx, routing.ProjectPathIssue, core.StepPath{"key": launch.Issue}); err != nil {
+			return task, err
 		} else if !sees {
 			continue
 		}
@@ -96,30 +64,33 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 		if launch.Retired || launch.Reported {
 			continue
 		}
-		answer, _, err := s.commitRunReport(runReportWrite{RunReportTarget: core.RunReportTarget{Issue: launch.Issue, Run: launch.Attempt}, request: r, writer: writer},
+		answer, _, err := s.commitRunReport(runReportWrite{RunReportTarget: core.RunReportTarget{Issue: launch.Issue, Run: launch.Attempt}, ctx: ctx, writer: writer},
 			false, func(write *runReportWrite) (any, error) { return readLaunchTask(write, launch) })
 		switch {
 		case err == nil:
-			return answer.(report.AgentTask), nil, nil
+			return answer.(report.AgentTask), nil
 		case errors.Is(err, errNoTaskReady):
 			waits = true
 		case !errors.Is(err, core.ErrReportStale) && !errors.Is(err, legionkit.ErrReportMissing):
-			return task, nil, err
+			return task, err
 		}
 	}
 	if newest == nil && refused != nil {
-		return task, nil, refused
+		return task, refused
 	}
 	if waits || newest == nil || newest.Reported {
-		return task, nil, errNoTaskReady
+		return task, errNoTaskReady
 	}
-	return task, newest, nil
+	message := whyTaken(newest)
+	return task, apicode.RefuseWithBody(apicode.TaskLaunchTaken, message, func(name string) any {
+		return runs.TaskLaunchTaken{Code: name, Error: message, Attempt: newest.Attempt, Launch: newest.Number}
+	})
 }
 
 // readLaunchTask gives the task of a launch to its worker and records the first read. It refuses a launch that may not
 // work on its task with core.ErrReportStale, and one whose text or inputs are not ready with errNoTaskReady.
 func readLaunchTask(write *runReportWrite, launch *workflowstore.SessionTaskLaunch) (any, error) {
-	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(write.ctx, write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
 		return nil, err
