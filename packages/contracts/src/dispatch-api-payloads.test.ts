@@ -151,7 +151,7 @@ describe("an ask event reads the same with and without the document of its quest
 
   test("written ask events refuse reader-specific question documents", () => {
     for (const { schema, payload } of [
-      { schema: WrittenAskEventPayloadSchema, payload: opened },
+      { schema: WrittenAskOpenedEventPayloadSchema, payload: opened },
       { schema: AskAnsweredEventPayloadSchema, payload: answered },
       { schema: WrittenAskEditEventPayloadSchema, payload: edited },
     ]) {
@@ -161,7 +161,7 @@ describe("an ask event reads the same with and without the document of its quest
   });
 
   const readers = [
-    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "ask.answered's written schema",
       schema: AskAnsweredEventPayloadSchema,
@@ -238,8 +238,12 @@ describe("ask.opened and comment.created keep under, and read a payload without 
     artifact_name: "",
   };
   const readers = [
-    { name: "ask.opened's written schema", schema: WrittenAskEventPayloadSchema, payload: opened },
-    { name: "ask.opened's bus reading", schema: AskEventPayloadSchema, payload: opened },
+    {
+      name: "ask.opened's written schema",
+      schema: WrittenAskOpenedEventPayloadSchema,
+      payload: opened,
+    },
+    { name: "ask.opened's bus reading", schema: AskOpenedEventPayloadSchema, payload: opened },
     {
       name: "comment.created's written schema",
       schema: WrittenCommentEventPayloadSchema,
@@ -283,9 +287,10 @@ test("both ask.opened codecs keep the approval recipient and accept its omission
     edited_at: null,
     approval: { artifact_id: "artifact-42", name: "spec.md", version: 3, requested_version: 3 },
   };
+  const projected = { ...opened, waiting_on_person: "reviewer@example.test" };
+  expect(WrittenAskEventPayloadSchema.safeParse(projected).success).toBe(false);
   for (const schema of [WrittenAskOpenedEventPayloadSchema, AskOpenedEventPayloadSchema]) {
-    const received = schema.parse({ ...opened, waiting_on_person: "reviewer@example.test" });
-    expect(received).toHaveProperty("waiting_on_person", "reviewer@example.test");
+    expect(schema.parse(projected)).toHaveProperty("waiting_on_person", "reviewer@example.test");
     expect(schema.parse(opened)).not.toHaveProperty("waiting_on_person");
   }
 });
