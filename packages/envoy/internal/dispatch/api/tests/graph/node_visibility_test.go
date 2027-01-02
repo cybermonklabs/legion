@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,8 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// TestNoReadAnswersANodeTheActingPersonMayNotSee reserves a block of a document and a comment for
+// their author. No server stores such a comment, so it runs where the reads keep that kind's test.
 func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 3*time.Minute, graphstore.KindComment) {
+		return
+	}
 	held := testserver.SeedPrivateNode(t, true)
 	absent := testserver.SeedPrivateNode(t, false)
 

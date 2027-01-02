@@ -154,7 +154,7 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 			if err := tx.QueryRow(ctx, RankRevisionQuery, project).Scan(&after.Revision); err != nil {
 				return fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
 			}
-			event, err := s.RankOrderEvent(ctx, tx, project, actor, after)
+			event, err := s.RankOrderEvent(ctx, tx, project, actor, &model.ProjectRankOrder{Revision: after.Revision, Keys: after.Keys})
 			if err != nil {
 				return err
 			}
@@ -168,13 +168,14 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 	})
 }
 
-func (s *Server) RankOrderEvent(ctx context.Context, tx pgx.Tx, project string, actor model.Actor, order deliveryrank.ProjectOrder) (model.Event, error) {
+// RankOrderEvent is the project.updated that tells the project's order. With no order, it asks the project's daemon to read
+// its issues and its order again.
+func (s *Server) RankOrderEvent(ctx context.Context, tx pgx.Tx, project string, actor model.Actor, order *model.ProjectRankOrder) (model.Event, error) {
 	row, err := s.LoadProject(ctx, tx, project)
 	if err != nil {
 		return model.Event{}, err
 	}
 	return model.ProjectUpdated.New(model.Event{ProjectKey: &project}, actor, model.ProjectUpdatedEventPayload{
-		Project: row, Changed: []string{model.ProjectRankOrderField},
-		RankOrder: &model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys},
+		Project: row, Changed: []string{model.ProjectRankOrderField}, RankOrder: order,
 	}), nil
 }

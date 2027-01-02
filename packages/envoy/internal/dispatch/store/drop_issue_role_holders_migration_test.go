@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const issueRoleHoldersDropVersion = 20270102040001
+const issueRoleHoldersDropVersion = 20270102050001
 
 // TestTheDropOfIssueRoleHoldersEndsItsKeyFillAndMovesNoHolder drops the table where its step of the key fill has no row,
 // waits, and has ended. A row that waits would keep the whole fill from counting as done, and no step is left that could end
