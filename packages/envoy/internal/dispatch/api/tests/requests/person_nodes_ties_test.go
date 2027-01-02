@@ -3,9 +3,13 @@
 package requests_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -165,6 +169,42 @@ func TestThePersonNodesReadTheirTiesFromOneIndex(t *testing.T) {
 		if _, visited, plans := read(reader); visited < float64(person.comments) {
 			t.Errorf("without %s %s's list visits %.0f ties in the table, want at least %d, so the test would not notice a lost index:%s",
 				index, reader, visited, person.comments, plans)
+		}
+	}
+}
+
+func TestThePersonNodesKeepTheirIndexesUnderRowPolicies(t *testing.T) {
+	t.Parallel()
+	person := newTiedPerson(t, 4, 5, 20)
+	before := len(person.recorder.Matching("graph_tuples"))
+	listed := apitest.DispatchRequest(t, person.handler, http.MethodGet, "/api/v1/people/bob/nodes", nil, "carol")
+	apitest.RequireTaken(t, "carol reads bob's list", listed, http.StatusOK)
+	statements := person.recorder.Matching("graph_tuples")[before:]
+	if len(statements) < 2 {
+		t.Fatalf("carol's read ran %d statements over the ties, want the one that finds bob and the one that lists", len(statements))
+	}
+	request := storetest.Request(t, person.database)
+	judged, sent := storetest.WithOwnRequestStatements(t.Context())
+	judged = store.WithViewer(judged, store.Viewer{Person: "carol", Sees: []string{"OPEN"}, Open: true})
+	for _, statement := range statements {
+		answers := map[*store.Pool][][]any{}
+		for pool, ctx := range map[*store.Pool]context.Context{person.database.Pool: t.Context(), request.Pool: judged} {
+			rows, err := pool.Query(ctx, statement.SQL, statement.Args...)
+			if err != nil {
+				t.Fatalf("send a statement of carol's read: %v", err)
+			}
+			answers[pool], err = pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+			if err != nil {
+				t.Fatalf("read a statement of carol's read: %v", err)
+			}
+		}
+		if got, want := answers[request.Pool], answers[person.database.Pool]; !reflect.DeepEqual(got, want) {
+			t.Errorf("as the role of requests a statement answers %v, want the owner's answer, %v:\n%s", got, want, statement.SQL)
+		}
+	}
+	for _, fault := range sent.LostIndexes(t) {
+		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" {
+			t.Error(fault)
 		}
 	}
 }

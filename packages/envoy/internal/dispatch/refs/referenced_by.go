@@ -333,7 +333,7 @@ var candidatesStatement = sync.OnceValue(func() string {
 var footnoteCandidatesStatement = sync.OnceValue(func() string { return referencedByCandidatesStatement(footnoteCandidate) })
 
 func footnoteCandidate(arm referencedByArm) (string, bool) {
-	block := `exists (select 1 from document_blocks d where d.node_id = ` + arm.fromID + ` and strpos(d.excerpt, '[^') > 0)`
+	block := `exists (select 1 from ` + store.RowByKey(`document_blocks`, `d`, `node_id`, arm.fromID) + ` where strpos(d.excerpt, '[^') > 0)`
 	switch arm.literalKind {
 	case BlockNodeKind:
 		return block, true
@@ -546,23 +546,23 @@ func referencedByIssueTest(func() string) string {
 }
 
 func referencedByArtifactTest(func() string) string {
-	return `exists (select 1 from artifacts x where x.id::text = e.other_id)`
+	return `exists (select 1 from ` + store.RowByKey(`artifacts`, `x`, `id`, store.CanonicalUUID(`e.other_id`)) + `)`
 }
 
 func referencedByBlockTest(func() string) string {
-	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id
-			where x.node_id = e.other_id and ` + loaderAdmits("x", "source_document", "e.other_id") + `)`
+	return `exists (select 1 from ` + store.RowByKey(`document_blocks`, `x`, `node_id`, `e.other_id`) + `
+			where ` + documentKept("x") + `
+			and (select source_document.ref_key from artifacts source_document where source_document.id = x.artifact_id) = split_part(e.other_id, '#', 1))`
 }
 
-func loaderAdmits(block, document, address string) string {
-	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)
-			and ` + document + `.ref_key = split_part(` + address + `, '#', 1)`
+func documentKept(block string) string {
+	return `not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = ` + block + `.artifact_id and deletion.deleted_at is not null)`
 }
 
 func referencedByItemTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string) string {
-		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id` + kind.andOwned("x")
+		test := `exists (select 1 from ` + store.RowByKey(tables.items, `x`, `id`, store.CanonicalUUID(`e.other_id`)) + ` where true` + kind.andOwned("x")
 		if issue := own(); issue != "" {
 			test += ` and x.issue_key is distinct from ` + issue
 		}
@@ -577,8 +577,8 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 		if issue := own(); issue != "" {
 			where = ` and t.issue_key is distinct from ` + issue
 		}
-		return `exists (select 1 from ` + tables.items + ` t where t.id = coalesce(e.item, (select b.` + tables.item + ` from ` + tables.blocks + ` b
-			where b.node_id = e.other_id and ` + itemBlockCurrent + `))` + kind.andOwned("t") + where + ` offset 0)`
+		return `exists (select 1 from ` + store.RowByKey(tables.items, `t`, `id`, `coalesce(e.item, (select b.`+tables.item+` from `+tables.blocks+` b
+			where b.node_id = e.other_id and `+itemBlockCurrent+`))`) + ` where true` + kind.andOwned("t") + where + ` offset 0)`
 	}
 }
 
