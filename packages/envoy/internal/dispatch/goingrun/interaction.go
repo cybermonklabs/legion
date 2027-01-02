@@ -43,15 +43,14 @@ func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error 
 	return writeGoingRunInteraction(ctx, tx, id, login, project, conversation, at)
 }
 
-// Sweep removes conversations whose last saved turn is outside the retention window and none of whose
-// runs is queued or working. Their graph nodes become gone in the same transaction; graph history is
-// not deleted.
+// Sweep removes conversations whose last saved turn is outside the retention window. Their graph
+// nodes become gone in the same transaction; graph history is not deleted.
 func Sweep(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
 		select coalesce(c.conversation_id, c.id)::text, min(c.author_login)
 		from going_runs c
 		group by coalesce(c.conversation_id, c.id)
-		having `+lastSavedTurn+` < now() - make_interval(secs => $1) and `+noRunAtWork+`
+		having `+lastSavedTurn+` < now() - make_interval(secs => $1)
 		order by coalesce(c.conversation_id, c.id)
 	`, kept.Seconds())
 	if err != nil {
@@ -74,8 +73,6 @@ func Sweep(ctx context.Context, pool *store.Pool) error {
 	}
 	return errors.Join(failed...)
 }
-
-const noRunAtWork = `count(*) filter (where c.state in ('queued', 'working')) = 0`
 
 const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
@@ -123,7 +120,7 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 	}
 	var expired bool
 	if err := tx.QueryRow(ctx, `
-		select `+lastSavedTurn+` < now() - make_interval(secs => $2) and `+noRunAtWork+`
+		select `+lastSavedTurn+` < now() - make_interval(secs => $2)
 		from going_runs c where coalesce(c.conversation_id, c.id) = $1::uuid
 	`, conversation, kept.Seconds()).Scan(&expired); err != nil || !expired {
 		return err
