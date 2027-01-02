@@ -79,5 +79,5 @@
 20270101222820_search_tables_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
-20270102021200_document_words.up.sql
-20270102021201_document_words_removal.up.sql
+20270102042500_document_words.up.sql
+20270102042501_document_words_removal.up.sql
