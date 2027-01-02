@@ -780,3 +780,53 @@ func TestInboxFlagFollowsTheAgentReplyWhenReportTimesTie(t *testing.T) {
 		map[string]any{"body": checkinreport.Text(f.Issue, fields, nil)}, apitest.AnswersSession), http.StatusOK, "")
 	checkInInboxFlag(t, f, thread, newest, true)
 }
+
+func TestHeadingShapedOrdinaryUpdatesDoNotDisplaceTheNewestUnmarkedReport(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.thread(t, "Report here.")
+	checkIn := f.turnOn(t, thread, apitest.AnswersSession, "alice")
+	cleared := reportFields("No decision yet.")
+	cleared.FromYou = nil
+	older := f.reported(t, "post an older marked report without an action", checkIn.ID, cleared)
+	checkInInboxFlag(t, f, thread, older.ID, false)
+	post := func(body string) string {
+		t.Helper()
+		f.clock.Set(f.clock.Now().Add(time.Second))
+		return f.Write(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+			"body": body, "reply_to": thread,
+		}, apitest.AnswersSession)
+	}
+	fields := reportFields("The approval is pending.")
+	fields.FromYou = []string{"Approve the rollout."}
+	const update = "**Notes:** Still watching the rollout.\n\n**From you:** Nothing."
+	if _, parsed := checkinreport.CommentFromYou(update); parsed {
+		t.Fatal("the ordinary update must not be recognized as a report")
+	}
+	report := post(checkinreport.Text(f.Issue, fields, nil))
+	checkInInboxFlag(t, f, thread, report, true)
+	for range 7 {
+		report = post(update)
+	}
+	checkInInboxFlag(t, f, thread, report, true)
+	eighth := post(update)
+	read := f.send(t, http.MethodGet, "/api/v1/comments/"+thread, nil, "alice")
+	requireStatus(t, "open the same thread", read, http.StatusOK, "")
+	if !strings.Contains(read.Body.String(), "Approve the rollout.") {
+		t.Fatal("the readable thread no longer contains the unchanged form")
+	}
+	checkInInboxFlag(t, f, thread, eighth, true)
+	latest := eighth
+	for range 12 {
+		latest = post(update)
+	}
+	checkInInboxFlag(t, f, thread, latest, true)
+
+	cleared.Overall = "The rollout is complete."
+	latest = post(checkinreport.Text(f.Issue, cleared, nil))
+	checkInInboxFlag(t, f, thread, latest, false)
+	for range 9 {
+		latest = post(update)
+	}
+	checkInInboxFlag(t, f, thread, latest, false)
+}

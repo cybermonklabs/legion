@@ -578,6 +578,32 @@ func TestInboxCheckInsSayWhetherTheLatestReportNeedsTheReader(t *testing.T) {
 		assertFlags(route, rows)
 	}
 
+	for _, earlierReport := range []bool{false, true} {
+		issue := f.otherIssue(t, "Check-in with a full batch of ordinary updates")
+		thread := f.thread(t, issue, "alice", "Report here.")
+		f.turnOn(t, issue, thread, apitest.AnswersSession, "alice")
+		if earlierReport {
+			comment(issue, thread, "Approve the rollout.")
+		}
+		for range 8 {
+			f.clock.Set(f.clock.Now().Add(time.Second))
+			f.Write(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"reply_to": thread,
+				"body":     "**Notes:** Still watching.\n\n**From you:** Nothing.",
+			}, apitest.AnswersSession)
+		}
+		want[thread] = earlierReport
+	}
+	rows, fallbackLookups := read()
+	if fallbackLookups != manyLookups+1 {
+		t.Errorf("report lookups for two full batches: %d, want %d", fallbackLookups, manyLookups+1)
+	}
+	assertFlags("/api/v2/me/inbox", rows)
+	for _, route := range threadReads {
+		rows, _ := f.threadRows(t, route, "alice", "inbox")
+		assertFlags(route, rows)
+	}
+
 	hidden := report(f.Issue, noReport, checkIn.ID, "Approve the private rollout.", 3)
 	apitest.QmSetNodeVisibility(t, f.Database, graphstore.KindComment, hidden, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 

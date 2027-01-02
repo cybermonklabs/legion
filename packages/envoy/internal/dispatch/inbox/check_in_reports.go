@@ -11,30 +11,80 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// CheckInForm is a candidate for the newest parsed report, from inboxsql.PageCheckIns.
+// CheckInForm is a candidate for the newest parsed report.
 type CheckInForm struct {
+	ID       string `json:"id"`
 	Body     string `json:"body"`
 	Recorded bool   `json:"recorded"`
 }
 
-func newestReaderItems(forms []CheckInForm, origins text.Origins) checkinreport.ReaderItems {
+func newestReaderItems(forms []CheckInForm, origins text.Origins) (checkinreport.ReaderItems, string) {
+	var recorded, ordinary int
 	for _, form := range forms {
 		if form.Recorded {
 			if report, err := checkinreport.Parse(form.Body); err == nil {
-				return report.ReaderItems(origins)
+				return report.ReaderItems(origins), ""
 			}
 		}
 		if items, ok := checkinreport.CommentFromYou(form.Body); ok {
-			return (checkinreport.Report{FromYou: items}).ReaderItems(origins)
+			return (checkinreport.Report{FromYou: items}).ReaderItems(origins), ""
+		}
+		if form.Recorded {
+			recorded++
+		} else {
+			ordinary++
+		}
+		// Once either class reaches its limit, its unseen candidates may precede
+		// the remaining candidates of the other class.
+		if recorded == inboxsql.CheckInCandidateLimit || ordinary == inboxsql.CheckInCandidateLimit {
+			return nil, form.ID
 		}
 	}
-	return nil
+	return nil, ""
+}
+
+func readNewestReaderItems(ctx context.Context, q store.Queryer, forms map[string][]CheckInForm, viewer string, credential any, origins text.Origins) (map[string]checkinreport.ReaderItems, error) {
+	items := make(map[string]checkinreport.ReaderItems, len(forms))
+	for {
+		var threads, cursors []string
+		for thread, candidates := range forms {
+			requests, cursor := newestReaderItems(candidates, origins)
+			if cursor != "" {
+				threads = append(threads, thread)
+				cursors = append(cursors, cursor)
+			} else if len(requests) != 0 {
+				items[thread] = requests
+			}
+		}
+		if len(threads) == 0 {
+			return items, nil
+		}
+
+		rows, err := q.Query(ctx, inboxsql.MoreCheckInCandidates, threads, cursors, viewer, credential)
+		if err != nil {
+			return nil, fmt.Errorf("read earlier check-in report candidates: %w", err)
+		}
+		forms = make(map[string][]CheckInForm, len(threads))
+		for rows.Next() {
+			var thread string
+			var candidates []CheckInForm
+			if err := rows.Scan(&thread, &candidates); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("read earlier check-in report candidates: %w", err)
+			}
+			forms[thread] = candidates
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read earlier check-in report candidates: %w", err)
+		}
+	}
 }
 
 var linkedQuestionStates = `select a.id::text, a.state, a.issue_key
@@ -42,27 +92,28 @@ var linkedQuestionStates = `select a.id::text, a.state, a.issue_key
 	where a.id = any($1::uuid[]) and ` + refs.VisibleKind("ask", "a.id::text", "$3") + `
 	  and (a.issue_key is null or ` + refs.VisibleKind("issue", "a.issue_key", "$3") + `)`
 
-// CheckInReaderFlags reads the distinct questions linked by visible reports in one statement.
+// CheckInReaderFlags finds the newest parsed report for each thread and reads their linked questions.
 // The caller supplies the viewer of the page and the same snapshot as its candidate forms.
 func CheckInReaderFlags(ctx context.Context, q store.Queryer, forms map[string][]CheckInForm, viewer string, who model.Actor, origins text.Origins) (map[string]bool, error) {
-	items := make(map[string]checkinreport.ReaderItems, len(forms))
+	credential := refs.VisibilityArg(who)
+	items, err := readNewestReaderItems(ctx, q, forms, viewer, credential, origins)
+	if err != nil {
+		return nil, err
+	}
 	ids := make(map[string]struct{})
-	for thread, candidates := range forms {
-		if requests := newestReaderItems(candidates, origins); len(requests) != 0 {
-			items[thread] = requests
-			for _, linked := range requests {
-				for i, id := range linked {
-					if canonical, ok := access.CanonicalID(id); ok {
-						linked[i] = canonical
-						ids[canonical] = struct{}{}
-					}
+	for _, requests := range items {
+		for _, linked := range requests {
+			for i, id := range linked {
+				if canonical, ok := access.CanonicalID(id); ok {
+					linked[i] = canonical
+					ids[canonical] = struct{}{}
 				}
 			}
 		}
 	}
 	var states map[string]string
 	if len(ids) > 0 {
-		rows, err := q.Query(ctx, linkedQuestionStates, slices.Collect(maps.Keys(ids)), viewer, refs.VisibilityArg(who))
+		rows, err := q.Query(ctx, linkedQuestionStates, slices.Collect(maps.Keys(ids)), viewer, credential)
 		if err != nil {
 			return nil, fmt.Errorf("read check-in report questions: %w", err)
 		}

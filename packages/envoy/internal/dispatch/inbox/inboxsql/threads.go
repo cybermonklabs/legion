@@ -4,6 +4,8 @@
 package inboxsql
 
 import (
+	"strconv"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
@@ -213,34 +215,50 @@ const reportPartHeading = `(?:^|[\r\n])(?:` +
 	`[[:blank:]]{0,3}#{1,6}[[:blank:]]+` + reportPartLabel +
 	`(?:[[:blank:]]*:|(?:[[:blank:]]+#+)?[[:blank:]]*(?:[\r\n]|$)))`
 
-// PageCheckIns reads the standing and report candidates of each thread's live check-in
-// ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps up to eight
-// marked and eight unmarked comments with form headings, ordered by posting time and id.
-// An edit can keep the mark on a plain reply, so both kinds need headings. If none of the
-// candidates parses, the flag is false. The thread key comes last.
-var PageCheckIns = `
-	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
-	       array(
+// CheckInCandidateLimit is the capacity of each candidate class in a batch.
+const CheckInCandidateLimit = 8
+
+func checkInCandidates(thread, viewer, credential, before string) string {
+	limit := strconv.Itoa(CheckInCandidateLimit)
+	return `array(
 		with candidates as materialized (
-			select c.id, ` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + ` as body,
+			select c.id, ` + refs.StatusCommentBodySQL("c.body", "c.author", viewer) + ` as body,
 			       c.created_at, c.check_in_id is not null as recorded
 			from public.comments c
-			where (c.id = ci.thread_id or c.reply_to = ci.thread_id) and c.deleted_at is null
+			where (c.id = ` + thread + ` or c.reply_to = ` + thread + `) and c.deleted_at is null
 			  and c.author->>'kind' <> 'user'
 			  and c.body ~* '` + reportPartHeading + `'
-			  and ` + replyCommentSight("c", "$2", "$3") + `
+			  and ` + replyCommentSight("c", viewer, credential) + before + `
 		)
-		select jsonb_build_object('body', c.body, 'recorded', c.recorded)
+		select jsonb_build_object('id', c.id, 'body', c.body, 'recorded', c.recorded)
 		from (
-			(select * from candidates where recorded order by created_at desc, id desc limit 8)
+			(select * from candidates where recorded order by created_at desc, id desc limit ` + limit + `)
 			union all
-			(select * from candidates where not recorded order by created_at desc, id desc limit 8)
+			(select * from candidates where not recorded order by created_at desc, id desc limit ` + limit + `)
 		) c
 		order by c.created_at desc, c.id desc
-	       ) as report_candidates,
+	       )`
+}
+
+// PageCheckIns reads the standing and first report candidates of each thread's live check-in
+// ($1, uuid[]). The viewer ($2) and acting credential ($3) decide sight. It keeps up to eight
+// marked and eight unmarked comments with form headings, ordered by posting time and id.
+// An edit can keep the mark on a plain reply, so both kinds need headings. The thread key comes last.
+var PageCheckIns = `
+	select ` + checkins.RowColumns + `, ` + checkins.SilentSinceSQL + `,
+	       ` + checkInCandidates("ci.thread_id", "$2", "$3", "") + ` as report_candidates,
 	       ci.thread_id::text as thread_key
 	` + checkins.RowFrom + `
 	where ci.thread_id = any($1) and ci.state <> 'removed'`
+
+// MoreCheckInCandidates continues each thread ($1, uuid[]) before its cursor comment
+// ($2, uuid[]) in the same snapshot. Viewer ($3) and acting credential ($4) match PageCheckIns.
+var MoreCheckInCandidates = `
+	select pending.thread_id::text,
+	       ` + checkInCandidates("pending.thread_id", "$3", "$4", `
+			  and (c.created_at, c.id) < (cursor.created_at, cursor.id)`) + ` as report_candidates
+	from unnest($1::uuid[], $2::uuid[]) as pending(thread_id, cursor_id)
+	join public.comments cursor on cursor.id = pending.cursor_id`
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
 // thread itself for reads and for read or dismissal selectors.
