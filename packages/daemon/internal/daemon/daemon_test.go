@@ -317,7 +317,7 @@ func heldListen(network, address string) (net.Listener, error) {
 var pollClient = &http.Client{Timeout: time.Second}
 
 func quietLogger() *slog.Logger {
-	return slog.New(slog.NewJSONHandler(io.Discard, nil))
+	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 type stillClock struct{}
