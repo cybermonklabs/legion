@@ -169,7 +169,7 @@ case $3 in
     cp -- "$JOB_FILES_WORK/steps/shape/instance.json" "$RUN_DIR/instance.json"
     printf '%s\n' '{"restore":{"snapshot":"2026-11-30T11:00:00Z","build_started_at":"2026-11-30T11:30:00Z"},"dispatch_env":{}}' >"$STATE"
     OPT[guard-sql]=$1/guard.sql
-    SCRATCH_STEPS='[]' SCRATCH_SIZE=123 PREPARE_GRAPH_DROP='[]' PREPARE_SEED_FIXTURE=null
+    SCRATCH_STEPS='[]' SCRATCH_SIZE=123 SCRATCH_INDEXES='{"count":1}' PREPARE_GRAPH_DROP='[]' PREPARE_SEED_FIXTURE=null
     PREPARE_DISK='{}' PREPARE_BEFORE_WRITES='[]'
     SCRATCH_SETTINGS='{}' SCRATCH_TRACK_IO='{}'
     PREPARE_LARGEST_GRAPH=null PREPARE_LARGEST_GRAPH_NOTE=""
