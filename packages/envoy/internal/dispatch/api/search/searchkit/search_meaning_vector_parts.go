@@ -233,6 +233,10 @@ func meaningItemRows(cte string) string {
 	return "coalesce((select jsonb_agg(to_jsonb(x)) from " + cte + " x), '[]')::text"
 }
 
+func meaningRowVector(row string) string {
+	return "coalesce(" + row + ".item_vector, " + row + ".embedding)"
+}
+
 func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatement {
 	k := a.arm
 	first := a.seen + 4
@@ -246,7 +250,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	row := func(distance string) string {
 		return "v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, " + distance + " as meaning_distance"
 	}
-	const distance = "coalesce(v.item_vector, v.embedding) <=> $9::vector::halfvec(1536)"
+	distance := meaningRowVector("v") + " <=> $9::vector::halfvec(1536)"
 	marker := "/* meaning " + meaningItemMarker[kind] + " " + k.graph.Key
 	var body, answer string
 	own := 0
@@ -276,7 +280,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	case meaningExactItem, meaningShortItem:
 		projects := ` = any(` + param(0) + `::text[])`
 		own = 1
-		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, coalesce(v.item_vector, v.embedding) <=> $9::vector::halfvec(1536) as distance
+		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, ` + distance + ` as distance
             from meaning_vectors v
            where v.project_key` + projects + scope
 		flag, where := "true", "true"
@@ -324,7 +328,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		body = `meaning_keyed as (
   select w.project_key, w.id, w.owner_id, m.embedding <=> $9::vector::halfvec(1536) as distance
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[]) as w(project_key, id, owner_id)
-    cross join lateral (select coalesce(m.item_vector, m.embedding) as embedding from meaning_vectors m
+    cross join lateral (select ` + meaningRowVector("m") + ` as embedding from meaning_vectors m
                          where m.project_key = w.project_key and m.project_key = any(` + param(3) + `::text[])
                            and m.kind = '` + k.kind + `' and m.id = w.id
                         offset 0) m
