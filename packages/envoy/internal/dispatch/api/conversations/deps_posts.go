@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -15,4 +16,7 @@ type PostsDepsInput struct {
 	// process that relays. See core.PostsDeps.
 	RolesAtService bool
 	RoleSender     rolesend.Sender
+	// AnswerTransfer proves a protected delivery's move to the harness writer; nil refuses every move.
+	// See core.PostsDeps.
+	AnswerTransfer answerstore.AnswerTransferEvidence
 }

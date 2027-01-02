@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (s *Server) mayQueueForUnknownSessionOf(target, attemptSessionID string, connectedOnly bool, failure string) bool {
@@ -30,11 +31,25 @@ type QueuedSend struct {
 	frame                              []byte
 	anyPrivate                         bool
 	protected                          access.ProtectedProjects
+	// post, route and attempt name the delivery, so that a queued send reaches no unkeyed writer for
+	// a protected delivery.
+	post    listenerwire.DispatchPost
+	route   string
+	attempt int
 }
 
 func (s *Server) QueueForUnknownSession(
 	ctx context.Context, send QueuedSend, key string, wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
+	protected, err := s.settleUnkeyedDelivery(ctx, resolvedDelivery{
+		route: send.route, post: send.post, attempt: send.attempt, idempotencyKey: key,
+	})
+	if err != nil {
+		return SendOutcome{failure: queueFailure(failure, err)}, nil
+	}
+	if protected {
+		return SendOutcome{failure: unkeyedWriterText}, nil
+	}
 	frame, err := s.agentFrame(ctx, send.frame, "", send.project, send.anyPrivate, send.protected.For(send.sessionID))
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil

@@ -80,6 +80,41 @@ func checkStoppedMove(registration listenerwire.StoppedMoveRegistration, session
 	return nil
 }
 
+// StoppedAnswerRegistration reads the stopped Legion agent that a send to sessionID, or to role where
+// role is not empty, would be handed to, where its project answers for its stopped agents, and the
+// principal that registered that agent's session. A route with no such agent is ErrNotFound. Every
+// other refusal is ErrUnavailable, among them the 409 for a session that still has a live
+// registration or a role that has a live holder.
+func (c *Client) StoppedAnswerRegistration(ctx context.Context, sessionID, role string) (listenerwire.StoppedAnswerRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	if role != "" {
+		route = "/v1/roles/" + url.PathEscape(role)
+	}
+	call := c.newCall(http.MethodGet, route)
+	call.answers = "stopped answer registration"
+	var registration listenerwire.StoppedAnswerRegistration
+	_, refusal, err := call.ask(ctx, "?view="+listenerwire.StoppedAnswerRegistrationView, nil, &registration)
+	switch {
+	case err != nil:
+		return listenerwire.StoppedAnswerRegistration{}, err
+	case refusal != nil && refusal.Status == http.StatusNotFound:
+		return listenerwire.StoppedAnswerRegistration{}, ErrNotFound
+	case refusal != nil:
+		return listenerwire.StoppedAnswerRegistration{}, unavailableGetStatus(refusal)
+	}
+	if err := checkStoppedAnswer(registration, sessionID); err != nil {
+		return listenerwire.StoppedAnswerRegistration{}, err
+	}
+	return registration, nil
+}
+
+func checkStoppedAnswer(registration listenerwire.StoppedAnswerRegistration, sessionID string) error {
+	if registration.SessionID == "" || registration.Principal == "" || (sessionID != "" && registration.SessionID != sessionID) {
+		return fmt.Errorf("%w: invalid stopped answer registration", ErrUnavailable)
+	}
+	return nil
+}
+
 func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {
 	call := c.newCall(http.MethodGet, "/v1/registry/"+url.PathEscape(sessionID))
 	call.answers = named

@@ -35,7 +35,8 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, d
 	if err != nil {
 		return DeliveryTarget{resolveError: deliveryErrorText(err)}
 	}
-	found := DeliveryTarget{sessionID: target.SessionID, title: target.Title, holderEpoch: target.HolderEpoch}
+	found := DeliveryTarget{sessionID: target.SessionID, title: target.Title, holderEpoch: target.HolderEpoch,
+		stoppedAnswer: target.State == dispatchenvoy.StateStopped}
 	switch {
 	case target.State == dispatchenvoy.StateGone:
 		found.resolveError = contracts.NoLiveSession + " " + target.SessionID
@@ -55,6 +56,10 @@ type DeliveryTarget struct {
 	redirect                       *handoffRedirect[DeliveryTarget]
 	unheldRole                     string
 	nobodyHolds                    bool
+	// stoppedAnswer is a target that a stopped Legion agent may receive: a stopped session, a session
+	// the listener hands off, or a role that its project answers for. The listener names the agent and
+	// its registration principal (StoppedAnswerRegistration), if any, before a send.
+	stoppedAnswer bool
 }
 
 type handoffRedirect[A any] struct {
@@ -67,7 +72,7 @@ func unknownSessionTarget(sessionID string, err error) DeliveryTarget {
 	if !dispatchenvoy.HandsOff(err) {
 		return answer
 	}
-	return DeliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[DeliveryTarget]{listenerAnswer: answer}}
+	return DeliveryTarget{sessionID: sessionID, stoppedAnswer: true, redirect: &handoffRedirect[DeliveryTarget]{listenerAnswer: answer}}
 }
 
 func unheldRoleTarget(roleToken string, err error) DeliveryTarget {
@@ -78,7 +83,8 @@ func unheldRoleTarget(roleToken string, err error) DeliveryTarget {
 		}
 		return answer
 	}
-	return DeliveryTarget{nobodyHolds: true, redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+	return DeliveryTarget{nobodyHolds: true, stoppedAnswer: true,
+		redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
 // unheldRoleText is what the listener answers for a role that no session holds.

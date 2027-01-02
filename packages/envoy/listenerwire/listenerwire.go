@@ -164,11 +164,13 @@ const CodeHolderConditionFailed = "holder_condition_failed"
 
 const CodeMalformedRecord = "malformed_record"
 
-// CodeStillRegistered is the code of the 409 a Dispatch-only stopped-move view
-// (StoppedMoveOwnerView, StoppedMoveRegistrationView) answers for a session the session bucket
-// still holds an entry for, live, unresponsive or gone but not yet removed: while the entry stays
-// there is no stopped record to read, and the same read can be answered once the listener removes
-// it. A 404 is a session with no stopped record.
+// CodeStillRegistered is the code of the 409 a Dispatch-only stopped view answers for a session that
+// still has a registration. A stopped-move view (StoppedMoveOwnerView, StoppedMoveRegistrationView)
+// answers it for a session the session bucket still holds an entry for, live, unresponsive or gone
+// but not yet removed: while the entry stays there is no stopped record to read, and the same read
+// can be answered once the listener removes it. A 404 is a session with no stopped record.
+// StoppedAnswerRegistrationView answers it for an answer worker whose entry is live or
+// unresponsive, which the Legion hand-off does not hand a message to.
 const CodeStillRegistered = "still_registered"
 
 const CodeRefilling = "refilling"
@@ -532,6 +534,18 @@ func (r *StoppedMoveRegistration) UnmarshalJSON(data []byte) error {
 	decoded.Principal, decoded.KeyThumbprint = *wire.Principal, *wire.KeyThumbprint
 	*r = StoppedMoveRegistration(decoded)
 	return nil
+}
+
+// StoppedAnswerRegistrationView is the Dispatch-only view of GET /v1/registry/{session} and GET
+// /v1/roles/{role} that names the stopped Legion agent a send to the session or role would be handed
+// to, where its project answers for its stopped agents. A 404 is a route with no such agent.
+const StoppedAnswerRegistrationView = "stopped-answer-registration"
+
+// StoppedAnswerRegistration is visible only to Dispatch. Principal is the broker principal that
+// registered the session, from its known-session record.
+type StoppedAnswerRegistration struct {
+	SessionID string `json:"session_id"`
+	Principal string `json:"principal"`
 }
 
 type SessionRegistration struct {

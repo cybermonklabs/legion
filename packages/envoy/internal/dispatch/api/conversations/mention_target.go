@@ -27,6 +27,8 @@ type ResolvedMention struct {
 	// namesNobody says that no login of the session that the read found for a role gets the post (judgedHolder), so the
 	// attempt names no session, and its failure says what it says for a role that no session holds.
 	namesNobody bool
+	// stoppedAnswer is DeliveryTarget.stoppedAnswer.
+	stoppedAnswer bool
 }
 
 func (s *Server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -41,7 +43,7 @@ func resolvedMention(target, delivery string, found DeliveryTarget) ResolvedMent
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
 		title: found.title, attemptSessionID: found.sessionID, holderEpoch: found.holderEpoch,
-		unheldRole: found.unheldRole, nobodyHolds: found.nobodyHolds,
+		unheldRole: found.unheldRole, nobodyHolds: found.nobodyHolds, stoppedAnswer: found.stoppedAnswer,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{

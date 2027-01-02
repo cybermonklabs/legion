@@ -57,6 +57,7 @@ type resolvedDelivery struct {
 	post           listenerwire.DispatchPost
 	body           string
 	idempotencyKey string
+	attempt        int
 	urgency        *string
 	wanted         contracts.ExpectsReply
 	frame          []byte
@@ -188,6 +189,9 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 }
 
 func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutcome {
+	if outcome, handled := s.sendAnswerDelivery(ctx, d); handled {
+		return outcome
+	}
 	if d.throughRoleService {
 		return s.sendToRole(ctx, d)
 	}

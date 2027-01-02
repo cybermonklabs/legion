@@ -57,6 +57,7 @@ go_test(
         "account_token_test.go",
         "call_deadline_test.go",
         "client_role_not_kept_test.go",
+        "client_stopped_answer_test.go",
         "client_stopped_move_test.go",
         "client_test.go",
         "client_too_large_test.go",

@@ -1953,6 +1953,7 @@ go_test(
         "starting_health_test.go",
         "startup_test.go",
         "stopped_agent_thread_reply_test.go",
+        "stopped_answer_registration_test.go",
         "stopped_owner_wake_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",

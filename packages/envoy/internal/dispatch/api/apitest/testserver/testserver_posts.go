@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -15,6 +16,7 @@ type postsTestOptions struct {
 	SessionCopyForm  subjectnames.SessionCopyForm
 	RoleSender       rolesend.Sender
 	RolesAtService   bool
+	AnswerTransfer   answerstore.AnswerTransferEvidence
 }
 
 func postsTestInput(options postsTestOptions) conversations.PostsDepsInput {
@@ -25,5 +27,6 @@ func postsTestInput(options postsTestOptions) conversations.PostsDepsInput {
 	case agentPublisher == nil:
 		agentPublisher = conversations.NewAgentPublishRecorder()
 	}
-	return conversations.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RolesAtService: options.RolesAtService}
+	return conversations.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: options.SessionCopyForm, RoleSender: options.RoleSender, RolesAtService: options.RolesAtService,
+		AnswerTransfer: options.AnswerTransfer}
 }

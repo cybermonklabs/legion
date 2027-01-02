@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -16,4 +17,8 @@ type PostsDeps struct {
 	// one way to the other. RoleSender sends them, and only a process that relays has it.
 	RolesAtService bool
 	RoleSender     rolesend.Sender
+	// AnswerTransfer proves the deployed writers and the Dispatch targets before a protected delivery
+	// moves from the Oh My Pi engine writer to the harness writer (INFRA-204, "One answer"). Nil
+	// refuses every move.
+	AnswerTransfer answerstore.AnswerTransferEvidence
 }
