@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -211,14 +211,14 @@ func TestTheDecisionsItemsAnswerAPersonsUnkeptDecisionAsAPersons(t *testing.T) {
 	apitest.AgentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
 	spec := apitest.ReadDecisionDocument(t, database, issue.Key, "spec")
 	requireDecidedBy(t, database, "the person's decision", spec.Address("p1"), "alice")
-	read := func() (map[string]displaymodel.Decision, map[string]issues.DecisionEntryForTest) {
+	read := func() (map[string]displaymodel.Decision, map[string]nodes.DecisionEntryForTest) {
 		t.Helper()
 		rows, held := testserver.ReadDecidedRows(t, handler, issue.Key), testserver.ReadEntries(t, handler, issue.Key)
 		decisions := make(map[string]displaymodel.Decision, len(rows))
 		for _, decision := range rows {
 			decisions[decision.BlockID] = decision
 		}
-		entries := make(map[string]issues.DecisionEntryForTest, len(held))
+		entries := make(map[string]nodes.DecisionEntryForTest, len(held))
 		for _, entry := range held {
 			entries[entry.Node.ID] = entry
 		}
@@ -520,9 +520,9 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	}
 }
 
-func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (issues.IssueDecisionsForTest, []string) {
+func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (nodes.IssueDecisionsForTest, []string) {
 	t.Helper()
-	var view issues.IssueDecisionsForTest
+	var view nodes.IssueDecisionsForTest
 	questions := testwait.Until(t, fmt.Sprintf("the issue's decisions to hold %d open questions (the questions last read)", want), func() ([]string, bool) {
 		view = testserver.ReadIssueDecisions(t, handler, key)
 		questions := []string{}

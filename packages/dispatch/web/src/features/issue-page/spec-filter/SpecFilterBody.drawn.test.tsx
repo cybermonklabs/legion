@@ -35,7 +35,9 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -46,8 +48,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";

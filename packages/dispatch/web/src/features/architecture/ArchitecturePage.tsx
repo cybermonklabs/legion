@@ -16,6 +16,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import {
   addressPath,
   choiceParam,
@@ -29,6 +30,7 @@ import {
   withAddressFields,
 } from "../../lib/page-address";
 import { isPlainClick } from "../../lib/plain-click";
+import { closestMatching, roveFocus } from "../../lib/roving";
 import {
   badgeHigh,
   badgeLow,
@@ -57,8 +59,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, roveFocus } from "../shell/roving";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";

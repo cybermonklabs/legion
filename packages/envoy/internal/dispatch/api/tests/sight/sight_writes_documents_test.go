@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -188,7 +188,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 			settled(choices)
 			sum := ""
 			read := apitest.DispatchRequest(w.t, w.f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+visible+"/decisions", nil, "alice")
-			for _, held := range apitest.DecodeBody[apiissues.IssueDecisionsForTest](w.t, read).Entries {
+			for _, held := range apitest.DecodeBody[nodes.IssueDecisionsForTest](w.t, read).Entries {
 				if held.Document != nil && held.Document.BlockID == "keep-"+short {
 					sum = held.TextSHA256
 				}

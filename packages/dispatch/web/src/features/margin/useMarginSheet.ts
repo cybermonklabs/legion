@@ -5,7 +5,9 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSending } from "../../hooks/useSending";
+import { focusOnDocument } from "../../lib/roving";
 import { composerNameOf } from "../conversation/composer-names";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { type AwayDraft, useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -17,8 +19,6 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
-import { focusOnDocument } from "../shell/roving";
-import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
 import {

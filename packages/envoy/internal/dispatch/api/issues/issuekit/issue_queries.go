@@ -559,3 +559,11 @@ func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRo
 	issue.ExternalLinks = links
 	return issue, progress, nil
 }
+
+func TextsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
+}
