@@ -164,7 +164,6 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
-		// Huma refuses the query of an operation that it reads in the handler itself, behind the chain.
 		if own := readByHuma[name]; own != nil && !testserver.RowAnswersAsOf(route) {
 			route.Handler = own
 		}
