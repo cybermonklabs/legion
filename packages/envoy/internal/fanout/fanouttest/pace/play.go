@@ -35,6 +35,8 @@ func Play(ctx context.Context, cfg PlayConfig, rec *Record) {
 	}
 }
 
+// playBeside reads the lists, the copies and the log's times one after another, also where one of them fails: the record
+// of a play of hours keeps what can still be read.
 func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	a, r := cfg.Arrangement, &rec.Result
 	r.NotPlayed, r.StoresOnly, r.NoLists, r.Arrangement = true, true, cfg.NoLists, a
@@ -94,24 +96,32 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		stopWaiting()
 	}
 	defer context.AfterFunc(waiting, func() { time.AfterFunc(readWithin, stopReading) })()
+	var unread []error
 	if cfg.NoLists && loaded.FirstSeq != 0 {
-		if loaded.ListSeqs, rec.Lists, err = beside.ListsStood(reading, cfg.Lists, w, lastOfLog); err != nil {
-			return fmt.Errorf("read the lists: %w", err)
-		}
+		loaded.ListSeqs, rec.Lists, err = beside.ListsStood(reading, cfg.Lists, w, lastOfLog)
+		unread = append(unread, notRead("the lists", err))
 	}
-	if rec.Stored, err = beside.AwaitCopies(reading, waiting, w, loaded, before); err != nil {
-		return fmt.Errorf("read the copies: %w", err)
-	}
+	rec.Stored, err = beside.AwaitCopies(reading, waiting, w, loaded, before)
+	unread = append(unread, notRead("the copies", err))
 	r.noteEnd(ctx, nil)
 	if loaded.FirstSeq == 0 {
-		rec.Read = true
-		return nil
+		err = errors.Join(unread...)
+		rec.Read = err == nil
+		return err
 	}
-	times, err := beside.LogTimes(reading, loaded.FirstSeq, loaded.LastSeq)
+	times, timesErr := beside.LogTimes(reading, loaded.FirstSeq, loaded.LastSeq)
 	for _, at := range times {
 		r.Run.LogTimes = append(r.Run.LogTimes, at-loaded.Began.UnixNano())
 	}
-	rec.Read, rec.LogRead = err == nil, err == nil
+	err = errors.Join(append(unread, notRead("the log's times", timesErr))...)
+	rec.Read, rec.LogRead = err == nil, timesErr == nil
+	return err
+}
+
+func notRead(what string, err error) error {
+	if err != nil {
+		err = fmt.Errorf("read %s: %w", what, err)
+	}
 	return err
 }
 
