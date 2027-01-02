@@ -1,0 +1,15 @@
+Fault: Skip the named merger when its work reports no change
+Expect: the named merger was not offered exactly once for the reported work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -334,6 +334,9 @@
+ 		return inputs, source.Delivered && w.heldFor(duty, source.ID)
+ 	}
+ 	merge := w.Plan.mergeOf(*task)
++	if duty.role == generatedMerger && merge != nil && source.Report != nil && source.Report.Commit == "" {
++		return nil, false
++	}
+ 	if merge != nil {
+ 		prerequisites, ready := w.CurrentInputs(*merge)
+ 		if !ready {

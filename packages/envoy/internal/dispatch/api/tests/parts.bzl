@@ -415,6 +415,10 @@ _PARTS = {
         ["merge_ordinary_close"],
         check = _SKIPS_CHECK,
     ),
+    "merge_ordinary_roles_test": _part(
+        ["merge_ordinary_roles"],
+        check = _SKIPS_CHECK,
+    ),
     "merge_ordinary_test": _part(
         ["merge_ordinary"],
         check = _SKIPS_CHECK,
