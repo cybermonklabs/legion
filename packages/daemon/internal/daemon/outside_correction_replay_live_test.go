@@ -648,13 +648,18 @@ func outside651ReleaseSibling(t *testing.T, f *composedOutside, db *pgx.Conn, te
  if ended := outside651ScopeEnded(t, db, start); ended { t.Fatalf("release_did_not_expose_live_scope_to_the_control: scope_ended=%v exact=%+v launches=%+v retired_without_end=%+v", ended, exact, closed.Launches, closed.RetiredWithoutEnd) }
  open := dispatch.TaskReleaseOpen{TeamRun:team.run, ReleaseID:close.ReleaseID, Ended:[]dispatch.TaskLaunchEnd{exact}}
  outside630Refusal(t, f.callWith(client, "refuse-sibling-release-before-execution-end", http.MethodPost, path+"open", open, http.StatusConflict), "RUN_REPORT_CONFLICT", "")
- outside630EndWriter(t, f, team, start, locator)
  gate.release()
  waited := time.Now()
  for !outside651ScopeEnded(t, db, start) {
   if time.Since(waited) > 20*time.Second { t.Fatalf("sibling_scope_end_not_recorded: waited=%s %s", time.Since(waited), outside651SiblingEndState(t, f, db, team, start, locator, gate)) }
   time.Sleep(testwait.Poll)
  }
+ rt := f.workerRuntimes[team.rig]
+ rt.mu.Lock()
+ process := rt.processes[composedProcessOf(locator)]
+ stopped := process != nil && process.stopped
+ rt.mu.Unlock()
+ if !stopped { t.Fatalf("release_did_not_stop_the_sibling_process: process_found=%t stopped=%t generation=%d", process != nil, stopped, start.Generation) }
  after := closeGrant()
  if len(after.RetiredWithoutEnd) != 0 || len(after.Launches) > 1 || len(after.Launches) == 1 && !names(after.Launches[0]) { t.Fatalf("sibling_release_changed_its_exact_end_census: exact=%+v launches=%+v retired_without_end=%+v", exact, after.Launches, after.RetiredWithoutEnd) }
  if len(after.Launches) == 0 { open.Ended = []dispatch.TaskLaunchEnd{} }
