@@ -19,6 +19,7 @@ load_image_archive() {
 # shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
 . "$root/scripts/e2e/lib/kind-broker.sh"
 test_name=TestInstalledProjectReleaseAuthority
+placement_test=TestInstalledProjectReleaseDistinguishesTaskPods
 selection='^TestInstalledProjectReleaseAuthority$/^(waiting|between-turn|eligible|r36)$'
 control='' step='' assertion=''
 usage() { echo "usage: $0 [--test <GoTestName> | --control <name>]" >&2; exit 2; }
@@ -37,6 +38,16 @@ case "${1:-}" in
       drop-waiting-hold) step=waiting; assertion=unfinished-task-pod-removed ;;
       drop-between-turn-hold) step=between-turn; assertion=unfinished-task-pod-removed ;;
       suppress-deletion) step=eligible; assertion=eligible-pod-survived ;;
+      ignore-explicit-placement)
+        test_name=$placement_test
+        step=placement
+        assertion='a shared Pod UID for explicit placement'
+        ;;
+      issue-wide-release)
+        test_name=$placement_test
+        step=task
+        assertion='an eligible pod blocked by a live sibling scope'
+        ;;
       *) usage ;;
     esac
     selection="^$test_name\$/^$step\$"
@@ -143,7 +154,11 @@ python3 -I -c "import json,sys; g=json.load(open(sys.argv[1])); g[\"revision\"]=
   "$work/grants.raw.json" "$grants_revision" "$evidence/grants.json"
 overlay=()
 if [ -n "$control" ]; then
-  python3 -I "$root/scripts/e2e/lib/project-release-controls.py" "$root/packages/daemon/internal/daemon" "$work" "$control"
+  overlay_script=project-release-controls.py
+  if [ "$test_name" = TestInstalledProjectReleaseDistinguishesTaskPods ]; then
+    overlay_script=project-release-placement-controls.py
+  fi
+  python3 -I "$root/scripts/e2e/lib/$overlay_script" "$root/packages/daemon/internal/daemon" "$work" "$control"
   overlay=(-overlay "$work/project-release-overlay.json")
 fi
 set +e
@@ -155,9 +170,13 @@ status=${statuses[0]}
 set -e
 if [ "${statuses[1]}" -ne 0 ]; then exit 1; fi
 if [ -n "$control" ]; then
+  expected="FAIL $step at $assertion ("
+  if [ "$test_name" = TestInstalledProjectReleaseDistinguishesTaskPods ]; then
+    expected="RELEASE-CONTROL $control detected $assertion"
+  fi
   if [ "$status" -eq 1 ] &&
      grep -qF -- "    --- FAIL: $test_name/$step (" "$evidence/proof.log" &&
-     grep -qF -- "FAIL $step at $assertion (" "$evidence/proof.log" &&
+     grep -qF -- "$expected" "$evidence/proof.log" &&
      grep -qF -- "RELEASE-CONTROL $control detected " "$evidence/proof.log"; then
     printf "The control %s reached %s and failed at %s.\n" "$control" "$step" "$assertion"
     exit 0
@@ -170,6 +189,13 @@ if [ "$test_name" = TestInstalledProjectReleaseAuthority ]; then
     grep -q -- "^    --- PASS: TestInstalledProjectReleaseAuthority/$name " "$evidence/proof.log" ||
       { echo "the proof printed no PASS line for $name; see $evidence/proof.log" >&2; status=1; }
   done
+elif [ "$test_name" = TestInstalledProjectReleaseDistinguishesTaskPods ]; then
+  for name in task default stale-and-foreign; do
+    grep -Fq -- "    --- PASS: $test_name/$name (" "$evidence/proof.log" ||
+      { echo "the proof printed no PASS line for $name; see $evidence/proof.log" >&2; status=1; }
+  done
+  grep -Fq -- "RELEASE-CONTROL stale-uid detected refusal from exact Sandbox release" "$evidence/proof.log" ||
+    { echo "the proof did not record refusal for the stale Pod UID; see $evidence/proof.log" >&2; status=1; }
 elif ! go_tests_passed "$evidence/proof.log" "$test_name"; then
   echo "the proof printed no PASS line for $test_name; see $evidence/proof.log" >&2
   status=1

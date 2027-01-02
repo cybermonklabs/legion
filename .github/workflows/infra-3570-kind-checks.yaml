@@ -5,9 +5,10 @@ on:
     branches: [infra-3570/kind-checks]
     paths:
       - .github/workflows/infra-3570-kind-checks.yaml
-      - packages/daemon/internal/daemon/project_release_kind*test.go
+      - packages/daemon/internal/daemon/project_release_*live_test.go
       - scripts/e2e/project-release-kind.sh
       - scripts/e2e/lib/project-release-controls.py
+      - scripts/e2e/lib/project-release-placement-controls.py
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -95,7 +96,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [positive, old-reads, direct-reader, fallback-reader, drop-waiting-hold, drop-between-turn-hold, suppress-deletion]
+        arm:
+          - positive
+          - old-reads
+          - direct-reader
+          - fallback-reader
+          - drop-waiting-hold
+          - drop-between-turn-hold
+          - suppress-deletion
+          - explicit-task-pods
+          - ignore-explicit-placement
+          - issue-wide-release
     env:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
     steps:
@@ -141,8 +152,11 @@ jobs:
           printf 'checkout=%s\nimage=%s\nworkerCommit=%s\nrun=%s\nattempt=%s\narm=%s\n' \
             "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$PROOF_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARM" \
             | tee "$PROJECT_RELEASE_EVIDENCE_DIR/input.txt"
-          args=()
-          if [[ $ARM != positive ]]; then args=(--control "$ARM"); fi
+          case "$ARM" in
+            positive) args=() ;;
+            explicit-task-pods) args=(--test TestInstalledProjectReleaseDistinguishesTaskPods) ;;
+            *) args=(--control "$ARM") ;;
+          esac
           bash scripts/e2e/project-release-kind.sh "${args[@]}" 2>&1 | tee "$PROJECT_RELEASE_EVIDENCE_DIR/output.log"
           grep -Fx "project release daemon commit $PROOF_HEAD" "$PROJECT_RELEASE_EVIDENCE_DIR/proof.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -200,19 +214,29 @@ jobs:
       - name: Verify every receipt belongs to this run head and attempt
         run: |
           set -euo pipefail
-          for arm in positive old-reads direct-reader fallback-reader drop-waiting-hold drop-between-turn-hold suppress-deletion; do
+          for arm in positive old-reads direct-reader fallback-reader drop-waiting-hold drop-between-turn-hold suppress-deletion \
+            explicit-task-pods ignore-explicit-placement issue-wide-release; do
             at="$RUNNER_TEMP/kind/$KIND_ARTIFACT-$arm"
             cmp "$at/input.txt" <(printf 'checkout=%s\nimage=%s\nworkerCommit=%s\nrun=%s\nattempt=%s\narm=%s\n' \
               "$PROOF_HEAD" "$WORKER_IMAGE" "$PROOF_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$arm")
             grep -Fxq "project release daemon commit $PROOF_HEAD" "$at/proof.log"
-            if [[ $arm == positive ]]; then
-              for case in waiting between-turn eligible r36; do
-                grep -Fq -- "    --- PASS: TestInstalledProjectReleaseAuthority/$case (" "$at/proof.log"
-              done
-            else
-              grep -qF -- "RELEASE-CONTROL $arm detected " "$at/proof.log"
-              grep -qF -- "The control $arm reached " "$at/output.log"
-            fi
+            case "$arm" in
+              positive)
+                for case in waiting between-turn eligible r36; do
+                  grep -Fq -- "    --- PASS: TestInstalledProjectReleaseAuthority/$case (" "$at/proof.log"
+                done
+                ;;
+              explicit-task-pods)
+                for case in task default stale-and-foreign; do
+                  grep -Fq -- "    --- PASS: TestInstalledProjectReleaseDistinguishesTaskPods/$case (" "$at/proof.log"
+                done
+                grep -Fq -- 'RELEASE-CONTROL stale-uid detected refusal from exact Sandbox release' "$at/proof.log"
+                ;;
+              *)
+                grep -qF -- "RELEASE-CONTROL $arm detected " "$at/proof.log"
+                grep -qF -- "The control $arm reached " "$at/output.log"
+                ;;
+            esac
           done
           bazel="$RUNNER_TEMP/bazel"
           events=$(jq -er --arg head "$PROOF_HEAD" --arg label "$BAZEL_LABEL" \
