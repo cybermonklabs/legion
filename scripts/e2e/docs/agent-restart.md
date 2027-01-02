@@ -48,7 +48,9 @@ A call that only takes long must get its answer, and nobody may be told.
 The text of each run makes the agent begin the call.
 A tool call that never returns is for Claude Code a `Read` of a named pipe whose writer stays silent: `Bash` of Claude Code moves a command to the background at its own time limit, so it never hangs.
 For Oh My Pi it is a `bash` command with `pty` and no time limit: its `read` refuses a named pipe, and without `pty` it moves a command to the background after 60 seconds.
-Oh My Pi answers its tool `task` at once, so its text starts the subagent in a cell of the tool `eval` that waits for it: that one call lasts as long as the subagent.
+Oh My Pi 19.9 answers its tool `task` at once and moves an `eval` cell to the background after 60 seconds, and its tool `wait` returns after 5 seconds and then after at most 4 minutes.
+So its text starts the subagent with `task` and waits for it in calls of `wait` right after that, and the script judges those calls: none may be cancelled, and one must last longer than the limit of a tool call, or the run says UNKNOWN, since only such a call shows that the launcher gives it the longer limit of a wait.
+In `subagent-hangs` the agent of Oh My Pi waits three times and goes on, with its subagent still running.
 Both programs write a result for a cancelled call too, each with a mark of its own, and the script does not take it for an answer.
 A call of the model that never returns, or that takes 3 minutes, is a fault that the staging side plants.
 It stands before the agent starts, and the script says UNKNOWN when no call of the model met it.
