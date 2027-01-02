@@ -91,7 +91,7 @@ func answersWrites() []testserver.AnswersWrite {
 				Body:  body, Post: comment, Target: target, Attempt: 2,
 			}
 		}},
-		{Name: "a Retry of a message", Golden: messageRows, Retried: answersRetried(false), Repeats: true, Prepare: func(t *testing.T, rig *testserver.AnswersRig, session, body string) *apitest.AnswersRequest {
+		{Name: "a Retry of a message", Golden: messageRows, Retried: answersRetried(false), Prepare: func(t *testing.T, rig *testserver.AnswersRig, session, body string) *apitest.AnswersRequest {
 			message := rig.DirectMessage(t, body, session, nil)
 			testserver.IntentsOf(t, rig.Database, message)
 			testserver.RequireRelay(t, rig.Served)
@@ -197,9 +197,6 @@ func answersRows() []answersRow {
 			release()
 			testserver.AwaitAttemptSettled(t, rig.Database, request.Post, request.Target, request.Attempt)
 			want := apitest.AnswersGoldenAttempt(t, golden[write.Golden["s-connected"]], request.Attempt, "s-connected")
-			if write.Repeats {
-				want = apitest.AnswersRepeat(want, apitest.AnswersFirstEnvelope)
-			}
 			if read := rig.AttemptRead(t, request); !bytes.Equal(read, want) {
 				t.Errorf("the attempt the relay settled after the client went away reads\n%s\nwant the base's\n%s", read, want)
 			}
