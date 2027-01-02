@@ -57,7 +57,7 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 				select repo, sha, 1 from keys where repo is not null order by repo, sha
 				on conflict (repo, head_sha) do update set generation = ci_head_evidence.generation + 1
 			)
-			select pg_notify($3, '') where exists (
+			select $3::text where exists (
 				select from merge_window_repositories w where lower(w.repo) in (select repo from heads))`,
 			evidenceRepos, evidenceSHAs, WindowEvidenceChannel); err != nil {
 			return fmt.Errorf("cievents: advance canonical evidence generations: %w", err)
