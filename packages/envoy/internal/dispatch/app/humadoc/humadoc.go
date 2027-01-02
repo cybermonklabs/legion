@@ -5,7 +5,6 @@ package humadoc
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
