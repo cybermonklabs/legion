@@ -279,6 +279,10 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 	}
 }
 
+func stampsADroppedTable(statement string) bool {
+	return strings.Contains(statement, "answer_agreements_row_security_stamp") || strings.Contains(statement, "comment_thread_follows_row_security_stamp")
+}
+
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
 	var texts []string
@@ -331,9 +335,7 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
-	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
-	})
+	statements = slices.DeleteFunc(statements, stampsADroppedTable)
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
