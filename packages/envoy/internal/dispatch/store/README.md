@@ -655,8 +655,8 @@ Two tables that hold the same stored values become one over three releases.
 The shorter way for an old place ([Rolling releases](#rolling-releases)) does not fit here: the build of the first release still reaches old, through the triggers and the function of step 6.
 Only the main form, with triggers on both tables, was run through its three releases.
 [A new table that gets no trigger](#a-new-table-that-gets-no-trigger) and [a large old table](#a-large-old-table) were not run through their three releases.
-In every form, a test of the merge makes each kind of write that a build makes to the table, and each delete and each change of a parent's key, in each of the three releases and from each build that can still run.
-After each one it checks that every such build reads what was written.
+In every form, a test of the merge makes each kind of write that a build makes to the table, and each delete and each change of a parent's key, in each of the three releases and from each build that can still run, one build after the other on the same row.
+After each one it checks that every such build reads the whole row as all the writes so far left it.
 Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
 Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
 Every write, and every delete of a parent row, takes the row in old first and the row in new after it, so two builds do not wait for each other, but for the saves that step 7 names.
