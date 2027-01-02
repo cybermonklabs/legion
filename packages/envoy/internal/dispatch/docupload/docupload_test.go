@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockcut"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/docupload"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -291,7 +292,7 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 	t.Parallel()
 	var sentences []string
-	for index := range 200 {
+	for index := range 200 + blockcut.Large/40 {
 		sentences = append(sentences, fmt.Sprintf("Sentence %d has a caf\u00e9 and a \U0001f600 in it.", index))
 	}
 	paragraph := strings.Join(sentences, " ")
@@ -299,16 +300,20 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 	changed := strings.Join(sentences, " ")
 	for _, test := range []struct {
 		name, before, after string
-		declines            bool
+		foreign, declines   bool
 		pieces, changes     int
 	}{
 		{name: "a block of the document", before: "Before.\n\n", after: "\n\nAfter.\n", changes: 2},
 		{name: "a block of a typed block", before: "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n", after: "\n\nLast.\n:::\n", changes: 2},
+		{name: "a block that something else wrote", before: "Before.\n\n", after: "\n\nAfter.\n", foreign: true, pieces: 2, changes: 1},
 		{name: "words that the editor's code cannot cut out", before: "Before.\n\n", after: "\n\nAfter.\n", declines: true, pieces: 2, changes: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			stored, text := storedText(t, test.before+paragraph+test.after), test.before+changed+test.after
+			if !test.foreign {
+				stored.Layout = stored.Layout.WithEditorBlocks(func(int) bool { return true })
+			}
 			codec := &counted{Codec: wordsEditor{Codec: doctext.Go(), t: t, declines: test.declines}}
 			reading, err := docupload.Read(t.Context(), codec, stored, text)
 			if err != nil {
@@ -323,6 +328,17 @@ func TestChangedWordsInALargeBlockAreReadWithTheWordsAroundThem(t *testing.T) {
 			}
 			if want, err := pmdoc.Parse(text); err != nil || !want.Equal(got.Tree) {
 				t.Errorf("the blocks are not those of the whole text (%v)", err)
+			}
+			if !got.Layout.Blocks()[1].ByEditor {
+				t.Error("the changed block is not known to be written by the editor's code")
+			}
+			if !test.foreign {
+				return
+			}
+			codec.pieces = nil
+			again, err := docupload.Read(t.Context(), codec, got, strings.Replace(text, "Sentence 40 has", "Sentence 40 had", 1))
+			if err != nil || len(codec.pieces) > 0 || len(again.Changes) != 1 || again.Changes[0].Inside == nil {
+				t.Errorf("the next change read %d pieces and made %+v (%v), want the words around it alone", len(codec.pieces), again.Changes, err)
 			}
 		})
 	}

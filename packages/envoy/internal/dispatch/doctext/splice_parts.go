@@ -140,7 +140,7 @@ func (s *splice) withParts(block *splicedBlock, writings []Writing) (pmdoc.Stret
 	table := block.node.Type == "table"
 	made := make([]byte, 0, len(stored)+256)
 	placed := make([]placedPart, 0, len(block.parts))
-	refusal := ErrWriteWhole
+	refusal, byEditor := ErrWriteWhole, s.byEditor && s.old[block.old].ByEditor
 	at := 0
 	for _, part := range block.parts {
 		from, to := max(part.Inside.From, at), max(part.Inside.To, at)
@@ -171,12 +171,15 @@ func (s *splice) withParts(block *splicedBlock, writings []Writing) (pmdoc.Stret
 		}
 		placed = append(placed, placedPart{from: from, to: to, grew: len(writing.Markdown) - (to - from), offsets: movedAll(writing.Offsets, len(made))})
 		made, at = append(made, writing.Markdown...), to
+		byEditor = byEditor && (writing.Same || writing.Markdown == "")
 	}
 	offsets, ok := offsetsWithParts(s.storedOffsets(block), block.node, placed)
 	if !ok {
 		return pmdoc.Stretch{}, fmt.Errorf("%w: the parts of block %d do not say where its blocks stand", refusal, block.old)
 	}
-	return pmdoc.Stretch{Blocks: []*pmdoc.Node{block.node}, Markdown: string(append(made, stored[at:]...)), Starts: []int{0}, Offsets: offsets}, nil
+	return pmdoc.Stretch{
+		Blocks: []*pmdoc.Node{block.node}, Markdown: string(append(made, stored[at:]...)), Starts: []int{0}, Offsets: offsets, ByEditor: byEditor,
+	}, nil
 }
 
 func lineEndsBefore(text string) int { return len(text) - len(strings.TrimRight(text, "\n")) }

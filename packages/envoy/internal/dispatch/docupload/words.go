@@ -54,7 +54,11 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 	}
 	var asked []wordsAsked
 	request := wordsRequest{Op: "upload stretches"}
+	blocks := r.stored.Layout.Blocks()
 	for _, top := range stretches {
+		if block := blocks[top.from:top.to]; len(block) != 1 || !block[0].ByEditor || block[0].To-block[0].From < blockcut.Large {
+			continue
+		}
 		top.leaves(func(s *stretch) {
 			stored, next, ok := s.withinOneBlock()
 			if !ok {

@@ -341,7 +341,7 @@ func (g *generator) sentence(words int) string {
 func (g *generator) large() string {
 	items := func(marker string) string {
 		var out []string
-		for range 12 + g.IntN(30) {
+		for range 50 + g.IntN(50) {
 			out = append(out, marker+g.sentence(4+g.IntN(20)))
 			if g.IntN(6) == 0 {
 				out = append(out, strings.Repeat(" ", len(marker))+"- "+g.sentence(5))
@@ -351,15 +351,15 @@ func (g *generator) large() string {
 	}
 	switch g.IntN(7) {
 	case 0, 1:
-		return g.sentence(150 + g.IntN(300))
+		return g.sentence(700 + g.IntN(700))
 	case 2:
 		return items("- ")
 	case 3:
 		return items("1. ")
 	case 4:
-		return "> " + g.sentence(200) + "\n>\n> " + g.sentence(20)
+		return "> " + g.sentence(700) + "\n>\n> " + g.sentence(20)
 	case 5:
-		return ":::callout{#c" + fmt.Sprint(g.IntN(1000000)) + " kind=\"note\"}\n" + g.sentence(200) + "\n\n" + items("- ") + "\n\n" + g.sentence(10) + "\n:::"
+		return ":::callout{#c" + fmt.Sprint(g.IntN(1000000)) + " kind=\"note\"}\n" + g.sentence(300) + "\n\n" + items("- ") + "\n\n" + g.sentence(10) + "\n:::"
 	}
 	rows := []string{"| Name | Words |", "| --- | --- |"}
 	for range 10 + g.IntN(20) {
@@ -409,6 +409,7 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 			counts["no stored text"]++
 			continue
 		}
+		stored.Layout = stored.Layout.WithEditorBlocks(func(int) bool { return true })
 		text := g.wordsChanged(stored.Markdown)
 		kind, problem := compared(t, codec, stored, text)
 		if counts[kind]++; problem != "" {

@@ -95,7 +95,14 @@ func assertStands(t *testing.T, name string, codec doctext.Codec, after *pmdoc.R
 	if got, want := after.Layout.Reading(), fresh.Layout.Reading(); got != want {
 		t.Errorf("%s: the reading is %+v, want %+v:\n%s", name, got, want, after.Markdown)
 	}
-	if got, want := fmt.Sprint(after.Layout.Blocks()), fmt.Sprint(fresh.Layout.Blocks()); got != want {
+	placed := func(document *pmdoc.RenderedDocument) string {
+		blocks := document.Layout.Blocks()
+		for index := range blocks {
+			blocks[index].ByEditor = false
+		}
+		return fmt.Sprint(blocks)
+	}
+	if got, want := placed(after), placed(fresh); got != want {
 		t.Errorf("%s: the blocks are laid out as\n%s, want\n%s", name, got, want)
 	}
 	if got, want := writtenPlacesOf(after.Offsets), writtenPlacesOf(fresh.Offsets); !slices.Equal(got, want) {
@@ -405,6 +412,41 @@ func TestTwoFinishedPartsOfOneBlock(t *testing.T) {
 		doctext.Change{From: 1, To: 2, Blocks: []*pmdoc.Node{quote}, Inside: &doctext.Within{From: len(text), To: len(text)}, Written: &doctext.Writing{Markdown: " and **six**", Same: true}, Grew: grewBetween(t, "> Four five\n", "> Four five and **six**\n")},
 	)
 	assertStands(t, "two parts", doctext.Go(), after)
+}
+
+func TestSpliceSaysWhichBlocksTheEditorsCodeWrote(t *testing.T) {
+	t.Parallel()
+	editor := doctexttest.Codec{WriterNumber: doctext.EditorWriter, EditFunc: func(context.Context, []byte) ([]byte, error) { return nil, nil }}
+	before := stored(t, doctext.Go(), "First\n\n"+calloutOf(3)+"\nThird\n")
+	byEditor := func(document *pmdoc.RenderedDocument) string {
+		var out []bool
+		for _, block := range document.Layout.Blocks() {
+			out = append(out, block.ByEditor)
+		}
+		return fmt.Sprint(out)
+	}
+	inFirst := doctext.Change{From: 0, To: 1, Blocks: newBlocks(t, "New\n")}
+	callout := before.Tree.Children[1]
+	changed := withChild(callout, 1, 2, newBlocks(t, "Other words\n")...)
+	inCallout := doctext.Change{From: 1, To: 2, Blocks: []*pmdoc.Node{changed}, Inside: unitRange(t, before, 1, 1), Units: []int{1}}
+	known := *before
+	known.Layout = before.Layout.WithEditorBlocks(func(block int) bool { return block > 0 })
+	for _, test := range []struct {
+		name    string
+		codec   doctext.Codec
+		before  *pmdoc.RenderedDocument
+		changes []doctext.Change
+		want    string
+	}{
+		{"a whole block", editor, before, []doctext.Change{inFirst}, "[true false false]"},
+		{"a part of a block that something else wrote", editor, before, []doctext.Change{inFirst, inCallout}, "[true false false]"},
+		{"a part of a block that it wrote", editor, &known, []doctext.Change{inFirst, inCallout}, "[true true true]"},
+		{"a change that the Go code writes", doctext.Go(), &known, []doctext.Change{inCallout}, "[false false true]"},
+	} {
+		if got := byEditor(spliced(t, test.codec, test.before, test.changes...)); got != test.want {
+			t.Errorf("%s: %s, want %s", test.name, got, test.want)
+		}
+	}
 }
 
 func grewBetween(t *testing.T, was, now string) doctext.Counts {

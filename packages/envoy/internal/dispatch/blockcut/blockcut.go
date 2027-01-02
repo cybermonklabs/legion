@@ -4,6 +4,10 @@
 // the block's nodes, once in its text, and in no attribute. Letters, digits and commas are neighbours:
 // another sign can be one that the text alone holds. What it answers is a guess. The editor's code decides
 // whether the stretch reads and writes alone as it does in its block.
+//
+// A stretch is cut only out of a large top-level block whose text the editor's code wrote. That code
+// escapes each sign that could pair with another one, so the words between two blanks read alone as they
+// read in the block. A server remembers such a text by its Sum.
 package blockcut
 
 import (

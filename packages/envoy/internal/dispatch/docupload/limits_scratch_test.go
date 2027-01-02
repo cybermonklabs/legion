@@ -89,6 +89,7 @@ func (w words) documents() []sized {
 	for _, size := range []int{7 << 10, 68 << 10, 308 << 10, mib} {
 		out = append(out, sized{fmt.Sprintf("%d KB", size>>10), w.around(w.paragraph(1000), size), 100})
 	}
+	out = append(out, sized{"308 KB, a paragraph of 3.9 KB", w.around(w.paragraph(3900), 308<<10), 3800}, sized{"308 KB, a paragraph of 15 KB", w.around(w.paragraph(15<<10), 308<<10), 14 << 10})
 	out = append(out, sized{"1 MB, one paragraph of 640 KB", w.around(w.paragraph(640_000), mib), 600_000})
 	var long []string
 	for size := 50_000; size <= 100_000; size += 10_000 {
@@ -176,20 +177,21 @@ func TestLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	if err := engine.Install(pmdoc.SchemaJSON()); err != nil {
+	timed := &timedCaller{Engine: engine}
+	editor := editorcode.New(timed, pmdoc.ServedSchema)
+	if _, err := editor.Read(t.Context(), []doctext.Piece{{Markdown: "One\n", Place: doctext.Whole}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := engine.Warm(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	timed := &timedCaller{Engine: engine}
-	editor := editorcode.New(timed, pmdoc.ServedSchema)
 	count, _ := strconv.Atoi(os.Getenv("LIMITS_COUNT"))
 	count = max(count, 20)
 	fmt.Printf("processors %d, uploads of each kind %d\n", runtime.GOMAXPROCS(0), count)
 	w := words{rand.New(rand.NewPCG(8402, 1))}
 	for _, document := range w.documents() {
 		stored := settled(t, document.markdown)
+		stored.Layout = stored.Layout.WithEditorBlocks(func(int) bool { return true })
 		layout := stored.Layout.Blocks()
 		var large []int
 		for index, block := range layout {

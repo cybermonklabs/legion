@@ -38,7 +38,7 @@ func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmd
 		if written.Refused != nil {
 			return nil, written.Refused
 		}
-		return d.laidOut(stored.Schema, *written)
+		return d.laidOut(codec, stored.Schema, *written)
 	}
 	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: d.Tree.Children, Place: doctext.Whole}})
 	if err != nil {
@@ -47,7 +47,7 @@ func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmd
 	if writings[0].Refused != nil {
 		return nil, writings[0].Refused
 	}
-	return d.laidOut(stored.Schema, writings[0])
+	return d.laidOut(codec, stored.Schema, writings[0])
 }
 
 func (d Document) withNewIDs(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
@@ -89,10 +89,13 @@ func newIDs(ids map[string]string, stored, read, given *pmdoc.Node) {
 	}
 }
 
-func (d Document) laidOut(schema pmdoc.Schema, written doctext.Writing) (*pmdoc.RenderedDocument, error) {
+func (d Document) laidOut(codec doctext.Codec, schema pmdoc.Schema, written doctext.Writing) (*pmdoc.RenderedDocument, error) {
 	document, ok := pmdoc.LayoutOf(schema, written.Markdown, d.Tree.Children, written.Starts, written.Offsets, pmdoc.TextCounts(written.Counts))
 	if !ok {
 		return nil, fmt.Errorf("%w: the text of a whole upload does not say where its %d blocks stand", doctext.ErrRequest, len(d.Tree.Children))
+	}
+	if _, edits := codec.Editor(); edits && written.Same {
+		document.Layout = document.Layout.WithEditorBlocks(func(int) bool { return true })
 	}
 	return document, nil
 }

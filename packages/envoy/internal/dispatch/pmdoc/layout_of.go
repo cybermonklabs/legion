@@ -59,11 +59,13 @@ func shapeOf(flags blockFlags, labels []string) BlockShape {
 
 // LaidOutBlock is what a Layout holds of one top-level block: the bytes From to To of the text, and
 // its shape. Second says that a list has the second marker of its type, which keeps it apart from a
-// list before it.
+// list before it. ByEditor says that the document editor's code wrote the text of the block: it reads
+// that text, and writes the same bytes again.
 type LaidOutBlock struct {
 	BlockShape
 	From, To int
 	Second   bool
+	ByEditor bool
 }
 
 // Blocks are the top-level blocks of l.
@@ -78,9 +80,22 @@ func (l *Layout) Blocks() []LaidOutBlock {
 		labels, at = l.labelsFrom(at, index)
 		blocks[index] = LaidOutBlock{
 			BlockShape: shapeOf(flags, labels), From: l.start(index), To: int(l.ends[index]), Second: flags&blockOtherListMarker != 0,
+			ByEditor: flags&blockByEditor != 0,
 		}
 	}
 	return blocks
+}
+
+// WithEditorBlocks is l, where a block for which byEditor is true is ByEditor too.
+func (l *Layout) WithEditorBlocks(byEditor func(block int) bool) *Layout {
+	next := *l
+	next.flags = slices.Clone(l.flags)
+	for block := range next.flags {
+		if byEditor(block) {
+			next.flags[block] |= blockByEditor
+		}
+	}
+	return &next
 }
 
 // FootnoteLabels are the footnotes that the document of l defines, in its order.
@@ -204,13 +219,15 @@ func KeepsItsFrame(block *Node, markdown string) bool {
 
 // Stretch is a part of a text that Assembled puts together: the top-level blocks From to To of the
 // earlier text, or new Blocks. Markdown is then their text, Starts the byte of it where each of them
-// starts, and Offsets the places in it of the blocks with an id.
+// starts, and Offsets the places in it of the blocks with an id. ByEditor says of new Blocks what
+// LaidOutBlock says.
 type Stretch struct {
 	From, To int
 	Blocks   []*Node
 	Markdown string
 	Starts   []int
 	Offsets  []BlockOffset
+	ByEditor bool
 }
 
 // Assembled is the document that the stretches make, each after the one before. It writes no
@@ -315,6 +332,9 @@ func (a *assembly) add(stretch Stretch) error {
 		labels := definitionLabels(written)
 		if HasSecondMarker(shapeOf(flags, labels).List, body[start:end]) {
 			flags |= blockOtherListMarker
+		}
+		if stretch.ByEditor {
+			flags |= blockByEditor
 		}
 		a.append(flags, labels, base+end)
 	}

@@ -24,6 +24,7 @@ const (
 	blockBulletList
 	blockOrderedList
 	blockOtherListMarker
+	blockByEditor
 )
 
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
