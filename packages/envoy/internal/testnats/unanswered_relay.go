@@ -103,6 +103,7 @@ type UnansweredRelay struct {
 	cut                       bool
 	pings, pongs, pingsAtDrop int
 	release                   <-chan struct{}
+	caught                    chan<- string
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
 	shiftsBuckets             bool
@@ -255,11 +256,26 @@ func (r *UnansweredRelay) overcount(line string, payload []byte) (string, []byte
 func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.holdNextLocked(release, nil)
+}
+
+// HoldNextCaught holds the next message as HoldNext does. Once the relay holds it, the channel gives the message's
+// reply address, or "" for a message that asks for no reply, so a test can answer the request while the message waits.
+func (r *UnansweredRelay) HoldNextCaught(release <-chan struct{}) <-chan string {
+	caught := make(chan string, 1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdNextLocked(release, caught)
+	return caught
+}
+
+func (r *UnansweredRelay) holdNextLocked(release <-chan struct{}, caught chan<- string) {
 	r.pass = 0
 	r.drops = 0
 	r.sends = 0
 	r.to = ""
 	r.release = release
+	r.caught = caught
 }
 
 func (r *UnansweredRelay) rewrites(subject string) bool {
@@ -267,30 +283,34 @@ func (r *UnansweredRelay) rewrites(subject string) bool {
 	return r.rewrite != nil && (subject == r.subject || wild && strings.HasPrefix(subject, prefix))
 }
 
-func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}) {
+func (r *UnansweredRelay) send(subject string, payload []byte) (dropped bool, to string, release <-chan struct{}, caught chan<- string) {
 	if subject != r.subject {
-		return false, "", nil
+		return false, "", nil, nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !bytes.Contains(payload, r.carries) {
-		return false, "", nil
+		return false, "", nil, nil
 	}
 	r.sends++
 	if r.pass > 0 {
 		r.pass--
-		return false, "", nil
+		return false, "", nil, nil
 	}
 	if r.drops > 0 {
 		r.drops--
 		if r.to != "" {
-			return false, r.to, nil
+			return false, r.to, nil, nil
 		}
 		r.pingsAtDrop = r.pings
-		return true, "", nil
+		return true, "", nil, nil
+	}
+	if r.release == nil {
+		return false, "", nil, nil
 	}
 	release, r.release = r.release, nil
-	return false, "", release
+	caught, r.caught = r.caught, nil
+	return false, "", release, caught
 }
 
 func (r *UnansweredRelay) write(server net.Conn, line string, payload []byte) error {
@@ -391,7 +411,7 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 		if _, err := io.ReadFull(reader, payload); err != nil {
 			return
 		}
-		dropped, to, release := r.send(fields[1], payload)
+		dropped, to, release, caught := r.send(fields[1], payload)
 		if dropped {
 			continue
 		}
@@ -420,12 +440,27 @@ func (r *UnansweredRelay) filter(server, client net.Conn) {
 				<-release
 				_ = r.write(server, line, payload)
 			}()
+			if caught != nil {
+				caught <- replyOf(fields)
+			}
 			continue
 		}
 		if err := r.write(server, line, payload); err != nil {
 			return
 		}
 	}
+}
+
+// replyOf is the reply address of a PUB or HPUB line's fields, or "" where the message asks for no reply.
+func replyOf(fields []string) string {
+	sizes := 1
+	if strings.EqualFold(fields[0], "HPUB") {
+		sizes = 2
+	}
+	if len(fields) != 3+sizes {
+		return ""
+	}
+	return fields[2]
 }
 
 func (r *UnansweredRelay) toClient(client, server net.Conn) {
