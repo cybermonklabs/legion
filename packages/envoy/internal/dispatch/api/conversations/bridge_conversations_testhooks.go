@@ -3,9 +3,12 @@
 package conversations
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -68,6 +71,59 @@ func HandoffRedirectListenerAnswerForTest(v *handoffRedirect[ResolvedMention]) *
 }
 
 var IntentMayRetryForTest = intentMayRetry
+
+type IntentWriteForTest struct {
+	Name string
+	Run  func(ctx context.Context) error
+}
+
+// IntentWritesForTest is each write by which the relay changes the row of intent, whose first try is over, in a
+// transaction of its own.
+func IntentWritesForTest(s *core.Server, intent model.DeliveryIntent) []IntentWriteForTest {
+	server, failure := &Server{Server: s}, "the listener did not answer"
+	relay := func(write func(ctx context.Context, relay *CommentRelay) error) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			relay := &CommentRelay{S: s, Intent: intent}
+			if _, err := relay.load(ctx); err != nil {
+				return err
+			}
+			return write(ctx, relay)
+		}
+	}
+	settle := func(settle RelaySettle) func(ctx context.Context) error {
+		return relay(func(ctx context.Context, relay *CommentRelay) error {
+			settle.claim = AttemptClaim{attempt: intent.Attempt, claimedAt: *intent.ClaimedAt}
+			_, err := server.SettleRelayIntent(ctx, intent, relay, settle, model.Fence{})
+			return err
+		})
+	}
+	return []IntentWriteForTest{
+		{"the stamp of a try", relay(func(ctx context.Context, relay *CommentRelay) error {
+			_, err := relay.stampTry(ctx, SendOutcome{failure: failure}, model.Fence{})
+			return err
+		})},
+		{"the undo of a stamp", relay(func(ctx context.Context, relay *CommentRelay) error {
+			relay.Intent.FirstTriedAt = nil
+			return relay.undoStamp(ctx, stampedTry{firstTried: *intent.FirstTriedAt, changed: true}, model.Fence{})
+		})},
+		{"the next time of an intent that another sender holds", func(ctx context.Context) error {
+			_, err := server.deferHeldIntent(ctx, intent, time.Now().Add(time.Hour), model.Fence{})
+			return err
+		}},
+		{"the record of a retry", relay(func(ctx context.Context, relay *CommentRelay) error {
+			_, err := server.recordIntentRetry(ctx, intent, relay, SendOutcome{failure: failure}, model.Fence{})
+			return err
+		})},
+		{"the end of an attempt and its intent", settle(RelaySettle{
+			intentState: model.IntentSent, attemptState: model.DeliveryStateSent, updateAttempt: true,
+		})},
+		{"the end of an intent alone", settle(RelaySettle{intentState: model.IntentRefused, failure: &failure})},
+		{"the end of an attempt that cannot be read", func(ctx context.Context) error {
+			_, err := server.endUnreadableIntent(ctx, intent, failure, model.Fence{})
+			return err
+		}},
+	}
+}
 
 const LateStopAnswerWindowForTest = lateStopAnswerWindow
 
@@ -155,3 +211,8 @@ const StopPressTimeQueryForTest = stopPressTimeQuery
 var StoppingRolesBackoffForTest = stoppingRolesBackoff
 
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
+
+func WriteWithdrawalsForTest(s *Server, ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time, replayed bool) ([]string, int, error) {
+	withdrawn, changed, _, err := s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, stopRoles{}, replayed)
+	return withdrawn, changed, err
+}
