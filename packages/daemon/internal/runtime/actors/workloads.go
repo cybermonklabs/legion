@@ -245,15 +245,6 @@ func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
 	if owner.Kind != OwnerIssue || r.workloads == nil {
 		return nil
 	}
-	if r.grants != nil {
-		if err := r.grants.add(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name), r.grantLive(owner)); err != nil {
-			return fmt.Errorf("grant actor %s its project's roles: %w", owner.Name, err)
-		}
-	}
-	return r.writeBinding(ctx, owner)
-}
-
-func (r *Runtime) writeBinding(ctx context.Context, owner Owner) error {
 	want := r.workloads.binding(owner.Atespace, owner.Name)
 	bindings := r.workloads.client.RbacV1().RoleBindings(want.Namespace)
 	_, err := bindings.Create(ctx, want, metav1.CreateOptions{})
@@ -414,7 +405,7 @@ func (r *Runtime) restoreBinding(ctx context.Context, owner Owner) {
 	}
 	bounded, cancel := context.WithTimeout(ctx, r.workloads.bound)
 	defer cancel()
-	if err := r.writeBinding(bounded, current); err != nil {
+	if err := r.bindActor(bounded, current); err != nil {
 		r.log.Warn("actor runtime: write the missing RoleBinding of a live issue actor", "issue", owner.Key, "actor", owner.Name, "error", err)
 		return
 	}

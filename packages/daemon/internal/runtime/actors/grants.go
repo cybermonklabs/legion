@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -24,8 +23,7 @@ const (
 	grantLabel = "legion.dev/actor-grant"
 	// revokesAnnotation counts the revokes written to a binding.
 	revokesAnnotation = "legion.dev/actor-grant-revokes"
-	// grantWriters bounds the bindings that one start writes at once.
-	grantWriters = 8
+	grantWriters      = 8
 )
 
 var errNotLive = errors.New("the actor's owner record is closed, or marked for delete")
@@ -195,20 +193,36 @@ func (g *actorGrants) set(ctx context.Context, gr grant, revoke bool, change fun
 	return nil
 }
 
+// each writes the grants of each cluster on their own, grantWriters at once, and returns at the
+// deadline of ctx while a write still runs: client-go runs a kubeconfig's credential helper without
+// ctx, and a write that gets past it later finds ctx done and sends nothing.
 func (g *actorGrants) each(ctx context.Context, write func(context.Context, grant) error) error {
-	errs := make([]error, len(g.grants))
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, grantWriters)
-	for i, gr := range g.grants {
-		wg.Add(1)
-		slots <- struct{}{}
+	done := make(chan error, len(g.grants))
+	slots := map[string]chan struct{}{}
+	for _, gr := range g.grants {
+		if slots[gr.cluster] == nil {
+			slots[gr.cluster] = make(chan struct{}, grantWriters)
+		}
+		cluster := slots[gr.cluster]
 		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-			errs[i] = write(ctx, gr)
+			select {
+			case cluster <- struct{}{}:
+				defer func() { <-cluster }()
+				done <- write(ctx, gr)
+			case <-ctx.Done():
+				done <- ctx.Err()
+			}
 		}()
 	}
-	wg.Wait()
+	var errs []error
+	for range g.grants {
+		select {
+		case err := <-done:
+			errs = append(errs, err)
+		case <-ctx.Done():
+			return errors.Join(append(errs, fmt.Errorf("a grant write has not ended: %w", ctx.Err()))...)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -282,6 +296,19 @@ func (r *Runtime) grantLive(owner Owner) func(context.Context) (bool, error) {
 		}
 		return ok && current.UID == owner.UID && !current.Deleting(), nil
 	}
+}
+
+// grantActor puts an issue actor's user into its project's grants before a role starts in it or an
+// operator resumes it. A delete that finishes a recorded resume does not, so a grant cluster that
+// does not answer holds no delete.
+func (r *Runtime) grantActor(ctx context.Context, owner Owner) error {
+	if r.grants == nil || owner.Kind != OwnerIssue {
+		return nil
+	}
+	if err := r.grants.add(ctx, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name), r.grantLive(owner)); err != nil {
+		return fmt.Errorf("grant actor %s its project's roles: %w", owner.Name, err)
+	}
+	return nil
 }
 
 // revokeGrants runs once the actor's record is marked for delete: no role then starts in the

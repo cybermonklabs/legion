@@ -12,8 +12,11 @@ body: |-
   resourceVersion it read; so a start, a sweep or a delete in another daemon process during a
   rollout makes a stale update fail and read again. A start fails when its grant's binding is not
   declared, declares another role or lacks the daemon's labels; the daemon creates no binding.
-  Each grant write, with its wait for the one before it, ends at the workloads bound (one
-  minute), so a grant cluster that does not answer holds no delete past it.
+  The daemon adds an actor's user before a role starts in it or an operator resumes it. Each grant
+  write, with its wait for the one before it, ends at the workloads bound (one minute), each
+  cluster's writes run on their own, and a delete does not wait for a grant write past the bound,
+  so a grant cluster or credential helper that does not answer holds no delete and no other
+  cluster's grants.
 time: 2027-01-02T07:49:51Z
 custom:
   Issue: INFRA-9380

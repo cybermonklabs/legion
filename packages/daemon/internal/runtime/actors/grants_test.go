@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	rbacclient "k8s.io/client-go/kubernetes/typed/rbac/v1"
 	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -44,7 +46,6 @@ func grantClusters() []config.ActorGrantCluster {
 	}
 }
 
-// declare writes a binding as the deployment declares it: its role, its labels, and the users given.
 func declare(t *testing.T, kube kubernetes.Interface, namespace, name, kind, role string, users ...string) {
 	t.Helper()
 	declareLabelled(t, kube, map[string]string{grantLabel: "true", bindingSpaceLabel: "legion-legion"}, namespace, name, kind, role, users...)
@@ -135,7 +136,7 @@ func TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted(t *testin
 	check("after two issue actors started", both)
 
 	controller := Owner{Atespace: first.Atespace, Name: "legion-controller-abcdefgh", UID: "controller-uid", Kind: OwnerController, Key: testProject}
-	if err := g.r.bindActor(g.ctx, controller); err != nil {
+	if err := g.r.grantActor(g.ctx, controller); err != nil {
 		t.Fatal(err)
 	}
 	check("after a write for the controller's actor", both)
@@ -358,23 +359,40 @@ func hungCluster(t *testing.T) kubernetes.Interface {
 	return client
 }
 
+// hungHelper is a client whose kubeconfig credential helper does not return within the test.
+func hungHelper(t *testing.T) kubernetes.Interface {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL, ExecProvider: &clientcmdapi.ExecConfig{
+		APIVersion: "client.authentication.k8s.io/v1", Command: "sleep", Args: []string{"45"},
+		InteractiveMode: clientcmdapi.NeverExecInteractiveMode,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestADeleteReachesAgentSubstrateWhileAGrantWriteDoesNotEnd(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * time.Second
-	for name, stall := range map[string]func(*rig, *atomic.Bool) (resume func()){
-		"a grant cluster that does not answer": func(_ *rig, stalled *atomic.Bool) func() {
-			stalled.Store(true)
-			return func() { stalled.Store(false) }
-		},
-		"another grant write that does not end": func(g *rig, _ *atomic.Bool) func() {
-			g.r.grants.op <- struct{}{}
-			return func() { <-g.r.grants.op }
-		},
+	for name, tc := range map[string]struct {
+		hung    func(*testing.T) kubernetes.Interface // nil: another grant write holds the grant lock
+		resumes bool
+	}{
+		"a grant cluster that does not answer":                        {hung: hungCluster},
+		"a grant cluster that does not answer, and a recorded resume": {hung: hungCluster, resumes: true},
+		"a grant cluster whose credential helper does not return":     {hung: hungHelper},
+		"another grant write that does not end":                       {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var stalled atomic.Bool
-			hung := hungCluster(t)
+			var hung kubernetes.Interface = fake.NewClientset()
+			if tc.hung != nil {
+				hung = tc.hung(t)
+			}
 			g, dispatch, central := grantRig(t, func(_ *fake.Clientset, o *Options) {
 				o.WorkloadBound = bound
 				o.GrantClients["central"] = stallable{Interface: o.GrantClients["central"], stalled: &stalled, hung: hung}
@@ -386,7 +404,20 @@ func TestADeleteReachesAgentSubstrateWhileAGrantWriteDoesNotEnd(t *testing.T) {
 			owner := g.owner(testIssue)
 			g.rolesConnected(owner.UID)
 			g.stopRole(loc)
-			resume := sync.OnceFunc(stall(g, &stalled))
+			if tc.resumes {
+				g.owners.setSleep(owner.UID, Sleep{Suspended: true, Transition: "suspend/earlier", Phase: SleepSuspending})
+				if err := g.r.ReplayTransitions(g.ctx, time.Minute); err != nil {
+					t.Fatalf("the replay of a recorded suspend = %v, want it finished", err)
+				}
+				g.owners.setSleep(owner.UID, Sleep{Transition: "resume/earlier", Phase: SleepResuming})
+			}
+			resume := sync.OnceFunc(func() { stalled.Store(false) })
+			if tc.hung != nil {
+				stalled.Store(true)
+			} else {
+				g.r.grants.op <- struct{}{}
+				resume = sync.OnceFunc(func() { <-g.r.grants.op })
+			}
 			t.Cleanup(resume)
 
 			done := make(chan error, 1)
@@ -417,5 +448,35 @@ func TestADeleteReachesAgentSubstrateWhileAGrantWriteDoesNotEnd(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A cluster listed first, with more grants than grantWriters, none of which answers, delays neither
+// the revoke nor the sweep of a cluster listed after it.
+func TestAGrantClusterThatDoesNotAnswerDelaysNoOtherClustersGrants(t *testing.T) {
+	t.Parallel()
+	var roles []config.ActorGrantRole
+	for i := range grantWriters + 1 {
+		roles = append(roles, config.ActorGrantRole{Namespace: "eval-site", Kind: "Role", Name: fmt.Sprintf("stalled-%d", i)})
+	}
+	healthy := fake.NewClientset()
+	ended, live := actorUserPrefix+"legion-208-aaaaaaaa", actorUserPrefix+"legion-209-bbbbbbbb"
+	holding(t, healthy, ended)
+	grants, err := newActorGrants(append([]config.ActorGrantCluster{{Cluster: "stalled", Roles: roles}}, evalSiteGrant()...),
+		map[string]kubernetes.Interface{"stalled": hungCluster(t), "dispatch": healthy}, testProject, "legion-legion", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grants.remove(context.Background(), ended); err == nil {
+		t.Fatal("the revoke while a cluster does not answer = nil, want that cluster's error")
+	}
+	if got := subjectNames(t, healthy, "eval-site", evalSiteBinding); len(got) != 0 {
+		t.Errorf("after the revoke the healthy cluster's binding holds %q, want no one", got)
+	}
+	if err := grants.sweep(context.Background(), func(context.Context) ([]string, error) { return []string{live}, nil }); err == nil {
+		t.Fatal("the sweep while a cluster does not answer = nil, want that cluster's error")
+	}
+	if got := subjectNames(t, healthy, "eval-site", evalSiteBinding); !slices.Equal(got, []string{live}) {
+		t.Errorf("after the sweep the healthy cluster's binding holds %q, want %q", got, live)
 	}
 }

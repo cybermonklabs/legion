@@ -403,6 +403,9 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 // nothing more once its connection serves the link. Any other is resumed: the record takes the
 // resume before the call, and says the actor runs only once its launcher serves the link.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
+	if err := r.grantActor(ctx, owner); err != nil {
+		return nil, err
+	}
 	if err := r.bindActor(ctx, owner); err != nil {
 		return nil, fmt.Errorf("write the RoleBinding of actor %s in the workloads cluster: %w", owner.Name, err)
 	}
