@@ -33,6 +33,10 @@ It leaves out Kubernetes paths (`/api/v1/namespaces/…`), the Go package `ateap
 | 1 | `internal/dispatch/api_calls_test.go` | INFRA-10463's file. It answers `404` to such a call and serves nothing. |
 | 1 | `internal/dispatch/client.go` | A comment in product code. |
 
+Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls nothing: recorded answers and log lines with their READMEs, changelog fragments and comments in migrations.
+
+`scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. They move when that code moves.
+
 **Proven by:** FILL
 
 **Not proven:** FILL

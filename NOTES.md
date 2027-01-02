@@ -69,3 +69,10 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - base-five: 20270102T051422Z-454c76d70479-6c06
 - 05:20Z: last-live ended. role-holders-real-sessions fails at 1d-a-role-the-daemon-starts-is-listed (waits 3 min for a task claim), left-session-claims fails in three cases (Legion did not start the planning). Controls on main: base-five (left-session-claims among them), base-holders .
 - 05:25Z: first-all2 has one failure so far: daemon_step_models_chain_test ran out of its own 55 s budget ("the-chain failed and spent the test's budget of 55s"). It passed four times before with these changes, in 32 to 48 s. first-chain (a26e820c3b) and base-chain (main 454c76d704) run that target alone.
+- 05:35Z: last is now 6f445f7fea77bffefa9ca8fb9bf2ed5645ca5fe2 (one commit on 80a4ddf3f1): scripts/e2e/goal-context-reader.ts, which goal_context_reader_live_test.go runs, reads its own two documents at /api/v2. Its other three /api/v1 lines mirror packages/pi-shared/src/goal-context.ts (product code, still /api/v1: tell the architect). last-reader runs that proof on it.
+- first-message-receipt.sh fails at rig_live_test.go:484 "dispatch_token_file names a file that could not be read" on last (last-five) AND on main (base-five): not this change.
+- base-holders = control of role-holders-real-sessions.sh on main 454c76d704. role-holders on last fails at 1d-a-role-the-daemon-starts-is-listed.
+- base-holders: 20270102T052237Z-454c76d70479-6e87
+- first-chain: 20270102T052316Z-a26e820c3bf2-a66b
+- base-chain: 20270102T052317Z-454c76d70479-f41d
+- last-reader: 
