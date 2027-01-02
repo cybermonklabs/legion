@@ -1068,6 +1068,76 @@ describe("consumer delivery", () => {
     );
 
     test(
+      "node.changed notices from agents are cut or wait while a person's notice goes whole",
+      inRow(async () => {
+        const nodeSubject = legacyDispatchIssueSubject("CORE-1", "node.changed");
+        const nodeFrame = (n: number, actor: { readonly kind: string; readonly id: string }) => {
+          const label = `node-changed-${n}`;
+          const nodes = Array.from({ length: 4 }, (_, index) => ({
+            address: `dispatch://CORE-1/requirement/11111111-1111-4111-8111-${String(n * 10 + index).padStart(12, "0")}`,
+            kind: "requirement",
+            text: "界".repeat(7_000),
+            act: "proposed",
+            state_before: null,
+            state_after: "proposed",
+            author: actor,
+          }));
+          return JSON.stringify({
+            event_id: label,
+            dedupe_key: label,
+            topic: nodeSubject,
+            source: "dispatch",
+            source_event_id: String(n),
+            trace_id: label,
+            issued_at: 1,
+            payload_summary: "spec changed",
+            payload: JSON.stringify({
+              id: n,
+              seq: n,
+              issue_key: "CORE-1",
+              type: "node.changed",
+              actor,
+              notify: true,
+              created_at: "2026-11-02T00:00:00Z",
+              payload: { nodes, by_person: actor.kind === "user" },
+            }),
+          });
+        };
+        const session = await bootConsumer("dispatch-node-changed", { turn: "streaming" });
+        try {
+          await session.follow(nodeSubject);
+          await settle();
+          const agent = { kind: "session", id: "ses_node_writer" };
+          const inboxes = [1, 2, 3, 4].map((n) =>
+            session.relay(n, nodeFrame(n, agent), { subject: nodeSubject })
+          );
+          inboxes.push(
+            session.relay(5, nodeFrame(5, { kind: "user", id: "reader_person" }), {
+              subject: nodeSubject,
+            })
+          );
+          await until(
+            "every notice's received",
+            rowProbe(() => inboxes.every((inbox) => session.replies(inbox).includes("received")))
+          );
+          await settle();
+          const agentCards = session
+            .cards("On CORE-1, ses_node_writer proposed")
+            .map(({ content }) => Buffer.byteLength(content));
+          expect(agentCards.length).toBeGreaterThan(0);
+          for (const bytes of agentCards) expect(bytes).toBeLessThanOrEqual(2_048);
+          const person = session
+            .cards("On CORE-1, reader_person proposed")
+            .map(({ content }) => content);
+          expect(person).toHaveLength(1);
+          expect(Buffer.byteLength(person[0] ?? "")).toBeGreaterThan(65_536);
+        } finally {
+          await session.stop();
+        }
+      })
+    );
+
+    test(
       "is prompted with the body the comment route answers",
       inRow(async () => {
         const reads: string[] = [];

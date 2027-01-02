@@ -1177,6 +1177,8 @@ interface RelayDeliveryClaim extends TurnClaim {
   handoff(work: () => Promise<void>): Promise<void>;
 }
 
+const relayClaims = new WeakSet<FrameClaim>();
+
 const WITHDRAWN_UNHANDED = "a Stop withdrew the message before Oh My Pi took it";
 
 type CommandKind = "shell" | "slash";
@@ -5169,6 +5171,7 @@ function installDelivery(
         }
       },
     };
+    relayClaims.add(claim);
     return claim;
   };
 
@@ -13236,12 +13239,13 @@ function installAdmissionSocket(
 
   const envoyBusy = (): boolean => {
     const forRequest = unwritten.waitingForRequest();
-    const frames =
-      (vars.relay?.delivery.unsettled() ?? 0) + (nativeOf(vars)?.session.unsettled() ?? 0);
+    const identities = new Set(forRequest.map(({ identity }) => identity));
+    const onRelay = forRequest.filter(({ claim }) => relayClaims.has(claim)).length;
     return (
       heldSessions.size > 0 ||
-      frames > forRequest.messages ||
-      unwritten.waiting() > forRequest.cards ||
+      (vars.relay?.delivery.unsettled() ?? 0) > onRelay ||
+      (nativeOf(vars)?.session.unsettled((identity) => identities.has(identity)) ?? 0) > 0 ||
+      unwritten.waiting() > forRequest.length ||
       askCheckBusy() ||
       admission.waiting > 0
     );

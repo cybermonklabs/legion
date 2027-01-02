@@ -429,8 +429,9 @@ export class SubagentInbox {
   }
 
   #pollReceipts(): void {
+    if (this.#closed.signal.aborted || !this.#host.open()) return;
     const context = this.#host.context();
-    if (context === undefined || !this.#host.open()) return;
+    if (context === undefined) return;
     let journal: SubagentJournal;
     try {
       journal = this.#readJournal(context);
@@ -453,8 +454,10 @@ export class SubagentInbox {
       const before = pending.handedAfterCopies;
       if (before === undefined || pending.host !== host) continue;
       const written = journal.lines(pending.identity)[before];
-      if (written === undefined) continue;
-      if (journal.answeredAfter(written)) pending.needsAnswer = false;
+      if (written === undefined || (pending.needsAnswer && !journal.answeredAfter(written))) {
+        continue;
+      }
+      pending.needsAnswer = false;
       if (pending.saving === undefined) {
         pending.context = context;
         this.#savePending(pending, before);

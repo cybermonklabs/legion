@@ -2490,6 +2490,52 @@ describe("the room that Envoy cards take in a context", () => {
     expect(frames.waiting()).toBe(0);
   });
 
+  test.each(["accepted", "refused"] as const)(
+    "a closed relay's pending event keeps its bytes charged until the retired send is %s",
+    async (end) => {
+      const { frames, state, handed, written } = harness();
+      const stale = githubOf(1000);
+      const oldClaim = notingClaim();
+      const sending = Promise.withResolvers<void>();
+      void sending.promise.catch(() => undefined);
+      let oldRelayOpen = true;
+      state.settled = false;
+      state.rejectHand = (identity) => (identity === stale ? sending.promise : undefined);
+      frames.sendCard(
+        "s1",
+        "a".repeat(CARD_MAX),
+        "aside",
+        stale,
+        oldClaim.claim,
+        undefined,
+        false,
+        {
+          isCurrent: () => oldRelayOpen,
+        }
+      );
+      oldRelayOpen = false;
+      sendEvents(frames, 100, 65_000);
+      expect(oldClaim.became).toEqual(["released"]);
+      expect(handed.length).toBeGreaterThan(0);
+      expect(unwrittenBytes(handed, 0) + CARD_MAX).toBeLessThanOrEqual(UNWRITTEN_MAX);
+      const before = handed.length;
+
+      if (end === "accepted") sending.resolve();
+      else sending.reject(new Error("the retired host refused the card"));
+      await settled();
+      frames.handBackWithdrawn();
+      if (end === "accepted") {
+        expect(handed).toHaveLength(before);
+        await frames.written({ card: stale });
+      }
+      expect(handed.length).toBeGreaterThan(before);
+      expect(unwrittenBytes(handed, 0)).toBeLessThanOrEqual(UNWRITTEN_MAX);
+      expect(written).toEqual([]);
+      expect(oldClaim.became).toEqual(["released"]);
+      frames.releaseOtherSessions("s2");
+    }
+  );
+
   test.each(["aside", "inert"] as const)(
     "an unresolved %s send stops holding up its queue after two heartbeats and keeps its byte charge",
     async (deliverAs) => {
@@ -2843,26 +2889,20 @@ describe("the room that Envoy cards take in a context", () => {
     expect(frames.waiting()).toBe(0);
   });
 
-  test("inert cards that wait for a model request are counted apart, and those of a delivered message apart again", async () => {
+  test("inert cards that wait for a model request are listed with their claims and identities", async () => {
     const { frames, state, handed, cards } = await receiveInertBurst();
-    const waitingMessages = cards.length - handed.length;
-    expect(frames.waitingForRequest()).toEqual({
-      cards: waitingMessages,
-      messages: waitingMessages,
-    });
-    expect(frames.waiting()).toBe(waitingMessages);
-    frames.sendCard("s1", "failure notice", "inert", githubOf(500), {
-      settle: async () => true,
-      release: () => undefined,
-    });
-    expect(frames.waitingForRequest()).toEqual({
-      cards: waitingMessages + 1,
-      messages: waitingMessages,
-    });
+    const waiting = cards.slice(handed.length).map(({ identity }) => identity);
+    expect(frames.waitingForRequest().map(({ identity }) => identity)).toEqual(waiting);
+    expect(frames.waiting()).toBe(waiting.length);
+    const notice = { settle: async () => true, release: () => undefined };
+    frames.sendCard("s1", "failure notice", "inert", githubOf(500), notice);
+    const listed = frames.waitingForRequest();
+    expect(listed).toHaveLength(waiting.length + 1);
+    expect(listed.at(-1)).toEqual({ claim: notice, identity: githubOf(500) });
 
     state.settled = false;
     frames.requestSent("s1");
-    expect(frames.waitingForRequest()).toEqual({ cards: 0, messages: 0 });
+    expect(frames.waitingForRequest()).toEqual([]);
     frames.releaseOtherSessions("s2");
   });
 

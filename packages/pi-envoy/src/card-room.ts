@@ -74,8 +74,10 @@ export function isPersonCardIdentity(identity: HandledIdentity, byPerson = false
 
 export function dispatchByPerson(rendered: {
   readonly dispatchActor?: { readonly kind: string } | undefined;
+  readonly dispatchNoticeActor?: { readonly kind: string } | undefined;
 }): boolean {
-  return rendered.dispatchActor === undefined || rendered.dispatchActor.kind === "user";
+  const actor = rendered.dispatchActor ?? rendered.dispatchNoticeActor;
+  return actor === undefined || actor.kind === "user";
 }
 
 export function cardStoreRoot(): string {
@@ -366,7 +368,6 @@ export function saveWholeCard(
   const trim = (candidates: readonly { path: string; bytes: number }[], roomy: () => boolean) => {
     for (const card of candidates) {
       if (roomy()) return;
-      if (removed.has(card.path)) continue;
       rmSync(card.path, { force: true });
       removed.add(card.path);
       bytes -= card.bytes;
@@ -386,7 +387,15 @@ export function saveWholeCard(
     ],
     () => count < keep && bytes + words.length <= KEEP_BYTES_PER_SESSION
   );
-  if (kind === "message") trim(events, fitsStore);
+  const evictable = events.filter((card) => !removed.has(card.path));
+  const freed = evictable.reduce((total, card) => total + card.bytes, 0);
+  if (
+    kind === "message" &&
+    count - evictable.length < MOST_CARDS_PER_SESSION &&
+    bytes - freed + words.length <= MOST_CARD_BYTES_PER_SESSION
+  ) {
+    trim(evictable, fitsStore);
+  }
   removeExpiredSessions(root, directory, now);
   if (!fitsStore()) throw new CardStoreFullError(eventID);
   const write = randomUUID();

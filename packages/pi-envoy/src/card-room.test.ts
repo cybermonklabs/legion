@@ -623,6 +623,23 @@ describe("the file that keeps a whole card", () => {
     expect(readdirSync(directory)).toHaveLength(4);
   });
 
+  test("a message that event cards cannot make room for removes no event card and is refused", () => {
+    const root = newRoot();
+    const mebibytes64 = 64 * 1024 * 1024;
+    const messages = [1, 2, 3, 4].map((n) =>
+      saveWholeCard(root, "s1", `m-${n}`, `words ${n}`, undefined, "message")
+    );
+    messages.forEach((file, n) => {
+      truncateSync(file, n === 3 ? mebibytes64 - 33 * 1024 : mebibytes64);
+    });
+    const event = saveWholeCard(root, "s1", "e-1", "e".repeat(1_024));
+    expect(() =>
+      saveWholeCard(root, "s1", "m-new", "m".repeat(70_000), undefined, "message")
+    ).toThrow(/card store of this session is full/);
+    expect(readFileSync(event, "utf8")).toBe("e".repeat(1_024));
+    expect(readdirSync(join(root, "s1"))).toHaveLength(5);
+  });
+
   test("an agent message older than 7 days goes on its own, so a store of aged messages takes new cards", () => {
     const root = newRoot();
     const recent = saveWholeCard(root, "s1", "m-0", "recent words", undefined, "message");

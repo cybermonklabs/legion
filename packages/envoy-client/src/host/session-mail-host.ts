@@ -273,7 +273,7 @@ export interface OpenSessionMail {
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
-  unsettled(): number;
+  unsettled(except?: (identity: HandledIdentity) => boolean): number;
   leave(): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   handBack(): Promise<Unfinished | undefined>;
@@ -389,6 +389,7 @@ interface Carried {
   isPutOff: boolean;
   held: "never" | "now" | "before";
   takeBack: () => Promise<boolean>;
+  identity?: HandledIdentity;
 }
 
 const LATE = { kind: "late" } as const;
@@ -1653,6 +1654,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       admit();
     };
     carried.takeBack = () => leave(entry);
+    carried.identity = entry.identity;
     const handle = async (): Promise<HostWord> => {
       try {
         const opens = untilOpen(carried, entry.signal);
@@ -2379,7 +2381,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     releaseRole: roles.release,
     tellGrant: roles.tellGrant,
     claimUnderWay: roles.claimUnderWay,
-    unsettled: () => [...inHand].filter(({ held }) => held !== "now").length,
+    unsettled: (except) =>
+      [...inHand].filter(
+        ({ held, identity }) =>
+          held !== "now" && (identity === undefined || except?.(identity) !== true)
+      ).length,
     async leave() {
       hasLeft = true;
       leaving.abort(new DOMException(CLOSED, "AbortError"));

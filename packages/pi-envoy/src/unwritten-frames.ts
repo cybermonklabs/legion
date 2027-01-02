@@ -153,6 +153,8 @@ type CardLines = Map<string | undefined, readonly HandledIdentity[]>;
 
 const ORDER_WAIT_PASSES = 2;
 
+const RESERVED: FrameClaim = { settle: async () => true, release: () => undefined };
+
 function eventBudget({
   deliverAs,
   isPersons,
@@ -514,16 +516,7 @@ export class UnwrittenFrames {
     const card = this.#host.cardOf(message);
     const noticeId = writtenNoticeId(message);
     if (noticeId !== undefined) this.#noticeWritten(this.#host.sessionID(), noticeId);
-    const waiting =
-      card === undefined
-        ? undefined
-        : (this.#findCard(
-            ({ identity, handed }) => handed !== undefined && joins(identity, card)
-          ) ??
-          this.#findCard(
-            ({ identity, handed }) =>
-              handed !== undefined && repeats(heldAs(identity, STILL_HELD), card, 0)
-          ));
+    const waiting = card === undefined ? undefined : this.#writtenCard(card);
     if (waiting !== undefined) {
       this.#stopAwaitingWrite(waiting);
       if (waiting.turn !== undefined && this.#host.settled()) this.#unread.add(waiting.turn);
@@ -654,23 +647,25 @@ export class UnwrittenFrames {
 
   /** Cards waiting for the host to write them and turns waiting for their outcome. */
   waiting(): number {
-    return this.#cards.size + this.#turns.size;
+    let cards = 0;
+    for (const card of this.#cards.values()) if (card.claim !== RESERVED) cards += 1;
+    return cards + this.#turns.size;
   }
 
-  waitingForRequest(): { readonly cards: number; readonly messages: number } {
+  waitingForRequest(): readonly {
+    readonly claim: FrameClaim;
+    readonly identity: HandledIdentity;
+  }[] {
     const sessionID = this.#host.sessionID();
+    const waiting: { readonly claim: FrameClaim; readonly identity: HandledIdentity }[] = [];
     let isFull = false;
-    let cards = 0;
-    let messages = 0;
     for (const card of this.#cards.values()) {
       if (card.sessionID !== sessionID || eventBudget(card) !== "inert") continue;
       if (!waitsForRoom(card) || card.isCurrent?.() === false) continue;
       isFull ||= this.#formFor(card) === "wait";
-      if (!isFull) continue;
-      cards += 1;
-      if ("reopen" in card.originalClaim) messages += 1;
+      if (isFull) waiting.push({ claim: card.originalClaim, identity: card.identity });
     }
-    return { cards, messages };
+    return waiting;
   }
 
   releaseOtherSessions(sessionID: string): void {
@@ -869,7 +864,8 @@ export class UnwrittenFrames {
       const latest = this.#cards.get(card.originalClaim);
       if (latest?.handed !== placement) return;
       if (inertRoom !== undefined) inertRoom.bytes -= placement.bytes;
-      this.#awaitWrite(latest === handed ? card : { ...latest, handed: undefined });
+      if (latest.claim === RESERVED) this.#stopAwaitingWrite(latest);
+      else this.#awaitWrite(latest === handed ? card : { ...latest, handed: undefined });
     };
     try {
       const sent = this.#host.handCard(
@@ -933,7 +929,10 @@ export class UnwrittenFrames {
         const pending = card.handed?.pending ? card.handed : undefined;
         if (pending === undefined && !waitsForRoom(card)) continue;
         if (card.isCurrent?.() === false) {
-          this.#stopAwaitingWrite(card);
+          if (card.claim === RESERVED) continue;
+          if (pending !== undefined)
+            this.#awaitWrite({ ...card, claim: RESERVED, isStopped: true });
+          else this.#stopAwaitingWrite(card);
           card.claim.release();
           continue;
         }
@@ -1095,6 +1094,25 @@ export class UnwrittenFrames {
 
   #findCard(matches: (card: UnwrittenCard) => boolean): UnwrittenCard | undefined {
     for (const card of this.#cards.values()) if (matches(card)) return card;
+    return undefined;
+  }
+
+  #writtenCard(card: HandledIdentity): UnwrittenCard | undefined {
+    const matches = [
+      (identity: HandledIdentity) => joins(identity, card),
+      (identity: HandledIdentity) => repeats(heldAs(identity, STILL_HELD), card, 0),
+    ];
+    for (const match of matches) {
+      for (const isReserved of [false, true]) {
+        const found = this.#findCard(
+          (held) =>
+            held.handed !== undefined &&
+            (held.claim === RESERVED) === isReserved &&
+            match(held.identity)
+        );
+        if (found !== undefined) return found;
+      }
+    }
     return undefined;
   }
 

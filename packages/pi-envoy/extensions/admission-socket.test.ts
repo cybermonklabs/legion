@@ -865,4 +865,47 @@ describe("on Envoy's native path", () => {
       expect((await request(socket, "status")).turn_running).toBe(false);
     })
   );
+
+  for (const backlog of [0, 65]) {
+    test(
+      `a message waiting for its save keeps an idle session busy beside ${backlog} inert cards`,
+      withAdmissionSocket(async (socket) => {
+        const { host, envoy } = await startAdmitted(`inert-beside-${backlog}`);
+        const payload = JSON.stringify("x".repeat(64_000));
+        const handOver = (name: string) => (row: { readonly type?: unknown }) =>
+          row.type === "custom" &&
+          JSON.stringify(row).includes('"kind":"hand-over"') &&
+          JSON.stringify(row).includes(`evt-${name}"`);
+        for (let n = 0; n < backlog; n++) {
+          const name = `inert-beside-${String(n).padStart(3, "0")}`;
+          const raw = sessionMail(name, { source: "github", source_session: undefined, payload });
+          void envoy.library.give(name, raw, { mail: { handled_elsewhere: "yes" } });
+          await until(
+            `the hand-over of ${name}`,
+            rowProbe(() => host.journal().rows.some(handOver(name)))
+          );
+        }
+        await settle();
+        expect((await request(socket, "status")).turn_running).toBe(false);
+
+        const label = "normal-unsaved-card";
+        const isLabel = handOver(label);
+        host.journal().hold(isLabel);
+        try {
+          const raw = sessionMail(label, { source: "github", source_session: undefined, payload });
+          const word = envoy.library.give(label, raw);
+          await until(
+            "the card's hand-over to wait for its save",
+            rowProbe(() => host.journal().waiting().some(isLabel))
+          );
+          expect(host.shown(`evt-${label}`)).toHaveLength(0);
+          expect((await request(socket, "status")).turn_running).toBe(true);
+          host.journal().release();
+          await settled("the word on the card", word);
+        } finally {
+          host.journal().release();
+        }
+      })
+    );
+  }
 });
