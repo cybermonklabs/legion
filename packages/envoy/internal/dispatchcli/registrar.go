@@ -111,7 +111,7 @@ func (f *runtimeFrame) run(cmd *cobra.Command, args []string, command Command, s
 	defer cmd.SetOut(stdout)
 	x := &commandExec{
 		runtimeFrame: f, cmd: cmd, args: args, declaration: selected, guards: command.Guards,
-		dryRunReads: command.DryRunReads,
+		dryRunReads: command.DryRunReads, oneWrite: command.OneWrite,
 		sessionless: cmd.CommandPath() == "dispatch result record" && flagValue(cmd, "project") != "",
 		stdout:      stdout,
 	}

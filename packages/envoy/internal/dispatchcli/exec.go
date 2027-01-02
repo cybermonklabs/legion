@@ -37,6 +37,7 @@ type commandExec struct {
 	guards      map[string]Guard
 	sessionless bool
 	dryRunReads bool
+	oneWrite    bool
 
 	client dispatchclient.Client
 	index  dispatchclient.Index

@@ -529,3 +529,80 @@ func TestLeafStepsDecideCompoundWrite(t *testing.T) {
 		t.Errorf("A leaf sent a step it does not name: exit %d, stderr %q, sent %q", code, stderr, got)
 	}
 }
+
+func TestBareDashRefusalNamesEveryFlag(t *testing.T) {
+	bareDash := func(flag string) string {
+		return flag + ` - sends the one character "-". ` + flag + "-file <path> reads " + flag + " from a file, and " + flag + "-file - reads it from stdin. One flag of a call may read stdin."
+	}
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	env := func(name string) string {
+		switch name {
+		case "DISPATCH_URL":
+			return server.URL
+		case "DISPATCH_RESULTS_TOKEN":
+			return "fixture-airlock"
+		}
+		return ""
+	}
+	ran := 0
+	group := func(r Registrar) {
+		cmd := &cobra.Command{Use: "record", Short: "Record a result"}
+		cmd.Flags().String("project", "", "Project key")
+		for _, name := range []string{"run", "observed", "note"} {
+			cmd.Flags().String(name, "", "Text")
+			cmd.Flags().String(name+"-file", "", "Text from a file")
+		}
+		r.Add(r.Group("result", "Work with results"), cmd, Command{Tool: "dispatch_result", Run: func(ctx context.Context, x Exec, _ []string) error {
+			ran++
+			for _, name := range []string{"run", "observed", "note"} {
+				if _, err := x.ReadText(name, flagValue(x.Command(), name), flagValue(x.Command(), name+"-file")); err != nil {
+					return err
+				}
+			}
+			_, err := x.Step(ctx, "record", StepInput{Path: map[string]string{"key": "DSP"}}, nil)
+			return err
+		}})
+	}
+	decl := tools.Declaration{Tool: "dispatch_result", Right: tools.RightNone, Steps: []tools.Step{{Name: "record", Role: tools.Main, Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/api/v2/projects/{key}/results", Document: tools.Public}}}}
+	for _, extra := range [][]string{nil, {"--dry-run"}} {
+		ran = 0
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"result", "record", "--project", "DSP", "--observed", "-", "--note-file", "-", "--run=-", "--observed", "-"}, extra...)
+		code := Main(args, env, Stdio{Stdin: strings.NewReader("stdin text"), Stdout: &stdout, Stderr: &stderr}, []tools.Declaration{decl}, group)
+		text := stderr.String()
+		observed, run := strings.Index(text, bareDash("--observed")), strings.Index(text, bareDash("--run"))
+		if code != 2 || observed < 0 || run < observed || strings.Count(text, "sends the one character") != 2 || strings.Contains(text, "Allowed flags") || strings.Contains(text, "Example:") || stdout.Len() != 0 || ran != 0 || requests.Load() != 0 {
+			t.Errorf("%q: exit %d, leaf ran %d times, %d requests, stdout %q, stderr %q", args, code, ran, requests.Load(), stdout.String(), text)
+		}
+	}
+}
+
+func TestOneWriteLeafSendsOneWrite(t *testing.T) {
+	var steps []tools.Step
+	var names []string
+	for _, name := range []string{"set-daemon", "set-architecture", "set-spec", "set-new-issue"} {
+		steps = append(steps, tools.Step{Name: name, Writes: true, Route: tools.Route{Method: http.MethodPut, Path: "/" + name}})
+		names = append(names, name)
+	}
+	cmd := &cobra.Command{Use: "set"}
+	cmd.Flags().String("idempotency-key", "caller-key", "")
+	cmd.Flags().String("invocation-id", "", "")
+	backend := &executorClient{mode: dispatchclient.Invocations}
+	x := &commandExec{cmd: cmd, client: backend, index: backend, declaration: tools.Declaration{Steps: steps}, own: names, oneWrite: true}
+	if _, err := x.Step(t.Context(), "set-spec", StepInput{}, nil); err != nil {
+		t.Fatalf("The one write was refused: %v", err)
+	}
+	if want := []string{"check:/set-spec::", "send:/set-spec"}; !reflect.DeepEqual(backend.events, want) || backend.requests[0].Key != "caller-key" || backend.requests[0].Invocation != nil {
+		t.Errorf("One write: events %v, want %v; key %q, invocation %#v", backend.events, want, backend.requests[0].Key, backend.requests[0].Invocation)
+	}
+	_, err := x.Step(t.Context(), "set-daemon", StepInput{}, nil)
+	var refusal *clikit.CommandError
+	if !errors.As(err, &refusal) || refusal.Exit != 1 || len(backend.requests) != 1 || len(backend.events) != 2 {
+		t.Errorf("A second write of a one-write call: %#v, events %v", err, backend.events)
+	}
+}

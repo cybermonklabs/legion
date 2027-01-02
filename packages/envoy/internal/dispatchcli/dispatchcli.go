@@ -29,7 +29,10 @@ type Run func(ctx context.Context, x Exec, args []string) error
 // lists each step with its Route and Final. A leaf with a Tool whose declaration has steps that the
 // leaf never sends, such as one write of a declaration that several commands share, names the steps
 // it sends in Steps by Name alone: Step refuses any other step, and the leaf makes several writes,
-// and takes --invocation-id, only when two or more of those steps write. Guards holds the check of
+// and takes --invocation-id, only when two or more of those steps write. OneWrite marks a leaf whose
+// call sends at most one write, whichever of Steps it is, such as a leaf whose operand chooses the
+// step: the frame treats the call as one write, with the caller's --idempotency-key and no
+// invocation, and refuses a second write of the call before it is sent. Guards holds the check of
 // each guard that the declaration names, by the name of the step it guards; the frame calls it once
 // for each write of that step. The frame gives each leaf with a Tool the flag --dry-run: in a dry run
 // Step sends nothing and refuses, except a read step of a leaf whose DryRunReads is true, so the leaf
@@ -41,6 +44,7 @@ type Command struct {
 	Run         Run
 	Guards      map[string]Guard
 	DryRunReads bool
+	OneWrite    bool
 }
 
 // Guard is the client check of one declared guard. The frame runs it before its step, only when
