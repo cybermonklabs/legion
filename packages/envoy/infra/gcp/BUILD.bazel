@@ -482,6 +482,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["testdata/dispatch-pools.json"],
+    visibility = ["//packages/envoy/internal/dispatch/store/deploymentpools:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "clusteredhub_listener.go",
         "testdata/clustered-hub-listener-pod.golden",
