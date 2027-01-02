@@ -1846,6 +1846,9 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 }
 
 func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
+	if entry, err := r.Get(sessionID); err == nil || sessionID != "" {
+		return entry, err
+	}
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	eventline.APIError("SessionRegistry.Refresh", "DIRECT.GET", err)
@@ -1856,6 +1859,9 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 }
 
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
+	if entry, err := r.Get(sessionID); err == nil || sessionID != "" {
+		return entry, err
+	}
 	entry, _, err := r.RefreshNewestFromLeader(ctx, sessionID)
 	return entry, err
 }
