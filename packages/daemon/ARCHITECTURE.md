@@ -133,7 +133,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
-  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  Each message of the run has its lines once, also when it goes to the program again for a new try.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
@@ -221,6 +221,22 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A copy is of the whole conversation, so one that names a cursor is refused.
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A line of a session that the program did not name yet waits in the hub, and 1 MiB of such lines is the limit.
+
+- A client that may write can also take a message back (`rewind.go`), when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+  When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
+  Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  It also keeps what each note of the launcher's own said, such as that the workspace is new or which jobs died, until that note is taken back.
+  Such a note then comes again with the next prompt, and so does the end of a job that no message told of yet (`unsaidAfter`).
+  It has these IDs before the program is asked, and a launcher that dies before the answer counts them as taken back.
+  A program that does not answer within a minute is ended, because nobody can tell what its conversation holds.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
+  The agent reads again of a `!` command that only a taken-back prompt told it of.
+
+- A launcher can end before it found a message in the conversation.
+  So at a start the runner looks for each message without a proof before the program sends the conversation again, and those lines have the ID and the writer too (`findWriters` in `writers.go`).
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
