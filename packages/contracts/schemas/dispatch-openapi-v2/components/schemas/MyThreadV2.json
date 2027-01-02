@@ -80,8 +80,8 @@
     },
     "question_document": {
       "type": [
-        "string",
-        "null"
+        "null",
+        "string"
       ]
     },
     "read_through": {
