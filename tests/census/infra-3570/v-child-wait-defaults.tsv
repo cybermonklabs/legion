@@ -7,3 +7,4 @@ fdf9a5c65c0fb3208b2b10ff4c2aa0290ecc2113f9ccca1f133f31a8297f721f	bazel	//package
 fdf9a5c65c0fb3208b2b10ff4c2aa0290ecc2113f9ccca1f133f31a8297f721f	bazel	//packages/daemon/internal/workflow:workflow_test	TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait	-	treatment	-	-
 fdf9a5c65c0fb3208b2b10ff4c2aa0290ecc2113f9ccca1f133f31a8297f721f	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal	-	treatment	-	-
 fdf9a5c65c0fb3208b2b10ff4c2aa0290ecc2113f9ccca1f133f31a8297f721f	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-
+fdf9a5c65c0fb3208b2b10ff4c2aa0290ecc2113f9ccca1f133f31a8297f721f	bazel	//packages/daemon/internal/workflow:workflow_test	TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait	an_open_child_of_an_issue_that_holds_no_wait	control	1	tests/census/infra-3570/faults/v-child-wait-defaults/1.patch

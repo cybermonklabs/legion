@@ -1,0 +1,10 @@
+Fault: Hold code until closure: the blocker's planned protected integrations count for nothing, so its blocked_by waiter waits for the blocker's close
+Expect: still open: workflow admission of \S+ is &\{Eligible:false .*BlockedBy:\[\S+\]\}, want eligible true
+diff --git a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+--- a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
++++ b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+@@ -15,3 +15,3 @@
+ 			'delegated', ` + target + `.parent_key = (` + dependent + `),
+-			'integrations', ` + delivery + `.integrations,
++			'integrations', 0,
+ 			'qualified', ` + delivery + `.qualified,
