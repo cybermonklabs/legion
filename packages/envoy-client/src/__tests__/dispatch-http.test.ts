@@ -7,21 +7,20 @@ import {
   type DispatchApiMethod,
   type GraphEdge,
   type GraphNode,
-  type IssueSummary,
-  type ItemBlocks,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
-import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
+import type { IssueListItemV2, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
+import { pageOf } from "../../test/page-answer";
 import { routeAnswer } from "../../test/route-answers";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
 import { bearerCredential, type RequestCredential } from "../bearer";
@@ -128,7 +127,8 @@ const actor = {
 };
 
 describe("DispatchClient", () => {
-  const issue = (key: string) => ({ key, title: key, status: "todo" }) as unknown as IssueSummary;
+  const issue = (key: string) =>
+    ({ key, title: key, status: "todo" }) as unknown as IssueListItemV2;
 
   test("returns Dispatch's full receipt for a bound plan role report", async () => {
     const run = "00000000-0000-4000-8000-000000000001";
@@ -284,9 +284,9 @@ describe("DispatchClient", () => {
     }
   );
 
-  test("asks for a page of the issue listing with the filters and the updated_since boundary", async () => {
+  test("asks for a page of the issue listing with the filters and the updated_from boundary", async () => {
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ issues: [], total: 0, limit: 5, offset: 10 }),
+      jsonResponse({ items: [], total: 0, limit: 5, offset: 10, next: null }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -295,18 +295,18 @@ describe("DispatchClient", () => {
     );
 
     await client.listIssuePage(
-      { project: "DSP", updated_since: "2026-09-10T12:00:00Z" },
+      { project: "DSP", updated_from: "2026-09-10T12:00:00Z" },
       { limit: 5, offset: 10 }
     );
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toContain(
-      "/api/v1/issues?project=DSP&updated_since=2026-09-10T12%3A00%3A00Z&limit=5&offset=10"
+      "/api/v2/issues?project=DSP&updated_from=2026-09-10T12%3A00%3A00Z&limit=5&offset=10"
     );
   });
 
   test("reads a paging Dispatch's page as served", async () => {
-    const served = { issues: [issue("DSP-4")], total: 4, limit: 3, offset: 3 };
+    const served = { items: [issue("DSP-4")], total: 4, limit: 3, offset: 3, next: null };
     const { fetchImpl } = fakeFetch([jsonResponse(served)]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -319,7 +319,6 @@ describe("DispatchClient", () => {
     ).resolves.toEqual(served);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a bare array answered to a paged request", async () => {
     const { fetchImpl } = fakeFetch([
       jsonResponse(["DSP-1", "DSP-2", "DSP-3", "DSP-4"].map(issue)),
@@ -335,10 +334,9 @@ describe("DispatchClient", () => {
     ).rejects.toThrow();
   });
 
-  // If this test fails because it is brittle, delete it.
   test("refuses an issue listing answer that is not a page, naming what arrived and whether a retry can help", async () => {
     const { fetchImpl } = fakeFetch([
-      jsonResponse({ issues: "DSP-1", total: 1 }),
+      jsonResponse({ items: "DSP-1", total: 1 }),
       jsonResponse(null),
       new Response("<html>bad gateway</html>", { status: 200 }),
       new Response("{truncat", { status: 200, headers: { "Content-Type": "application/json" } }),
@@ -361,16 +359,16 @@ describe("DispatchClient", () => {
       "succeed.";
 
     expect(await refusal()).toEndWith(
-      `and got an object without an issues array or a numeric limit or a numeric offset${sameAgain}`
+      `and got an object without an items array or a numeric limit or a numeric offset${sameAgain}`
     );
     expect(await refusal()).toEndWith(`and got null${sameAgain}`);
     const html = await refusal();
     expect(html).toStartWith(
-      'GET http://dispatch.test/api/v1/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("bad gateway")'
+      'GET http://dispatch.test/api/v2/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("bad gateway")'
     );
     const truncated = await refusal();
     expect(truncated).toStartWith(
-      'GET http://dispatch.test/api/v1/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("{truncat")'
+      'GET http://dispatch.test/api/v2/issues?project=DSP&limit=50&offset=0 answered 200 with a body that is not JSON ("{truncat")'
     );
     for (const text of [html, truncated]) {
       expect(text).toEndWith(maySucceed);
@@ -378,12 +376,11 @@ describe("DispatchClient", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a page that does not name its limit and offset", async () => {
     const { fetchImpl } = fakeFetch([
-      jsonResponse({ issues: [issue("DSP-2")], total: 5 }),
-      jsonResponse({ issues: [issue("DSP-2")], total: 5, limit: 1 }),
-      jsonResponse({ issues: [issue("DSP-2")], total: 5, limit: "1", offset: 1 }),
+      jsonResponse({ items: [issue("DSP-2")], total: 5 }),
+      jsonResponse({ items: [issue("DSP-2")], total: 5, limit: 1 }),
+      jsonResponse({ items: [issue("DSP-2")], total: 5, limit: "1", offset: 1 }),
     ]);
     const client = new DispatchClient(
       "http://dispatch.test",
@@ -397,21 +394,35 @@ describe("DispatchClient", () => {
     await expect(page()).rejects.toThrow();
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("refuses a page answered to the unpaged request", async () => {
-    const { fetchImpl, requests } = fakeFetch([
-      jsonResponse({ issues: [issue("DSP-1")], total: 251, limit: 50, offset: 0 }),
-    ]);
+  test("reads a whole listing at a past time a page at a time, each page at that time", async () => {
+    const rows = Array.from({ length: 201 }, (_, at) => issue(`DSP-${at + 1}`));
+    const urls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      urls.push(`${url.pathname}${url.search}`);
+      const answer = jsonResponse(pageOf(rows, url));
+      answer.headers.set("Dispatch-As-Of", "2026-11-10T12:00:00Z");
+      return answer;
+    }) as typeof fetch;
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
+    const cuts: string[] = [];
 
-    await expect(
-      client.listAllIssues({ project: "DSP", status: "needs_review" })
-    ).rejects.toThrow();
-    expect(requests).toHaveLength(1);
+    const read = await client.listAllIssues(
+      { project: "DSP", status: "needs_review" },
+      { asOf: "2026-11-10T12:00:00Z", answeredAt: (cut) => cuts.push(cut) }
+    );
+
+    expect(read.map(({ key }) => key)).toEqual(rows.map(({ key }) => key));
+    const list = "/api/v2/issues?project=DSP&status=needs_review&limit=200";
+    expect(urls).toEqual([
+      `${list}&offset=0&as_of=2026-11-10T12%3A00%3A00Z`,
+      `${list}&offset=199&as_of=2026-11-10T12%3A00%3A00Z`,
+    ]);
+    expect(cuts).toEqual(["2026-11-10T12:00:00Z", "2026-11-10T12:00:00Z"]);
   });
 
   test("search encodes q, project, limit, and offset and returns the response body", async () => {
@@ -587,7 +598,6 @@ describe("DispatchClient", () => {
     expect(requests[1]?.init.signal?.aborted).toBe(false);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("asks for the session's targeted comments with `targeted_comments`, beside `command_outcomes`", async () => {
     const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
     const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
@@ -609,7 +619,6 @@ describe("DispatchClient", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -632,7 +641,7 @@ describe("DispatchClient", () => {
           201
         )
       ),
-      read(),
+      jsonResponse([]),
       jsonResponse(
         routeAnswer("POST /api/v2/artifacts/{id}/comments", {
           artifact_id: "artifact-1",
@@ -843,7 +852,6 @@ describe("DispatchClient", () => {
       }
     );
   });
-  // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
     const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
     const { fetchImpl, requests } = fakeFetch([
@@ -934,7 +942,6 @@ describe("DispatchClient", () => {
       ["/api/v1/artifacts/artifact-1/text?blocks=true", "1"],
     ]);
   });
-  // If this test fails because it is brittle, delete it.
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
@@ -953,10 +960,10 @@ describe("DispatchClient", () => {
         )
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
@@ -971,7 +978,7 @@ describe("DispatchClient", () => {
       read(),
       jsonResponse(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 0 })),
       read(),
-      read(),
+      jsonResponse([]),
       jsonResponse({ last_seq: 4 }),
       jsonResponse([]),
     ]);
@@ -1014,8 +1021,8 @@ describe("DispatchClient", () => {
       "/api/v2/issues/DSP-1?exclude=artifacts",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
-      "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
@@ -1157,7 +1164,6 @@ describe("DispatchClient", () => {
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("classifies non-Dispatch read answers by status without treating them as Dispatch refusals", async () => {
     const nginx =
       "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1>" +
@@ -1330,7 +1336,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a read's 2xx that is not JSON is a gateway error a retry may clear; any JSON type and a 204 are read", async () => {
     const { fetchImpl } = fakeFetch([
       new Response("<html><title>Sign in to the network</title></html>", {
@@ -1371,7 +1376,6 @@ describe("DispatchClient", () => {
     expect(await read()).toBe("");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("tells a write a gateway answered whether it may have reached Dispatch", async () => {
     const page = (status: number, statusText: string) =>
       new Response(`<html><body><h1>${status} ${statusText}</h1></body></html>`, {
@@ -1418,7 +1422,6 @@ describe("DispatchClient", () => {
     });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("readRoute and sendRoute give every 2xx but Dispatch's JSON back as its bytes, an attachment unparsed, and still refuse a page", async () => {
     const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe);
     const stored = '{"id":12345678901234567890,"ratio":1.10}';
@@ -1520,7 +1523,7 @@ describe("DispatchClient", () => {
       ),
     ]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
-    expect(await client.readRoute("/api/v1/whoami")).toEqual({ status: 200, payload: {} });
+    expect(await client.readRoute("/api/v2/me")).toEqual({ status: 200, payload: {} });
     const refusals = [
       await client.readRoute("/api/v1/echo").catch((error: unknown) => error),
       await client.sendRoute("POST", "/api/v1/echo", "{}").catch((error: unknown) => error),
@@ -1598,7 +1601,6 @@ describe("DispatchClient", () => {
     expect(state.waits).toHaveLength(1);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("redacts the bearer and an Authorization or Bearer value from the excerpt and the reason phrase", async () => {
     const token = fixtureSecret("dsp");
     const echo =
@@ -1693,7 +1695,6 @@ describe("DispatchClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
-  // If this test fails because it is brittle, delete it.
   test("names a Dispatch URL with user info by its fixed phrase in every refusal that names it", async () => {
     const user = "user-7f2a";
     const secret = "pw-4c7e19";
@@ -1706,7 +1707,7 @@ describe("DispatchClient", () => {
           headers: { "Content-Type": "text/html" },
         }),
         jsonResponse([]),
-        jsonResponse({ issues: [], total: 0, limit: 2, offset: 0 }),
+        jsonResponse({ items: "not-a-list", total: 0, limit: 200, offset: 0 }),
         jsonResponse({ code: "KEY_COMMITTED", error: "the write was made" }, 409),
         jsonResponse(
           {
@@ -1753,18 +1754,15 @@ describe("DispatchClient", () => {
 
     expect(requests.map((request) => request.url)).toEqual([
       `${configured}/api/v2/issues/DSP-1?exclude=artifacts`,
-      `${configured}/api/v1/issues?limit=2&offset=0`,
-      `${configured}/api/v1/issues`,
+      `${configured}/api/v2/issues?limit=2&offset=0`,
+      `${configured}/api/v2/issues?limit=200&offset=0`,
       `${configured}/api/v2/issues/DSP-1/messages`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
     expect(messages[1]).toStartWith(`GET ${shown} asked for a page`);
-    expect(messages[2]).toBe(
-      `GET ${shown} asked for the unpaged listing and got a page, so ` +
-        "this Dispatch pages a request that carries no limit and no offset."
-    );
+    expect(messages[2]).toBe("Dispatch returned an invalid list.");
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
@@ -1784,7 +1782,6 @@ describe("DispatchClient", () => {
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test("builds the excerpt of a megabyte of unclosed tags in bounded time", async () => {
     const megabyte = 1 << 20;
     for (const unit of [
@@ -1899,7 +1896,6 @@ describe("DispatchClient", () => {
     expect(message).not.toContain("after the limit");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("redacts a bearer of one character repeated from a 64 KiB body in bounded time", async () => {
     const { fetchImpl } = fakeFetch([
       new Response("x".repeat(64 * 1024), {
@@ -2044,41 +2040,8 @@ describe("DispatchClient", () => {
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual(["/api/v1/comments/comment-1"]);
   });
-
-  // If this test fails because it is brittle, delete it.
-  test("maps a comment's blocks read to the API", async () => {
-    const blocks: ItemBlocks = {
-      item: {
-        kind: "comment",
-        id: "comment-1",
-        made_by: null,
-        made_at: null,
-        changed_by: null,
-        changed_at: null,
-        parent: null,
-        parent_version: null,
-        state: "live",
-        visibility: "project",
-      },
-      revision: 1,
-      indexed: true,
-      blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
-    };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(blocks)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    expect(
-      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/comments/comment-1/blocks"]);
-  });
 });
 
-// If this test fails because it is brittle, delete it.
 test("maps an ask resolution to the authenticated API", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse({
@@ -2147,7 +2110,6 @@ test("createProject surfaces PROJECT_EXISTS as the refusal's code", async () => 
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("takes a direct post's attempt with a PUT of the state accepted, sent again past no route", async () => {
   const taken = {
     comment_id: "comment-1",
@@ -2191,7 +2153,6 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   expect(keysOf(requests)).toEqual([key, key]);
 });
 
-// If this test fails because it is brittle, delete it.
 test("a take with a first-handling proof sends its token at /api/v2, under its key on every send", async () => {
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(
@@ -2226,7 +2187,6 @@ test("a take with a first-handling proof sends its token at /api/v2, under its k
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a take whose check before its first send throws sends nothing", async () => {
   const { fetchImpl, requests } = fakeFetch([]);
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
@@ -2277,7 +2237,6 @@ for (const [name, noRoute, answered, take] of [
     return { taking, sent: () => sent };
   };
 
-  // If this test fails because it is brittle, delete it.
   test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
     for (const first of [
       () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
@@ -2289,7 +2248,6 @@ for (const [name, noRoute, answered, take] of [
     }
   });
 
-  // If this test fails because it is brittle, delete it.
   test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
     const { taking, sent } = closing(() => {
       throw new TypeError("The socket connection was closed unexpectedly");
@@ -2299,7 +2257,6 @@ for (const [name, noRoute, answered, take] of [
   });
 }
 
-// If this test fails because it is brittle, delete it.
 test("maps handoff writes and reads to the handoff routes, the body sent as its own text", async () => {
   const summary = {
     id: "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11",
@@ -2567,9 +2524,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
-    await (method === "PUT"
-      ? client.followCommentThread("comment-1", "session-1", actor)
-      : client.unfollowCommentThread("comment-1", "session-1", actor));
+    await client.sendRoute(method, "/api/v1/comments/comment-1", JSON.stringify({ actor }));
 
     expect(requests.map((request) => request.init.method)).toEqual([method, method]);
     expect(keysOf(requests)).toEqual([undefined, undefined]);
@@ -2587,9 +2542,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const client = retryClient(fetchImpl, writeRetry);
 
     const error = await unsettled(
-      method === "PUT"
-        ? client.followCommentThread("comment-1", "session-1", actor)
-        : client.unfollowCommentThread("comment-1", "session-1", actor)
+      client.sendRoute(method, "/api/v1/comments/comment-1", JSON.stringify({ actor }))
     );
     expect(error.attempts).toBe(1);
     expect(error.key).toBeUndefined();
@@ -3098,7 +3051,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
 
     const error = await retryClient(fetchImpl, writeRetry)
-      .deleteComment("comment-1", actor)
+      .sendRoute("DELETE", "/api/v1/comments/comment-1", JSON.stringify({ actor }))
       .then(
         () => undefined,
         (caught: unknown) => caught
@@ -3171,7 +3124,11 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(fetchImpl, writeRetry).deleteComment("comment-1", actor)
+        retryClient(fetchImpl, writeRetry).sendRoute(
+          "DELETE",
+          "/api/v1/comments/comment-1",
+          JSON.stringify({ actor })
+        )
       );
 
       expect(error.attempts).toBe(1);
@@ -3184,26 +3141,22 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  test.each([
-    [
-      "a PUT",
-      (client: DispatchClient) => client.followCommentThread("comment-1", "session-1", actor),
-    ],
-    [
-      "sendRoute's POST",
-      (client: DispatchClient) =>
-        client.sendRoute("POST", "/api/v1/comments/comment-1", JSON.stringify({ actor })),
-    ],
-  ] as const)(
-    "%s answered 429 OVERLOADED, then 503 DATABASE_BUSY, ends unsettled after one wait",
-    async (_, call) => {
+  test.each(["PUT", "POST"] as const)(
+    "sendRoute's %s answered 429 OVERLOADED, then 503 DATABASE_BUSY, ends unsettled after one wait",
+    async (method) => {
       const { fetchImpl, requests } = fakeFetch([
         refusal(429, "OVERLOADED", "1"),
         refusal(503, "DATABASE_BUSY", "1"),
       ]);
       const { state, writeRetry } = fakeClock();
 
-      const error = await unsettled(call(retryClient(fetchImpl, writeRetry)));
+      const error = await unsettled(
+        retryClient(fetchImpl, writeRetry).sendRoute(
+          method,
+          "/api/v1/comments/comment-1",
+          JSON.stringify({ actor })
+        )
+      );
       expect(error.attempts).toBe(1);
       expect(error.key).toBeUndefined();
       expect(error.last).toBeInstanceOf(DispatchServiceError);
@@ -3338,7 +3291,6 @@ describe("a request a Dispatch process answers with no route", () => {
     expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
   });
 
-  // If this test fails because it is brittle, delete it.
   test.each(["application/json", "application/problem+json"])(
     "is sent again when its answer is an /api/v2 path's 404 NO_ROUTE under %s",
     async (contentType) => {
@@ -3602,11 +3554,14 @@ describe("a broker token Dispatch says is not live", () => {
 
   test("a read is sent once more with a fresh token", async () => {
     const listed = [{ key: "DSP-1", title: "DSP-1", status: "todo" }];
-    const { fetchImpl, requests } = fakeFetch([notLive(), jsonResponse(listed)]);
+    const { fetchImpl, requests } = fakeFetch([
+      notLive(),
+      jsonResponse({ items: listed, total: 1 }),
+    ]);
     const { credential, stales, told, answered } = brokered(["dead", "fresh"]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
 
-    expect(await client.listAllIssues({})).toEqual(listed as unknown as IssueSummary[]);
+    expect(await client.listAllIssues({})).toEqual(listed as unknown as IssueListItemV2[]);
     expect(stales).toEqual([undefined]);
     expect(told).toHaveLength(1);
     expect(told[0]).toBe(answered[0] as Readonly<Record<string, string>>);
@@ -3803,7 +3758,7 @@ describe("the User-Agent", () => {
     let posts = 0;
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: String(input), init: init ?? {} });
-      if (init?.method !== "POST") return jsonResponse([]);
+      if (init?.method !== "POST") return jsonResponse({ items: [], total: 0 });
       posts += 1;
       if (posts === 1) throw new TypeError("fetch failed");
       const answer = jsonResponse({ id: "message-1" }, 201);
@@ -3821,7 +3776,7 @@ describe("the User-Agent", () => {
     expect(
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
-      ["/api/v1/issues", "example-program/1.2.3"],
+      ["/api/v2/issues", "example-program/1.2.3"],
       ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
       ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
     ]);
@@ -3830,9 +3785,8 @@ describe("the User-Agent", () => {
     ).toEqual(["Bearer secret", "Bearer secret", "Bearer secret"]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a client made with no program named sends dispatch-client and envoy-client's version", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse([])]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse({ items: [], total: 0 })]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -3858,7 +3812,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment("", actor), "/api/v1/comments/{empty}/resolve"],
+      [() => client.resolveComment("", actor), "/api/v2/comments/{empty}/state"],
       [
         () => client.retractResult("", { actor, reason: "Wrong commit." }),
         "/api/v2/results/{empty}/state",
@@ -3886,7 +3840,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment(".", actor), '/api/v1/comments/{"."}/resolve'],
+      [() => client.resolveComment(".", actor), '/api/v2/comments/{"."}/state'],
       [
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{".."}/state',
@@ -3915,7 +3869,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment("./", actor), '/api/v1/comments/{"./"}/resolve'],
+      [() => client.resolveComment("./", actor), '/api/v2/comments/{"./"}/state'],
       [
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{"../"}/state',
@@ -4698,21 +4652,19 @@ describe("a write that Dispatch made just before its kept connection broke", () 
     const client = new DispatchClient(dispatch.url, newProofEachTime(), fetch, {
       writeRetry: { ...DISPATCH_WRITE_RETRY, pause: noWait },
     });
-    await client.deleteComment("c-1", actor);
+    await client.sendRoute("DELETE", "/api/v1/comments/c-1", JSON.stringify({ actor }));
     return { client, taken: dispatch.taken };
   }
 
   test.each([
-    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
-    [
-      "PUT /api/v1/comments/c-2/followers/session-1",
-      (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),
-    ],
+    ["DELETE", "/api/v1/comments/c-2"],
+    ["PUT", "/api/v1/comments/c-2/followers/session-1"],
   ] as const)(
-    "goes out once without a key, and its outcome is unknown: %s",
-    async (request, send) => {
+    "goes out once without a key, and its outcome is unknown: %s %s",
+    async (method, path) => {
       const { client, taken } = await warmed();
-      const failure = await send(client).then(
+      const request = `${method} ${path}`;
+      const failure = await client.sendRoute(method, path, JSON.stringify({ actor })).then(
         () => undefined,
         (error: unknown) => error
       );

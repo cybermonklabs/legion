@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon no longer takes `404 NO_ROUTE` from Dispatch for an issue, a run or a launch that is gone.
+  A Dispatch that does not serve a call answers so.
+  The daemon now keeps a take or a release that got this answer and sends it again, and it reads again what it could not read.
+  A daemon that starts at such a Dispatch lists the issues again until Dispatch serves the listing, where its start failed before.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-10463

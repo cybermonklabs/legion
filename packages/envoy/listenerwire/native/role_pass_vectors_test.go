@@ -14,6 +14,7 @@ import (
 
 type rolePassVectors struct {
 	ReadSubject       string `json:"read_subject"`
+	MailSubject       string `json:"mail_subject"`
 	GroupNumberHeader string `json:"group_number_header"`
 	Questions         []struct {
 		Name    string          `json:"name"`
@@ -26,6 +27,23 @@ type rolePassVectors struct {
 		Unset   []string                   `json:"unset"`
 		Refusal string                     `json:"refusal"`
 	} `json:"refused"`
+	Mail []struct {
+		Name    string `json:"name"`
+		Lenient bool   `json:"lenient"`
+		Text    string `json:"text"`
+		Mail    struct {
+			Role        string `json:"role"`
+			Project     string `json:"project"`
+			HolderEpoch uint64 `json:"holder_epoch,string"`
+			Session     string `json:"session"`
+		} `json:"mail"`
+	} `json:"mail"`
+	MailRefused []struct {
+		Name    string                     `json:"name"`
+		Set     map[string]json.RawMessage `json:"set"`
+		Unset   []string                   `json:"unset"`
+		Refusal string                     `json:"refusal"`
+	} `json:"mail_refused"`
 	GroupNumbers []struct {
 		Text   string  `json:"text"`
 		Number *uint64 `json:"number"`
@@ -82,6 +100,38 @@ func TestAQuestionWhoHoldsARoleIsRefusedForItsReason(t *testing.T) {
 	question.Caller.Process = "\xff"
 	_, err = native.EncodeRolePassRead(question)
 	require.ErrorContains(t, err, "UTF-8")
+}
+
+func TestTheWordThatMailWaitsIsTakenAndWrittenAgain(t *testing.T) {
+	t.Parallel()
+	vectors := readRolePassVectors(t)
+	require.Equal(t, vectors.MailSubject, native.RolePassMailSubject)
+	for _, row := range vectors.Mail {
+		t.Run(row.Name, func(t *testing.T) {
+			t.Parallel()
+			want := native.RolePassMail{
+				HeldRole: native.HeldRole{Role: row.Mail.Role, Project: row.Mail.Project, HolderEpoch: row.Mail.HolderEpoch}, Session: row.Mail.Session,
+			}
+			mail, err := native.DecodeRolePassMail([]byte(row.Text))
+			require.NoError(t, err)
+			require.Equal(t, want, mail)
+			text, err := native.EncodeRolePassMail(mail)
+			require.NoError(t, err)
+			if !row.Lenient {
+				require.Equal(t, row.Text, string(text))
+			}
+		})
+	}
+	for _, row := range vectors.MailRefused {
+		t.Run("not "+row.Name, func(t *testing.T) {
+			t.Parallel()
+			mail, err := native.DecodeRolePassMail(changedRecord(t, json.RawMessage(vectors.Mail[0].Text), row.Set, row.Unset))
+			require.ErrorContains(t, err, row.Refusal)
+			require.Zero(t, mail)
+		})
+	}
+	_, err := native.EncodeRolePassMail(native.RolePassMail{HeldRole: native.HeldRole{Role: "a.b", Project: "INFRA", HolderEpoch: 1}, Session: "ses_a"})
+	require.ErrorContains(t, err, "names no role mailbox")
 }
 
 func TestAHandOverNamesNoCallerWhomNobodyVerified(t *testing.T) {

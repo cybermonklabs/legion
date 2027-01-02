@@ -109,6 +109,7 @@ export interface LinesShown {
 }
 
 export interface TreeLineStore {
+  readonly lineOf: (key: string) => Line | undefined;
   readonly snapshot: () => LinesShown;
   readonly subscribe: (listener: () => void) => () => void;
   readonly sync: () => void;
@@ -148,7 +149,7 @@ function isNotTheirSignIn(error: unknown): boolean {
   );
 }
 
-function refusedOutright(error: unknown): boolean {
+export function refusedOutright(error: unknown): boolean {
   return (
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -1331,6 +1332,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       window.removeEventListener("pagehide", leaveAll);
     },
     ended: () => ended,
+    lineOf,
     leave: (key) => {
       stopPause(key);
       sync();

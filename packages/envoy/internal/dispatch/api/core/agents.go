@@ -22,40 +22,28 @@ import (
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.
 func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
-	roster, err := s.AskedRoster(r.Context())
+	if s.Deps.Envoy == nil {
+		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+		return RouteRoster{}, false
+	}
+
+	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return RouteRoster{}, false
 	}
+	if !roster.Answered && s.Lifetime.Err() != nil {
+		roster = s.ListRouteRoster(r.Context())
+	}
 	if !roster.Answered {
-		s.WriteUnansweredRoster(w, r, roster)
+		if roster.Reason == model.RouteReasonRefilling {
+			WriteEnvoyRefilling(w, r, roster.RetryAfter)
+			return RouteRoster{}, false
+		}
+		s.WriteEnvoyError(w, r, roster.Err)
 		return RouteRoster{}, false
 	}
 	return roster, true
-}
-
-// AskedRoster returns the listener's answer with every session, whoever asks. A roster that is not
-// Answered lists none, and its Reason or Err says why, except where no listener is configured.
-func (s *Server) AskedRoster(ctx context.Context) (RouteRoster, error) {
-	if s.Deps.Envoy == nil {
-		return RouteRoster{}, nil
-	}
-	roster, err := s.sendRouteRoster(ctx).whole(ctx, s, true)
-	if err == nil && !roster.Answered && s.Lifetime.Err() != nil {
-		roster = s.ListRouteRoster(ctx)
-	}
-	return roster, err
-}
-
-func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, roster RouteRoster) {
-	switch {
-	case s.Deps.Envoy == nil:
-		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-	case roster.Reason == model.RouteReasonRefilling:
-		WriteEnvoyRefilling(w, r, roster.RetryAfter)
-	default:
-		s.WriteEnvoyError(w, r, roster.Err)
-	}
 }
 
 type RosterVisibility struct {
@@ -83,7 +71,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		timed = AuthTimeOf(ctx)
 	}
 	stop := timed.Span()
-	waited := s.ReadPodBindings(ctx, w, &result)
+	waited := s.readPodBindings(ctx, w, &result)
 	stop()
 	if waited {
 		if ctx, err = s.CallerAfterWait(ctx); err == nil {
@@ -94,12 +82,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	return ctx, result, s.addOwnPodSessions(ctx, podCanAdd, result)
 }
 
-// ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet, and says whether that took a
-// wait. An answer from the server's memory is none.
-func (s *Server) ReadPodBindings(ctx context.Context, w http.ResponseWriter, visibility *RosterVisibility) (waited bool) {
-	if visibility.bindingsRead {
-		return false
-	}
+func (s *Server) readPodBindings(ctx context.Context, w http.ResponseWriter, visibility *RosterVisibility) (waited bool) {
 	visibility.bindingsRead = true
 	if stored, ok := s.Deps.PodView.StoredBindings(); ok {
 		visibility.Bindings = stored

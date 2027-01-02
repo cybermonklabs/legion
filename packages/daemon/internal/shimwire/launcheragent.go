@@ -26,6 +26,9 @@ const (
 
 	TypeLauncherAdmission       = "launcher_admission"
 	TypeLauncherAdmissionAnswer = "launcher_admission_answer"
+
+	TypeLauncherTaskWaits       = "launcher_task_waits"
+	TypeLauncherTaskWaitsAnswer = "launcher_task_waits_answer"
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
@@ -37,17 +40,22 @@ const (
 	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
-// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
-// and LauncherAdmission.
+// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact,
+// LauncherAdmission and LauncherTaskWaits.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
 	LauncherOrderAdmission  = "admission"
+	LauncherOrderTaskWaits  = "task-waits"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
 // its order. The launcher then ends the program, and opens no other conversation in its place.
 const LauncherExitConversationUnknown = -4
+
+// LauncherReconnectCap is the longest pause of a launcher between two tries to reach the daemon. A daemon that
+// starts can take the silence of a launcher as an answer only after it.
+const LauncherReconnectCap = 30 * time.Second
 
 // LauncherAgentOrder orders one run of an agent whose program the launcher speaks to itself. The
 // command that starts the program is the start's argv.
@@ -293,6 +301,24 @@ type LauncherCompactAnswer struct {
 	Error     *LauncherOrderError `json:"error,omitempty"`
 }
 
+// LauncherTaskWaits says that Envoy took the daemon's notice that Launch waits for the agent of Session. The
+// agent's own Envoy plugin can deliver that notice, so the launcher does not always see it. It treats the
+// launch as one that it heard of itself: a turn that the agent ends by itself without a start of that launch
+// gets one question about it, and the next such turn names it as silent.
+type LauncherTaskWaits struct {
+	ID         string             `json:"id"`
+	Generation uint64             `json:"generation"`
+	Session    string             `json:"session"`
+	Launch     LauncherTaskLaunch `json:"launch"`
+}
+
+// LauncherTaskWaitsAnswer has either Heard or an Error.
+type LauncherTaskWaitsAnswer struct {
+	ID    string              `json:"id"`
+	Heard *bool               `json:"heard,omitempty"`
+	Error *LauncherOrderError `json:"error,omitempty"`
+}
+
 // LauncherAdmission orders the agent's runner of Generation to close or open its turn admission, or
 // asks for it. Legion's daemon closes it before it suspends the actor, and opens it after the resume or
 // when it calls the suspend off. While it is closed the agent starts no turn and takes no new message;
@@ -376,6 +402,8 @@ func (LauncherCompact) FrameType() string          { return TypeLauncherCompact 
 func (LauncherCompactAnswer) FrameType() string    { return TypeLauncherCompactAnswer }
 func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
 func (LauncherAdmissionAnswer) FrameType() string  { return TypeLauncherAdmissionAnswer }
+func (LauncherTaskWaits) FrameType() string        { return TypeLauncherTaskWaits }
+func (LauncherTaskWaitsAnswer) FrameType() string  { return TypeLauncherTaskWaitsAnswer }
 
 func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
 	type plain LauncherCancelTurn
@@ -405,6 +433,16 @@ func (f LauncherAdmission) MarshalJSON() ([]byte, error) {
 func (f LauncherAdmissionAnswer) MarshalJSON() ([]byte, error) {
 	type plain LauncherAdmissionAnswer
 	return marshalFrame(TypeLauncherAdmissionAnswer, plain(f))
+}
+
+func (f LauncherTaskWaits) MarshalJSON() ([]byte, error) {
+	type plain LauncherTaskWaits
+	return marshalFrame(TypeLauncherTaskWaits, plain(f))
+}
+
+func (f LauncherTaskWaitsAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherTaskWaitsAnswer
+	return marshalFrame(TypeLauncherTaskWaitsAnswer, plain(f))
 }
 
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
@@ -557,6 +595,20 @@ func (f LauncherAdmissionAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
 	}
 	return nil
+}
+
+func (f LauncherTaskWaits) Validate() error {
+	if err := validateAgentRequest(TypeLauncherTaskWaits, f.ID, f.Generation, f.Session); err != nil {
+		return err
+	}
+	if !f.Launch.whole() {
+		return fmt.Errorf("%w: launcher_task_waits has a launch that lacks a field", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherTaskWaitsAnswer) Validate() error {
+	return validateOrderAnswer(TypeLauncherTaskWaitsAnswer, f.ID, "heard", f.Heard, f.Error)
 }
 
 func validateOrderAnswer(kind, id, field string, outcome *bool, failure *LauncherOrderError) error {

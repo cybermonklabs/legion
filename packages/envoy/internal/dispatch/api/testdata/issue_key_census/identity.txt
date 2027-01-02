@@ -40,6 +40,10 @@ access.sessionMoveConsumeInput session_id none
 access.sessionMoveReserveInput registration_proof none
 access.sessionMoveReserveInput sandbox_uid none
 access.updateAgentTokenScopesInput scopes[] none
+oauthwire.IssuedLogin person none
+oauthwire.IssuedLogin project_scope none
+oauthwire.IssuedLogin projects[] none
+oauthwire.IssuedLogin session none
 path agent-tokens/{id} none
 path credential-grants/{id} none
 path credential-requests/{id} none

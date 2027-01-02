@@ -75,9 +75,6 @@ go_test(
         anchored(ALONE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/duty/duty_test.tsv",
-    data = [
-        "//docs/site:src/content/docs/dispatch/server/ci-repair.md",  # keep
-    ],
     embed = [":duty"],
     services = ["postgres_dispatch"],
     shards = 1,  # keep
