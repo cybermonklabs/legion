@@ -6,7 +6,7 @@ func artifactsShadow(cut string) string {
 		a.slug as slug,
 		coalesce((
 			select r.payload->>'previous_name'
-			from (` + ownEvents("dispatch_artifact_renamed_event_keys", "a.id", `('artifact.renamed')`) + `) r
+			from (` + ownEvents(ownKeys("dispatch_artifact_renamed_event_keys", "a.id"), `('artifact.renamed')`) + `) r
 			where r.created_at > ` + cut + `
 			order by r.id limit 1), a.name) as name,
 		a.kind as kind,
@@ -47,20 +47,18 @@ var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
 
 var artifactDeletedList = sqlList(artifactDeletedTypes)
 
-func artifactDeletedEvents(id string) string {
-	return ownEvents("dispatch_artifact_deleted_event_keys", id, artifactDeletedList)
-}
-
 func artifactDeletionsShadow(cut string) string {
+	deletions := ownEvents("own.ids", artifactDeletedList)
 	return `select d.artifact_id as artifact_id,
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
-		(select count(*) from (` + artifactDeletedEvents("d.artifact_id") + `) e
+		(select count(*) from (` + deletions + `) e
 			where e.type = 'artifact.removed' and e.created_at <= ` + cut + `) as delete_count,
 		d.subject_project, d.owner, d.parties
 	from public.artifact_deletions d
+	` + keysOnce(ownKeys("dispatch_artifact_deleted_event_keys", "d.artifact_id")) + `
 	cross join lateral (
-		select e.type, e.created_at, e.actor from (` + artifactDeletedEvents("d.artifact_id") + `) e
+		select e.type, e.created_at, e.actor from (` + deletions + `) e
 		where e.created_at <= ` + cut + `
 		order by e.id desc limit 1) mark`
 }

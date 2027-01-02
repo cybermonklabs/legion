@@ -193,12 +193,8 @@ func historyEventsCount(events, rewrites, cut string) string {
 // keyedEvents is the select of the id, the type, the created_at, the payload and the actor of each event of the types
 // (a SQL list) that one of the store's key functions (row_security_event_keys.go) finds by what its payload names. A row
 // policy keeps a condition on a payload out of the indexes, so the function searches the index as the tables' owner and
-// gives the ids of the events that the caller may see.
-//
-// PostgreSQL has no statistics of what a payload names and takes an item to have hundreds of events, so beside the function
-// another index can look cheaper, such as one of a type, of events_created_at or of events_post_text_changes, and a read then
-// goes through it to its end. So each event is looked up by its id alone (foundEvent), and a caller tests the time, orders and
-// limits outside the select, which OFFSET 0 keeps its own.
+// gives the ids of the events that the caller may see. Each event is then looked up by its id alone (foundEvent), and a
+// caller tests the time, orders and limits outside the select, which OFFSET 0 keeps its own.
 func keyedEvents(function, arguments, types string) string {
 	return `select e.id, e.type, e.created_at, e.payload, e.actor
 			from public.` + function + `(` + arguments + `) found
@@ -207,20 +203,38 @@ func keyedEvents(function, arguments, types string) string {
 			offset 0`
 }
 
-// foundEvent is the join of the columns of the one event whose id a key function gave as found.id, from the table events. Its
-// OFFSET 0 keeps the lookup by the id.
+// foundEvent is the join of the columns of the one event whose id a key function gave as found.id, from the table events.
+// PostgreSQL takes a key function to give 1,000 events, so another index can look cheaper to it, such as one of a type or
+// of events_created_at, and a read would go through that index to its end. OFFSET 0 keeps the lookup by the id.
 func foundEvent(events string, columns ...string) string {
 	return `cross join lateral (select one.` + strings.Join(columns, `, one.`) + `
 				from ` + events + ` one where one.id = found.id offset 0) e`
 }
 
-// ownEvents is keyedEvents of the one item whose id the expression id gives.
-func ownEvents(function, id, types string) string {
-	return keyedEvents(function, `array[`+id+`::text]`, types)
+// ownKeys is an array of the ids of the events that one of the store's key functions finds for the one item whose id the
+// expression id gives.
+func ownKeys(function, id string) string {
+	return `array(select found.id from public.` + function + `(array[` + id + `::text]) found)`
+}
+
+// keysOnce is the lateral join own, whose ids are keys, an array of events' ids. A call of a key function takes longer than
+// the lookups of the events that it finds, so a read that looks at an item's events more than once finds their ids once:
+// PostgreSQL runs the subquery, which OFFSET 0 keeps, one time for each item.
+func keysOnce(keys string) string {
+	return `cross join lateral (select ` + keys + ` as ids offset 0) own`
+}
+
+// ownEvents is keyedEvents of one item, the ids of whose events keys gives (ownKeys, or own.ids beside keysOnce).
+// PostgreSQL takes an array that it does not know to hold ten ids, which is near the number of an item's events.
+func ownEvents(keys, types string) string {
+	return `select e.id, e.type, e.created_at, e.payload, e.actor
+			from public.events e
+			where e.id = any(` + keys + `) and e.type in ` + types + `
+			offset 0`
 }
 
 func commentEvents(id, types string) string {
-	return ownEvents("dispatch_comment_state_event_keys", id, types)
+	return ownEvents(ownKeys(commentStateKeys, id), types)
 }
 
 // rewriteAfterCut is the select of the id and the created_at of the first edit or delete event

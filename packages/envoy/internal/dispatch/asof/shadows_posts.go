@@ -39,26 +39,32 @@ var (
 
 var (
 	commentStateList   = sqlList(CommentStateTypes())
-	messageStateList   = sqlList(MessageStateTypes())
+	postStateList      = sqlList(slices.Concat(commentStateTypes, messageStateTypes))
 	commentRewriteList = sqlList(commentRewriteTypes)
 	movedRewriteList   = sqlList(slices.Concat(commentRewriteTypes, messageRewriteTypes))
 	commentReceiptList = sqlList(commentReceiptTypes)
 )
 
-func commentStates(post string) string {
-	return `select * from (` + commentEvents(post+".id", commentStateList) + `) comment_states
-		union all
-		select * from (` + ownEvents("dispatch_message_state_event_keys", post+".id", messageStateList) + `) message_states where ` + post + `.moved`
+const commentStateKeys = "dispatch_comment_state_event_keys"
+
+// postKeys is an array of the ids of the state events of the comment post, and of its message's where it is a moved post.
+func postKeys(post string) string {
+	return `array(select found.id from public.` + commentStateKeys + `(array[` + post + `.id::text]) found
+			union all
+			select found.id from public.dispatch_message_state_event_keys(array[` + post + `.id::text]) found where ` + post + `.moved)`
 }
+
+// commentStates is the read of the state events whose ids keys gives (postKeys).
+func commentStates(keys string) string { return ownEvents(keys, postStateList) }
 
 func commentReceipts(post string) string {
 	return `select sent.id, sent.created_at, sent.payload, sent.payload->>'target' as target
-		from (` + ownEvents("dispatch_comment_receipt_event_keys", post+".id", commentReceiptList) + `) sent
+		from (` + ownEvents(ownKeys("dispatch_comment_receipt_event_keys", post+".id"), commentReceiptList) + `) sent
 		union all
 		select sent.id, sent.created_at, sent.payload, coalesce(nullif(sent.payload->>'target', ''), (
 			select min(own.target) from public.comment_mentions own where own.comment_id = ` + post + `.id and own.added_at is null),
 			` + post + `.answer_target)
-		from (` + ownEvents("dispatch_message_copy_event_keys", post+".id", `('message.delivery')`) + `) sent
+		from (` + ownEvents(ownKeys("dispatch_message_copy_event_keys", post+".id"), `('message.delivery')`) + `) sent
 		where ` + post + `.moved`
 }
 
@@ -122,7 +128,7 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // The statement names each table by its schema, so the store's binding at a cut does not read a
 // shadow in its place (Bind). It reads each comment's events by its id (commentEvents).
 var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.comments c
-	` + anchorsAroundTheCut("c", commentStateEvents) + `
+	` + anchorsAroundTheCut("c", commentStateKeys, commentStateList) + `
 	where c.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and not coalesce((s.anchor->>'orphaned')::boolean, false)
 		and case
@@ -161,15 +167,14 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // statement and AskAnchorBlocksNotGivenStatement read the events of the boundary that
 // CommentAnchorsOrphanedNotGivenStatement reads (anchorsAroundTheCut), each item's by its id,
 // and name each table by its schema (Bind).
-var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateEvents)
+var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateKeys, commentStateList)
 
-// commentStateEvents is the read of the state events of the comment whose id the expression id
-// gives (commentEvents), for the anchors of a comment at a cut (anchorsAroundTheCut).
-func commentStateEvents(id string) string { return commentEvents(id, commentStateList) }
-
-func anchorsAroundTheCut(item string, events func(id string) string) string {
-	own := events(item + ".id")
-	return `cross join lateral (
+// anchorsAroundTheCut joins to the comment or the ask item its anchor at the cut $2 as s, and its first state event after
+// the cut as n. keys is the key function of its state events and types their types.
+func anchorsAroundTheCut(item, keys, types string) string {
+	own := ownEvents("own.ids", types)
+	return keysOnce(ownKeys(keys, item+".id")) + `
+	cross join lateral (
 		select r.payload->'anchor' as anchor from (` + own + `) r
 		where r.created_at <= $2::timestamptz
 		order by r.id desc limit 1
@@ -190,11 +195,12 @@ func anchorsAroundTheCut(item string, events func(id string) string) string {
 // anything is left out. An event of the cut's own time is at the cut: a write's events carry the
 // time of its transaction, as the version that it stores does.
 func AnchorsAtCut(ids, cut string) string {
-	read := func(events func(id string) string) string {
-		own := events("u.id")
+	read := func(keys, types string) string {
+		own := ownEvents("own.ids", types)
 		return `select u.id, coalesce(s.anchor, n.anchor),
 			coalesce(n.orphaned_before, (coalesce(s.anchor, n.anchor)->>'orphaned')::boolean, false)
 		from unnest(` + ids + `) as u(id)
+		` + keysOnce(ownKeys(keys, "u.id")) + `
 		left join lateral (
 			select r.payload->'anchor' as anchor from (` + own + `) r
 			where r.created_at <= ` + cut + `
@@ -208,14 +214,14 @@ func AnchorsAtCut(ids, cut string) string {
 		) n on true
 		where coalesce(s.anchor, n.anchor) is not null`
 	}
-	return read(commentStateEvents) + `
+	return read(commentStateKeys, commentStateList) + `
 	union all
-	` + read(askEvents)
+	` + read(askStateKeys, askStateList)
 }
 
-func clearRecordedAtTheCut(item string, events func(id string) string) string {
+func clearRecordedAtTheCut(types string) string {
 	return `left join lateral (
-		select nullif(r.payload->>'cleared_block_id', '') as cleared from (` + events(item+".id") + `) r
+		select nullif(r.payload->>'cleared_block_id', '') as cleared from (` + ownEvents("own.ids", types) + `) r
 		where r.created_at <= $2::timestamptz
 			and (r.payload ? 'cleared_block_id' or nullif(r.payload->'anchor'->>'block_id', '') is not null)
 		order by r.id desc limit 1
@@ -223,11 +229,11 @@ func clearRecordedAtTheCut(item string, events func(id string) string) string {
 }
 
 // anchorBlocksNotGiven is the statement of CommentAnchorBlocksNotGivenStatement over the items of
-// table (comments or asks), whose state events events reads (anchorsAroundTheCut).
-func anchorBlocksNotGiven(table string, events func(id string) string) string {
+// table (comments or asks), whose state events the key function keys finds and have types (anchorsAroundTheCut).
+func anchorBlocksNotGiven(table, keys, types string) string {
 	return `select x.id::text from public.` + table + ` x
-	` + anchorsAroundTheCut("x", events) + `
-	` + clearRecordedAtTheCut("x", events) + `
+	` + anchorsAroundTheCut("x", keys, types) + `
+	` + clearRecordedAtTheCut(types) + `
 	where x.id = any($1::uuid[])
 		and jsonb_typeof(s.anchor) = 'object' and nullif(s.anchor->>'block_id', '') is null
 		and c.cleared is null
@@ -243,9 +249,9 @@ func anchorBlocksNotGiven(table string, events func(id string) string) string {
 // and deletes are its comment's and its message's (commentStates), and the bridge writes the
 // comment's history row of each of its message's. The expression reads public.events, the log as it is now, and
 // tests the cut itself, so the binding at the cut reads no events shadow in its place (Bind),
-// whose test of the cut would sit beside the post's id (keyedEvents).
+// whose test of the cut would sit beside the post's id (ownEvents).
 func CommentHistoryRowsAtCut(cut string) string {
-	return historyEventsCount(commentStates("p"), movedRewriteList, cut)
+	return historyEventsCount(commentStates(postKeys("p")), movedRewriteList, cut)
 }
 
 // commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
@@ -314,20 +320,21 @@ func commentsShadow(cut string) string {
 		c.recipient_project, c.recipient_person, c.recipient_decided,
 		c.note as note
 	from public.comments c
+	` + keysOnce(postKeys("c")) + `
 	cross join lateral (
-		select 1 from (` + commentEvents("c.id", commentCreatedList) + `) r
+		select 1 from (` + ownEvents("own.ids", commentCreatedList) + `) r
 		where r.created_at <= ` + cut + `
 		union all
 		select 1 where c.moved and c.created_at <= ` + cut + `
 		limit 1
 	) created
 	left join lateral (
-		select r.id, r.payload from (` + commentStates("c") + `) r
+		select r.id, r.payload from (` + commentStates("own.ids") + `) r
 		where r.created_at <= ` + cut + `
 		order by r.id desc limit 1
 	) p on true
-	left join lateral (` + rewriteAfterCut(commentStates("c"), movedRewriteList, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStates("c"), movedRewriteList, cut) + ` as body) b`
+	left join lateral (` + rewriteAfterCut(commentStates("own.ids"), movedRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStates("own.ids"), movedRewriteList, cut) + ` as body) b`
 }
 
 // commentDeliveriesShadow is decision 2's comment_deliveries: each attempt of a mention whose
