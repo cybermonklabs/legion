@@ -214,6 +214,7 @@ func (c *Client) Revoke(ctx context.Context, accessToken string) error {
 }
 
 func (c *Client) do(request *http.Request) (int, []byte, error) {
+	// arch: sends id=dispatch-github-oauth in="Dispatch server" to="GitHub" via="HTTP or HTTPS OAuth and REST" crosses="GitHub authorization code exchange, token refresh, user profile, and token revocation" direction="two-way" when="DISPATCH_GITHUB_LINK_CLIENT_SECRET"
 	response, err := c.http.Do(request)
 	if err != nil {
 		var failed *url.Error

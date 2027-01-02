@@ -553,16 +553,16 @@ func seedIndexedReads(t *testing.T, w world) {
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 23)
 		from generate_series(1, 400) n`)
 	w.exec(`
-		insert into messages (id, issue_key, author, body, created_at)
+		insert into comments (id, issue_key, author, body, created_at, moved)
 		select md5('message-' || n)::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Hello',
-			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 2)
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 2), true
 		from generate_series(1, 400) n`)
 	w.exec(`
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
 		select md5('notes-' || n)::uuid, 'IDX-' || n, 'IDX', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}',
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
 		from generate_series(1, 400) n`)
-	w.exec(`
+	w.exec(`set local statement_timeout = 0;
 		insert into comments (id, issue_key, author, body, created_at)
 		select md5('comment-' || n || '-' || s)::uuid, 'IDX-' || n, '{"kind":"user","id":"alice"}', 'Looks right',
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
@@ -628,8 +628,8 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`); err != nil {
-		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements): %v", err)
+	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, artifacts, artifact_retirements`); err != nil {
+		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, artifacts, artifact_retirements): %v", err)
 	}
 }
 

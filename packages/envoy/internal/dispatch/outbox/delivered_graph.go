@@ -104,7 +104,7 @@ type resolvedRole struct {
 //
 // at dates every row the record states but two: a role's held_by and its holder's part_of the
 // role are dated by when the batch resolved the role's holder (resolvedRole.resolvedAt), because
-// the store orders those claims by that time (graphstore's claimArms). A record is written once
+// the store orders those claims by that time (graphstore's claimReadArms). A record is written once
 // its owner's sends are answered, and owners publish independently, so the order records land in
 // is neither the order of their events nor the order their resolutions were made in.
 func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graphWrite {
@@ -152,7 +152,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			if !delivers {
 				continue
 			}
-			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.whileHeld, subject) {
 				write.batched = append(write.batched, tuple)
 			} else {
 				write.tuples = append(write.tuples, tuple)

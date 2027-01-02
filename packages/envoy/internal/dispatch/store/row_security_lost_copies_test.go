@@ -20,21 +20,23 @@ type itemCopy struct {
 }
 
 var itemCopies = map[string]itemCopy{
-	"embedding_window_states": {standing: "message_block", item: "owner_key",
+	"embedding_window_states": {standing: "comment_block", item: "owner_key",
 		insert: `insert into embedding_window_states (kind, owner_key, block_state) values ($1, $2, 'a state')`},
-	"embeddings": {standing: "message_block", item: "split_part(id, '#', 1)",
+	"embeddings": {standing: "comment_block", item: "split_part(id, '#', 1)",
 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2::text || '#w1', 'a word', 'hash')`},
-	"search_text_versions": {standing: "message", item: "id",
+	"search_text_versions": {standing: "comment", item: "id",
 		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ($1, $2::text, coalesce((select i.project_key from messages m join issues i on i.key = m.issue_key where m.id::text = $2::text), ''),
+			values ($1, $2::text, coalesce((select i.project_key from comments c join issues i on i.key = c.issue_key where c.id::text = $2::text), ''),
 				1, 1, now(), 'a word', 'event', to_tsvector('english', 'a word'))`},
 }
 
-// markedElsewhere names the test that stores rows without an item in a table that itemCopies cannot fill by kind.
+// markedElsewhere names the test of the marked rows of a table that itemCopies cannot fill by kind.
 var markedElsewhere = map[string]string{
 	"going_request_sources": "TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent",
 	"issue_facts":           "TestContentOptionalIssueParentsMayBeAbsent",
 	"issue_filings":         "TestContentOptionalIssueParentsMayBeAbsent",
+	"pull_request_heads":    "TestItemClaimsReachARowAboutAPullRequestAndOutliveItsHead",
+	"pull_request_items":    "TestItemClaimsReachARowAboutAPullRequestAndOutliveItsHead",
 	"word_questions":        "TestAWordQuestionWithoutItsSourceIsReadByNobody",
 }
 
@@ -49,13 +51,13 @@ func itemOfKind(kind, id string) string {
 // each kind that the table takes: first without keys, as from before the release, and once the key fill has ended with those
 // of the table's own trigger. While everything is public they are read like any other row. Beside a private project no
 // reader reads one, not even with the marker of a reader who sees every project, and each reader still reads the copy whose
-// message stands. The control gives the copies that marker.
+// comment stands. The control gives the copies that marker.
 func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	const message = "7a000000-0000-4000-8000-000000000001"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, message)
+	const comment = "7a000000-0000-4000-8000-000000000001"
+	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, comment)
 	for name, entry := range RowSecurityClasses {
 		_, copies := itemCopies[name]
 		_, links := lostSources[name]
@@ -108,7 +110,7 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	standing := map[string]string{}
 	for _, table := range tables {
 		kind := itemCopies[table].standing
-		item := itemOfKind(kind, message)
+		item := itemOfKind(kind, comment)
 		changeRow(t, database, itemCopies[table].insert, kind, item)
 		standing[table] = kind + " " + item
 		stored[table] = append(stored[table], standing[table])
@@ -261,10 +263,10 @@ func TestAWindowThatLostItsItemIsHiddenOnceAnythingIsPrivate(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	const message = "7a000000-0000-4000-8000-000000000001"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, message)
-	for _, id := range []string{"message/" + message + "#w1", message + "#w1", "message/7a000000-0000-4000-8000-00000000000f#w1"} {
-		changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'a word', 'hash')`, id)
+	const comment = "7a000000-0000-4000-8000-000000000001"
+	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, comment)
+	for _, id := range []string{"comment/" + comment + "#w1", comment + "#w1", "comment/7a000000-0000-4000-8000-00000000000f#w1"} {
+		changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', $1, 'a word', 'hash')`, id)
 	}
 	everybody := Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, Open: true}
 	read := func() (held int) {
@@ -276,7 +278,7 @@ func TestAWindowThatLostItsItemIsHiddenOnceAnythingIsPrivate(t *testing.T) {
 			if err := SetViewer(t.Context(), tx, everybody); err != nil {
 				return err
 			}
-			return tx.QueryRow(t.Context(), `select count(*) from embeddings where kind = 'message_block'`).Scan(&held)
+			return tx.QueryRow(t.Context(), `select count(*) from embeddings where kind = 'comment_block'`).Scan(&held)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +289,7 @@ func TestAWindowThatLostItsItemIsHiddenOnceAnythingIsPrivate(t *testing.T) {
 	}
 	changeRow(t, database, `update projects set visibility = 'private', owner = 'carol@example.com' where key = 'SEEDB'`)
 	if held := read(); held != 1 {
-		t.Errorf("beside a private project a full member of every project reads %d windows, want the one whose message stands", held)
+		t.Errorf("beside a private project a full member of every project reads %d windows, want the one whose comment stands", held)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"embeddings"})
 }

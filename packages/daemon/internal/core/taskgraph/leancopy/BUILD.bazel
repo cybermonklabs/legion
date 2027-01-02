@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags leancopy
+
+go_library(
+    name = "leancopy",
+    srcs = [
+        "link.go",
+        "stub.go",
+    ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/taskgraph/leancopy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/core/lean/leanlink"],
+)
+
+go_test(
+    name = "leancopy_test",
+    size = "small",  # keep
+    srcs = [
+        "decide_lean_test.go",
+        "entry_test.go",
+        "lean_test.go",
+    ],
+    data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/taskgraph/lean:all_files"],  # keep
+    visibility = ["//packages/daemon/internal/core/taskgraph/lean:__pkg__"],
+    deps = [
+        ":leancopy",
+        "//packages/daemon/internal/core/lean/leancodec",
+        "//packages/daemon/internal/core/lean/leanlink",
+        "//packages/daemon/internal/core/taskgraph",
+    ],
+)

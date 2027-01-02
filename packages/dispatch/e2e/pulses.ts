@@ -21,7 +21,13 @@ export async function watchPulses(page: Page, within = ":root"): Promise<PulseWa
       const now = new Set<string>();
       for (const pulse of document.querySelectorAll(`${within} .dispatch-mark-pulse`)) {
         const mark = pulse.closest("[data-id]") ?? pulse.querySelector("[data-id]");
-        const id = pulse.getAttribute("data-block-id") ?? mark?.getAttribute("data-id");
+        const table = pulse.matches("[data-markdown-table-frame]")
+          ? pulse.querySelector("table")
+          : null;
+        const id =
+          pulse.getAttribute("data-block-id") ??
+          table?.getAttribute("data-block-id") ??
+          mark?.getAttribute("data-id");
         if (id != null) now.add(id);
       }
       for (const id of now) if (!drawn.has(id)) seen.push(id);

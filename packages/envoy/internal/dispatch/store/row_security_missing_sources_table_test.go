@@ -29,6 +29,7 @@ type unstoredSource struct {
 	follows            bool
 	reason             string
 	closedBeforeSource bool
+	settleClaims       bool
 }
 
 const (
@@ -70,7 +71,7 @@ var unstoredItems = map[string]columnValues{
 	"going_request_sources": {"request_id": unstoredRowID(51), "kind": "issue", "item_id": "KXB-1"},
 	"search_text_versions":  {"kind": "issue", "id": "KXB-1", "issue_key": "KXB-1", "project_key": "KXB", "event_seq": 9, "body": "late"},
 	"workflow_run_reports":  {"id": unstoredID, "issue_key": "KXB-1"},
-	"graph_nodes":           {"kind": "lens", "id": "late"},
+	"graph_nodes":           {"kind": "lens", "id": unstoredID, "supertag": "lens", "visibility": "project", "state": "live", "made_at": "2026-01-01T00:00:00Z", "source_event": 0},
 }
 
 func storedBeforehand() []tableRow {
@@ -258,10 +259,10 @@ func unstoredSources(tables []string) []unstoredSource {
 		{"issue", unstoredIssue, "issues"}, {"artifact", unstoredID, "artifacts"}, {"artifact", "KXB/late", "artifacts"}, {"document", unstoredID, "artifacts"},
 		{"ask", unstoredID, "asks"}, {"comment", unstoredID, "comments"}, {"message", unstoredID, "messages"}, {"block", "KXB/late#b1", "artifacts"},
 		{"comment_block", "comment/" + unstoredID + "#b1", "comments"}, {"ask_block", "ask/" + unstoredID + "#b1", "asks"}, {"message_block", "message/" + unstoredID + "#b1", "messages"},
-		{"result", unstoredID, "check_results"}, {"component", "KXB/comp9", "components"}, {"handoff", unstoredID, "handoffs"}, {"project", "KXC", "projects"}, {"session", unstoredAgent, "agent_sessions"}, {"lens", "late", "graph_nodes"},
+		{"result", unstoredID, "check_results"}, {"component", "KXB/comp9", "components"}, {"handoff", unstoredID, "handoffs"}, {"project", "KXC", "projects"}, {"session", unstoredAgent, "agent_sessions"}, {"lens", unstoredID, "graph_nodes"},
 	} {
 		suggested := add("write_suggestions", "suggested "+item.kind+" "+item.id, with(suggestion, columnValues{"suggested_kind": item.kind, "suggested_id": item.id}), item.source)
-		if item.kind != "session" && item.kind != "lens" {
+		if item.kind != "session" {
 			excused(suggested, "the server stores what its search has just found")
 		}
 	}
@@ -354,6 +355,8 @@ func unstoredSources(tables []string) []unstoredSource {
 	stepped.source, stepped.follows = tableRow{"request_key_steps", columnValues{"login": unstoredLogin, "idempotency_key": "key", "entry": columnValues{"key": "KXB-1"}}}, true
 	add("request_key_steps", "its issue", columnValues{"login": unstoredLogin, "idempotency_key": "key", "entry": columnValues{"key": unstoredIssue}}, "issues")
 
+	rows = append(rows, unstoredRelationshipSources()...)
+
 	named := map[string]bool{}
 	for _, row := range rows {
 		for column, value := range row.row.values {
@@ -401,7 +404,7 @@ type trialColumn struct {
 type trialReading struct {
 	complete bool
 	keys     string
-	found    []bool
+	found    []int64
 }
 
 func (r trialReading) finished() bool {
@@ -509,17 +512,21 @@ func (s *sourceTrial) store(ctx context.Context, db pgx.Tx, row tableRow) (strin
 
 func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (trialReading, error) {
 	class := RowSecurityClasses[table]
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
-	if err != nil {
-		return trialReading{}, err
+	complete := sourceRuleKeyCheck(class)
+	if !class.SourceRule || class.Class != RowSecurityServer {
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			return trialReading{}, err
+		}
+		complete = metadata.Complete
 	}
-	var conditions []string
+	var counts []string
 	for _, edge := range class.edges() {
-		conditions = append(conditions, "exists (select from public."+edge.Table+" p where "+edge.On+")")
+		counts = append(counts, "(select count(*) from public."+edge.Table+" p where "+edge.On+")")
 	}
 	var reading trialReading
-	err = db.QueryRow(ctx, `select (`+metadata.Complete+`) is true,
-		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(conditions, ", ")+`]::boolean[]
+	err := db.QueryRow(ctx, `select (`+complete+`) is true,
+		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(counts, ", ")+`]::bigint[]
 		from public.`+pgx.Identifier{table}.Sanitize()+` t where to_jsonb(t) @> $1::jsonb`,
 		row, []string{class.KeyColumn(), class.OwnerColumn(), class.PartiesColumn(), class.TargetColumn(), "target_owner_required", "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
 	if err != nil {
@@ -543,8 +550,38 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 		}
 		err = func() error {
 			defer tx.Rollback(ctx)
+			if trial.settleClaims {
+				if _, err := tx.Exec(ctx, `
+					alter table pull_request_heads enable trigger pull_request_heads_item_claims_insert;
+					alter table delivery_pull_requests enable trigger delivery_pull_requests_item_claims_insert;
+					alter table issues enable trigger issues_item_claims_insert`); err != nil {
+					return err
+				}
+			}
+			store := func(row tableRow) (string, error) {
+				var identity string
+				if trial.settleClaims && row.table == "pull_request_items" {
+					encoded, err := json.Marshal(row.values)
+					if err != nil {
+						return "", err
+					}
+					identity = string(encoded)
+				} else {
+					var err error
+					identity, err = s.store(ctx, tx, row)
+					if err != nil {
+						return "", err
+					}
+				}
+				if trial.settleClaims {
+					if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks($1, $2)`, unstoredRepository, unstoredPullRequestNumber); err != nil {
+						return "", err
+					}
+				}
+				return identity, nil
+			}
 			for _, row := range trial.before {
-				if _, err := s.store(ctx, tx, row); err != nil {
+				if _, err := store(row); err != nil {
 					return err
 				}
 			}
@@ -552,11 +589,11 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 				return err
 			}
 			if sourceFirst {
-				if _, err := s.store(ctx, tx, trial.source); err != nil {
+				if _, err := store(trial.source); err != nil {
 					return err
 				}
 			}
-			row, err := s.store(ctx, tx, trial.row)
+			row, err := store(trial.row)
 			if err != nil {
 				return err
 			}
@@ -569,7 +606,7 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 				return nil
 			}
 			got.first = reading
-			if _, err := s.store(ctx, tx, trial.source); err != nil {
+			if _, err := store(trial.source); err != nil {
 				return err
 			}
 			got.later, err = s.read(ctx, tx, trial.row.table, row)
@@ -657,7 +694,7 @@ func requireRowsWithoutTheirSource(t *testing.T, part int) {
 				t.Errorf("%s: missing source has keys %s; want the closed mark (fill begun: %t)", source.name, got.first.keys, len(begun) != 0)
 			}
 			for at, edge := range RowSecurityClasses[source.row.table].edges() {
-				if got.wanted.found[at] && !got.first.found[at] {
+				if got.wanted.found[at] > got.first.found[at] {
 					found[source.row.table+": "+edge.Table+" by "+edge.On] = true
 				}
 			}

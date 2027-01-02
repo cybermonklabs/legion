@@ -20,12 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -532,7 +532,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 		done <- ending.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, ending.cookies...), "fixed-code", flow.state)
 	}()
 	<-held.arrived
-	if _, err := ending.connections.Unlink(t.Context(), linkPrincipal, nil); err != nil {
+	if _, err := ending.connections.Unlink(t.Context(), ending.database.Pool, linkPrincipal, nil); err != nil {
 		t.Fatal(err)
 	}
 	close(held.release)

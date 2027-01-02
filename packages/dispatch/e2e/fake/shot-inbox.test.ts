@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Browser, chromium } from "@playwright/test";
+import { type Browser, chromium, type Page } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
-
 import { dispatchProxy } from "../../web/dev-proxy";
+import { CONTROL } from "../../web/src/components/control-names";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { failures } from "./shot";
@@ -92,6 +92,102 @@ test("the Inbox of the shell scenario passes at both sizes through the real page
 
   expect(failures(taken)).toEqual([]);
   expect(taken.sizes.map(({ size }) => size.name)).toEqual(["desktop", "phone"]);
+}, 60_000);
+
+const ITEMS: Readonly<Record<string, readonly string[]>> = {
+  conversation: [
+    "Post the release notes draft here when it is ready.",
+    "The draft is ready in the release notes document.",
+  ],
+  lease: ["The lease handover passed its checks."],
+  mirror: ["Wait for the mirror restart, or restart it now?"],
+  notice: ["Which wording should the search timeout notice use?"],
+};
+const EVERY_ITEM = ["conversation", "lease", "mirror", "notice"];
+const MATCHING = ["mirror"];
+
+async function drawnItems(page: Page): Promise<string[]> {
+  const texts = await page.locator("[data-inbox-row]").allInnerTexts();
+  return texts
+    .map(
+      (text) =>
+        Object.entries(ITEMS).find(([, words]) => words.some((word) => text.includes(word)))?.[0] ??
+        text
+    )
+    .sort();
+}
+
+async function settledItems(page: Page, wanted: readonly string[]): Promise<string[]> {
+  const until = performance.now() + 10_000;
+  let drawn = await drawnItems(page);
+  while (JSON.stringify(drawn) !== JSON.stringify(wanted) && performance.now() < until) {
+    await page.waitForTimeout(100);
+    drawn = await drawnItems(page);
+  }
+  return drawn;
+}
+
+test("the Inbox of the shell scenario keeps the item whose issue carries the picked label, for the reader and for Everyone, says when nothing matches, clears the labels, and keeps the saved view after a reload", async () => {
+  const offContractBefore = fake.offContract.length;
+  const unansweredBefore = fake.unanswered.length;
+  const page = await browser.newPage({ viewport: { height: 900, width: 1440 } });
+  try {
+    const failed = page.getByText("Could not load your inbox.");
+    const filter = page
+      .getByTestId("main-content")
+      .locator(`[data-control="${CONTROL.controlRow}"] [data-control="${CONTROL.panelTrigger}"]`);
+    const panel = page.getByRole("dialog", { name: /^Filter$/ });
+    const labels = page.getByRole("listbox", { name: "Labels options" });
+    const openLabels = async () => {
+      await filter.click();
+      await panel.getByRole("button", { exact: true, name: "Filter by label" }).click();
+      await labels.waitFor({ timeout: 10_000 });
+    };
+    const closePanel = async () => {
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached", timeout: 10_000 });
+    };
+
+    await page.goto(`${target.pageUrl}/?label=ops`);
+    expect(await settledItems(page, MATCHING), "the reader's own items with ops").toEqual(MATCHING);
+    await page.goto(`${target.pageUrl}/?assignee=everyone&label=ops`);
+    expect(await settledItems(page, MATCHING), "Everyone's items with ops").toEqual(MATCHING);
+    expect(await failed.count(), "Everyone's items load").toBe(0);
+
+    await page.goto(`${target.pageUrl}/?label=ops&label=release`);
+    await page
+      .getByRole("region", { name: "Inbox empty state" })
+      .getByText("Nothing matches these filters")
+      .waitFor({ timeout: 10_000 });
+    expect(await drawnItems(page), "no item carries ops and release").toEqual([]);
+    await openLabels();
+    await page.getByRole("button", { exact: true, name: "Clear labels" }).click();
+    expect(await settledItems(page, EVERY_ITEM), "every item after Clear labels").toEqual(
+      EVERY_ITEM
+    );
+    expect(new URL(page.url()).searchParams.has("label"), "a label left in the address").toBe(
+      false
+    );
+    await closePanel();
+
+    await openLabels();
+    await labels.getByRole("option", { name: /^ops,/i }).click();
+    expect(await settledItems(page, MATCHING), "ops picked in the Filter").toEqual(MATCHING);
+    expect(new URL(page.url()).searchParams.getAll("label")).toEqual(["ops"]);
+    await closePanel();
+    await page.goto(`${target.pageUrl}/`);
+    await page.reload();
+    await page.waitForURL(/[?&]label=ops(&|$)/u, { timeout: 10_000 });
+    expect(await settledItems(page, MATCHING), "the saved view after a reload").toEqual(MATCHING);
+    expect(await failed.count(), "the Inbox loads").toBe(0);
+    expect({
+      offContract: fake.offContract.slice(offContractBefore),
+      unanswered: fake.unanswered.slice(unansweredBefore),
+    }).toEqual({ offContract: [], unanswered: [] });
+  } finally {
+    await page.close();
+  }
 }, 60_000);
 
 test("the screenshot detector recognizes both project loading states when fake data matches", async () => {

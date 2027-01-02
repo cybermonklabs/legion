@@ -121,6 +121,28 @@ var sessionEntries = []sessionEntry{
 			values ('{id}', 'issue', 'KEYCASE-1', 'user', 'carol', 'related', 0, 'session', '{session}')`}},
 	{name: "a person's settings for the agent", table: "events", where: "t.type = 'user_agent_state.updated' and t.payload ->> 'session_id' = '{session}'", reached: true,
 		inserts: []string{`insert into events (seq, notify, type, actor, payload) values (1, false, 'user_agent_state.updated', '` + carolWrites + `', '{"login":"carol","session_id":"{session}"}')`}},
+	{name: "a link of an issue to the agent", table: "graph_tuples", where: "t.kind = 'mentions' and t.to_kind = 'session' and t.to_id = '{session}'", reached: true,
+		inserts: []string{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('issue', 'KEYCASE-2', 'mentions', 'session', '{session}', now(), '` + carolWrites + `', 0)`}},
+	{name: "the agent's node", table: "graph_nodes", where: "t.kind = 'session' and t.id = '{session}'", reached: true,
+		inserts: []string{`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('session', '{session}', 'session', 'project', 'live', now(), '` + agentWrites + `', 0) on conflict (kind, id) do update set made_at = now()`}},
+	{name: "a step that the agent makes", table: "workflow_nodes",
+		where: "t.kind = 'step' and t.id = '{id}'",
+		inserts: []string{`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('step', '{id}', 'step', 'project', 'live', now(), '` + agentWrites + `', 0)`}},
+	{name: "a link of a step to the agent", table: "workflow_tuples", where: "t.to_kind = 'session' and t.to_id = '{session}'", reached: true,
+		inserts: []string{
+			`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+				values ('step', '{id}', 'step', 'project', 'live', now(), '` + carolWrites + `', 0, 'SEEDB')`,
+			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('step', '{id}', 'invented_by', 'session', '{session}', now(), '` + carolWrites + `', 0)`,
+		}},
+	{name: "a message's block that names the agent", table: "message_block_refs", where: "t.message_id = '{id}'", reached: true,
+		inserts: []string{
+			`insert into messages (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
+			`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind) values ('{id}', 'b1', 'message/{id}#b1', 'session', '{session}', 'mentions')`,
+		}},
 }
 
 var sessionReadsWithoutAnEntry = map[string]string{
@@ -133,6 +155,9 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"going_requests_row_security_stamp":        "a person writes it",
 	"going_runs_row_security_stamp":            "a person writes it",
 	"user_document_reads_row_security_stamp":   "a person writes it",
+	"components_row_security_propagate":        "it compares the keys of links, whose stamps have entries",
+	"graph_nodes_row_security_propagate":       "it compares the keys of links, whose stamps have entries",
+	"dispatch_lock_graph_inputs":               "it takes locks",
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
 	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
 	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
@@ -189,7 +214,7 @@ func placeSession(t *testing.T, database *Store, session string, project any) {
 func fillEntries(t *testing.T, database *Store) {
 	t.Helper()
 	for range 2 {
-		for _, table := range []string{"artifact_versions", "artifacts", "messages", "comments", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions"} {
+		for _, table := range []string{"artifact_versions", "artifacts", "messages", "comments", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions", "graph_nodes", "workflow_nodes", "graph_tuples"} {
 			statement, err := RowSecurityClasses.fillStatement(table)
 			if err != nil {
 				t.Fatal(err)

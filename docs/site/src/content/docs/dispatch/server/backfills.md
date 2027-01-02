@@ -58,6 +58,13 @@ Its `filled` counts the sessions that it looked at, and a session whose entries 
 At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
 The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 
+The step `pull_request_heads_item_claims` then settles which items claim the pull requests stored before `pull_request_items`.
+It makes the item of each such pull request, from which the other rows about that pull request take their keys.
+So the job lets this step add rows to `pull_request_items` and write the claims in `pull_request_heads`.
+
+`events_source_rule` walks `events` a second time, before `graph_tuples`.
+It gives each event that copies a row about a pull request the rule of that row, which a release before that rule left out.
+
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
 A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.
 Such a row is no beginning: a step has begun once its row has a `started_at`.
@@ -229,8 +236,12 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 A version that the release before inserts during a roll has a lane of its own, so it is read at once.
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
-The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+The backlog lane, which reads the files stored before this server started, takes at most 250,000 bytes of text a second, so that it does not hold up other search writes.
+It counts only the text that a search reads, at most 64 KiB of each file.
+It also stands still while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction, as [the two search fills](/legion/dispatch/running-dispatch/) do, and its log says when such a pause starts and ends.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+Of such files it takes up to 100 at once, with at most 1 MiB of such text together.
+So 200,000 files with 5 GB of such text take about six hours on a database that is not busy.
 
 ### The version pass
 

@@ -146,10 +146,26 @@ func theKeyFillChangesNothingElse(t *testing.T) {
 	})
 }
 
+func leftToItsFill(table string) bool {
+	return RowSecurityClasses[table].TargetOnly && RowSecurityClasses.leftToFill(table) != ""
+}
+
+func rowsLeftToTheirFill(t *testing.T, database *Store, tables []string) (left, all map[string]int) {
+	t.Helper()
+	left, all = map[string]int{}, map[string]int{}
+	for _, table := range tables {
+		if leftToItsFill(table) {
+			left[table] = countRowSecurityRows(t, database, table, RowSecurityClasses.unfilledRow(table, "t"))
+			all[table] = countRowSecurityRows(t, database, table, "true")
+		}
+	}
+	return left, all
+}
+
 func waitForTheirFill(tables []string) map[string]bool {
 	waiting := map[string]bool{}
 	for at, table := range tables {
-		waiting[table] = slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
+		waiting[table] = leftToItsFill(table) || slices.ContainsFunc(RowSecurityClasses[table].edges(), func(edge RowSecurityParent) bool {
 			return waiting[edge.Table] || slices.Contains(tables[at:], edge.Table)
 		})
 	}
@@ -181,7 +197,8 @@ func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
 
 // TestAnUnfilledRowTakesTheOldWritersUpdatesPart1 and the parts after it: no fill has started. The update gives a row
 // its keys where its parents have theirs, and the fill gives the rest theirs without losing what the update wrote: a
-// parent's first key passes to the rows of a table only once the fill of that table has started.
+// parent's first key passes to the rows of a table only once the fill of that table has started. A row that takes its keys from a pull request's item
+// gets none at an update before that.
 //
 //nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestAnUnfilledRowTakesTheOldWritersUpdatesPart1(t *testing.T) {
@@ -212,8 +229,16 @@ func anUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		}
 		stripRowSecurityProtection(t, database, fixture.Tables)
 		before := rowSecurityContentRows(t, database, fixture.Tables)
+		left, all := rowsLeftToTheirFill(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
+		after, stored := rowsLeftToTheirFill(t, database, fixture.Tables)
+		for table := range left {
+			left[table] += stored[table] - all[table]
+		}
+		if !maps.Equal(after, left) {
+			t.Errorf("before a fill has begun, the updates leave these rows without keys: %v, want each that they found so and each that they add: %v", after, left)
+		}
 		waiting := waitForTheirFill(fixture.Tables)
 		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
 		fillRowSecurityKeys(t, database)
@@ -226,13 +251,24 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	t.Helper()
 	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() || entry.TargetOnly && !entry.sourceRuled() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
-		if entry.Unkeyed {
+		if entry.Unkeyed && !entry.TargetOnly {
 			t.Errorf("%s of the surface %s holds no key columns yet", name, entry.Surface)
 		}
 		allocated[entry.Surface] = append(allocated[entry.Surface], name)
+	}
+	targets := slices.DeleteFunc(targetOnlyRelations(RowSecurityClasses), func(name string) bool { return RowSecurityClasses[name].sourceRuled() })
+	for name, entry := range RowSecurityClasses {
+		if entry.View || !entry.Keyed() || !entry.TargetOnly && entry.Surface != "" && !entry.Activated {
+			continue
+		}
+		home := slices.Contains(allocated[entry.Surface], name)
+		target := slices.Contains(targets, name)
+		if home == target || target != (entry.TargetOnly && !entry.sourceRuled()) {
+			t.Errorf("%s has home-key coverage=%t and target-only coverage=%t, want exactly its canonical proof population", name, home, target)
+		}
 	}
 	if len(allocated) == 0 {
 		t.Fatal("no surface owns a keyed relation")
@@ -337,7 +373,12 @@ func requireRowSecurityWrites(t *testing.T, fixture rowSecurityKeyCase, before, 
 
 func rowSecurityMetadataOf(t *testing.T, table string) RowSecurityMetadata {
 	t.Helper()
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+	return rowSecurityMetadataUnder(t, RowSecurityClasses, table)
+}
+
+func rowSecurityMetadataUnder(t *testing.T, classes RowSecurityList, table string) RowSecurityMetadata {
+	t.Helper()
+	metadata, err := RowSecurityMetadataFor(classes, table)
 	if err != nil {
 		t.Fatalf("read the metadata of %s: %v", table, err)
 	}
@@ -382,6 +423,10 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 		_, added := rowSecurityStoredProtection(t, database, table)
 		if RowSecurityClasses[table].PartitionOf != "" {
 			t.Logf("%s inherits its stored rows and protection from %s", table, RowSecurityClasses[table].PartitionOf)
+			continue
+		}
+		if RowSecurityClasses[table].Leaving != "" {
+			t.Logf("no fill gives %s its keys back", table)
 			continue
 		}
 		if len(added) == 0 {
@@ -440,6 +485,29 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 			t.Logf("%s remains complete without %v: its retained original project identity supplies the complete key", table, stripped[table])
 		}
 	}
+}
+
+func fillRowSecurityKeyCaseTables(t *testing.T, database *Store, tables ...string) {
+	t.Helper()
+	for _, table := range tables {
+		statement, err := RowSecurityClasses.fillStatement(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `insert into key_fills (table_name, started_at) values ($1, now()) on conflict (table_name) do nothing`, table); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), `select set_config($1, $2, true)`, keyFillTable, table); err != nil {
+				return err
+			}
+			var filled int64
+			return tx.QueryRow(t.Context(), statement, "(0,0)", "(4294967295,0)").Scan(&filled)
+		}); err != nil {
+			t.Fatalf("fill the fixture keys of %s: %v", table, err)
+		}
+	}
+	requireRowSecurityExpectedKeys(t, database, tables)
 }
 
 func fillRowSecurityKeys(t *testing.T, database *Store) {
@@ -509,15 +577,24 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	return all, added
 }
 
-// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
-func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+func protectionColumnsOf(t *testing.T, table string) []string {
 	t.Helper()
+	if entry := RowSecurityClasses[table]; entry.TargetOnly && !entry.sourceRuled() {
+		return append([]string{"copied_project_keys", "copied_owner_required", "copied_parties"}, RowSecurityClasses.KeyColumns(table)...)
+	}
 	metadata := rowSecurityMetadataOf(t, table)
-	entry := RowSecurityClasses[table]
 	names := slices.Clone(metadata.CopyColumns)
 	for _, column := range metadata.Columns {
 		names = append(names, column.Name)
 	}
+	return names
+}
+
+// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
+func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+	t.Helper()
+	entry := RowSecurityClasses[table]
+	names := protectionColumnsOf(t, table)
 	if entry.Writer {
 		names = append(names, "writer_project", "writer_person", "writer_recorded", "writer_decides", "writer_project_known", "writer_origin", "recipient_project")
 	}

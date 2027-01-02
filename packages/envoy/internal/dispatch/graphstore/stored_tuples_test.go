@@ -66,7 +66,7 @@ func TestANewTupleHoldsItsWriterWhereItsEventAloneDoesNotAnswerForIt(t *testing.
 		{"a far end in no project", alice, own, inCore, blockKind, inNone, true},
 		{"a far end that the store does not hold", alice, own, inCore, KindIssue, "CORE-1", true},
 	} {
-		kind := fmt.Sprintf("probe_%d", number)
+		kind := fmt.Sprintf("invented_%d", number)
 		tuple := Tuple{
 			FromKind: blockKind, FromID: row.node, ToKind: row.toKind, ToID: row.toID,
 			At: blockValuesAt, Who: row.who, SourceEvent: row.event, Asserted: true,
@@ -95,7 +95,7 @@ func TestANewTupleHoldsItsWriterWhereItsEventAloneDoesNotAnswerForIt(t *testing.
 		kind string
 	}{
 		{"the arms of a caller's statement", func(ctx context.Context, tx pgx.Tx, node Node) error {
-			arms, params, err := WriteArms(1, []Node{node}, nil, nil)
+			arms, params, err := WriteArms(ctx, 1, []Node{node}, nil, nil)
 			if err != nil {
 				return err
 			}

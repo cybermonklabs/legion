@@ -342,6 +342,7 @@ type headPreparation struct {
 	owners   []store.Owner
 	left     *string
 	stored   bool
+	wasOpen  bool
 }
 
 func prepareHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headPreparation, error) {
@@ -419,7 +420,7 @@ func lockPreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, hea
 			return headPreparation{settled: &headWritten{repo: prepared.head.Repo, overtaken: true}}, nil
 		}
 	}
-	prepared.left, prepared.stored, err = headIssueBefore(ctx, tx, prepared.head.Repo, head.Number)
+	prepared.left, prepared.stored, prepared.wasOpen, err = headIssueBefore(ctx, tx, prepared.head.Repo, head.Number)
 	return prepared, err
 }
 
@@ -445,7 +446,7 @@ func upsertPreparedHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broke
 		return headWritten{}, err
 	}
 	prepared.owners = held
-	if prepared.left, prepared.stored, err = headIssueBefore(ctx, tx, prepared.head.Repo, head.Number); err != nil {
+	if prepared.left, prepared.stored, prepared.wasOpen, err = headIssueBefore(ctx, tx, prepared.head.Repo, head.Number); err != nil {
 		return headWritten{}, err
 	}
 	return writePreparedHead(ctx, tx, broker, prepared)
@@ -470,7 +471,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			head.AttributionComplete, head.CheckedAt = false, nil
 		}
 	}
-	left, stored := prepared.left, prepared.stored
+	left, stored, wasOpen := prepared.left, prepared.stored, prepared.wasOpen
 	var before creditBefore
 	var err error
 	if !stored {
@@ -488,6 +489,9 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head.itemSources()); err != nil {
 		return headWritten{}, err
 	}
+	if err := lockHeadNumber(ctx, tx, head.Repo, head.Number); err != nil {
+		return headWritten{}, fmt.Errorf("lock the number of %s#%d: %w", head.Repo, head.Number, err)
+	}
 	if !stored && head.attributionCheck != nil {
 		credited, uncredited := head.attributionRules()
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,
@@ -495,7 +499,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
 			return headWritten{}, err
 		}
-		if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
+		if left, _, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -573,6 +577,11 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		recordMove := records && !sameText(left, head.IssueKey)
 		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, prepared.owners); err != nil {
 			return headWritten{}, err
+		}
+		if !wasOpen && head.State == "open" {
+			if _, err := tx.Exec(ctx, wakeReadinessRepairOfOpenedHead, head.Repo, head.Number); err != nil {
+				return headWritten{}, err
+			}
 		}
 	}
 	if head.windowAttributionPending && applied {

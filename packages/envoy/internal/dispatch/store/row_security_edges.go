@@ -37,6 +37,12 @@ func lateOf(edge RowSecurityParent) RowSecurityParent {
 	return edge
 }
 
+func lateIssueOf(column string) RowSecurityParent {
+	edge := lateOf(issueOf(column))
+	edge.Value = "t." + column
+	return edge
+}
+
 func issueOf(column string) RowSecurityParent {
 	return requiredRowOf("issues", "p.key = t."+column, "t."+column+" is not null")
 }
@@ -156,13 +162,21 @@ func itemRowsOf(kind, id string, late lateItems) from {
 	item := func(table, on string) RowSecurityParent { return edge(table, on, true) }
 	holder := func(table, on string) RowSecurityParent { return edge(table, on, late.blocks) }
 	block := fmt.Sprintf("t.%s in ('block', 'comment_block', 'ask_block', 'message_block')", kind)
+	named := func(edge RowSecurityParent, when, value string) RowSecurityParent {
+		if edge.Late {
+			edge.Value = "case when " + when + " then " + value + " end"
+		}
+		return edge
+	}
+	isIssue, isDocument, isComponent := fmt.Sprintf("t.%s = 'issue'", kind), fmt.Sprintf("t.%s in ('artifact', 'document')", kind), fmt.Sprintf("t.%s = 'component'", kind)
+	documentOfBlock := fmt.Sprintf("split_part(t.%s, '#', 1)", id)
 	postOfBlock := func(post string) string {
 		return fmt.Sprintf("%s and t.%s like '%s/%%' and p.id::text = split_part(split_part(t.%[2]s, '#', 1), '/', 2)", block, id, post)
 	}
 	return from{
-		item("issues", fmt.Sprintf("t.%s = 'issue' and p.key = t.%s", kind, id)),
-		item("artifacts", fmt.Sprintf("t.%s in ('artifact', 'document') and (p.ref_key = t.%[2]s or p.id::text = t.%[2]s)", kind, id)),
-		holder("artifacts", fmt.Sprintf("%s and p.ref_key = split_part(t.%s, '#', 1)", block, id)),
+		named(item("issues", isIssue+" and p.key = t."+id), isIssue, "t."+id),
+		named(item("artifacts", fmt.Sprintf("%s and (p.ref_key = t.%[2]s or p.id::text = t.%[2]s)", isDocument, id)), isDocument, "t."+id),
+		named(holder("artifacts", block+" and p.ref_key = "+documentOfBlock), block, documentOfBlock),
 		item("comments", fmt.Sprintf("t.%s = 'comment' and p.id::text = t.%s", kind, id)),
 		holder("comments", postOfBlock("comment")),
 		item("asks", fmt.Sprintf("t.%s = 'ask' and p.id::text = t.%s", kind, id)),
@@ -170,7 +184,7 @@ func itemRowsOf(kind, id string, late lateItems) from {
 		item("messages", fmt.Sprintf("t.%s = 'message' and p.id::text = t.%s", kind, id)),
 		holder("messages", postOfBlock("message")),
 		item("check_results", fmt.Sprintf("t.%s = 'result' and p.id::text = t.%s", kind, id)),
-		item("components", fmt.Sprintf("t.%s = 'component' and p.project_key || '/' || p.id = t.%s", kind, id)),
+		named(item("components", isComponent+" and p.project_key || '/' || p.id = t."+id), isComponent, "t."+id),
 		item("handoffs", fmt.Sprintf("t.%s = 'handoff' and ", kind)+uuidNamed("id", "t."+id)),
 		item("projects", fmt.Sprintf("t.%s = 'project' and p.key = t.%s", kind, id)),
 		item("agent_sessions", fmt.Sprintf("t.%s = 'session' and p.id = t.%s", kind, id)),
@@ -185,6 +199,25 @@ func itemLinked(kind, id string) from {
 
 func withSecondProjects(edges from) from { return slices.Concat(edges, secondProjectsOf(edges)) }
 
+var personLinkKinds = []string{"alias_of", "answered_by", "authored_by", "decided_by", "kept_by", "removed_by"}
+
+func personLinkSQL(kind, toKind string) string {
+	return fmt.Sprintf("%s = 'person' and %s in (%s)", toKind, kind, QuoteLiterals(personLinkKinds))
+}
+
+func relationLinked() from {
+	return nodesWhen("t.to_kind <> 'value' and not ("+personLinkSQL("t.kind", "t.to_kind")+")", itemLinked("to_kind", "to_id"))
+}
+
+func nodesWhen(condition string, edges from) from {
+	for index := range edges {
+		if edges[index].Table == "graph_nodes" {
+			edges[index].On = condition + " and " + edges[index].On
+		}
+	}
+	return edges
+}
+
 func itemNamedAfter(kind, id string, late lateItems) from {
 	node := rowOf("graph_nodes", fmt.Sprintf("p.kind = case t.%[1]s when 'lens_block' then 'block' else t.%[1]s end and p.id = t.%[2]s", kind, id))
 	node.Late, node.LateWhen = late.nodes != "", late.nodes
@@ -194,13 +227,19 @@ func itemNamedAfter(kind, id string, late lateItems) from {
 var roleProjects, namedRoleProjects = func() (from, RowSecurityParent) {
 	var own from
 	keys := RoleProjectKeysSQL("t.id")
-	for _, key := range keys {
-		own = append(own, lateRowOf("projects", "t.kind = 'role' and p.key = "+key))
+	named := func(on, value string) RowSecurityParent {
+		edge := lateRowOf("projects", "t.kind = 'role' and p.key "+on)
+		edge.Lookup = `strpos(upper(t.id collate "C"), p.key) > 0`
+		edge.Value = value
+		return edge
 	}
-	return own, lateRowOf("projects", "t.kind = 'role' and p.key in ("+strings.Join(keys[:], ", ")+")")
+	for _, key := range keys {
+		own = append(own, named("= "+key, "case when t.kind = 'role' then "+key+" end"))
+	}
+	return own, named("in ("+strings.Join(keys[:], ", ")+")", "")
 }()
 
 var nodeItemOf = slices.Concat(itemRowsOf("kind", "id", lateItems{tables: []string{"issues", "artifacts", "comments", "asks", "messages"}}),
-	from{lateRowOf("projects", "p.key = t.project_key")}, roleProjects,
+	from{RowSecurityParent{Table: "projects", On: "p.key = t.project_key", Late: true, Value: "t.project_key"}}, roleProjects,
 	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^("+keyshape.ProjectKeyShape+")(?:-[0-9]+)?/')")},
 )

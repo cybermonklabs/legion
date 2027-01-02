@@ -70,7 +70,7 @@ var rowsWithSecondProjects = map[string]map[string]any{
 func TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt(t *testing.T) {
 	t.Parallel()
 	const known = `target_owner_required = false, target_parties = '{}', target_project_keys = `
-	classes := contentNewestRegistry()
+	classes := RowSecurityClasses
 	installed := activePropagationTables(classes)
 	database := openTestStore(t)
 	seedContentProjects(t, database)

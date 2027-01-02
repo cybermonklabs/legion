@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch writes the `followed_by` link of each follow and leave of a comment's thread itself, and
+  stores no row of `comment_thread_follows` any more. The trigger on that table stays for the
+  release before, whose follows and leaves the new release still reads. A release before
+  `legion-envoy-v102.3.0` does not see a follow or a leave that this release takes: run that release
+  on every server before this one, and do not roll back past it.
+time: 2027-01-02T00:05:00Z
+custom:
+    Issue: INFRA-10513

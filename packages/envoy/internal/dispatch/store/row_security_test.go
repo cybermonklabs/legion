@@ -35,7 +35,7 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
-		if entry.Unkeyed {
+		if entry.Unkeyed && !entry.TargetOnly {
 			t.Errorf("installed row-security relation %s remains Unkeyed", name)
 		}
 		relation, found := catalog[name]
@@ -46,6 +46,14 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 				}
 			}
 			t.Errorf("installed row-security relation %s is absent from the migrated catalog", name)
+			continue
+		}
+		if entry.TargetOnly && !entry.sourceRuled() {
+			for _, column := range RowSecurityClasses.KeyColumns(name) {
+				if !slices.Contains(relation.Columns, column) {
+					t.Errorf("target-only relation %s lacks target column %s", name, column)
+				}
+			}
 			continue
 		}
 		open := entry.ClosedLater != ""
@@ -117,8 +125,10 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			if len(missing) != 0 {
 				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table lacks target columns %v", name, missing)
 			}
-			if slices.Contains(relation.Columns, table.KeyColumn()) {
-				t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, table.KeyColumn())
+			for _, column := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
+				if slices.Contains(relation.Columns, column) {
+					t.Errorf("%s: RowSecurityClasses says TargetOnly=true, and the table already holds source column %s", name, column)
+				}
 			}
 		} else if table.Unkeyed != (len(missing) > 0) && !early {
 			t.Errorf("%s: RowSecurityClasses says unkeyed=%t, and the table lacks the columns %v", name, table.Unkeyed, missing)

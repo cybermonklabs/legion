@@ -54,6 +54,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsContent2,
 		TestKeyFillsFinishBlocksAndDearestRowsContent3,
 		TestKeyFillsFinishBlocksAndDearestRowsContent4,
+		TestKeyFillsFinishBlocksAndDearestRowsContent5,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument1,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument2,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
@@ -78,6 +79,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsProject6,
 		TestKeyFillsFinishBlocksAndDearestRowsProject7,
 		TestKeyFillsFinishBlocksAndDearestRowsProject8,
+		TestKeyFillsFinishBlocksAndDearestRowsProject9,
 		TestKeyFillsFinishBlocksAndDearestRowsServer1,
 		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
 	} {
@@ -126,6 +128,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsContent3(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsContent4(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsContent5(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }
@@ -198,6 +203,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFill
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject9(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }
@@ -571,7 +579,7 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 	repairs = fill.over != fill.table || fixture.keyed
 	var emptied []string
 	if !repairs {
-		_, stripped := rowSecurityStoredProtection(t, p.database, fill.table)
+		stripped := keyFillStrippedColumns(t, p.database, fill.table)
 		for _, column := range stripped {
 			row[column] = `null`
 			emptied = append(emptied, pgx.Identifier{column}.Sanitize()+" = null")
@@ -631,6 +639,19 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 	return run, repairs
 }
 
+func keyFillStrippedColumns(t *testing.T, database *Store, table string) []string {
+	t.Helper()
+	if RowSecurityClasses[table].Class != RowSecurityServer {
+		_, stripped := rowSecurityStoredProtection(t, database, table)
+		return stripped
+	}
+	var stripped []string
+	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, table) {
+		stripped = append(stripped, column.Name)
+	}
+	return stripped
+}
+
 func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named int, absent []string) {
 	t.Helper()
 	var places, missing []string
@@ -658,6 +679,8 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", `p.type = 'comment.created' and p.payload ->> 'id' = t.id::text`)
 	case "definitions_answer_author":
 		source("agent_sessions", `p.id = t.writer and p.placed_by_broker`)
+	case "pull_request_heads_item_claims":
+		source("issues", `p.key = any(t.commit_keys)`)
 	case "search_records":
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
@@ -717,6 +740,11 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case "definitions_answer_author":
 		statement = `select count(*) from public.definitions t join public.agent_sessions p on p.id = t.writer and p.placed_by_broker
 			where t.agent_answer is not null and p.project_key is not null and not t.copied_project_keys @> array[p.project_key]`
+	case "pull_request_heads_item_claims":
+		statement = `select count(*) from public.` + fill.table + ` t where not exists (select from public.pull_request_items i
+			where i.repo = ` + ItemRepositorySQL("t.repo") + ` and i.number = t.number and i.item_claim_issue_keys = t.item_claim_issue_keys)`
+	case "pull_request_items":
+		statement = `select count(*) from public.` + fill.table + ` where target_project_keys is null`
 	default:
 		metadata := rowSecurityMetadataOf(t, fill.table)
 		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
