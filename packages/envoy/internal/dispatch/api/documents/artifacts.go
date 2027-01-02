@@ -123,7 +123,7 @@ func (s *Server) beginArtifactWrite(ctx context.Context, id string) (pgx.Tx, mod
 }
 
 func (s *Server) openArtifactWrite(ctx context.Context, id string, markWrite bool) (pgx.Tx, model.Artifact, core.ArtifactTarget, bool, error) {
-	artifact, err := core.LoadArtifactRowByID(ctx, s.Deps.Store.Pool, id)
+	artifact, err := core.LoadArtifactRowByID(ctx, s.StoreOf(ctx).Pool, id)
 	if err != nil {
 		return nil, model.Artifact{}, core.ArtifactTarget{}, false, err
 	}

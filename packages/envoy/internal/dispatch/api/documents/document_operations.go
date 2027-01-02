@@ -53,7 +53,7 @@ func (h documentHandlers) rename(ctx context.Context, in *documents.RenameInput)
 	if err != nil {
 		return nil, err
 	}
-	heads, err := documentkit.ReadArtifactHeads(ctx, s.Deps.Store.Pool, []string{renamed.ID})
+	heads, err := documentkit.ReadArtifactHeads(ctx, s.StoreOf(ctx).Pool, []string{renamed.ID})
 	if err != nil {
 		return nil, err
 	}
