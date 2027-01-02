@@ -39,7 +39,7 @@ func personWaits(snapshot dispatch.WorkflowSnapshot, now time.Time) []personWait
 	for _, w := range snapshot.People.Waits {
 		ask, ok := asks[w.AskID]
 		if !ok || !w.Current || w.ID == "" || w.AskID == "" || w.AskRevision <= 0 || ask.Revision != w.AskRevision ||
-			w.Link != "dispatch://"+snapshot.Issue+"/ask/"+w.AskID || ask.Link != w.Link ||
+			w.Link != "dispatch://"+snapshot.Issue+"/ask/"+w.AskID ||
 			w.TaskWait != nil || w.TaskKey != nil || w.Attempt != nil || w.AcknowledgedEventID != nil ||
 			w.Declared == nil || w.Declared.EventID <= 0 || w.Declared.Actor.Kind != "session" || w.Declared.Actor.ID == "" {
 			continue
