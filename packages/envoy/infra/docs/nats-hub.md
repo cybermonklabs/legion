@@ -2840,7 +2840,7 @@ At the containment cut nothing but the tool's login, and the operator while the 
 
 The first two hold at the first hold too, but a client of `CLIENTS` that may create or update a stream in `JETSTREAM` can still aim the stream's republish at a record's key, and one that may create a consumer there can aim its deliveries, which start once somebody in that account subscribes to exactly that key.
 The role service's storage login, in `ROLE`, can aim deliveries the same way, since it may create consumers on the role leases, which sit in `JETSTREAM` until the containment cut gives them the account `ROLELEASES`.
-It may also create a consumer on the notification stream whose one filter is the subject of a holder marker, and that consumer's deliveries start in `JETSTREAM` at every step.
+It may also create a consumer on the notification stream under one of the names `role-storage-mark-0` to `role-storage-mark-7` (`natsgrant.RoleStorageMarkReaders`) whose one filter is the subject of a holder marker, and that consumer's deliveries start in `JETSTREAM` at every step.
 With no step every client sits in one account, where the grants alone keep the records, and an aimed answer can land in them.
 
 `FANOUT`, the account of fan-out's storing login, has no JetStream: each call of `natsgrant.Fanout` that a store answers is a same-name service import from the account that holds the store.
