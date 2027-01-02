@@ -621,6 +621,47 @@ func TestEachBlockOfASourceHasItsPlace(t *testing.T) {
 	}
 }
 
+func TestABrokenTypedBlockIsListed(t *testing.T) {
+	t.Parallel()
+	const before = "First\n\n"
+	for _, row := range []struct {
+		name, markdown string
+		want           []doctext.BrokenBlock
+	}{
+		{"text after a question's options", ":::ask{#a urgency=\"med\" multiple=\"false\" state=\"open\"}\n- REST: a\n- gRPC: b\n\nmore\n:::\n", []doctext.BrokenBlock{{Type: "ask", ID: "a", Line: 3, Rule: "paragraph+ bullet_list?", Broke: "a paragraph after its options"}}},
+		{"a second list of a question", ":::ask{#a urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::\n", []doctext.BrokenBlock{{Type: "ask", ID: "a", Line: 3, Rule: "paragraph+ bullet_list?", Broke: "a second bullet list"}}},
+		{"a heading in a requirement in a quote", "> :::requirement{#r}\n> Words\n>\n> # Title\n> :::\n", []doctext.BrokenBlock{{Type: "requirement", ID: "r", Line: 3, Rule: "paragraph+", Broke: "a heading"}}},
+		{"two requirements", ":::requirement{#r}\n- a\n:::\n\n:::requirement{#s}\n***\n:::\n", []doctext.BrokenBlock{{Type: "requirement", ID: "r", Line: 3, Rule: "paragraph+", Broke: "a bullet list"}, {Type: "requirement", ID: "s", Line: 7, Rule: "paragraph+", Broke: "a horizontal rule"}}},
+		{"a question of a right shape", ":::ask{#a urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- REST: a\n:::\n", nil},
+	} {
+		for _, source := range []doctext.Source{doctext.Sent, doctext.Stored} {
+			for _, lineEnd := range []string{"\n", "\r\n"} {
+				read := readOne(t, doctext.Go(), doctext.Piece{Markdown: strings.ReplaceAll(before+row.markdown, "\n", lineEnd), Source: source, Place: doctext.Whole})
+				if !reflect.DeepEqual(read.Broken, row.want) {
+					t.Errorf("%s, source %d: broken %+v, want %+v; refused %v", row.name, source, read.Broken, row.want, read.Refused)
+				}
+			}
+		}
+	}
+}
+
+func TestEachTypeWithAContentRuleNamesItsBreak(t *testing.T) {
+	t.Parallel()
+	for name, rule := range map[string]string{
+		"ask": "paragraph+ bullet_list?", "check": "paragraph+", "component": "paragraph+", "conclusion": "paragraph+",
+		"plan_task": "paragraph+", "reading": "paragraph+", "requirement": "paragraph+",
+	} {
+		markdown := ":::" + name + "{#x}\nWords\n\n> no\n:::\n"
+		for _, source := range []doctext.Source{doctext.Sent, doctext.Stored} {
+			read := readOne(t, doctext.Go(), doctext.Piece{Markdown: markdown, Source: source, Place: doctext.Whole})
+			want := []doctext.BrokenBlock{{Type: name, ID: "x", Line: 1, Rule: rule, Broke: "a blockquote"}}
+			if !reflect.DeepEqual(read.Broken, want) {
+				t.Errorf("%s, source %d: broken %+v, want %+v; refused %v", name, source, read.Broken, want, read.Refused)
+			}
+		}
+	}
+}
+
 func TestAWritingThatReadsOtherwiseKeepsItsText(t *testing.T) {
 	t.Parallel()
 	for markdown, want := range map[string]error{

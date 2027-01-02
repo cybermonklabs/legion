@@ -68,6 +68,7 @@ go_library(
         "block_views_generated.go",
         "block_work_testhooks.go",
         "blocks.go",
+        "broken_blocks.go",
         "carry_block_ids.go",
         "carry_fallback.go",
         "changed_reading.go",

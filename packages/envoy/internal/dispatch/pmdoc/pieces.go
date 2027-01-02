@@ -25,7 +25,9 @@ type PieceForm struct {
 // PieceReading is what ReadPiece reads in a piece. Starts holds the byte of the given Markdown where
 // each of Blocks starts, or -1 for a block that no byte stands for. Open says that the last construct
 // is not closed in the piece, and Links that the piece held a link definition. Open is false for a text
-// that is nested too deep to read. Elements, Nodes and Cells are what the size limits count.
+// that is nested too deep to read. Elements, Nodes and Cells are what the size limits count. Broken
+// lists each typed block whose content breaks the rule of its type, also where the piece is refused for
+// it.
 //
 // A refused piece that Dispatch stored keeps the blocks that can be read without the refused ones,
 // so that a caller can count the tasks of a document that the schema refuses. Where its links would
@@ -36,6 +38,7 @@ type PieceReading struct {
 	Open, Links            bool
 	Elements, Nodes, Cells int
 	Source                 []SourceBlock
+	Broken                 []BrokenBlock
 	Refused                error
 }
 
@@ -121,7 +124,7 @@ func (form PieceForm) read(markdown string) PieceReading {
 	doc, err := parseMarkdown(reader, given, fromStart, form.leading(), form.atDocumentStart(), form.Parent, budget,
 		func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
 			text := sourceText{markdown: markdown, root: root, source: source, rest: rest, stored: storedOffsets(markdown, given, rest, offsets)}
-			read.Source = sourceBlocks(doc, text)
+			read.Source, read.Broken = sourceBlocks(doc, text), text.brokenBlocks()
 			for _, block := range read.Source {
 				if !strings.Contains(block.Path, ".") {
 					read.Starts = append(read.Starts, block.From)
@@ -202,9 +205,6 @@ func (form PieceForm) reachesPast(root ast.Node, frontmatter bool) bool {
 }
 
 func (form PieceForm) readRefused(markdown string, read *PieceReading) {
-	if form.Whole && !form.Stored {
-		return
-	}
 	normalized := LineFeeds(markdown)
 	unmarked, mark := normalized, 0
 	if form.leading() == dropLeadingMark {
@@ -223,9 +223,6 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 		return
 	}
 	read.Open = form.reachesPast(root, unclosed)
-	if !form.Stored {
-		return
-	}
 	addresses := 0
 	for node := root; node != nil; node = nextInTree(root, node) {
 		read.Links = read.Links || node.Kind() == ast.KindLinkReferenceDefinition
@@ -234,8 +231,10 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 		}
 	}
 	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
+	var blocks []*Node
+	var starts []int
 	if front != nil {
-		read.Blocks, read.Starts = append(read.Blocks, front), append(read.Starts, mark)
+		blocks, starts = append(blocks, front), append(starts, mark)
 	}
 	kept := readableText{source: source[rest:], labels: footnoteLabels(root), listsOnly: addresses > MaxDocumentBytes}
 	for block := root.FirstChild(); block != nil; block = block.NextSibling() {
@@ -244,9 +243,13 @@ func (form PieceForm) readRefused(markdown string, read *PieceReading) {
 			if start >= 0 {
 				start = at(start)
 			}
-			read.Blocks, read.Starts = append(read.Blocks, readable.node), append(read.Starts, start)
+			blocks, starts = append(blocks, readable.node), append(starts, start)
 		}
 	}
+	if form.Stored {
+		read.Blocks, read.Starts = blocks, starts
+	}
+	read.Broken = sourceText{markdown: markdown, root: root, source: source[rest:], rest: rest, stored: at}.brokenBlocks()
 }
 
 func refusedBlocksOf(source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
