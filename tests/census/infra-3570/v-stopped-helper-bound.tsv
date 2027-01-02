@@ -1,11 +1,11 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_stopped_helper_bound_test	TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound	-	treatment	-	-
-efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_test_shard_82	TestEveryActAsThePaneUserEndsAtItsBound	-	treatment	-	-
-efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_test_shard_82	TestAWaitForTheStoreLockEndsAtTheActsContext	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_test_shard_14	TestEveryActAsThePaneUserEndsAtItsBound	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_test_shard_16	TestAWaitForTheStoreLockEndsAtTheActsContext	-	treatment	-	-
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/paneuser:paneuser_test_shard_1	TestHostEndsAHelperAtItsOpsBound	-	treatment	-	-
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/paneuser:paneuser_test_shard_1	TestHostReapsWhatItStartedWhereTheEndOfAHelperFails	-	treatment	-	-
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/paneuser:paneuser_test_shard_1	TestHostOneHeldEndsAReleasedHelperThatDoesNotExitAtItsBound	-	treatment	-	-
-efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/cmd/legion:legion_test_shard_5	TestTheRealSwitchEndsAHelperThatWillNotStop	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/cmd/legion:legion_test_shard_8	TestTheRealSwitchEndsAHelperThatWillNotStop	-	treatment	-	-
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/cmd/legion:legion_host_end_test	TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession	-	treatment	-	-
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_stopped_helper_bound_test	TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound	-	control	1	tests/census/infra-3570/faults/v-stopped-helper-bound/1.patch
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_stopped_helper_bound_test	TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound	-	control	2	tests/census/infra-3570/faults/v-stopped-helper-bound/2.patch

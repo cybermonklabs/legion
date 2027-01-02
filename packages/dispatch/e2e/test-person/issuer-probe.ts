@@ -39,7 +39,9 @@ start.search = new URLSearchParams({
   state,
 }).toString();
 
-const browser = await chromium.launch({ executablePath: process.env.TEST_PERSON_CHROMIUM || undefined });
+const browser = await chromium.launch({
+  executablePath: process.env.TEST_PERSON_CHROMIUM || undefined,
+});
 try {
   const page = await browser.newPage();
   await page.goto(start.toString());
@@ -62,8 +64,11 @@ try {
     method: "POST",
   });
   const tokens = await answer.json();
-  if (!answer.ok) throw new Error(`token endpoint answered ${answer.status}: ${JSON.stringify(tokens)}`);
-  const header = JSON.parse(Buffer.from(String(tokens.id_token).split(".")[0] ?? "", "base64url").toString("utf8"));
+  if (!answer.ok)
+    throw new Error(`token endpoint answered ${answer.status}: ${JSON.stringify(tokens)}`);
+  const header = JSON.parse(
+    Buffer.from(String(tokens.id_token).split(".")[0] ?? "", "base64url").toString("utf8")
+  );
   console.log(
     JSON.stringify({
       discovery: {
@@ -75,7 +80,12 @@ try {
         token_endpoint_auth_methods_supported: discovery.token_endpoint_auth_methods_supported,
         id_token_signing_alg_values_supported: discovery.id_token_signing_alg_values_supported,
       },
-      keys: (keys.keys as Array<Record<string, unknown>>).map(({ alg, kid, kty, use }) => ({ alg, kid, kty, use })),
+      keys: (keys.keys as Array<Record<string, unknown>>).map(({ alg, kid, kty, use }) => ({
+        alg,
+        kid,
+        kty,
+        use,
+      })),
       id_token_header: header,
       id_token_claims: claimsOf(tokens.id_token),
       nonce_matches: claimsOf(tokens.id_token).nonce === nonce,

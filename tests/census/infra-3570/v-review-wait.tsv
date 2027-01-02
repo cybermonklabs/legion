@@ -1,6 +1,6 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_71	TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect	-	treatment	-	-
+092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_6	TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect	-	treatment	-	-
 092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/daemon/internal/daemon:composed_review_pass_ci_ok_test	TestComposedWorkflowsLive	review-pass-ci-ok	treatment	-	-
 092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/envoy/internal/dispatch/workflowstore:workflowstore_test	TestCurrentGitHubReadinessControlsTheReviewSuccessor	-	treatment	-	-
-092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_71	TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect	-	control	1	tests/census/infra-3570/faults/v-review-wait/1.patch
+092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_6	TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect	-	control	1	tests/census/infra-3570/faults/v-review-wait/1.patch
 092b14d005ac9047b429c84175127f196184fda5b9795e4d946285abb792114c	bazel	//packages/envoy/internal/dispatch/workflowstore:workflowstore_test	TestCurrentGitHubReadinessControlsTheReviewSuccessor	old_approval	control	2	tests/census/infra-3570/faults/v-review-wait/2.patch

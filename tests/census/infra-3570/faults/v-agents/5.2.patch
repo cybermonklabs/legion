@@ -1,0 +1,40 @@
+Fault: The daemon launches an acceptance task as a reviewer in an agent of its own rather than in the architect's session, and Dispatch counts the acceptance that this non-architect session reports
+Expect: the architect gives its assigned acceptance: Dispatch recorded the acceptance &\{.* Session:ses_task-\S+ .*\} from a launch of session "ses_task-\S+", want a standing pass from the architect's session ses_architect_\S+
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -773,6 +773,9 @@
+ 		return string(claim.RoleArchitect)
+ 	}
+ 	key := taskAgentIdentity(attempt.Definition.Agent)
++	if attempt.Definition.Role == "acceptance" {
++		key = ""
++	}
+ 	for prior := attempt.Previous; prior != ""; {
+ 		a, found := taskAttemptOf(snapshot, prior)
+ 		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
+diff --git a/packages/daemon/internal/daemon/task_launch_spec.go b/packages/daemon/internal/daemon/task_launch_spec.go
+--- a/packages/daemon/internal/daemon/task_launch_spec.go
++++ b/packages/daemon/internal/daemon/task_launch_spec.go
+@@ -64,6 +64,9 @@
+ func taskRuntimeRole(name string) claim.Role {
+ 	if name == "joiner" {
+ 		return claim.RoleImplementer
++	}
++	if name == "acceptance" {
++		return claim.RoleReviewer
+ 	}
+ 	return claim.Role(name)
+ }
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -248,7 +248,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if session != assigned {
++	if false && session != assigned {
+ 		return core.Errorf(apicode.RunReportForbidden, "this task belongs to the issue's assigned architect")
+ 	}
+ 	return nil

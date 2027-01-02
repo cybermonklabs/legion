@@ -343,16 +343,12 @@ describe("collect and resolve with local readers", () => {
       .split("\n")
       .map((line) => JSON.parse(line));
     const byTask = new Map(resolved.map((row) => [row.task, row]));
-    expect([...byTask.keys()].sort(), "named task return not counted").toEqual([
-      "mixed",
-      "own",
-      "retro",
-    ]);
-    expect([byTask.get("retro"), byTask.get("own")], "named task return not counted").toEqual([
+    expect([...byTask.keys()].sort()).toEqual(["mixed", "own", "retro"]);
+    expect([byTask.get("retro"), byTask.get("own")]).toEqual([
       expect.objectContaining({ kind: "retro", class: "against-R23" }),
       expect.objectContaining({ kind: "merge", class: "against-R23" }),
     ]);
-    expect(byTask.get("mixed"), "mixed cause not established and excluded").toMatchObject({
+    expect(byTask.get("mixed")).toMatchObject({
       kind: "merge",
       class: "mixed",
       causes: [{ cause: "ci", state: "established", step: null }],
@@ -361,10 +357,9 @@ describe("collect and resolve with local readers", () => {
 
     const summary = (name: string) =>
       readFileSync(path.join(out, `summary-${name}.txt`), "utf8").split("\n");
-    expect(summary("ACME"), "last pass missing").toContain("last steps passed: 1");
-    expect(summary("BLIND"), "unread project reported as empty").toEqual(
-      expect.arrayContaining([`unknown: BLIND ${day}`, "verdict: unknown"])
-    );
+    expect(summary("ACME")).toContain("last steps passed: 1");
+    expect(summary("BLIND")).toContain(`unknown: BLIND ${day}`);
+    expect(summary("BLIND")).toContain("verdict: unknown");
     expect(
       Object.fromEntries(
         resolved.map((row) => [
