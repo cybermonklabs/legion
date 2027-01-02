@@ -202,10 +202,10 @@ func TestARoleInAnActorIsToldTheAddressesAnActorReaches(t *testing.T) {
 		{"the block's Dispatch at another port", &block, "https://dispatch.legion.example:8766"},
 	} {
 		in := actorStartInput(cfg, c.block)
-		in.Spec = runtime.SpawnSpec{Claim: claim.ControllerToken("LEGION"), Project: "LEGION", Role: claim.RoleController, Generation: 1,
+		in.Spec = runtime.SpawnSpec{Claim: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1,
 			BootToken: "boot-controller-g1", Prompt: runtime.PromptParts{RolePromptPaths: []string{rolePrompt},
 				Addressing: "Legion addressing: your role topic is `notifications.role.controller`."}}
-		in.Project, in.ActorUID, in.StopGrace = "LEGION", "5b1f3c9e-0000-4000-8000-000000000001", 45*time.Second
+		in.Project, in.ActorUID, in.StopGrace = "legion", "5b1f3c9e-0000-4000-8000-000000000001", 45*time.Second
 		frame, err := actorstart.Frame(in)
 		if err != nil {
 			t.Fatalf("%s: Frame = %v", c.name, err)
