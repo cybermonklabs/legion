@@ -18,6 +18,7 @@ const StagingRunWait = 6 * time.Hour
 // UnendedRunWork is the lost work of a started GitHub staging run that had no result at its test
 // limit.
 const UnendedRunWork = "workflow (no result within its limit)"
+
 // StagingWaitMark is how often, at most, the bot records a wait at a completed run's conclusion for
 // a fact the merge window still owes (StagingStore.RecordStagingWait). The run's verdict budget
 // counts from the latest such record, so after the wait a failed read still has StagingStallAfter
