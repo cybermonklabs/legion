@@ -1,17 +1,19 @@
 package mergewindow_test
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -37,34 +39,45 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 		Stack: deliveryrank.StackRef{Repository: repo, Number: 4, Trunk: "main"},
 	}}
 	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	lease, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	evaluator := &mergewindow.Evaluator{Pool: pool}
+	appended := func() (events int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, model.StackLendingChangedEventType).Scan(&events); err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
 	pass := func(lending []deliveryrank.StackLending, minutes int, told bool) int {
 		t.Helper()
-		tx, err := pool.Begin(ctx)
-		if err != nil {
+		if !told {
+			evaluator = &mergewindow.Evaluator{Pool: pool}
+		}
+		evaluator.Clock = clocktest.New(at.Add(time.Duration(minutes) * time.Minute))
+		before := appended()
+		if err := mergewindow.StoreStackLending(evaluator, lease, repo, lending); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		appended, err := mergewindow.StoreStackLending(ctx, tx, events.NewBroker(), repo, lending, at.Add(time.Duration(minutes)*time.Minute), told)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if len(appended) > 0 {
+		events := appended() - before
+		if events > 0 {
 			recording := "stack_lending_changed-writer.json"
 			if lending == nil {
 				recording = "stack_lending_changed-writer-empty.json"
 			}
-			written, err := model.StackLendingChanged.Payload(appended[0])
-			if err != nil {
+			var number int64
+			if err := pool.QueryRow(ctx, `select (payload->>'pass')::bigint from events where type = $1 order by id desc limit 1`,
+				model.StackLendingChangedEventType).Scan(&number); err != nil {
 				t.Fatal(err)
 			}
 			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/merge_window."+recording, map[string]any{
-				"repo": repo, "pass": written.Pass, "pass_at": at.Add(time.Duration(minutes) * time.Minute),
+				"repo": repo, "pass": number, "pass_at": at.Add(time.Duration(minutes) * time.Minute),
 			})
 		}
-		return len(appended)
+		return events
 	}
 
 	if got := pass(lending, 0, false); got != 2 {
@@ -126,5 +139,68 @@ func TestAStackLendingChangeIsAnEventOfItsRepositorysProjects(t *testing.T) {
 		{"ACME", "10:10", []model.StackLendingEdge{}}, {"OTHR", "10:10", []model.StackLendingEdge{}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the stack lending events are %+v, want %+v", got, want)
+	}
+}
+
+func TestAStackLendingChangeWaitsForABusyProjectWithNoConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const repo = "cybermonklabs/legion"
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo)
+		values ('ACME', 'Acme', 'alice', $1)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := storetest.SecondProcess(t, database).Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	evaluator := &mergewindow.Evaluator{Pool: database.Pool, Clock: clocktest.New(time.Now())}
+	storetest.RequireWaitWithoutConnection(t, database, store.ProjectOwner("ACME"), "a stack lending change", func(context.Context) error {
+		return mergewindow.StoreStackLending(evaluator, lease, repo, nil)
+	})
+	var appended int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where project_key = 'ACME' and type = $1`,
+		model.StackLendingChangedEventType).Scan(&appended); err != nil || appended != 1 {
+		t.Errorf("the project holds %d events of the change, %v; want 1", appended, err)
+	}
+
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(t.Context(), holder, store.ProjectOwner("ACME")); err != nil {
+		t.Fatal(err)
+	}
+	evaluator.Clock = nil
+	if err := mergewindow.StoreStackLending(evaluator, lease, repo, nil); err != nil {
+		t.Errorf("a pass that changes nothing waits for a busy project: %v", err)
+	}
+}
+
+func TestAPassThatLostItsLeaseStoresNoStackLending(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	lease, err := storetest.SecondProcess(t, database).Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := lease.Conn().Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const repo = "cybermonklabs/legion"
+	lending := []deliveryrank.StackLending{{
+		Issue: "ACME-1", PullRequest: deliveryrank.PullRequestRef{Repository: repo, Number: 30},
+		Lender: "ACME-2", LenderPullRequest: deliveryrank.PullRequestRef{Repository: repo, Number: 31},
+		Stack: deliveryrank.StackRef{Repository: repo, Number: 4, Trunk: "main"},
+	}}
+	if err := mergewindow.StoreStackLending(&mergewindow.Evaluator{Pool: database.Pool}, lease, repo, lending); err == nil {
+		t.Error("a pass whose lease's session has ended stored its stack lending")
+	}
+	var stored int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_window_stack_lending`).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("%d rows of stack lending are stored, %v; want none", stored, err)
 	}
 }
