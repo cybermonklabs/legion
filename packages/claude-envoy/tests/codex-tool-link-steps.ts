@@ -5,9 +5,10 @@ import { basename, dirname, join } from "node:path"
 
 const [step, act] = (process.env["CODEX_TOOL_LINK_STEP"] ?? "").split(":")
 const every = process.env["CODEX_TOOL_LINK_REFUSE"] || ""
-const once = process.env["CODEX_TOOL_LINK_REFUSE_ONCE"] || ""
+const first = process.env["CODEX_TOOL_LINK_REFUSE_FIRST"] || ""
+const times = Number(process.env["CODEX_TOOL_LINK_REFUSE_TIMES"] || 1)
 const exclusive = process.env["CODEX_TOOL_LINK_REFUSE_EXCLUSIVE"] || ""
-const refusal = new Int32Array([Number(every || once || exclusive || 0)])
+const refusal = new Int32Array([Number(every || first || exclusive || 0)])
 let failOpen = process.env["CODEX_TOOL_LINK_OPEN_FAILS"] === "EMFILE"
 let failRemoval = process.env["CODEX_TOOL_LINK_REMOVE_FAILS"] === "1"
 let forcedName = process.env["CODEX_TOOL_LINK_NAME"] || ""
@@ -16,7 +17,7 @@ let own = ""
 const opened = new Map<number, string>()
 let locks = 0
 let done = false
-let refusedOnce = false
+let refusedTools = 0
 let refusing = false
 
 function reached(name: string, detail: string): void {
@@ -46,9 +47,9 @@ function withSteps(path: string, symbols: ffi.Symbols) {
     refusing =
       every !== "" ||
       (exclusive !== "" && (operation & 2) !== 0) ||
-      (once !== "" && tools && !refusedOnce)
+      (first !== "" && tools && refusedTools < times)
     if (refusing) {
-      refusedOnce = true
+      if (tools) refusedTools += 1
       return -1
     }
     const result = flock(fd, operation)

@@ -120,10 +120,8 @@ afterEach(async () => {
   }
 })
 
-function socketDirectories(sockets: string): string[] {
-  return readdirSync(sockets)
-    .filter((name) => name.startsWith("codex-envoy-"))
-    .sort()
+function entries(sockets: string): string[] {
+  return readdirSync(sockets).sort()
 }
 
 function start(
@@ -298,7 +296,7 @@ async function endpointIn(sockets: string, state: string): Promise<string> {
   expect(more).toEqual([])
   await close()
   expect(readdirSync(state)).toEqual([])
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
   return join(state, `${published}`)
 }
 
@@ -307,10 +305,10 @@ test("a killed owner's socket directory is gone once the next owner has served a
   const { owner, socket } = await served(sockets)
   owner.kill("SIGKILL")
   await once(owner, "exit")
-  expect(socketDirectories(sockets)).toEqual([basename(dirname(socket))])
+  expect(entries(sockets)).toEqual([basename(dirname(socket))])
   expect(existsSync(socket)).toBe(true)
   await swept(sockets)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 for (const [step, done] of [
@@ -322,9 +320,9 @@ for (const [step, done] of [
   test(`an owner killed once it has ${done} leaves no directory once the next owner has served and closed`, async () => {
     const sockets = makeSockets()
     await killedAt(sockets, step)
-    expect(socketDirectories(sockets)).toHaveLength(1)
+    expect(entries(sockets)).toHaveLength(1)
     await swept(sockets)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   })
 }
 
@@ -332,9 +330,9 @@ test("an owner killed while its sweep holds a stale directory's lock leaves neit
   const sockets = makeSockets()
   await killedAt(sockets, "bound")
   await killedAt(sockets, "sweeping")
-  expect(socketDirectories(sockets)).toHaveLength(2)
+  expect(entries(sockets)).toHaveLength(2)
   await swept(sockets)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test.skipIf(!namespaces)(
@@ -365,7 +363,7 @@ test.skipIf(!namespaces)(
       async () => (await connects(nested.socket)) === "ECONNREFUSED",
     )
     await swept(sockets)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   },
 )
 
@@ -441,7 +439,7 @@ for (const owned of ["missing", "unreadable"] as const) {
 test("an owner whose new directory a sweep removed before it opened it serves from another", async () => {
   const sockets = makeSockets()
   const racing = await pausedAt(sockets, "made")
-  const [made] = socketDirectories(sockets)
+  const [made] = entries(sockets)
   await swept(sockets)
   expect(existsSync(join(sockets, `${made}`))).toBe(false)
   racing.owner.stdin.write("\n")
@@ -450,14 +448,14 @@ test("an owner whose new directory a sweep removed before it opened it serves fr
   expect(lockHeld(dirname(live.socket))).toBe(true)
   expect(await connects(live.socket)).toBe("connected")
   expect(await closed(live.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner whose new directory is replaced by a symlink before it opens it serves from another", async () => {
   const sockets = makeSockets()
   const racing = await pausedAt(sockets, "made")
-  const [made] = socketDirectories(sockets)
-  expect(socketDirectories(sockets)).toHaveLength(1)
+  const [made] = entries(sockets)
+  expect(entries(sockets)).toHaveLength(1)
   const candidate = join(sockets, `${made}`)
   await swept(sockets)
   expect(existsSync(candidate)).toBe(false)
@@ -476,7 +474,7 @@ test("an owner whose new directory is replaced by a symlink before it opens it s
 test("an owner whose new directory a sweep removed before it locked it serves from another", async () => {
   const sockets = makeSockets()
   const racing = await pausedAt(sockets, "locking")
-  const [made] = socketDirectories(sockets)
+  const [made] = entries(sockets)
   await swept(sockets)
   expect(existsSync(join(sockets, `${made}`))).toBe(false)
   racing.owner.stdin.write("\n")
@@ -485,7 +483,7 @@ test("an owner whose new directory a sweep removed before it locked it serves fr
   expect(lockHeld(dirname(live.socket))).toBe(true)
   expect(await connects(live.socket)).toBe("connected")
   expect(await closed(live.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test.skipIf(!onLinux)(
@@ -498,7 +496,7 @@ test.skipIf(!onLinux)(
     expect(await connects(live.socket)).toBe("connected")
     release()
     expect(await closed(live.owner)).toBe(0)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   },
 )
 
@@ -519,7 +517,7 @@ test("a sweep that locked a stale directory keeps the live directory that took i
   expect(await closed(first.owner)).toBe(0)
   expect(await connects(live.socket)).toBe("connected")
   expect(await closed(live.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test.skipIf(!onLinux)(
@@ -527,7 +525,7 @@ test.skipIf(!onLinux)(
   async () => {
     const sockets = makeSockets()
     const racing = await pausedAt(sockets, "locking")
-    const [made] = socketDirectories(sockets)
+    const [made] = entries(sockets)
     const release = hold(join(sockets, `${made}`))
     racing.owner.stdin.write("\n")
     const live = await servedBy(racing)
@@ -536,43 +534,53 @@ test.skipIf(!onLinux)(
     expect(existsSync(join(sockets, `${made}`))).toBe(false)
     expect(await connects(live.socket)).toBe("connected")
     expect(await closed(live.owner)).toBe(0)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   },
 )
 
 test("a tool socket at the byte limit is reachable through a temporary directory symlink", async () => {
+  const probe = makeSockets()
+  const measured = await served(probe)
+  expect(measured.socket.startsWith(`${probe}/`)).toBe(true)
+  const suffix = Buffer.byteLength(measured.socket) - Buffer.byteLength(probe)
+  expect(await closed(measured.owner)).toBe(0)
   const root = makeBoundaryRoot()
   const target = join(root, "target")
   mkdirSync(target)
   const limit = onLinux ? 107 : 103
-  const example = join(root, "é", "codex-envoy-tools-XXXXXX", "sock")
-  const sockets = join(root, `é${"x".repeat(limit - Buffer.byteLength(example))}`)
+  const padding = limit - suffix - Buffer.byteLength(join(root, "é"))
+  const sockets = join(root, `é${"x".repeat(padding)}`)
   symlinkSync(target, sockets)
   const live = await served(sockets)
-  expect(dirname(dirname(live.socket))).toBe(sockets)
+  expect(live.socket.startsWith(`${sockets}/`)).toBe(true)
   expect(Buffer.byteLength(live.socket)).toBe(limit)
   expect(await connects(live.socket)).toBe("connected")
   expect(await closed(live.owner)).toBe(0)
   expect(readdirSync(target)).toEqual([])
 })
 
-test("an owner that finds each new directory locked by another process serves from a directory no sweep removes", async () => {
-  const sockets = makeSockets()
-  const live = await servedBy(
-    start(sockets, {
-      faults: { CODEX_TOOL_LINK_REFUSE: String(osConstants.errno.EWOULDBLOCK) },
-    }),
-  )
-  const unswept = basename(dirname(live.socket))
-  const held = socketDirectories(sockets).filter((name) => name !== unswept)
-  expect(held.length).toBeGreaterThan(1)
-  expect(lockHeld(dirname(live.socket))).toBe(false)
-  await swept(sockets)
-  expect(socketDirectories(sockets)).toEqual([unswept])
-  expect(await connects(live.socket)).toBe("connected")
-  expect(await closed(live.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
-})
+for (const [times, outcome] of [
+  [7, "serves from the eighth, whose lock it holds"],
+  [8, "serves from a directory no sweep removes"],
+] as const) {
+  test(`an owner whose first ${times} new directories another process locked first ${outcome}`, async () => {
+    const sockets = makeSockets()
+    const live = await servedBy(
+      start(sockets, {
+        faults: {
+          CODEX_TOOL_LINK_REFUSE_FIRST: String(osConstants.errno.EWOULDBLOCK),
+          CODEX_TOOL_LINK_REFUSE_TIMES: String(times),
+        },
+      }),
+    )
+    expect(lockHeld(dirname(live.socket))).toBe(times < 8)
+    await swept(sockets)
+    expect(entries(sockets)).toEqual([basename(dirname(live.socket))])
+    expect(await connects(live.socket)).toBe("connected")
+    expect(await closed(live.owner)).toBe(0)
+    expect(entries(sockets)).toEqual([])
+  })
+}
 
 test("an owner that closes while its sweep still removes another directory stops serving and removes its endpoint and its own directory first", async () => {
   const sockets = makeSockets()
@@ -610,7 +618,7 @@ test("an owner that closes while its sweep still removes another directory stops
   live.owner.kill("SIGUSR2")
   const [code] = (await settled("the owner to close", once(live.owner, "exit"))) as [number | null]
   expect(code).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner that cannot publish its endpoint removes its socket directory", async () => {
@@ -618,7 +626,7 @@ test("an owner that cannot publish its endpoint removes its socket directory", a
   const state = join(root, `here-${crypto.randomUUID()}`)
   mkdirSync(await endpointIn(sockets, state))
   await expect(servedHere(sockets, state)).rejects.toThrow("EISDIR")
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner that cannot publish its endpoint leaves no staged endpoint in the state directory", async () => {
@@ -645,7 +653,7 @@ test("an owner that cannot serve leaves an endpoint it did not publish", async (
     }),
   ).rejects.toThrow("EADDRINUSE")
   expect(readFileSync(pointer, "utf8")).toBe("another owner's endpoint")
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner whose server fails to stop still removes its endpoint and its directory", async () => {
@@ -667,10 +675,14 @@ test("an owner whose server fails to stop still removes its endpoint and its dir
   })
   await expect(close()).rejects.toThrow("the server did not stop")
   expect(readdirSync(state)).toEqual([])
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
-for (const refusal of ["EOPNOTSUPP", "ENOLCK"] as const) {
+const refusals = ["EOPNOTSUPP", "ENOTSUP", "ENOLCK", "EINVAL"] as const
+for (const refusal of refusals.filter(
+  (name, index) =>
+    refusals.findIndex((other) => osConstants.errno[other] === osConstants.errno[name]) === index,
+)) {
   test(`an owner whose directory lock is refused with ${refusal} serves from a directory no sweep removes, and removes it when it closes`, async () => {
     const sockets = makeSockets()
     const live = await servedBy(
@@ -678,15 +690,15 @@ for (const refusal of ["EOPNOTSUPP", "ENOLCK"] as const) {
         faults: { CODEX_TOOL_LINK_REFUSE: String(osConstants.errno[refusal]) },
       }),
     )
-    const [unswept, ...more] = socketDirectories(sockets)
+    const [unswept, ...more] = entries(sockets)
     expect(more).toEqual([])
     expect(lockHeld(join(sockets, `${unswept}`))).toBe(false)
     expect(dirname(live.socket)).toBe(join(sockets, `${unswept}`))
     await swept(sockets)
-    expect(socketDirectories(sockets)).toEqual([`${unswept}`])
+    expect(entries(sockets)).toEqual([`${unswept}`])
     expect(await connects(live.socket)).toBe("connected")
     expect(await closed(live.owner)).toBe(0)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   })
 }
 
@@ -698,9 +710,9 @@ test("an owner whose directory lock fails with EIO does not serve, and leaves it
   await until("the owner to fail to start", () => failed.owner.exitCode !== null)
   expect(failed.owner.exitCode).not.toBe(0)
   expect(failed.output()).not.toContain("served ")
-  expect(socketDirectories(sockets)).toHaveLength(1)
+  expect(entries(sockets)).toHaveLength(1)
   await swept(sockets)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner whose every lock is refused makes no directory a sweep looks at", async () => {
@@ -714,9 +726,9 @@ test("an owner whose every lock is refused makes no directory a sweep looks at",
   refused.owner.stdin.write("\n")
   const live = await servedBy(refused)
   expect(dirname(live.socket)).toBe(made)
-  expect(socketDirectories(sockets)).toEqual([basename(made)])
+  expect(entries(sockets)).toEqual([basename(made)])
   expect(await closed(live.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner whose exclusive locks are refused while shared locks are granted makes no directory a sweep looks at", async () => {
@@ -730,9 +742,9 @@ test("an owner whose exclusive locks are refused while shared locks are granted 
   refused.owner.stdin.write("\n")
   const live = await servedBy(refused)
   expect(dirname(live.socket)).toBe(made)
-  expect(socketDirectories(sockets)).toEqual([basename(made)])
+  expect(entries(sockets)).toEqual([basename(made)])
   expect(await closed(live.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test.skipIf(readsAnything)(
@@ -748,7 +760,7 @@ test.skipIf(readsAnything)(
     } finally {
       chmodSync(sockets, 0o700)
     }
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   },
 )
 
@@ -757,9 +769,9 @@ test.skipIf(!onLinux)(
   async () => {
     const sockets = makeSockets()
     const racing = await pausedAt(sockets, "made", {
-      CODEX_TOOL_LINK_REFUSE_ONCE: String(osConstants.errno.ENOLCK),
+      CODEX_TOOL_LINK_REFUSE_FIRST: String(osConstants.errno.ENOLCK),
     })
-    const [made] = socketDirectories(sockets)
+    const [made] = entries(sockets)
     const candidate = join(sockets, `${made}`)
     const inode = statSync(candidate).ino
     const release = hold(candidate)
@@ -773,16 +785,16 @@ test.skipIf(!onLinux)(
     expect(existsSync(candidate)).toBe(false)
     expect(await connects(live.socket)).toBe("connected")
     expect(await closed(live.owner)).toBe(0)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   },
 )
 
 test("an owner refused the lock on its new directory once keeps off the live directory another owner made under that name after a sweep removed it", async () => {
   const sockets = makeSockets()
   const racing = await pausedAt(sockets, "made", {
-    CODEX_TOOL_LINK_REFUSE_ONCE: String(osConstants.errno.ENOLCK),
+    CODEX_TOOL_LINK_REFUSE_FIRST: String(osConstants.errno.ENOLCK),
   })
-  const [made] = socketDirectories(sockets)
+  const [made] = entries(sockets)
   await swept(sockets)
   expect(existsSync(join(sockets, `${made}`))).toBe(false)
   const other = await servedBy(start(sockets, { faults: { CODEX_TOOL_LINK_NAME: `${made}` } }))
@@ -792,13 +804,15 @@ test("an owner refused the lock on its new directory once keeps off the live dir
     "the refused owner to serve or end",
     () => racing.output().includes("served ") || racing.owner.exitCode !== null,
   )
-  expect(await connects(other.socket)).toBe("connected")
   const live = await servedBy(racing)
   expect(lockHeld(dirname(live.socket))).toBe(false)
+  await swept(sockets)
+  expect(await connects(other.socket)).toBe("connected")
   expect(await connects(live.socket)).toBe("connected")
   expect(await closed(live.owner)).toBe(0)
+  expect(await connects(other.socket)).toBe("connected")
   expect(await closed(other.owner)).toBe(0)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner that cannot open its new directory leaves it to the next owner's sweep", async () => {
@@ -806,22 +820,22 @@ test("an owner that cannot open its new directory leaves it to the next owner's 
   const failed = start(sockets, { faults: { CODEX_TOOL_LINK_OPEN_FAILS: "EMFILE" } })
   await until("the owner to fail to start", () => failed.owner.exitCode !== null)
   expect(failed.owner.exitCode).not.toBe(0)
-  expect(socketDirectories(sockets)).toHaveLength(1)
+  expect(entries(sockets)).toHaveLength(1)
   await swept(sockets)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an owner closed more than once removes its directory and lets go of its lock once", async () => {
   const sockets = makeSockets()
   const close = await servedHere(sockets)
-  const [name] = socketDirectories(sockets)
-  expect(socketDirectories(sockets)).toHaveLength(1)
+  const [name] = entries(sockets)
+  expect(entries(sockets)).toHaveLength(1)
   const directory = join(sockets, `${name}`)
   const fd = libc === undefined ? undefined : openSync(directory, constants.O_RDONLY)
   try {
     if (fd !== undefined) expect(libc?.flock(fd, 2 | 4)).toBe(-1)
     await Promise.all([close(), close()])
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
     if (fd !== undefined) expect(libc?.flock(fd, 2 | 4)).toBe(0)
     await close()
   } finally {
@@ -856,20 +870,18 @@ test.skipIf(readsAnything)(
   async () => {
     const sockets = makeSockets()
     for (let each = 0; each < 3; each++) await killedAt(sockets, "bound")
-    const [first, ...others] = readdirSync(sockets).filter((name) =>
-      name.startsWith("codex-envoy-"),
-    )
+    const [first, ...others] = entries(sockets)
     expect(others).toHaveLength(2)
     const refusing = join(sockets, `${first}`)
     chmodSync(refusing, 0o500)
     try {
       await swept(sockets)
-      expect(socketDirectories(sockets)).toEqual([`${first}`])
+      expect(entries(sockets)).toEqual([`${first}`])
     } finally {
       chmodSync(refusing, 0o700)
     }
     await swept(sockets)
-    expect(socketDirectories(sockets)).toEqual([])
+    expect(entries(sockets)).toEqual([])
   },
 )
 
@@ -897,12 +909,12 @@ test("a failed removal releases its lock and leaves the rest of the sweep runnin
 test("a stale directory that holds a named pipe is removed without blocking the next owner's close", async () => {
   const sockets = makeSockets()
   await killedAt(sockets, "bound")
-  const [stale] = socketDirectories(sockets)
+  const [stale] = entries(sockets)
   const pipe = join(sockets, `${stale}`, "owner.json")
   rmSync(pipe, { force: true })
   expect(spawnSync("mkfifo", [pipe]).status).toBe(0)
   await swept(sockets)
-  expect(socketDirectories(sockets)).toEqual([])
+  expect(entries(sockets)).toEqual([])
 })
 
 test("an entry named as a socket directory that is not a directory is kept, and the sweep does not block on it", async () => {

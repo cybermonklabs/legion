@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 const FALLBACK_ROOT = "/tmp";
 
@@ -7,7 +7,8 @@ const noted = new Set<string>();
 
 export function socketRoot(what: string, refusal: (root: string) => string | undefined): string {
   const refusals: string[] = [];
-  for (const root of new Set([resolve(tmpdir()), FALLBACK_ROOT])) {
+  const given = tmpdir();
+  for (const root of new Set([isAbsolute(given) ? given : resolve(given), FALLBACK_ROOT])) {
     const refused = refusal(root);
     if (refused !== undefined) {
       refusals.push(refused);
