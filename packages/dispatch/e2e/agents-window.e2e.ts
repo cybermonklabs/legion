@@ -225,9 +225,10 @@ test("the last rows stay where they are while sessions go above a reader at the 
   const page = await context.newPage();
   try {
     await openAgents(page);
-    const idle = agentGroupToggle(page, "idle");
-    await expect(idle).toHaveAccessibleName(`Idle (${COUNT})`);
+    await expect(agentGroupToggle(page, "idle")).toHaveAccessibleName(`Idle (${COUNT})`);
     const last = agentRow(page, sessionID(COUNT - 1));
+    const lastItem = page.getByRole("listitem").filter({ has: last });
+    const listed = async () => Number(await lastItem.getAttribute("aria-setsize"));
     let gone = 0;
     for (const short of [0, 100]) {
       const toEnd = () =>
@@ -240,9 +241,10 @@ test("the last rows stay where they are while sessions go above a reader at the 
       await expect.poll(toEnd).toBeLessThanOrEqual(1);
       await expect(last).toBeInViewport();
       const place = await topOf(last);
+      const before = await listed();
       gone += 3;
       await setLiveSessions(workers(gone));
-      await expect(idle).toHaveAccessibleName(`Idle (${COUNT - gone})`);
+      await expect.poll(listed).toBe(before - 3);
       await expectInPlace(last, place, `three sessions went above, ${short} px before the end`);
     }
   } finally {

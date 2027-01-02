@@ -2,6 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 import { AnchoringHold } from "../lib/native-anchoring";
 import {
   moveTheBox,
+  theBrowserPulledItBack,
   thePageShowedPartOf,
   thePagesOwnScrollCount,
   whereTheReaderIs,
