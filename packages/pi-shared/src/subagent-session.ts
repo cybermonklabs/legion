@@ -101,6 +101,15 @@ export function liveSessionCompacting(session: string): boolean {
   );
 }
 
+// A compaction that Oh My Pi writes while turns go on, as its handoff does: true until its entry
+// lands or it ends without one.
+export function liveSessionBackgroundCompacting(session: string): boolean {
+  const live = liveAgentSession(session);
+  return (
+    live !== undefined && "isBackgroundCompacting" in live && live.isBackgroundCompacting === true
+  );
+}
+
 export function subagentSessionCheck(): (context: SessionIdentityContext) => Promise<boolean> {
   let settled: boolean | undefined;
   return async (context) => {
