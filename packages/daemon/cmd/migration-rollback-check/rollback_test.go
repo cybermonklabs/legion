@@ -3287,8 +3287,10 @@ func TestTheReplayExtractsEachFileWithoutTheCallersAttributesFileOrAutocrlf(t *t
 // its info/attributes drops .go files from git archive. The check prints and refuses what it does in
 // the full repository with no attributes file, and git asks the origin for the missing blobs once,
 // not once for each blob, also when a promisor remote listed before the origin cannot serve them.
-// That remote's git error goes to the checker's stderr after a line that names the remote. The
-// checker's stderr is otherwise empty. The rows count each remote's requests by the end of the
+// That remote's git error goes to the checker's stderr after a line that names the remote and the
+// fetch's exit status; the checker keeps the last 64 KiB of a failed fetch's stderr. Two rows stand
+// a git on PATH in for the prefetch, which fails with nothing on its stderr or with more than that.
+// The checker's stderr is otherwise empty. The rows count each remote's requests by the end of the
 // git-upload-pack line in GIT_TRACE, the quoted path it serves, because the directories above that
 // path come from TMPDIR, which may hold any text.
 func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
@@ -3316,14 +3318,22 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 	setup.Run(origin, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
 	head := setup.Run(origin, "git", "rev-parse", "HEAD")
 	for _, tc := range []struct {
-		name   string
-		remote string
-		broken int
+		name        string
+		remote      string
+		broken      int
+		fetch       string
+		fetchStderr string
 	}{
 		{name: "origin"},
 		{name: "a broken promisor remote before the origin", remote: "broken", broken: 1},
 		{name: "a broken promisor remote listed twice before the origin", remote: "broken", broken: 2},
 		{name: "a broken promisor remote whose name starts with a dash before the origin", remote: "-broken", broken: 1},
+		{name: "the origin, with a blob prefetch that fails and writes nothing", fetch: "exit 1"},
+		{
+			name:        "the origin, with a blob prefetch that fails after 70000 bytes on its stderr",
+			fetch:       "head -c 70000 /dev/zero | tr '\\0' x >&2; echo the last line >&2; exit 1",
+			fetchStderr: strings.Repeat("x", 70000) + "the last line\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := fixturegit.Isolated(t, t.TempDir())
@@ -3361,6 +3371,18 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 			if n := missing(); n != 4 {
 				t.Fatalf("the partial clone lacks %d blobs of HEAD~1, want the 4 that the candidate changes", n)
 			}
+			if tc.fetch != "" {
+				realGit, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bin := t.TempDir()
+				script := "#!/bin/sh\nfor a; do\n\tif [ \"$a\" = --end-of-options ]; then\n\t\t" + tc.fetch + "\n\tfi\ndone\nexec '" + strings.ReplaceAll(realGit, "'", `'\''`) + "' \"$@\"\n"
+				if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
 			trace := filepath.Join(t.TempDir(), "trace")
 			t.Setenv("GIT_TRACE", trace)
 			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
@@ -3378,13 +3400,19 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 			if err := errors.Join(err, stderr.Close()); err != nil {
 				t.Fatal(err)
 			}
-			if tc.broken > 0 {
-				named := fmt.Sprintf("git fetch of the missing previous blobs from promisor remote %q failed:\n", tc.remote)
+			switch {
+			case tc.broken > 0:
+				named := fmt.Sprintf("git fetch of the missing previous blobs from promisor remote %q failed (exit status 128):\n", tc.remote)
 				fatal := "fatal: '" + broken + "' does not appear to be a git repository"
 				if i := strings.Index(string(written), named); i < 0 || !strings.Contains(string(written)[i:], fatal) {
 					t.Errorf("check in the partial clone wrote %q to its stderr; want %q, then the broken remote's git error, %q", written, named, fatal)
 				}
-			} else if len(written) != 0 {
+			case tc.fetch != "":
+				kept := tc.fetchStderr[max(0, len(tc.fetchStderr)-64<<10):]
+				if want := "git fetch of the missing previous blobs from promisor remote \"origin\" failed (exit status 1):\n" + kept; string(written) != want {
+					t.Errorf("check in the partial clone wrote %d bytes to its stderr, %q … %q; want the line that names the remote and the fetch's exit status, then the last %d bytes of the fetch's stderr", len(written), written[:min(len(written), 120)], written[max(0, len(written)-120):], len(kept))
+				}
+			case len(written) != 0:
 				t.Errorf("check in the partial clone wrote %q to its stderr; want nothing", written)
 			}
 			if out.String() != wantOut || gotErr != wantErr {
@@ -3412,7 +3440,7 @@ func TestAPartialCloneReadsThePreviousSourceInOneFetch(t *testing.T) {
 			if tc.broken > 0 {
 				wantAsked["broken"] = 1
 			}
-			if !maps.Equal(asked, wantAsked) {
+			if tc.fetch == "" && !maps.Equal(asked, wantAsked) {
 				t.Errorf("check in the partial clone started git-upload-pack for these remotes, this many times (in its GIT_TRACE): %v; want %v", asked, wantAsked)
 			}
 			if n := missing(); n != 0 {
