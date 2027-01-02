@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	wireissues "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -30,11 +31,7 @@ type MilestoneIssue struct {
 }
 
 // MilestoneWaitsInput replaces the milestone and visible issue waits, and visible ask waits when supplied.
-type MilestoneWaitsInput struct {
-	Milestones []string `json:"milestones" required:"true" nullable:"false"`
-	Issues     []string `json:"issues" required:"true" nullable:"false"`
-	Asks       []string `json:"asks,omitempty" nullable:"false"`
-}
+type MilestoneWaitsInput = wireissues.MilestoneWaitsInput
 
 // MilestoneWaitsRead names the visible waits and counts the issues and asks left out.
 type MilestoneWaitsRead struct {
