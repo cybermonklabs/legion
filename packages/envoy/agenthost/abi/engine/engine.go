@@ -54,17 +54,21 @@ type SessionRef struct {
 
 type OpenParams struct {
 	SessionRef
-	ProtocolMajor int      `json:"protocolMajor"`
-	Dir           string   `json:"dir"`
-	Title         string   `json:"title,omitempty"`
-	SeenEventIDs  []string `json:"seenEventIds,omitempty"`
+	ProtocolMajor int          `json:"protocolMajor"`
+	Dir           string       `json:"dir"`
+	Title         string       `json:"title,omitempty"`
+	SeenEventIDs  []string     `json:"seenEventIds,omitempty"`
+	Sources       []abi.Source `json:"sources,omitzero"`
+	Capabilities  []string     `json:"capabilities,omitzero"`
 }
 
 type RebindParams struct {
 	SessionRef
-	Dir          string   `json:"dir"`
-	Title        string   `json:"title,omitempty"`
-	SeenEventIDs []string `json:"seenEventIds,omitempty"`
+	Dir          string       `json:"dir"`
+	Title        string       `json:"title,omitempty"`
+	SeenEventIDs []string     `json:"seenEventIds,omitempty"`
+	Sources      []abi.Source `json:"sources,omitzero"`
+	Capabilities []string     `json:"capabilities,omitzero"`
 }
 
 type OpenResult struct {

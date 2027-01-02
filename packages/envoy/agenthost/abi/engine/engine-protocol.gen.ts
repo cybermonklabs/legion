@@ -59,9 +59,9 @@ export function decodeMessage(value: unknown): Message | undefined {
   return isMessage(value) ? value : undefined
 }
 
-export type OpenParams = { readonly "sessionId": string; readonly "generation": Generation; readonly "protocolMajor": number; readonly "dir": string; readonly "title"?: string; readonly "seenEventIds"?: ReadonlyArray<string> }
+export type OpenParams = { readonly "sessionId": string; readonly "generation": Generation; readonly "protocolMajor": number; readonly "dir": string; readonly "title"?: string; readonly "seenEventIds"?: ReadonlyArray<string>; readonly "sources"?: ReadonlyArray<Source>; readonly "capabilities"?: ReadonlyArray<string> }
 function isOpenParams(value: unknown): value is OpenParams {
-  return (isObject(value) && Object.hasOwn(value, "sessionId") && typeof value["sessionId"] === "string" && Object.hasOwn(value, "generation") && isGeneration(value["generation"]) && Object.hasOwn(value, "protocolMajor") && Number.isSafeInteger(value["protocolMajor"]) && Object.hasOwn(value, "dir") && typeof value["dir"] === "string" && (!Object.hasOwn(value, "title") || typeof value["title"] === "string") && (!Object.hasOwn(value, "seenEventIds") || (Array.isArray(value["seenEventIds"]) && value["seenEventIds"].every((item: unknown) => typeof item === "string"))))
+  return (isObject(value) && Object.hasOwn(value, "sessionId") && typeof value["sessionId"] === "string" && Object.hasOwn(value, "generation") && isGeneration(value["generation"]) && Object.hasOwn(value, "protocolMajor") && Number.isSafeInteger(value["protocolMajor"]) && Object.hasOwn(value, "dir") && typeof value["dir"] === "string" && (!Object.hasOwn(value, "title") || typeof value["title"] === "string") && (!Object.hasOwn(value, "seenEventIds") || (Array.isArray(value["seenEventIds"]) && value["seenEventIds"].every((item: unknown) => typeof item === "string"))) && (!Object.hasOwn(value, "sources") || (Array.isArray(value["sources"]) && value["sources"].every((item: unknown) => isSource(item)))) && (!Object.hasOwn(value, "capabilities") || (Array.isArray(value["capabilities"]) && value["capabilities"].every((item: unknown) => typeof item === "string"))))
 }
 export function decodeOpenParams(value: unknown): OpenParams | undefined {
   return isOpenParams(value) ? value : undefined
@@ -75,9 +75,9 @@ export function decodeOpenResult(value: unknown): OpenResult | undefined {
   return isOpenResult(value) ? value : undefined
 }
 
-export type RebindParams = { readonly "sessionId": string; readonly "generation": Generation; readonly "dir": string; readonly "title"?: string; readonly "seenEventIds"?: ReadonlyArray<string> }
+export type RebindParams = { readonly "sessionId": string; readonly "generation": Generation; readonly "dir": string; readonly "title"?: string; readonly "seenEventIds"?: ReadonlyArray<string>; readonly "sources"?: ReadonlyArray<Source>; readonly "capabilities"?: ReadonlyArray<string> }
 function isRebindParams(value: unknown): value is RebindParams {
-  return (isObject(value) && Object.hasOwn(value, "sessionId") && typeof value["sessionId"] === "string" && Object.hasOwn(value, "generation") && isGeneration(value["generation"]) && Object.hasOwn(value, "dir") && typeof value["dir"] === "string" && (!Object.hasOwn(value, "title") || typeof value["title"] === "string") && (!Object.hasOwn(value, "seenEventIds") || (Array.isArray(value["seenEventIds"]) && value["seenEventIds"].every((item: unknown) => typeof item === "string"))))
+  return (isObject(value) && Object.hasOwn(value, "sessionId") && typeof value["sessionId"] === "string" && Object.hasOwn(value, "generation") && isGeneration(value["generation"]) && Object.hasOwn(value, "dir") && typeof value["dir"] === "string" && (!Object.hasOwn(value, "title") || typeof value["title"] === "string") && (!Object.hasOwn(value, "seenEventIds") || (Array.isArray(value["seenEventIds"]) && value["seenEventIds"].every((item: unknown) => typeof item === "string"))) && (!Object.hasOwn(value, "sources") || (Array.isArray(value["sources"]) && value["sources"].every((item: unknown) => isSource(item)))) && (!Object.hasOwn(value, "capabilities") || (Array.isArray(value["capabilities"]) && value["capabilities"].every((item: unknown) => typeof item === "string"))))
 }
 export function decodeRebindParams(value: unknown): RebindParams | undefined {
   return isRebindParams(value) ? value : undefined
@@ -89,6 +89,14 @@ function isSessionRef(value: unknown): value is SessionRef {
 }
 export function decodeSessionRef(value: unknown): SessionRef | undefined {
   return isSessionRef(value) ? value : undefined
+}
+
+export type Source = { readonly "kind": string; readonly "sessions"?: ReadonlyArray<string> }
+function isSource(value: unknown): value is Source {
+  return (isObject(value) && Object.hasOwn(value, "kind") && typeof value["kind"] === "string" && (!Object.hasOwn(value, "sessions") || (Array.isArray(value["sessions"]) && value["sessions"].every((item: unknown) => typeof item === "string"))))
+}
+export function decodeSource(value: unknown): Source | undefined {
+  return isSource(value) ? value : undefined
 }
 
 export type WithdrawParams = { readonly "sessionId": string; readonly "generation": Generation; readonly "frameId": string; readonly "why": string }
