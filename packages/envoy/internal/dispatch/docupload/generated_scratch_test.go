@@ -257,6 +257,9 @@ func compared(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocument,
 		return "whole: " + got.Why, ""
 	}
 	kind = "parts"
+	if got.Why != "" {
+		kind = "stored blocks beside the whole: " + got.Why
+	}
 	for _, change := range got.Changes {
 		if change.Inside != nil {
 			kind = "parts inside a block"

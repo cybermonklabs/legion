@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -217,6 +218,96 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	}
 	if got, err := made(t, codec, stored, reading); err != nil || got.Markdown != text {
 		t.Errorf("the text put together is not the uploaded text (%v)", err)
+	}
+}
+
+func TestAPartThatNamesAFootnoteHasTheFootnotesOfTheDocument(t *testing.T) {
+	t.Parallel()
+	stored := storedText(t, "Before.\n\na_b see[^note] end\n\n[^note]: The note.\n\n[^other]: The other one.\n")
+	for upload, want := range map[string][]string{"a_b see[^note] the end": {"note", "other"}, "a_b see the end": nil} {
+		codec := &counted{Codec: doctext.Go()}
+		reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(stored.Markdown, "a_b see[^note] end", upload, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reading.Whole != nil || len(codec.pieces) != 2 || !codec.pieces[0].WriteBack || !slices.Equal(codec.pieces[0].Footnotes, want) {
+			t.Errorf("%q is read with %+v (the whole text: %q), want the footnotes %q", upload, codec.pieces, reading.Why, want)
+		}
+	}
+}
+
+func withBackslashes(t *testing.T, document *pmdoc.RenderedDocument, signs string) *pmdoc.RenderedDocument {
+	t.Helper()
+	moved := func(at int) int {
+		for _, sign := range signs {
+			at += strings.Count(document.Markdown[:at], string(sign))
+		}
+		return at
+	}
+	var text strings.Builder
+	for _, char := range document.Markdown {
+		if strings.ContainsRune(signs, char) {
+			text.WriteByte('\\')
+		}
+		text.WriteRune(char)
+	}
+	var starts []int
+	for _, block := range document.Layout.Blocks() {
+		starts = append(starts, moved(block.From))
+	}
+	offsets := slices.Clone(document.Offsets)
+	for index := range offsets {
+		offsets[index].From, offsets[index].To = moved(offsets[index].From), moved(offsets[index].To)
+	}
+	readings, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: text.String(), Source: doctext.Stored, Place: doctext.Whole}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spelled, ok := pmdoc.LayoutOf(document.Schema, text.String(), document.Tree.Children, starts, offsets, pmdoc.TextCounts(readings[0].Counts))
+	if !ok {
+		t.Fatalf("no layout of %q", text.String())
+	}
+	return spelled
+}
+
+func TestAnUploadWithOtherBackslashesKeepsTheStoredText(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("The word foo_bar and a box [x] stand in it. ", 400) + "End."
+	for _, test := range []struct{ name, text, old, new string }{
+		{"a short paragraph", "Before.\n\nThe word foo_bar and a box [x] stand in it.\n\nAfter.\n", "After", "Later"},
+		{"a long paragraph", "Before.\n\n" + long + "\n\nAfter.\n", "After", "Later"},
+		{"a list", "Before.\n\n- one foo_bar\n- two [x]\n\nAfter.\n", "After", "Later"},
+		{"a child of a typed block", ":::callout{#c1 kind=\"note\" title=\"\"}\nA foo_bar stands here.\n\n" + long + "\n\nLast.\n:::\n\nAfter.\n", "Last", "Final"},
+		{"a row", "| a | b |\n| --- | --- |\n| a foo_bar | a box [x] |\n| last | one |\n\n" + long + "\n", "last", "final"},
+	} {
+		for _, text := range []string{test.text, strings.Replace(test.text, test.old, test.new, 1)} {
+			t.Run(fmt.Sprintf("%s, with a change beside it: %t", test.name, text != test.text), func(t *testing.T) {
+				t.Parallel()
+				bare := storedText(t, test.text)
+				escaped := withBackslashes(t, bare, "_[]")
+				stored, err := pmdoc.Parse(escaped.Markdown)
+				if err != nil || !stored.Equal(bare.Tree) {
+					t.Fatalf("the two texts read otherwise (%v)", err)
+				}
+				for _, way := range []struct {
+					name          string
+					stored        *pmdoc.RenderedDocument
+					upload, wants string
+				}{
+					{"without backslashes", escaped, text, strings.Replace(escaped.Markdown, test.old, test.new, strings.Count(text, test.new))},
+					{"with backslashes", bare, strings.Replace(escaped.Markdown, test.old, test.new, strings.Count(text, test.new)), text},
+				} {
+					reading, err := docupload.Read(t.Context(), doctext.Go(), way.stored, way.upload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := made(t, doctext.Go(), way.stored, reading)
+					if err != nil || got.Markdown != way.wants {
+						t.Errorf("an upload %s stores (%v, whole text: %q)\n%.1500s\nwant\n%.1500s", way.name, err, reading.Why, got.Markdown, way.wants)
+					}
+				}
+			})
+		}
 	}
 }
 

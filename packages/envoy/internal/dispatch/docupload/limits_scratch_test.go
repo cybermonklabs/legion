@@ -324,7 +324,7 @@ func uploadOnce(t *testing.T, codec doctext.Codec, stored *pmdoc.RenderedDocumen
 		t.Error(err)
 		return "", "no text"
 	}
-	if reading.Whole != nil {
+	if reading.Why != "" {
 		return rendered.Markdown, "whole: " + reading.Why
 	}
 	return rendered.Markdown, fmt.Sprintf("%d changes", len(document.Changes))

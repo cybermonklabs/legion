@@ -259,7 +259,7 @@ export class EngineHost {
 
   #writtenLines(paragraphs: readonly ProseMirrorNode[]): string[] {
     const write = () => this.write(this.#docOf(paragraphs));
-    return this.#writing.withEveryEscape(write).markdown.split("\n\n");
+    return this.#writing.withEscapes("every", write).markdown.split("\n\n");
   }
 
   editBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {
