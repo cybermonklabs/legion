@@ -1270,6 +1270,15 @@ export function subscribersIn(list: SubscriberList | undefined): readonly Subscr
   return list?.rows ?? NO_SUBSCRIBERS;
 }
 
+interface Heard {
+  readonly last_seen: number;
+  readonly session_id: string;
+}
+
+function newestHeartbeatFirst(left: Heard, right: Heard): number {
+  return right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1);
+}
+
 async function everySubscriber(
   readPage: (query: {
     limit: number;
@@ -1281,12 +1290,7 @@ async function everySubscriber(
     (page) => readPage({ ...page, sort: "session_id" }),
     (row) => row.session_id
   );
-  return {
-    rows: rows.sort(
-      (left, right) =>
-        right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
-    ),
-  };
+  return { rows: rows.sort(newestHeartbeatFirst) };
 }
 
 export class DispatchApiClient {
@@ -2070,8 +2074,12 @@ export class DispatchApiClient {
     return this.send(askHandOnRequest(id, askedOf), bounds);
   }
 
-  listAgents() {
-    return this.read("/api/v1/agents", {});
+  async listAgents(): Promise<Agent[]> {
+    const rows = await everyListRow(
+      (page) => this.read("/api/v2/agents", {}, { ...page, sort: "session_id" }),
+      (row) => row.session_id
+    );
+    return rows.sort(newestHeartbeatFirst);
   }
 
   async listAgentStates(

@@ -31,7 +31,7 @@ new file mode 100644
 +    idle = undefined;
 +    if (read || inFlight > 0 || !drawn()) return;
 +    read = true;
-+    void realFetch("/api/v1/agents").catch(() => undefined);
++    void realFetch("/api/v2/agents").catch(() => undefined);
 +  }, 1_000);
 +};
 +const interceptFetch = (...args: Parameters<typeof fetch>) => {
