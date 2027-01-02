@@ -595,8 +595,21 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		if err != nil {
 			return err
 		}
+		stopped := map[string]bool{}
+		for _, key := range keys {
+			if _, read := stopped[key]; read {
+				continue
+			}
+			if stopped[key], err = record.PodTriesStopped(ctx, tx, key); err != nil {
+				return err
+			}
+		}
 		for _, c := range stop {
 			if c.Issue == "" {
+				continue
+			}
+			if stopped[c.Issue] {
+				forecast.leaves[c.Token] = true
 				continue
 			}
 			issue, ok := issues[c.Issue]
@@ -638,16 +651,9 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, root := range roots {
-		stopped, err := store.ReadOnly(ctx, r.pool, "read whether the tries to start the pod of a released root stopped",
-			func(ctx context.Context, tx pgx.Tx) (bool, error) {
-				return record.PodTriesStopped(ctx, tx, root.issue.Key)
-			})
-		var unknown string
-		if err == nil && !stopped {
-			unknown, err = r.taskImportHoldsStart(ctx, root.issue, token)
-		}
+		unknown, err := r.taskImportHoldsStart(ctx, root.issue, token)
 		starts := false
-		if err == nil && !stopped && unknown == "" {
+		if err == nil && unknown == "" {
 			starts, unknown, err = r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
 		}
 		if err != nil {
