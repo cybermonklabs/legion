@@ -182,7 +182,6 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{attemptSendsReleasePass, "dispatch: copy the places in the queue to their attempts"},
 			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{movedPostWritersReleasePass, "dispatch: give comments what the messages that they were made from say about their writers"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
