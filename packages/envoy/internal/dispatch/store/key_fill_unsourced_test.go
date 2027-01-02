@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var itemClaimTablesOfTheCatalog = []string{"delivery_pull_requests", "pull_request_heads", "pull_request_items"}
+var itemClaimTablesOfTheCatalog = []string{"pull_request_heads", "pull_request_items"}
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
@@ -171,13 +171,11 @@ func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
 // a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies, and of
 // a table with rows of several kinds those whose own kind is Late. A link or a tuple without its source is closed to each
 // reader who does not see every project, and keeps that mark until its next write
-// (TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere). A logged change of a run is written by a trigger of that run, so
-// it has no mark of its own: without the run it still asks for the source rule.
+// (TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere).
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, `create schema kept`)
-	changeRow(t, catalog.database, `alter table delivery_runs disable trigger delivery_runs_changed`)
 	isClosed := func(rows catalogRows) bool {
 		return rows.closed || strings.Contains(rows.keys, `"`+EveryProjectTarget+`"`)
 	}
@@ -230,15 +228,6 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 			if want, independent := own[name]; independent {
 				if rows != want {
 					t.Errorf("%s of %s without its sources %v gives %+v, want %+v", way, name, sources, rows, want)
-				}
-			} else if name == "delivery_changes" {
-				var asks bool
-				if err := tx.QueryRow(t.Context(), `select coalesce(bool_and(source_rule_required), false) from public.delivery_changes`).Scan(&asks); err != nil {
-					t.Fatal(err)
-				}
-				if !rows.complete || !asks {
-					t.Errorf("%s of %s without its sources %v gives complete=%t %s, want each row complete under the source rule",
-						way, name, sources, rows.complete, rows.keys)
 				}
 			} else if !rows.complete || !isClosed(rows) && rows.keys != before.keys {
 				t.Errorf("%s of %s without its sources %v gives complete=%t closed=%t %s, want it complete and closed, or as it was: %s",

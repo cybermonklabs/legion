@@ -32,7 +32,7 @@ type RowSecurityMetadata struct {
 }
 
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
-// table. A TargetOnly table and a table beside one have no policy.
+// table. A TargetOnly table has no policy.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
@@ -57,7 +57,7 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		Columns: RowSecurityColumns(classes, table),
 		Source:  entry.Source,
 	}
-	if !classes.hasNoPolicy(table) {
+	if !entry.TargetOnly {
 		policies, err := rowSecurityPolicies(classes, table)
 		if err != nil {
 			return RowSecurityMetadata{}, err

@@ -671,8 +671,8 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if err := lockUnfoundItemSources(ctx, tx, []string{head.Repo}, []int{head.Number}, head.itemSources()); err != nil {
 		return headWritten{}, err
 	}
-	if err := lockHeadCommits(ctx, tx, head); err != nil {
-		return headWritten{}, fmt.Errorf("lock the commits of %s#%d: %w", head.Repo, head.Number, err)
+	if err := lockHeadNumber(ctx, tx, head.Repo, head.Number); err != nil {
+		return headWritten{}, fmt.Errorf("lock the number of %s#%d: %w", head.Repo, head.Number, err)
 	}
 	if !stored && head.attributionCheck != nil {
 		credited, uncredited := head.attributionRules()
@@ -813,9 +813,6 @@ func (h PullRequestHead) itemSources() itemSources {
 	}
 	if h.itemEvidence != nil {
 		sources = sources.with(h.itemEvidence.inputs)
-	}
-	if h.windowClaimKey != "" {
-		sources.keys = append(sources.keys, h.windowClaimKey)
 	}
 	return sources
 }

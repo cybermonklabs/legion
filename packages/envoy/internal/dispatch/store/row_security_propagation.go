@@ -40,12 +40,6 @@ func (l RowSecurityList) lockAbove(changed, target, row, on string) (string, err
 	return fmt.Sprintf("if %s then\n  perform 1 from public.%s p, (select (%s).*) t where %s order by %s for update of p;\nend if;\n", changed, target, row, on, order), err
 }
 
-func lockGroupsFromTheFront(changed, group, other, row, on string) string {
-	reached := fmt.Sprintf("(select %[1]s.repo, %[1]s.head_sha from public.merge_window_merge_groups %[1]s, (select (%[2]s).*) %[3]s where %[4]s)", group, row, other, on)
-	return fmt.Sprintf("if %s then\n  perform 1 from %s c join public.merge_window_merge_groups %[3]s using (repo, head_sha) order by c.place, %[3]s.repo, %[3]s.head_sha for update of %[3]s;\nend if;\n",
-		changed, MergeGroupsFromTheFront(reached), group)
-}
-
 func (l RowSecurityList) lockUpper(changed, child, row, on, upper, changesOn string) (string, error) {
 	order, err := l.propagationOrder(upper, "p")
 	return fmt.Sprintf("if %s then\n  perform 1 from (select t.* from public.%s t, (select (%s).*) p where %s) t, public.%s p where %s order by %s for no key update of p;\nend if;\n", changed, child, row, on, upper, changesOn, order), err
@@ -103,14 +97,9 @@ func (l RowSecurityList) propagationWrite(step propagationStep, changed, row str
 	var taken string
 	var err error
 	if l[step.table].OrdersRestamp || slices.ContainsFunc(installed, func(child string) bool { return len(l.passesTo(step.table, child)) != 0 }) {
-		switch groups := step.table == "merge_window_merge_groups"; {
-		case groups && step.above:
-			taken = lockGroupsFromTheFront(changed, "p", "t", row, step.on)
-		case groups && step.edges[0].Table != step.table:
-			taken = lockGroupsFromTheFront(changed, "t", "p", row, step.on)
-		case step.above:
+		if step.above {
 			taken, err = l.lockAbove(changed, step.table, row, step.on)
-		default:
+		} else {
 			taken, err = l.lockBelow(changed, step.table, row, step.on)
 		}
 	}

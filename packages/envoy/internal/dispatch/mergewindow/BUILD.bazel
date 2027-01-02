@@ -95,8 +95,6 @@ go_test(
         "fact_wait_test.go",
         "github_inputs_test.go",
         "head_checks_test.go",
-        "head_lock_crossing_test.go",
-        "head_lock_export_test.go",
         "head_title_test.go",
         "information_test.go",
         "issue_key_answer_test.go",
@@ -201,9 +199,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

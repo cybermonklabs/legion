@@ -76,71 +76,18 @@ func TestAnItemSettleAndTheCIOfItsCommitDoNotDeadlock(t *testing.T) {
 
 			requireItemMarksSettled(t, rig)
 			var conclusion string
-			var targets []string
+			var issues []string
 			var claims int
-			if err := rig.pool.QueryRow(rig.ctx, `select conclusion, target_project_keys,
+			if err := rig.pool.QueryRow(rig.ctx, `select conclusion, (select item_claim_issue_keys from pull_request_items where repo = $2 and number = $3),
 					(select count(*) from applied_deliveries where delivery_id = 'settle-completed')
-				from ci_check_runs where check_run_id = $1`, int64(runID)).Scan(&conclusion, &targets, &claims); err != nil {
+				from ci_check_runs where check_run_id = $1`, int64(runID), repo, number).Scan(&conclusion, &issues, &claims); err != nil {
 				t.Fatalf("read what the crossing committed: %v", err)
 			}
 			if conclusion != "success" || claims != 1 {
 				t.Errorf("the check run concluded %q under %d claims, want success under one", conclusion, claims)
 			}
-			if !slices.Contains(targets, "HIDE") {
-				t.Errorf("the check run is of the projects %v, want the linked issue's HIDE among them", targets)
-			}
-		})
-	}
-}
-
-func TestAnItemSettleAndARunOfItsPullRequestDoNotDeadlock(t *testing.T) {
-	t.Parallel()
-	const (
-		number         = 149
-		stored, arrive = int64(number), int64(1149)
-	)
-	for _, tc := range []struct {
-		name   string
-		headed bool
-	}{
-		{name: "a delivery with its head", headed: true},
-		{name: "a delivery without a head"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newItemProtectionRig(t)
-			if tc.headed {
-				if err := UpsertPullRequestHead(rig.ctx, rig.pool, nil, unattributedHead(gadgetsRepo, number)); err != nil {
-					t.Fatalf("seed the head: %v", err)
-				}
-			}
-			if _, err := rig.pool.Exec(rig.ctx, `insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, partial)
-				values ($1, $2, 'the work', $3, 'octocat', $4, $5, false)`, gadgetsRepo, number,
-				fmt.Sprintf("https://github.com/%s/pull/%d", gadgetsRepo, number), firstSourceMerged.Add(-time.Hour), firstSourceMerged); err != nil {
-				t.Fatalf("seed the delivery: %v", err)
-			}
-			rig.recordRun(t, number)
-			if err := settleItemMarks(rig.ctx, rig.pool); err != nil {
-				t.Fatalf("settle the seeded item: %v", err)
-			}
-			rig.link(t, hiddenIssue, fmt.Sprintf("https://github.com/%s/pull/%d", gadgetsRepo, number))
-
-			ctx := testwait.Context(t)
-			holder := holdOneRow(t, ctx, rig.pool, `select 1 from delivery_runs where repo = $1 and run_id = $2`, gadgetsRepo, stored)
-			crossWithAnArrivingRun(t, ctx, rig, number, arrive, holder, crossingWriter{name: "the item settle", run: settleItemMarks})
-
-			requireItemMarksSettled(t, rig)
-			var claimed bool
-			var reached int
-			if err := rig.pool.QueryRow(rig.ctx, `select
-					(select $3 = any(item_claim_issue_keys) from pull_request_items where repo = $1 and number = $2)
-						and (select $3 = any(item_claim_issue_keys) from delivery_pull_requests where repo = $1 and number = $2),
-					(select count(*) from delivery_runs where repo = $1 and run_id in ($4, $5) and 'HIDE' = any(target_project_keys))`,
-				gadgetsRepo, number, hiddenIssue, stored, arrive).Scan(&claimed, &reached); err != nil {
-				t.Fatalf("read what the crossing committed: %v", err)
-			}
-			if !claimed || reached != 2 {
-				t.Errorf("the item and its delivery claim %s: %t, and %d of its two runs are of HIDE, want both claims and both runs", hiddenIssue, claimed, reached)
+			if !slices.Contains(issues, hiddenIssue) {
+				t.Errorf("the pull request is claimed by %v, want the linked %s among them", issues, hiddenIssue)
 			}
 		})
 	}
@@ -208,13 +155,13 @@ func TestAWriteOfADeliveryAndARunOfItsPullRequestDoNotDeadlock(t *testing.T) {
 				return tc.write(ctx, rig, pool)
 			}})
 
-			var agree int
+			var runs int
 			if err := rig.pool.QueryRow(rig.ctx, `select count(*) from delivery_runs r join pull_request_items i on i.repo = r.repo and i.number = r.pr_number
-				where r.repo = $1 and r.run_id in ($2, $3) and r.target_project_keys = i.target_project_keys`, gadgetsRepo, stored, arrive).Scan(&agree); err != nil {
+				where r.repo = $1 and r.run_id in ($2, $3)`, gadgetsRepo, stored, arrive).Scan(&runs); err != nil {
 				t.Fatalf("read what the crossing committed: %v", err)
 			}
-			if agree != 2 {
-				t.Errorf("%d of the pull request's two runs are of its item's projects, want both", agree)
+			if runs != 2 {
+				t.Errorf("%d of the pull request's two runs are stored beside its item, want both", runs)
 			}
 		})
 	}
@@ -277,13 +224,13 @@ func TestAWriteOfADeliveryAndAnUpdateOfItsRunDoNotDeadlock(t *testing.T) {
 			requireNotDeadlocked(t, "the delivery's write", writeErr)
 
 			var followed bool
-			if err := rig.pool.QueryRow(rig.ctx, `select r.target_project_keys = i.target_project_keys and i.item_claim_issue_keys = array[$3::text]
+			if err := rig.pool.QueryRow(rig.ctx, `select r.conclusion = 'success' and i.item_claim_issue_keys = array[$3::text]
 				from delivery_runs r, pull_request_items i where r.repo = $1 and r.run_id = $2 and i.repo = $1 and i.number = $2`,
 				gadgetsRepo, number, rig.own).Scan(&followed); err != nil {
 				t.Fatalf("read what the crossing committed: %v", err)
 			}
 			if !followed {
-				t.Errorf("the run does not follow its pull request to %s", rig.own)
+				t.Errorf("the run is not completed, or its pull request is not claimed by %s alone", rig.own)
 			}
 		})
 	}

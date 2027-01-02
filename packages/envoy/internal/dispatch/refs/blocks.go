@@ -586,7 +586,6 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		if len(beside.Nodes) > 0 || len(beside.Tuples) > 0 {
 			indexing.stated = graphstore.PlanUncaused(beside.Nodes, nil)
 			indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
-			indexing.stated.SourceLocks.Append(beside.SourceLocks)
 		}
 		return indexing, nil
 	}
@@ -628,7 +627,6 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
-	indexing.stated.SourceLocks.Append(beside.SourceLocks)
 	indexing.numberHeld(texts.held)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
 	return indexing, nil
@@ -1037,16 +1035,6 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
-	var inputs store.GraphSourceLockInputs
-	if err := b.stated.AppendSourceLocks(&inputs, batch.Run()); err != nil {
-		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
-		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	store.QueueGraphSourceLocks(batch, inputs)
 	artifactID, version := b.artifactID, b.version
 	if !b.part {
 		b.queueStand(batch)

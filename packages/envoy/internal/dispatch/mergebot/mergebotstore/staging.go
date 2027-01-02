@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -211,13 +210,6 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	if len(mergebot.EligibleAfterStagingHolds(staging.Members, staging.BaseSHA, holds)) != len(staging.Members) {
 		return false, nil
 	}
-	named := numbersOf(members)
-	for _, d := range drops {
-		named = append(named, d.Member.Number)
-	}
-	if err := store.LockItemsOfRows(ctx, tx, store.PullRequestsOf(staging.Repo, named...)); err != nil {
-		return false, err
-	}
 	if landed, err := landedHeads(ctx, tx, staging.Repo, staging.Members); err != nil || len(landed) > 0 {
 		return false, err
 	}
@@ -258,15 +250,12 @@ func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Stag
 
 // transition locks the parent before checking the newest push and its run. Every
 // staging writer takes this lock, so a stale pod cannot change a later state.
-func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error), commits ...string) (bool, error) {
+func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockItemsOfStaging(ctx, tx, repo, id, commits...); err != nil {
-		return false, err
-	}
 	var ended *time.Time
 	err = tx.QueryRow(ctx, `select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update`, repo, id).Scan(&ended)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -305,7 +294,7 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 	return s.transition(ctx, repo, id, 0, 0, func(tx pgx.Tx) (bool, error) {
 		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5 where repo=$1 and id=$2 and sha is null`, repo, id, sha, tree, commits)
 		return tag.RowsAffected() == 1, err
-	}, sha)
+	})
 }
 
 // IntendPush records the intent of push n of staging id, numbered from 1 and the one after the

@@ -382,8 +382,6 @@ func unstoredSources(tables []string) []unstoredSource {
 					source.reason = heldByKey
 				case "user_threads.project_key":
 					source.reason = storedFirst
-				case "merge_bot_staging_left.issue_key":
-					source.reason = "a departure keeps the issue of its stored member rank, which the merge window reads from the issue"
 				}
 			}
 		}
@@ -514,7 +512,7 @@ func (s *sourceTrial) store(ctx context.Context, db pgx.Tx, row tableRow) (strin
 func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (trialReading, error) {
 	class := RowSecurityClasses[table]
 	complete := sourceRuleKeyCheck(class)
-	if !slices.Contains(itemClaimTables, table) {
+	if class.Class != RowSecurityServer {
 		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
 		if err != nil {
 			return trialReading{}, err

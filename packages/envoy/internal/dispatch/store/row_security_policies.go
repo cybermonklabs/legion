@@ -114,16 +114,9 @@ func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	return classes.tableMigrations(contentPolicies, policies)
 }
 
-func (l RowSecurityList) hasNoPolicy(name string) bool {
-	if l[name].Class == RowSecurityBeside {
-		name = l[name].Beside.Table
-	}
-	return l[name].TargetOnly
-}
-
 func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
-	if classes.hasNoPolicy(name) {
+	if table.TargetOnly {
 		return "", nil
 	}
 	relation := pgx.Identifier{"public", name}.Sanitize()

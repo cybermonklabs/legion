@@ -225,7 +225,7 @@ func newSessionRecord(t *testing.T, ctx context.Context) sessionRecord {
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Body: "for one session"}},
 	})
-	created.Payload = map[string]any{"id": comment}
+	created.Payload = model.CommentEventPayload{Comment: model.Comment{ID: comment}}
 	mark := appendEvent(t, database, broker, model.Event{
 		Type: "user_agent_state.updated", Actor: alice,
 		Payload: model.UserAgentStateEventPayload{Login: "alice", SessionID: reachedSession},
@@ -250,7 +250,7 @@ func (r sessionRecord) record(ctx context.Context) <-chan error {
 func (r sessionRecord) requirePublished(t *testing.T, ctx context.Context) {
 	t.Helper()
 	var left int
-	if err := r.database.Pool.QueryRow(ctx, `select count(*) from events where published_at is null and id = any($1::bigint[])`,
+	if err := r.database.Pool.QueryRow(ctx, `select count(*) from event_delivery where published_at is null and id = any($1::bigint[])`,
 		[]int64{r.outcomes[0].id, r.outcomes[1].id}).Scan(&left); err != nil {
 		t.Fatalf("read the batch's events: %v", err)
 	}

@@ -29,11 +29,10 @@ var unsafeWithReason = map[string]string{
 	"document_version_words(text)":                                 "it calls search_vector(text,text), which is not parallel safe",
 	"document_version_words_may_wait()":                            "only the background step of the search words asks it, once in a read of one row",
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])": "it takes ordered key share locks and advisory locks",
-	"dispatch_lock_graph_inputs(text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])": "" +
-		"it takes ordered key share locks and advisory locks",
-	"search_texts_copied(text,text,timestamp with time zone,text,vector,bigint)":            "its own statement runs with parallel workers, which PostgreSQL starts for no statement inside a worker",
-	"merge_bot_record_first_readiness(text,uuid,uuid,timestamp with time zone,jsonb,jsonb)": "it inserts and updates rows of merge_bot_first_readiness",
-	"merge_bot_repair_first_readiness(text,uuid[])":                                         "it updates and deletes rows of merge_bot_first_readiness",
+	"dispatch_lock_graph_inputs(text[],text[],text[],text[],text[],text[],text[],text[],uuid[],text[],text[])": "it takes ordered key share locks and advisory locks",
+	"search_texts_copied(text,text,timestamp with time zone,text,vector,bigint)":                               "its own statement runs with parallel workers, which PostgreSQL starts for no statement inside a worker",
+	"merge_bot_record_first_readiness(text,uuid,uuid,timestamp with time zone,jsonb,jsonb)":                    "it inserts and updates rows of merge_bot_first_readiness",
+	"merge_bot_repair_first_readiness(text,uuid[])":                                                            "it updates and deletes rows of merge_bot_first_readiness",
 }
 
 func unsafeReasons(t *testing.T) map[string]string {

@@ -80,17 +80,29 @@ func readRepeatKeys(ctx context.Context, q store.Queryer) (keys repeatKeys, err 
 }
 
 type statedAtOnce struct {
-	file, sql string
-	params    []any
-	facts     int
+	file, sql     string
+	params, older []any
+	facts         int
 }
 
-func statedAt(event int64) (statedAtOnce, error) {
+// sourceLockParams are the leading parameters of a statement of this build that name the rows whose keys it locks.
+const sourceLockParams = 8
+
+func statedAt(ctx context.Context, event int64) (statedAtOnce, error) {
 	at, who := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "repeats"}
 	id := fmt.Sprintf("repeat-%d", event)
 	arms := func(file string, facts int, tuples []graphstore.Tuple, claims []graphstore.Claim, conditional graphstore.ConditionalTuples) (statedAtOnce, error) {
-		written, params, err := graphstore.WriteArmsWhere(1, nil, tuples, claims, conditional)
-		return statedAtOnce{file: file, sql: "with " + written + "\nselect 1", params: params, facts: facts}, err
+		written, params, err := graphstore.WriteArmsWhere(ctx, 1, nil, tuples, claims, conditional)
+		if err != nil {
+			return statedAtOnce{}, err
+		}
+		_, unclaimed, err := graphstore.WriteArmsWhere(ctx, 1, nil, tuples, nil, conditional)
+		if err != nil {
+			return statedAtOnce{}, err
+		}
+		stated, claimed := params[sourceLockParams:], len(params)-len(unclaimed)
+		return statedAtOnce{file: file, sql: "with " + written + "\nselect 1", params: params,
+			older: slices.Concat(stated[claimed:], stated[:claimed]), facts: facts}, nil
 	}
 	link := func(kind graphstore.LinkKind) graphstore.Tuple {
 		return graphstore.Tuple{FromKind: "ab", FromID: id, Kind: kind, ToKind: "gh", ToID: "ij", At: at, Who: who, SourceEvent: event, Asserted: true}
@@ -119,7 +131,7 @@ func statedAt(event int64) (statedAtOnce, error) {
 		if err := graphstore.QueueFrameTuple(&batch, frame); err != nil {
 			return statedAtOnce{}, err
 		}
-		return statedAtOnce{file: "frame.sql", sql: batch.QueuedQueries[0].SQL, params: batch.QueuedQueries[0].Arguments, facts: 1}, nil
+		return statedAtOnce{file: "frame.sql", sql: batch.QueuedQueries[0].SQL, params: batch.QueuedQueries[0].Arguments, older: batch.QueuedQueries[0].Arguments, facts: 1}, nil
 	}
 }
 
@@ -199,7 +211,7 @@ func (r *repeatKeyRace) run(ctx context.Context, recorded map[string]string) err
 }
 
 func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, event int64) (facts int, longest time.Duration, err error) {
-	stated, err := statedAt(event)
+	stated, err := statedAt(ctx, event)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -210,14 +222,14 @@ func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, e
 	answers := make(chan answer, len(r.sessions))
 	start := make(chan struct{})
 	for index, session := range r.sessions {
-		sql, sender := stated.sql, "this build"
+		sql, params, sender := stated.sql, stated.params, "this build"
 		if index%2 == 0 {
-			sql, sender = recorded[stated.file], "the release before"
+			sql, params, sender = recorded[stated.file], stated.older, "the release before"
 		}
 		go func() {
 			<-start
 			began := time.Now()
-			_, err := session.Exec(ctx, sql, stated.params...)
+			_, err := session.Exec(ctx, sql, params...)
 			if err != nil {
 				err = fmt.Errorf("%s of %s: %w", stated.file, sender, err)
 			}

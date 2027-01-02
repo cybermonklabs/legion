@@ -196,14 +196,6 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	for k, v := range g.Verdicts {
 		verdicts[k] = verdictRow(v)
 	}
-	fromForks := leftFromForks(g)
-	named := make([]store.NamedPullRequest, len(fromForks))
-	for i, left := range fromForks {
-		named[i] = store.NamedPullRequest{Repo: g.Repo, Number: left.Number}
-	}
-	if err := store.LockItemsOfRows(ctx, tx, named); err != nil {
-		return false, err
-	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits, verdicts)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -220,7 +212,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 		}
-		if err := recordForkDepartures(ctx, tx, g, fromForks); err != nil {
+		if err := recordForkDepartures(ctx, tx, g); err != nil {
 			return false, err
 		}
 		if err := tx.QueryRow(ctx, pruneGroupHistorySQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention,
@@ -384,24 +376,15 @@ func (s *Store) RecordOutcomes(ctx context.Context, outcomes []mergebot.Outcome)
 		ended, groupSHAs, groupIDs = append(ended, o.At), append(groupSHAs, o.GroupSHA), append(groupIDs, groupID)
 		runs, tests = append(runs, o.Run), append(tests, o.Test)
 	}
-	named := make([]store.NamedPullRequest, len(outcomes))
-	for i, o := range outcomes {
-		named[i] = store.NamedPullRequest{Repo: o.Repo, Number: o.Number}
-	}
-	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
-		if err := store.LockItemsOfRows(ctx, tx, named); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
+	_, err := s.pool.Exec(ctx, `
 		insert into merge_bot_outcomes (repo, number, head, kind, ended_at, group_sha, group_id, run, test)
 		select repo, number, head, kind, ended_at, nullif(group_sha, ''), nullif(group_id, '')::uuid, nullif(run, 0), nullif(test, '')
 		from unnest($1::text[], $2::integer[], $3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::text[], $8::bigint[], $9::text[])
 			with ordinality as o(repo, number, head, kind, ended_at, group_sha, group_id, run, test, k)
 		order by k
 		on conflict (repo, number, head) do nothing`,
-			repos, numbers, heads, kinds, ended, groupSHAs, groupIDs, runs, tests)
-		return err
-	})
+		repos, numbers, heads, kinds, ended, groupSHAs, groupIDs, runs, tests)
+	return err
 }
 
 const outcomeSelect = `select repo, number, head, kind, ended_at, coalesce(group_sha, ''),

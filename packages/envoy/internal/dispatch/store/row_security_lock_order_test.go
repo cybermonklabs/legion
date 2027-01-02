@@ -155,7 +155,6 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 
 var laterRankExceptions = map[[2]string]string{
 	{"artifacts", "artifact_versions"}: "only a project document passes keys to its versions, and its project never changes",
-	{"deploys", "events"}:              "only the event of a deploy takes its keys, and no row that a write takes earlier passes that event a change",
 	{"pull_request_items", "events"}:   "only an event that names a pull request takes its keys, and no row that a write takes earlier passes that event a change",
 }
 

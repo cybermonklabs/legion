@@ -183,11 +183,11 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err != nil {
 		return nil, err
 	}
-	named := make([]store.NamedPullRequest, 0, 2*len(lending))
+	numbers := make([]int, 0, 2*len(lending))
 	for _, l := range lending {
-		named = append(named, store.PullRequestsOf(repo, l.PullRequest.Number, l.LenderPullRequest.Number)...)
+		numbers = append(numbers, l.PullRequest.Number, l.LenderPullRequest.Number)
 	}
-	if err := store.LockItemsOfRows(ctx, tx, named); err != nil {
+	if err := store.LockItemsOfRows(ctx, tx, repo, numbers); err != nil {
 		return nil, err
 	}
 	edges := make([]model.StackLendingEdge, len(lending))

@@ -553,7 +553,7 @@ from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple
   nullif(input.to_id, '') as to_id
 from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)`},
-		{Table: "block_refs", Rows: `select input.artifact_id, ''::text as kind, nullif(input.to_kind, '') as to_kind,
+		{Table: "block_refs", Rows: `select input.artifact_id, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)`},

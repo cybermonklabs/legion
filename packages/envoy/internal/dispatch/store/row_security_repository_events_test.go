@@ -4,8 +4,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +18,7 @@ import (
 )
 
 var copiedEventTypes = []string{
-	"deploy.recorded", "deploy.written", "issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed",
-	"merge_window.stack_lending_changed",
+	"issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed", "merge_window.stack_lending_changed",
 }
 
 const (
@@ -41,62 +42,37 @@ func eachOf(types, cases []string) []string {
 
 func storeCopiedEvents(t *testing.T, database *Store, name, project, repo string, number int) {
 	t.Helper()
-	commit := fmt.Sprintf("%040x", number)
-	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ($1, $2, $3, now(), 'route', '{}')`, repo, name, commit)
 	changeRow(t, database, `insert into events (project_key, issue_key, seq, type, actor, payload, notify)
 		select case when not on_issue then $1::text end, case when on_issue then $1::text || '-1' end,
 			(select coalesce(max(seq), 0) from events) + row_number() over (), type, '{"kind":"system","id":"test"}',
 			copied || jsonb_build_object('case', $2::text, 'repo', $3::text), false
 		from (values
-			('deploy.written', false, (select jsonb_build_object('id', id) from deploys where program = $2)),
-			('deploy.recorded', true, jsonb_build_object('program', $2::text, 'commit', $5::text, 'deployed_at', now(), 'source', 'route')),
 			('merge_bot.group_recorded', false, jsonb_build_object('group', gen_random_uuid(), 'members', jsonb_build_array(jsonb_build_object('number', $4::int)))),
 			('issue.deployed', true, jsonb_build_object('number', $4::int)),
 			('issue.pull_request_attribution_changed', true, jsonb_build_object('number', $4::int)),
 			('issue.pull_request_closed', true, jsonb_build_object('number', $4::int)),
 			('merge_window.stack_lending_changed', false, jsonb_build_object('lending', jsonb_build_array(jsonb_build_object('lower', $4::int, 'lender', $4::int))))
-		) stored(type, on_issue, copied)`, project, name, repo, number, commit)
+		) stored(type, on_issue, copied)`, project, name, repo, number)
 }
 
-func TestAnEventStoredBeforeItsRowTakesItsKeysWhenTheRowComes(t *testing.T) {
+// TestADeploysEventsFollowTheirIssueOrProjectAlone reports a deploy of a hidden pull request's commit, and reads the columns
+// of both events.
+func TestADeploysEventsFollowTheirIssueOrProjectAlone(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
 	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
 	head := fmt.Sprintf("%040x", 11)
-	const deploy = `insert into deploys (id, repo, program, commit_sha, deployed_at, source, recorded_by) values (9001, 'acme/free', 'late', '%s', now(), 'route', '{}')`
-	for _, late := range []struct{ kind, payload, row string }{
-		{"deploy.written", `{"id":9001}`, fmt.Sprintf(deploy, head)},
-		{"deploy.recorded", `{"program":"late","commit":"` + head + `"}`, fmt.Sprintf(deploy, head)},
-	} {
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		held := func() (keys string) {
-			t.Helper()
-			if err := tx.QueryRow(t.Context(), `select concat_ws(' ', target_project_keys, source_rule_required, words_unread) from events where type = $1`, late.kind).Scan(&keys); err != nil {
-				t.Fatal(err)
-			}
-			return keys
-		}
-		if _, err := tx.Exec(t.Context(), `insert into events (project_key, seq, type, actor, payload, notify)
-			values ('VISA', 1, $1, '{"kind":"system","id":"test"}', $2::jsonb || '{"repo":"acme/free"}', false)`, late.kind, late.payload); err != nil {
-			t.Fatal(err)
-		}
-		if keys := held(); keys != "{} t t" {
-			t.Errorf("before its row %s holds %q, want the source rule and unread words", late.kind, keys)
-		}
-		if _, err := tx.Exec(t.Context(), late.row); err != nil {
-			t.Fatal(err)
-		}
-		if keys := held(); keys != "{HIDE} f f" {
-			t.Errorf("after its row %s holds %q, want the keys of the row", late.kind, keys)
-		}
-		if err := tx.Rollback(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	changeRow(t, database, `insert into deploys (id, repo, program, commit_sha, deployed_at, source, recorded_by) values (9001, 'acme/free', 'web', $1, now(), 'route', '{}')`, head)
+	changeRow(t, database, `insert into events (project_key, issue_key, seq, type, actor, payload, notify) values
+		('VISA', null, 1, 'deploy.written', '{"kind":"system","id":"test"}', jsonb_build_object('id', 9001, 'repo', 'acme/free', 'program', 'web', 'commit', $1::text), false),
+		(null, 'VISA-1', 2, 'deploy.recorded', '{"kind":"system","id":"test"}', jsonb_build_object('repo', 'acme/free', 'program', 'web', 'commit', $1::text, 'number', 11), false)`, head)
+	contentWant(t, database, `select string_agg(concat_ws(' ', type, subject_project, target_project_keys, target_owner_required, target_parties, source_rule_required, words_unread), ', ' order by type)
+		from events where type like 'deploy.%'`, "deploy.recorded VISA {} f {} f f, deploy.written VISA {} f {} f f")
+}
 
+func TestAnEventStoredBeforeItsPullRequestTakesItsKeysWhenItComes(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
 	changeRow(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
 		values ('VISA-1', 1, 'issue.deployed', '{"kind":"system","id":"test"}', '{"repo":"acme/free","number":21}', false)`)
 	const deployed = `select concat_ws(' ', target_project_keys, source_rule_required, words_unread) from events where type = 'issue.deployed'`
@@ -182,37 +158,31 @@ func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 		{"during the second walk", []string{ended + `('events', now(), now())`, began + `('events_source_rule', now())`}, true, "{HIDE}", true},
 		{"after both walks", []string{ended + `('events', now(), now()), ('events_source_rule', now(), now())`}, true, "{HIDE}", true},
 	} {
-		for _, first := range []struct{ name, types, unfill, write, rule string }{
-			{"a deploy", "deploy.%", `update deploys set target_project_keys = null, source_rule_required = null, words_unread = null`,
-				keyFillTableSetting("deploys") + `; update deploys set target_project_keys = target_project_keys`, "f f"},
-			{"an item", "issue.%", `delete from pull_request_item_heads; delete from pull_request_items`, `select public.fill_pull_request_item_claims('acme/free', 11)`, "t t"},
-		} {
-			want := state.keys
-			if state.ruled {
-				want += " " + first.rule
-			}
-			inRolledBack(t, database, func(tx pgx.Tx) {
-				read := func() (versions, keys string) {
-					t.Helper()
-					if err := tx.QueryRow(t.Context(), `select string_agg(ctid::text, ' ' order by id),
-						string_agg(distinct concat_ws(' ', target_project_keys, source_rule_required, words_unread), ', ')
-						from events where payload ->> 'case' = 'held' and type like $1`, first.types).Scan(&versions, &keys); err != nil {
-						t.Fatal(err)
-					}
-					return versions, keys
-				}
-				ownerExec(t, tx, unfillCopiedEvents)
-				ownerExec(t, tx, `set local session_replication_role = replica; `+first.unfill+`; set local session_replication_role = origin; delete from key_fills`)
-				for _, fill := range state.fills {
-					ownerExec(t, tx, fill)
-				}
-				before, _ := read()
-				ownerExec(t, tx, first.write)
-				if after, keys := read(); (after != before) != state.written || keys != want {
-					t.Errorf("%s, the first keys of %s write its events: %t, want %t, and leave them %q, want %q", state.name, first.name, after != before, state.written, keys, want)
-				}
-			})
+		want := state.keys
+		if state.ruled {
+			want += " t t"
 		}
+		inRolledBack(t, database, func(tx pgx.Tx) {
+			read := func() (versions, keys string) {
+				t.Helper()
+				if err := tx.QueryRow(t.Context(), `select string_agg(ctid::text, ' ' order by id),
+						string_agg(distinct concat_ws(' ', target_project_keys, source_rule_required, words_unread), ', ')
+						from events where payload ->> 'case' = 'held' and type <> $1`, batchEvent).Scan(&versions, &keys); err != nil {
+					t.Fatal(err)
+				}
+				return versions, keys
+			}
+			ownerExec(t, tx, unfillCopiedEvents)
+			ownerExec(t, tx, `set local session_replication_role = replica; delete from pull_request_items; set local session_replication_role = origin; delete from key_fills`)
+			for _, fill := range state.fills {
+				ownerExec(t, tx, fill)
+			}
+			before, _ := read()
+			ownerExec(t, tx, `select public.fill_pull_request_item_claims('acme/free', 11)`)
+			if after, keys := read(); (after != before) != state.written || keys != want {
+				t.Errorf("%s, the first keys of an item write its events: %t, want %t, and leave them %q, want %q", state.name, after != before, state.written, keys, want)
+			}
+		})
 	}
 }
 
@@ -235,13 +205,13 @@ func TestAnUpdateLeavesAnEventWithoutItsSourceRuleAsItWas(t *testing.T) {
 		ended = `insert into key_fills (table_name, started_at, done_at) values ('events_source_rule', now(), now())
 			on conflict (table_name) do update set started_at = excluded.started_at, done_at = excluded.done_at`
 		keys = `select string_agg(type || ' ' || array_to_string(target_project_keys, ',') || ' ' || coalesce(source_rule_required::text, 'none'), '; ' order by type)
-			from events where payload ? 'case' and type like 'deploy.%'`
+			from events where payload ? 'case' and type like 'issue.pull%'`
 	)
 	for _, update := range []struct{ name, before, statement, want string }{
-		{"an update of another column", "", `update events set notify = not notify`, "deploy.recorded  none; deploy.written  none"},
-		{"control: without the early exit", late, `update events set notify = not notify`, "deploy.recorded HIDE none; deploy.written HIDE none"},
-		{"an update of what the keys come from", "", `update events set payload = payload || '{"again": true}'`, "deploy.recorded HIDE none; deploy.written HIDE none"},
-		{"once the walk has ended", ended, `update events set notify = not notify`, "deploy.recorded HIDE false; deploy.written HIDE false"},
+		{"an update of another column", "", `update events set notify = not notify`, "issue.pull_request_attribution_changed  none; issue.pull_request_closed  none"},
+		{"control: without the early exit", late, `update events set notify = not notify`, "issue.pull_request_attribution_changed HIDE none; issue.pull_request_closed HIDE none"},
+		{"an update of what the keys come from", "", `update events set payload = payload || '{"again": true}'`, "issue.pull_request_attribution_changed HIDE none; issue.pull_request_closed HIDE none"},
+		{"once the walk has ended", ended, `update events set notify = not notify`, "issue.pull_request_attribution_changed HIDE false; issue.pull_request_closed HIDE false"},
 	} {
 		t.Run(update.name, func(t *testing.T) {
 			inRolledBack(t, database, func(tx pgx.Tx) {
@@ -249,7 +219,7 @@ func TestAnUpdateLeavesAnEventWithoutItsSourceRuleAsItWas(t *testing.T) {
 				if update.before != "" {
 					ownerExec(t, tx, update.before)
 				}
-				ownerExec(t, tx, update.statement+` where payload ? 'case' and type like 'deploy.%'`)
+				ownerExec(t, tx, update.statement+` where payload ? 'case' and type like 'issue.pull%'`)
 				var got string
 				if err := tx.QueryRow(t.Context(), keys).Scan(&got); err != nil {
 					t.Fatal(err)
@@ -272,7 +242,7 @@ func TestACopiedEventThatNamesNoRepositoryIsForAReaderOfEveryProjectAlone(t *tes
 	for name, repository := range map[string]string{"nameless": `'{}'`, "named": `'{"repo":"acme/free"}'`} {
 		changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
 			select 'SEEDA', (select coalesce(max(seq), 0) from events) + row_number() over (), type, '{"kind":"system","id":"test"}',
-				jsonb_build_object('case', $1::text, 'number', 7, 'id', 7, 'program', 'web', 'commit', 'c', 'lending', '[]'::jsonb) || `+repository+`, false
+				jsonb_build_object('case', $1::text, 'number', 7, 'lending', '[]'::jsonb) || `+repository+`, false
 			from unnest($2::text[]) kinds(type)`, name, copiedEventTypes)
 	}
 	for name, keys := range map[string]string{"nameless": "{*}", "named": "{}"} {
@@ -288,6 +258,43 @@ func TestACopiedEventThatNamesNoRepositoryIsForAReaderOfEveryProjectAlone(t *tes
 			t.Errorf("the %s events hold the targets\n\t%q\nwant\n\t%q", name, held, want)
 		}
 	}
+}
+
+var repositoryAlone = regexp.MustCompile(`^\(*(?:lower\()?repo\)? = `)
+
+func unsearchedRepositoryRows(t *testing.T, plan json.RawMessage, alias string) []string {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	children := explaintest.Children(nodes)
+	var searches func(at int) bool
+	searches = func(at int) bool {
+		switch node := nodes[at]; node.Type {
+		case "BitmapOr":
+			return !slices.ContainsFunc(children[at], func(child int) bool { return !searches(child) })
+		case "BitmapAnd":
+			return slices.ContainsFunc(children[at], searches)
+		case "Bitmap Heap Scan":
+			return slices.ContainsFunc(children[at], func(child int) bool { return strings.HasPrefix(nodes[child].Type, "Bitmap") && searches(child) })
+		case "Index Scan", "Index Only Scan", "Bitmap Index Scan":
+			return node.IndexCond != "" && (!repositoryAlone.MatchString(node.IndexCond) || strings.Contains(node.IndexCond, " AND "))
+		}
+		return false
+	}
+	var problems []string
+	read := false
+	for at, node := range nodes {
+		if node.Alias != alias || node.Relation == "" || node.Type == "ModifyTable" {
+			continue
+		}
+		read = true
+		if !searches(at) {
+			problems = append(problems, explaintest.Outline(t, plan))
+		}
+	}
+	if !read {
+		problems = append(problems, "the plan reads no row of the child:\n"+explaintest.Outline(t, plan))
+	}
+	return problems
 }
 
 type copiedStatements struct {
@@ -315,7 +322,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 		}
 		_, err := tx.Exec(t.Context(), `insert into events (project_key, seq, type, actor, payload, notify)
 			select 'LONG', row_number() over (), type, '{"kind":"system","id":"test"}',
-				jsonb_build_object('repo', 'acme/free', 'id', n, 'program', 'web', 'commit', lpad(to_hex(n), 40, '0'), 'group', gen_random_uuid(), 'number', n,
+				jsonb_build_object('repo', 'acme/free', 'number', n,
 					'lending', jsonb_build_array(jsonb_build_object('lower', n, 'lender', n + 1))), false
 			from generate_series(1000, 1999) n, unnest($1::text[] || array['issue.updated', 'comment.created', 'message.created']) kinds(type)`, copiedEventTypes)
 		return err
@@ -324,7 +331,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 	}
 	changeRow(t, database, `analyze events`)
 	planner := newPropagationPlanner(t, database)
-	sources := []string{"deploys", "pull_request_items"}
+	sources := []string{"pull_request_items"}
 	unsearched := func() (failing []string, plans string, searches map[string]int) {
 		t.Helper()
 		planned, searches := map[string]bool{}, map[string]int{}
@@ -363,7 +370,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 	if len(failing) != 0 {
 		t.Errorf("a changed row of %v reads the log without searching an index:\n%s", failing, plans)
 	}
-	if want := map[string]int{"deploys": 2, "pull_request_items": 2}; !maps.Equal(searches, want) {
+	if want := map[string]int{"pull_request_items": 2}; !maps.Equal(searches, want) {
 		t.Errorf("a changed row searches the log %v times in one statement, want %v", searches, want)
 	}
 	for _, copied := range []struct {
@@ -371,7 +378,6 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 		row   map[string]string
 	}{
 		{"pull_request_items", map[string]string{"repo": "acme/free", "number": "1500"}},
-		{"deploys", map[string]string{"id": "1500", "repo": "acme/free", "program": "web", "commit_sha": fmt.Sprintf("%040x", 1500)}},
 	} {
 		asked := &copiedStatements{}
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -399,18 +405,14 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 		}
 	}
 
-	pullRequests := []string{"pull_request_items"}
-	for name, failing := range map[string][]string{
-		"events_repository_copy": sources,
-		"events_stack_lending":   pullRequests,
-	} {
+	for _, name := range []string{"events_repository_copy", "events_stack_lending"} {
 		var definition string
 		if err := database.Pool.QueryRow(t.Context(), `select pg_get_indexdef(('public.' || $1)::regclass)`, name).Scan(&definition); err != nil {
 			t.Fatal(err)
 		}
 		changeRow(t, database, "drop index "+name)
-		if found, _, _ := unsearched(); !slices.Equal(found, failing) {
-			t.Errorf("without %s the check finds the changes of %v, want %v", name, found, failing)
+		if found, _, _ := unsearched(); !slices.Equal(found, sources) {
+			t.Errorf("without %s the check finds the changes of %v, want %v", name, found, sources)
 		}
 		changeRow(t, database, definition)
 	}

@@ -51,12 +51,9 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 func plantRepositoryRows(t *testing.T, database *Store) {
 	t.Helper()
 	for _, planted := range []struct{ table, rows string }{
-		{"pull_request_heads", `(repo, number, head_sha, state, read_via) select 'acme/planted', n, md5(n::text), 'open', 'acme/fork'`},
+		{"pull_request_heads", `(repo, number, head_sha, state) select 'acme/planted', n, md5(n::text), 'open'`},
 		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
 		{"pull_request_items", `(repo, number) select 'acme/planted', n`},
-		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted-' || n % 200, n, md5(n::text), 'work', 'acme/fork'`},
-		{"merge_bot_stagings", `(repo, id, group_id, base_sha, members, commits, ended_at)
-			select 'acme/planted', md5(n::text)::uuid, md5(n::text)::uuid, '', '[]', '[]', now()`},
 		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
 		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},
@@ -69,7 +66,8 @@ func plantRepositoryRows(t *testing.T, database *Store) {
 }
 
 // The edges of a table that no migration has given its keys yet are judged too, so that the migration which does so
-// finds them ready.
+// finds them ready. The planted rows give the planner a reason to prefer an index on a number, a run or a commit to one
+// on the repository alone, which names most rows of a table.
 func TestEveryStampFindsItsSourcesByAnIndex(t *testing.T) {
 	t.Parallel()
 	classes := maps.Clone(RowSecurityClasses)

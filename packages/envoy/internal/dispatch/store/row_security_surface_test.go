@@ -198,7 +198,7 @@ func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
 // TestAnUnfilledRowTakesTheOldWritersUpdatesPart1 and the parts after it: no fill has started. The update gives a row
 // its keys where its parents have theirs, and the fill gives the rest theirs without losing what the update wrote: a
 // parent's first key passes to the rows of a table only once the fill of that table has started. A row that takes its keys from a pull request's item
-// gets none at an update before that, and neither does a row that such an update adds to the log of changes.
+// gets none at an update before that.
 //
 //nolint:paralleltest // its cases run at once, and it runs beside no other test so that each keeps its 60 s in a busy run.
 func TestAnUnfilledRowTakesTheOldWritersUpdatesPart1(t *testing.T) {

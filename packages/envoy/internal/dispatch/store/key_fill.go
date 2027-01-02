@@ -53,7 +53,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	fills = append(fills, keyFill{table: "agent_sessions", progress: "agent_sessions_keys"})
 	fills = append(fills, keyFill{table: "session_titles", progress: "session_titles_writer", statement: sessionTitleWritersOfEvents, writes: []string{"writer_actor"}})
 	if l["pull_request_items"].installed() {
-		fills = append(fills, itemClaimFills()...)
+		fills = append(fills, itemClaimFill())
 	}
 	seen := map[string]bool{"agent_sessions": true}
 	var add func(string)

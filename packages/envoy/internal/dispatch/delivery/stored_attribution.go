@@ -695,13 +695,7 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 var lockItemSources = `
-	select public.lock_unfound_item_sources($1::text[], $2::bigint[], $3::text[] || array(
-			select claim.body_issue_key
-			from unnest($1::text[], $2::bigint[]) given(repo, number)
-			join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(given.repo), '\.git$', '')
-				and h.number = given.number::integer
-			join public.merge_bot_pull_request_claims claim on claim.repo = h.repo and claim.number = h.number
-			where claim.body_issue_key <> ''),
+	select public.lock_unfound_item_sources($1::text[], $2::bigint[], $3::text[],
 		array(select ` + store.GitHubItemNamed("cited.url") + ` from unnest($4::text[]) cited(url) where ` + store.GitHubItemOfLink("cited.url") + ` is not null))`
 
 func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numbers []int, storing ...itemSources) error {

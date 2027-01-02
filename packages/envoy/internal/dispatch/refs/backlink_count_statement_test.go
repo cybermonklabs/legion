@@ -24,10 +24,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedInOneTransaction(t, ctx, database.Pool, "seed", []struct{ what, statement string }{
-		{"stop the key stamps of the links", `
-			alter table graph_tuples disable trigger zz_row_security_stamp;
-			alter table block_refs disable trigger zz_row_security_stamp;
-			alter table refs disable trigger zz_row_security_stamp`},
+		{"stop the key stamps of the links", `alter table graph_tuples disable trigger zz_row_security_stamp`},
 		{"create the project", `insert into projects (key, name, default_assignee) values ('COST', 'COST', 'alice')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)

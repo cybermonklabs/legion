@@ -27,9 +27,6 @@ func init() {
 	for _, name := range relationshipRelations {
 		if table, found := RowSecurityClasses[name]; found {
 			table.Surface = "relationships"
-			if table.Class != RowSecurityServer && !table.View {
-				table.ClosedLater = policyLater
-			}
 			RowSecurityClasses[name] = table
 		}
 	}

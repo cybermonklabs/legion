@@ -43,15 +43,18 @@ func RowSecurityClosedRowsSQL() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return closedRowsHead + changed + `
-do $$
+	return closedRowsHead + changed + "\n" + walksAgain(goingTables), nil
+}
+
+func walksAgain(steps []string) string {
+	return `do $$
 begin
   update key_fills set next_block = 0, stale = 0, done_at = null
-  where started_at is not null and table_name in (` + QuoteLiterals(goingTables) + `);
+  where started_at is not null and table_name in (` + QuoteLiterals(steps) + `);
   if found then
     update key_fill_control set paused = true;
   end if;
 end
 $$;
-`, nil
+`
 }

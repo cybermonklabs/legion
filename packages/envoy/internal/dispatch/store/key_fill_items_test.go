@@ -26,16 +26,13 @@ func TestTheFillSettlesThePullRequestsStoredBeforeTheirItems(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
 	fillClock(t, database)
-	for _, number := range []int{11, 12} {
-		storePullRequest(t, database, "acme/free", number, "HIDE-1", false)
-	}
+	storePullRequest(t, database, "acme/free", 11, "HIDE-1", false)
 	const unsettled = ` set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null, target_project_keys = null`
-	storedByAnEarlierRelease(t, database, `delete from pull_request_item_heads; delete from pull_request_items; delete from pull_request_heads where number = 12;
+	storedByAnEarlierRelease(t, database, `delete from pull_request_item_heads; delete from pull_request_items;
 		update pull_request_heads`+unsettled+`; update delivery_pull_requests`+unsettled)
 	read := func() (settled string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(concat_ws(' ', i.repo || '#' || i.number, i.item_claim_issue_keys, i.target_project_keys,
-				'commits', (select count(*) from pull_request_item_heads h where h.repo = i.repo and h.number = i.number),
 				'head', (select item_claim_issue_keys from pull_request_heads h where h.repo = i.repo and h.number = i.number),
 				'delivery', (select item_claim_issue_keys from delivery_pull_requests d where d.repo = i.repo and d.number = i.number)), '; ' order by i.number), 'none')
 			from pull_request_items i`).Scan(&settled); err != nil {
@@ -51,22 +48,22 @@ func TestTheFillSettlesThePullRequestsStoredBeforeTheirItems(t *testing.T) {
 		return stored
 	}
 	before := facts()
-	fills := itemClaimFills()
-	guarded := []keyFill{fills[0]}
-	guarded[0].settles = false
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, guarded); !errors.Is(err, ErrKeyFillStrayed) {
+	fill := itemClaimFill()
+	guarded := fill
+	guarded.settles = false
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{guarded}); !errors.Is(err, ErrKeyFillStrayed) {
 		t.Fatalf("a step that may write keys alone settles a pull request with %v, want it refused", err)
 	}
 	if settled := read(); settled != "none" {
 		t.Fatalf("the refused step left the items %q, want none", settled)
 	}
 	changeRow(t, database, `update key_fill_control set paused = false, stopped_because = null; delete from key_fills`)
-	const want = "acme/free#11 {HIDE-1} {HIDE} commits 1 head {HIDE-1} delivery {HIDE-1}; acme/free#12 {HIDE-1} {HIDE} commits 0 head delivery {HIDE-1}"
+	const want = "acme/free#11 {HIDE-1} {HIDE} head {HIDE-1} delivery {HIDE-1}"
 	for _, pass := range []struct {
 		name string
 		rows int64
 	}{{"the first pass", 1}, {"a second pass", 0}} {
-		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
 		}
 		if settled := read(); settled != want {
@@ -75,10 +72,8 @@ func TestTheFillSettlesThePullRequestsStoredBeforeTheirItems(t *testing.T) {
 		if after := facts(); after != before {
 			t.Errorf("%s changes what the head states from %s to %s", pass.name, before, after)
 		}
-		for _, fill := range fills {
-			if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != pass.rows {
-				t.Errorf("%s of %s records %+v, want done with %d rows", pass.name, fill.progress, record, pass.rows)
-			}
+		if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != pass.rows {
+			t.Errorf("%s records %+v, want done with %d rows", pass.name, record, pass.rows)
 		}
 		changeRow(t, database, `delete from key_fills`)
 	}
@@ -93,7 +88,7 @@ func TestTheFillEndsOnANameThatEndsInGitTwice(t *testing.T) {
 	storePullRequest(t, database, "acme/free.git.git", 14, "", true)
 	storedByAnEarlierRelease(t, database, `delete from pull_request_item_heads; delete from pull_request_items;
 		update pull_request_heads set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null, target_project_keys = null`)
-	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, itemClaimFills()); err != nil {
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, []keyFill{itemClaimFill()}); err != nil {
 		t.Fatal(err)
 	}
 	var items string
@@ -112,16 +107,16 @@ func TestALiveUpdateStampsARowOnceItsFillHasStarted(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
 	storePullRequest(t, database, "acme/default", 902, "VISA-1", false)
-	changeRow(t, database, `insert into merge_window_events (repo, number, head, kind, source, event_at) values ('acme/default', 902, 'head', 'push', 'github', now())`)
-	storedByAnEarlierRelease(t, database, `delete from key_fills where table_name = 'merge_window_events';
-		update merge_window_events`+unfillRepositoryKeys)
+	seedLending(t, database, "acme/default", 902, 903)
+	storedByAnEarlierRelease(t, database, `delete from key_fills where table_name = 'merge_window_stack_lending';
+		update merge_window_stack_lending`+unfillRepositoryKeys)
 	for _, started := range []bool{false, true} {
 		if started {
-			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('merge_window_events', now())`)
+			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('merge_window_stack_lending', now())`)
 		}
-		changeRow(t, database, `update merge_window_events set head = $1`, fmt.Sprint("started ", started))
+		changeRow(t, database, `update merge_window_stack_lending set stack_trunk = $1`, fmt.Sprint("started ", started))
 		var stamped bool
-		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys is not null and source_rule_required is not null and words_unread is not null from merge_window_events`).Scan(&stamped); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select target_project_keys is not null and source_rule_required is not null and words_unread is not null from merge_window_stack_lending`).Scan(&stamped); err != nil {
 			t.Fatal(err)
 		}
 		if stamped != started {

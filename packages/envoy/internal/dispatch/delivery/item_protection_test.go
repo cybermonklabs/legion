@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1452,34 +1451,19 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	}
 }
 
-func sourceRuledTables() []string {
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(store.RowSecurityClasses)), func(name string) bool {
-		return !store.RowSecurityClasses[name].SourceRule
-	})
-}
+const formerCommit, pushedCommit = "0987654321098765432109876543210987654321", "1234567890123456789012345678901234567890"
+
+func committing(sql string, _ []any) bool { return sql == "commit" }
 
 func emptyStoredKeys(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	const claims = "item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null"
-	var statements strings.Builder
-	for _, name := range sourceRuledTables() {
-		var columns []string
-		for _, column := range store.RowSecurityColumns(store.RowSecurityClasses, name) {
-			if name != "events" || column.Name == "source_rule_required" || column.Name == "words_unread" {
-				columns = append(columns, column.Name+" = null")
-			}
+	const claims = " set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null; "
+	for table, write := range map[string]string{
+		"pull_request_heads": "update pull_request_heads" + claims, "delivery_pull_requests": "update delivery_pull_requests" + claims,
+		"pull_request_items": "delete from pull_request_items; ", "pull_request_item_heads": "delete from pull_request_item_heads; ",
+	} {
+		if _, err := pool.Exec(ctx, "alter table "+table+" disable trigger user; "+write+"alter table "+table+" enable trigger user"); err != nil {
+			t.Fatalf("empty the stored claims: %v", err)
 		}
-		write := "update " + name + " set " + strings.Join(columns, ", ")
-		switch name {
-		case "pull_request_heads", "delivery_pull_requests":
-			write += ", " + claims
-		case "pull_request_items", "pull_request_item_heads":
-			write = "delete from " + name
-		}
-		fmt.Fprintf(&statements, "alter table %[1]s disable trigger user; %s; alter table %[1]s enable trigger user;\n", name, write)
-	}
-	statements.WriteString("delete from key_fills;\n")
-	if _, err := pool.Exec(ctx, statements.String()); err != nil {
-		t.Fatalf("empty the stored keys: %v", err)
 	}
 }

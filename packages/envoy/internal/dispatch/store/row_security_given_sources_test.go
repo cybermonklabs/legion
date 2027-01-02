@@ -27,8 +27,8 @@ func TestTheJoinedStageRefusesASourceThatGivesNoKeys(t *testing.T) {
 			items := classes["pull_request_items"]
 			items.TargetOnly, items.Unkeyed, items.Activated = false, true, false
 			classes["pull_request_items"] = items
-		}, []string{"pull_request_reviews from pull_request_items, which holds no keys"}},
-		{"a source without a class", func(classes RowSecurityList) { delete(classes, "deploys") }, []string{"events from deploys, which has no class"}},
+		}, []string{"events from pull_request_items, which holds no keys"}},
+		{"a source without a class", func(classes RowSecurityList) { delete(classes, "graph_nodes") }, []string{"graph_tuples from graph_nodes, which has no class"}},
 	} {
 		classes := cloneRowSecurityClasses(RowSecurityClasses)
 		cut.change(classes)

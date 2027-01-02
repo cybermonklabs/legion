@@ -128,11 +128,6 @@ end $$`)
 func seedTargetSources(t *testing.T, database *Store) {
 	t.Helper()
 	const repo, other = "acme/widgets", "SEEDB"
-	commit := map[string]any{"repo": repo, "head_sha": "shared"}
-	pullRequest := map[string]any{"repo": repo, "number": 1}
-	run := map[string]any{"repo": repo, "run_id": 1}
-	listed := []map[string]any{{"number": 1}}
-	listedOther := []map[string]any{{"number": 2}}
 	for _, row := range []struct {
 		table  string
 		values map[string]any
@@ -141,61 +136,13 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": "moved-key", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 900000001, "head_sha": "far", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
-		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
-		{"delivery_pull_requests", map[string]any{"repo": other, "number": 1, "issue_key": "KEYCASE-2"}},
-		{"delivery_runs", map[string]any{"repo": repo, "run_id": 1, "pr_number": 1}},
-		{"delivery_runs", map[string]any{"repo": repo, "run_id": 900000001, "pr_number": 2}},
-		{"delivery_runs", map[string]any{"repo": other, "run_id": 1, "pr_number": 1}},
-		{"delivery_run_jobs", run},
-		{"delivery_run_warnings", run},
-		{"deploys", map[string]any{"repo": repo, "source": "delivery_run", "run_id": 1, "commit_sha": "shared"}},
-		{"delivery_changes", map[string]any{"repo": repo, "kind": "pull_request", "ref": "1"}},
-		{"ci_check_runs", commit},
-		{"ci_check_suites", commit},
-		{"ci_commit_statuses", commit},
-		{"ci_workflow_jobs", commit},
-		{"ci_workflow_runs", commit},
-		{"ci_workflow_runs", map[string]any{"repo": repo, "head_sha": "landed", "run_id": 900000001, "check_suite_id": 900000001, "on_default_branch": true, "event": "push"}},
-		{"ci_merged_head_runs", map[string]any{"repo": repo, "pull_request": 1}},
-		{"merge_bot_outcomes", pullRequest},
-		{"merge_bot_pull_request_claims", map[string]any{"repo": repo, "number": 1, "body_issue_key": "KEYCASE-2"}},
-		{"merge_bot_staging_left", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-2"}},
-		{"merge_bot_tells", pullRequest},
-		{"merge_bot_tree_checks", map[string]any{"repo": repo, "head_sha": "shared", "members": listedOther}},
-		{"merge_window_events", pullRequest},
-		{"merge_window_label_writes", pullRequest},
 		{"merge_window_stack_lending", map[string]any{"repo": repo, "lower_pr": 1, "lower_issue": "KEYCASE-1", "lender_issue": "KEYCASE-2"}},
-		{"pull_request_event_window_checks", pullRequest},
-		{"pull_request_former_heads", pullRequest},
-		{"pull_request_reviews", pullRequest},
-		{"pull_request_window_check_first_reads", pullRequest},
-		{"pull_request_window_checks", pullRequest},
-		{"pull_request_window_facts", pullRequest},
-		{"pull_request_window_files", pullRequest},
-		{"branch_commits", map[string]any{"repo": repo, "sha": "shared"}},
-		{"merge_window_repositories", map[string]any{"repo": "acme/gadgets", "default_branch": "dave", "base_sha": "tip"}},
-		{"ci_check_map_heads", map[string]any{"repo": repo, "commit_sha": "shared"}},
-		{"ci_check_maps", map[string]any{"repo": repo, "commit_sha": "shared"}},
-		{"commit_holds", map[string]any{"repo": repo, "commit_sha": "shared", "merge_sha": "none"}},
-		{"commit_pull_reads", map[string]any{"repo": repo, "sha": "shared"}},
-		{"merge_window_code_owners", map[string]any{"repo": repo}},
-		{"merge_window_repositories", map[string]any{"repo": repo, "default_branch": "main", "base_sha": "tip"}},
-		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
-		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-2-base", "head_sha": "dave", "base_sha": "tip"}},
-		{"merge_window_merge_groups", map[string]any{"repo": "acme/gadgets", "head_ref": "refs/heads/gh-readonly-queue/dave/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
-		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
-		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
-		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
-		{"merge_bot_run_causes", map[string]any{"repo": repo, "named": []int{1}, "group_sha": "missing"}},
-		{"merge_bot_staging_cancels", map[string]any{"repo": repo, "run": 1}},
-		{"merge_bot_staging_pushes", map[string]any{"repo": repo, "run": 1}},
 	} {
 		plant(t, database, row.table, row.values)
 		// plant runs no trigger, and an update stamps a row without keys only as the fill of its table.
 		contentExec(t, database, keyFillTableSetting(row.table)+"; update public."+row.table+" set repo = repo")
 	}
-	changeRow(t, database, `select public.fill_pull_request_item_claims(stored.repo, stored.number) from (
-		select repo, number from public.pull_request_heads union select repo, number from public.delivery_pull_requests) stored`)
+	changeRow(t, database, `select public.fill_pull_request_item_claims(repo, number) from public.pull_request_heads`)
 }
 
 func cloneStoredRow(t *testing.T, database *Store, table string, patch map[string]any) error {
@@ -237,12 +184,9 @@ const namesOtherIssue = `to_kind = 'issue', to_id = 'KEYCASE-2'`
 const namesAuthor = `kind = 'authored_by', to_kind = 'person', to_id = 'stamp-person'`
 
 const (
-	copiesPullRequest   = `type = 'issue.deployed', payload = '{"repo":"acme/widgets","number":1}'`
-	copiesLending       = `type = 'merge_window.stack_lending_changed', payload = '{"repo":"acme/widgets","lending":[{"lower":1,"lender":2}]}'`
-	copiesMissingDeploy = `type = 'deploy.recorded', payload = '{"repo":"acme/widgets","program":"gone","commit":"gone"}'`
+	copiesPullRequest = `type = 'issue.deployed', payload = '{"repo":"acme/widgets","number":1}'`
+	copiesLending     = `type = 'merge_window.stack_lending_changed', payload = '{"repo":"acme/widgets","lending":[{"lower":1,"lender":2}]}'`
 )
-
-const ofGroupCommit = `head_sha = 'none'`
 
 var stampStates = map[string][]string{
 	"agent_sessions": {`project_key = null`},
@@ -271,13 +215,12 @@ var stampStates = map[string][]string{
 	"user_document_reads":     {`artifact_id = '` + sessionFile + `'`},
 	"going_requests":          {`project = ''`},
 	"going_runs":              {`context = '{}'`},
-	"events":                  {`type = 'comment.created', issue_key = null, payload = '{}'`, `issue_key = null, payload = '{"id":"` + movedComment + `"}'`, `issue_key = null, actor = '{"kind":"user","id":"carol"}'`, copiesPullRequest, copiesLending, copiesMissingDeploy},
+	"events":                  {`type = 'comment.created', issue_key = null, payload = '{}'`, `issue_key = null, payload = '{"id":"` + movedComment + `"}'`, `issue_key = null, actor = '{"kind":"user","id":"carol"}'`, copiesPullRequest, copiesLending},
 	"going_events":            {`data = '{"kind":"issue","id":"KEYCASE-2"}'`, `name = 'item', data = '{"kind":"issue","id":"KEYCASE-1"}'`},
 	"going_plan_rows":         {`row = 3`},
 	"going_request_sources":   {`item_id = '` + movedComment + `'`},
 	"going_request_posts":     {`message_id = null`},
 	"kept_delivery_expiries":  {`post_id = '` + movedComment + `'`},
-	"deploys":                 {`commit_sha = 'gone'`},
 	"delivery_intents":        {`post_id = '` + movedComment + `'`},
 	"embedding_window_states": {`owner_key = 'comment/` + movedComment + `#b1'`},
 	"embeddings":              {`id = 'comment/` + movedComment + `#b1'`},
@@ -304,11 +247,7 @@ var stampStates = map[string][]string{
 	"session_titles": {`writer_actor = '{"kind":"user","id":"carol"}'`},
 	"request_keys":   {`recovery = '{}', source_relation = 'messages'`, `recovery = '{}', source_id = '` + movedMessage + `'`},
 
-	"ask_block_refs":     {namesOtherIssue},
-	"block_refs":         {namesOtherIssue, namesAuthor},
-	"comment_block_refs": {namesOtherIssue},
 	"message_block_refs": {namesOtherIssue},
-	"refs":               {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
 	"priority_tuples":    {`from_kind = 'issue', from_id = 'KEYCASE-1', ` + namesOtherIssue},
 	"graph_nodes":        {`kind = 'interaction', id = '` + unusedID + `'`, `kind = 'message', id = '` + movedMessage + `'`, `kind = 'note', id = 'unplaced-note', project_key = null, made_by = '{"kind":"user","id":"carol"}'`},
 	"graph_tuples": {
@@ -324,19 +263,6 @@ var stampStates = map[string][]string{
 		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
 		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 	},
-	"ci_check_runs":         {ofGroupCommit},
-	"ci_check_suites":       {ofGroupCommit},
-	"ci_workflow_jobs":      {ofGroupCommit},
-	"ci_workflow_runs":      {ofGroupCommit + `, event = 'push', on_default_branch = false`, ofGroupCommit + `, event = 'pull_request', on_default_branch = true`},
-	"merge_bot_tree_checks": {`members = '[]'`},
-	"delivery_changes": {
-		`kind = 'pull_request', repo = 'acme/widgets', ref = '1', copied_owner_required = true`,
-		`kind = 'run', repo = 'acme/widgets', ref = '900000001'`,
-		`kind = 'issue_facts', repo = 'SEEDB', ref = 'KEYCASE-1'`,
-	},
-	"delivery_pull_requests":     {`item_words_unread = false`},
-	"delivery_runs":              {`pr_number = null`, `pr_number = null, head_sha = 'none', head_branch = 'main', event = 'push'`},
-	"branch_commits":             {`sha = 'none', branch = 'main', on_branch = false`, `sha = 'none', repo = 'acme/gadgets', branch = 'work', on_branch = true`},
 	"merge_window_stack_lending": {`lower_pr = 0, lender_pr = 0`, `lender_pr = 1, lower_issue = '', lender_issue = ''`},
 	"pull_request_heads":         {`item_words_unread = false`},
 	"pull_request_items":         {`item_words_unread = false`},
@@ -809,7 +735,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 		{"writer", "messages", "author"},
 		{"copy", "delivery_intents", "post_id"},
 		{"protection", "handoffs", "project_key"},
-		{"target", "pull_request_reviews", "number"},
+		{"target", "merge_window_stack_lending", "lower_pr"},
 	} {
 		t.Run(removed.holds, func(t *testing.T) {
 			named := func(problem string) bool {

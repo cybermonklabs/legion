@@ -293,9 +293,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
 		return 0, err
 	}
-	if err := lockRowsAheadOfDeploys(ctx, tx, settings.DeployRepo, candidates); err != nil {
-		return 0, err
-	}
 	actor, err := json.Marshal(DeployedEventActor)
 	if err != nil {
 		return 0, err

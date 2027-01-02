@@ -109,17 +109,17 @@ var writtenAgain = map[string]string{
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
 	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
-	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
-	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
-	"20270102010003_relationship_keys_wake_nobody.up.sql":   "the first forms also wake the merge window and the readers of block types where only a row's keys change, which costs them a read and gives no wrong answer",
-	"20270102010006_joined_row_security_functions.up.sql":   "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
-	"20270102010007_joined_row_security.up.sql":             "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
+	"20270102010003_relationship_keys_wake_nobody.up.sql":   "the first forms also wake the readers of block types where only a node's keys change, which costs them a read and gives no wrong answer",
+	"20270102010006_joined_row_security_functions.up.sql":   "the first ones know the tables of the content alone, and a later release adds the rows of the graph and those about a pull request, whose keys the fill gives",
+	"20270102010007_joined_row_security.up.sql":             "the first ones know the tables of the content alone, and a later release adds the rows of the graph and those about a pull request, whose keys the fill gives",
 	"20270102010013_agent_reply_waits_for_dismissal.up.sql": "the first form waits for a dismissal by the root's row alone, which a server of this release does not take for update, and no row keeps more than a mark that the next reply clears",
-	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
+	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

@@ -24,7 +24,6 @@ const (
 	keyFillIssue      = `'FILL-' || n`
 	keyFillProject    = `'F' || n`
 	keyFillRepository = `'fill/source'`
-	keyFillFork       = `'fill/fork-' || n`
 )
 
 type keyFillClone struct {
@@ -67,8 +66,7 @@ func keyFillSourceRows() []keyFillClone {
 		{relation: "search_text_versions", row: map[string]string{"kind": `'issue'`, "id": `'KEYCASE-1'`, "issue_key": `'KEYCASE-1'`, "project_key": `'SEEDA'`, "event_seq": `2000000 + n`}},
 	}
 	sources = append(sources,
-		keyFillClone{relation: "pull_request_items", rows: keyFillLargeScale, row: map[string]string{"repo": keyFillRepository, "number": `n`}},
-		keyFillClone{relation: "pull_request_item_heads", row: map[string]string{"repo": keyFillRepository, "number": `n`, "head_sha": keyFillCommit("n"), "head_ref": `''`, "read_via": keyFillFork}})
+		keyFillClone{relation: "pull_request_items", rows: keyFillLargeScale, row: map[string]string{"repo": keyFillRepository, "number": `n`}})
 	for _, relation := range []string{"asks", "comments", "messages", "check_results", "definitions", "going_requests"} {
 		row := map[string]string{"id": keyFillSource(relation, "n")}
 		if relation == "check_results" {
@@ -192,14 +190,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.dearest = map[string]string{"commit_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
 		fixture.sources = scale
 		fixture.keyed, fixture.scaled = true, true
-	case "delivery_pull_requests_item_claims":
-		fixture.row = map[string]string{"repo": `'fill/delivered'`, "number": `n`, "item_claim_issue_keys": `null`, "item_claims_unread": `null`, "item_own_claimed": `null`, "item_words_unread": `null`}
-		for _, column := range []string{"attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys"} {
-			fixture.row[column] = `'[]'::jsonb`
-		}
-		fixture.dearest = map[string]string{"attribution_commit_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
-		fixture.sources = scale
-		fixture.keyed, fixture.scaled = true, true
 	case "events_source_rule":
 		fixture.row = maps.Clone(event)
 		fixture.row["type"] = `'issue.pull_request_closed'`
@@ -241,10 +231,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"from_kind": `'workflow_run'`, "from_id": `'fill-tuple-' || n`, "kind": `'part_of'`, "to_kind": `'issue'`, "to_id": keyFillIssue}
 		fixture.beside = []keyFillClone{{relation: "workflow_nodes", row: map[string]string{"kind": `'workflow_run'`, "id": `'fill-tuple-' || n`}}}
 		fixture.sources = 2
-	case "refs":
-		fixture.row = map[string]string{"from_kind": `'comment'`, "from_id": keyFillSource("comments", "n"), "to_kind": `'issue'`, "to_id": keyFillIssue}
-		fixture.sources = 2
-	case "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
+	case "message_block_refs":
 		fixture.sources = 2
 
 	case "pull_request_items":
@@ -252,74 +239,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.dearest = map[string]string{"item_claim_issue_keys": fmt.Sprintf(`(select jsonb_agg('FILL-' || place) from generate_series(1, %d) place)`, scale)}
 		fixture.sources = scale
 		fixture.scaled = true
-	case "pull_request_item_heads":
-		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "head_sha": keyFillCommit("5000000 + n")}
-	case "merge_bot_outcomes", "merge_bot_tells", "merge_window_events", "merge_window_label_writes", "pull_request_event_window_checks", "pull_request_former_heads",
-		"pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
-		"pull_request_window_files":
-		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`}
-	case "ci_merged_head_runs":
-		fixture.row = map[string]string{"repo": keyFillRepository, "pull_request": `n`, "head_sha": keyFillCommit("n")}
-	case "branch_commits", "commit_pull_reads":
-		fixture.row = map[string]string{"repo": keyFillRepository, "sha": keyFillCommit("n")}
-	case "commit_holds":
-		fixture.row = map[string]string{"repo": keyFillRepository, "commit_sha": keyFillCommit("n"), "merge_sha": keyFillCommit("n - 1")}
-		fixture.sources = 2
-	case "ci_check_map_heads":
-		fixture.row = map[string]string{"repo": keyFillFork, "commit_sha": keyFillCommit("n"), "map_id": `1`}
-	case "ci_check_maps":
-		fixture.row = map[string]string{"repo": keyFillRepository, "commit_sha": keyFillCommit("n"), "blob_sha": keyFillCommit("n")}
-	case "ci_check_runs":
-		fixture.row = map[string]string{"repo": keyFillRepository, "head_sha": keyFillCommit("n")}
-	case "ci_check_suites":
-		fixture.row = map[string]string{"repo": keyFillRepository, "head_sha": keyFillCommit("n"), "check_suite_id": `1000000 + n`}
-	case "delivery_changes":
-		fixture.row = map[string]string{"repo": keyFillRepository, "kind": `'pull_request'`, "ref": `n::text`}
-	case "delivery_runs":
-		fixture.row = map[string]string{"repo": keyFillRepository, "run_id": `1000000 + n`, "pr_number": `n`}
-	case "delivery_run_warnings":
-		fixture.row = map[string]string{"repo": keyFillRepository, "run_id": `5000000 + n`}
-		fixture.beside = []keyFillClone{{relation: "delivery_runs", row: map[string]string{"repo": keyFillRepository, "run_id": `5000000 + n`}}}
-	case "merge_bot_pull_request_claims":
-		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "body_issue_key": keyFillIssue}
-		fixture.sources = 2
-	case "merge_bot_staging_left":
-		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "issue_key": keyFillIssue}
-		fixture.sources = 2
 	case "merge_window_stack_lending":
 		fixture.row = map[string]string{"repo": keyFillRepository, "lower_pr": `n`, "lower_issue": keyFillIssue, "lender_pr": `n + 1`, "lender_issue": `'FILL-' || n + 1`}
 		fixture.sources = 4
-	case "merge_window_merge_groups":
-		fixture.row = map[string]string{"repo": keyFillRepository, "head_sha": keyFillCommit("n"), "base_sha": `''`,
-			"head_ref": `'refs/heads/gh-readonly-queue/main/pr-' || n || '-' || ` + keyFillCommit("n")}
-		fixture.sources = 2
-		fixture.cleanup = fmt.Sprintf(`delete from public.merge_window_merge_groups held using generate_series(1, %d) n where held.repo = %s`, keyFillDearest, keyFillRepository)
-	case "merge_bot_stagings":
-		fixture.row = map[string]string{"repo": keyFillRepository, "id": keyFillID(fill.progress, "n"), "sha": keyFillCommit("n"), "ended_at": `now()`,
-			"members": `jsonb_build_array(jsonb_build_object('number', n))`}
-		fixture.dearest = map[string]string{"members": fmt.Sprintf(`(select jsonb_agg(jsonb_build_object('number', place)) from generate_series(1, %d) place)`, keyFillScale)}
-		fixture.sources = keyFillScale + 1
-		fixture.cleanup = fmt.Sprintf(`delete from public.merge_bot_stagings held using generate_series(1, %d) n where held.repo = %s`, keyFillDearest, keyFillRepository)
-	case "merge_bot_run_causes":
-		fixture.row = map[string]string{"repo": keyFillRepository, "run": `6000000 + n`, "group_sha": keyFillCommit("n"), "verdict": `'splits'`, "named": `jsonb_build_array(n)`}
-		fixture.dearest = map[string]string{"named": fmt.Sprintf(`(select jsonb_agg(place) from generate_series(1, %d) place)`, keyFillScale)}
-		fixture.sources = keyFillScale + 1
-	case "merge_bot_staging_cancels", "merge_bot_staging_pushes":
-		staging := keyFillID("staging-"+fill.progress, "n")
-		fixture.row = map[string]string{"repo": keyFillRepository, "staging": staging, "run": `7000000 + n`}
-		if fill.progress == "merge_bot_staging_pushes" {
-			fixture.row["ref"] = `'refs/heads/fill-' || n`
-		}
-		fixture.beside = []keyFillClone{{relation: "merge_bot_stagings", row: map[string]string{"repo": keyFillRepository, "id": staging, "ended_at": `now()`}}}
-	case "ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs":
-		fixture.row = map[string]string{"repo": keyFillRepository, "head_sha": keyFillCommit("n")}
-	case "merge_bot_tree_checks":
-		fixture.row = map[string]string{"repo": keyFillRepository, "id": keyFillID(fill.progress, "n"), "head_sha": keyFillCommit("n"), "number": `n`, "members": `'[]'::jsonb`}
-		fixture.dearest = map[string]string{"members": fmt.Sprintf(`(select jsonb_agg(jsonb_build_object('number', place)) from generate_series(1, %d) place)`, keyFillScale)}
-		fixture.sources = keyFillScale + 2
-	case "deploys":
-		fixture.row = map[string]string{"repo": keyFillRepository, "source": `'delivery_run'`, "run_id": `4000000 + n`, "generation": `null`}
-		fixture.beside = []keyFillClone{{relation: "delivery_runs", row: map[string]string{"repo": keyFillRepository, "run_id": `4000000 + n`}}}
 
 	case "ask_block_state", "ask_rewrites":
 		fixture.row = map[string]string{"ask_id": keyFillSource("asks", "n")}

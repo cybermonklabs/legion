@@ -817,7 +817,6 @@ go_test(
         "reference_excerpts_hooks_test.go",
         "reference_excerpts_lease_hooks_test.go",
         "reference_excerpts_lease_test.go",
-        "reference_excerpts_meeting_test.go",
         "reference_excerpts_test.go",
         "refs_decisions_forms_drain_test.go",
         "refs_forms_drain_test.go",

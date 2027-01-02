@@ -210,8 +210,7 @@ func TestEveryTriggerFunctionNamesWhatTheMigrationsBeforeItMade(t *testing.T) {
 			}
 			for _, control := range []struct{ change, function string }{
 				{`alter table messages rename column in_reply_to to gone`, "messages_row_security_stamp"},
-				{`alter table pull_request_items rename column words_unread to gone`, "pull_request_reviews_row_security_stamp"},
-				{`alter table deploys rename column commit_sha to gone`, "deploys_row_security_propagate"},
+				{`alter table pull_request_items rename column words_unread to gone`, "merge_window_stack_lending_row_security_stamp"},
 				{`alter table key_fills rename column started_at to gone`, "pull_request_items_row_security_propagate"},
 				{`alter function dispatch_viewer_project() rename to gone`, "messages_row_security_stamp"},
 			} {

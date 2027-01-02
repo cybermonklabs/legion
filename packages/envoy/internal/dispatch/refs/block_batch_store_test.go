@@ -974,12 +974,12 @@ func TestNamedLinkWritesBoundWorkUnderMisleadingTargetStatistics(t *testing.T) {
 				{"rehome", indexing.queueRehomed, "node_kind = 'ask' and node_address = $1::text", shape.count},
 			} {
 				t.Run(operation.name, func(t *testing.T) {
-					statements := linkWrites(explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
+					statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
 						return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
 							operation.queue(b)
 							return nil
 						})
-					}))
+					})
 					if len(statements) != 1 {
 						t.Fatalf("queued %d statements, want one", len(statements))
 					}
@@ -1101,7 +1101,7 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 				"where attrelid = 'public."+table+"'::regclass and attnum > 0 and not attisdropped")
 	}
 	replacement := PlanReplaceFrom([]Target{{Kind: "issue", ID: "HOT-1"}}, "artifact", document.artifact, nil, nil)
-	dropped := linkWrites(sentBy(t, ctx, replacement.queueDropped))
+	dropped := sentBy(t, ctx, replacement.queueDropped)
 	if len(dropped) != 1 {
 		t.Fatalf("the delete of one dropped reference sent %d statements, want one", len(dropped))
 	}

@@ -175,6 +175,27 @@ var judgedEdges = []judgedEdge{
 		parents:  []string{"issues", "priority_nodes", "workflow_nodes"},
 		why:      "a write reads the issue, and makes or reads each node, before it appends a tuple that names them",
 	},
+	{
+		children: []string{"pull_request_heads", "pull_request_items"},
+		parents:  []string{"issues"},
+		on:       "t.item_claim_issue_keys",
+		why:      "a claim names an issue that exists, and the insert of an issue settles the claims of each pull request that names it again",
+	},
+	{
+		children: []string{"merge_window_stack_lending"},
+		parents:  []string{"issues"},
+		why:      "the merge window names only an issue that it has read",
+	},
+	{
+		children: []string{"issues_never_appended"},
+		parents:  []string{"issues"},
+		why:      "a trigger on issues writes the row in the transaction that writes the issue",
+	},
+	{
+		children: []string{"workflow_run_reports"},
+		parents:  []string{"issues"},
+		why:      "the launch that the report belongs to names the same issue by a foreign key",
+	},
 }
 
 type foreignKey struct {
@@ -226,7 +247,6 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		table.FixedKeys = ""
 		classes[name] = table
 	}
-	judgedEdges := slices.Concat(judgedEdges, judgedRepositoryEdges)
 	needed := make([][]string, len(judgedEdges))
 	unexplained := func() (found []string) {
 		for _, child := range activePropagationTables(classes) {
@@ -305,7 +325,7 @@ func TestARowThatNamesAParentInTextLocksItsName(t *testing.T) {
 // in both orders. The link takes the item's project.
 func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 	t.Parallel()
-	const link = `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'KEYCASE-1', $1, $2)`
+	const link = `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind) select id, 'b', 'message/' || id || '#b', $1, $2, 'link' from messages`
 	for _, item := range []struct{ table, kind, id, insert string }{
 		{"issues", "issue", "KEYCASE-9", `insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'late', 'V', '{"kind":"user","id":"dave"}')`},
 		{"artifacts", "artifact", "KEYCASE-2/late", `insert into artifacts (issue_key, project_key, slug, name, kind, created_by) values ('KEYCASE-2', 'SEEDB', 'late', 'late.md', 'doc', '{"kind":"user","id":"dave"}')`},
@@ -320,6 +340,7 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 					seedContentProjects(t, database)
 					changeRow(t, database, `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('SEEDB', 'acme/widgets', 'main', 1, '{"kind":"user","id":"dave"}')`)
 					changeRow(t, database, `insert into architecture_snapshots (id, project_key, commit, files) values (900, 'SEEDB', 'c1', '{}')`)
+					changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"dave"}', 'names an item')`)
 					if control {
 						changeRow(t, database, fmt.Sprintf(`drop trigger %[1]s_value_lock on %[1]s`, item.table))
 					}
@@ -349,7 +370,7 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 					if err := second.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
-					targets := rowsAsStored(t, database, `select unnest(target_project_keys) from refs where to_id = '`+item.id+`'`)
+					targets := rowsAsStored(t, database, `select unnest(target_project_keys) from message_block_refs where to_id = '`+item.id+`'`)
 					if takes := slices.Contains(targets, "SEEDB"); takes == control {
 						t.Errorf("the link targets %q, want the item's project: %t", targets, !control)
 					}
@@ -357,4 +378,17 @@ func TestALinkAndTheItemThatItNamesMeetWhileTheItemIsStored(t *testing.T) {
 			}
 		}
 	}
+}
+
+func rowsAsStored(t *testing.T, database *Store, query string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return read
 }

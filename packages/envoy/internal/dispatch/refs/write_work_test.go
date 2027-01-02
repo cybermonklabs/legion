@@ -224,12 +224,6 @@ func sentBy(t *testing.T, ctx context.Context, queue func(*store.WriteBatch)) []
 	})
 }
 
-func linkWrites(sent []explaintest.Statement) []explaintest.Statement {
-	return slices.DeleteFunc(slices.Clone(sent), func(statement explaintest.Statement) bool {
-		return !strings.Contains(statement.SQL, "refs r")
-	})
-}
-
 func (w listedWrite) documentIndex(t *testing.T, ctx context.Context) []explaintest.Statement {
 	t.Helper()
 	half := w.links / 2

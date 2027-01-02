@@ -271,23 +271,21 @@ func TestAPushAndTheCIOfItsOldHeadDoNotDeadlock(t *testing.T) {
 				}})
 
 			var headSHA, former, conclusion string
-			var targets []string
 			var claims, parked int
 			if err := pool.QueryRow(ctx, `select
 					(select head_sha from pull_request_heads where repo = $1 and number = $2),
 					(select coalesce(string_agg(head_sha, ','), '') from pull_request_former_heads where repo = $1 and number = $2),
 					(select conclusion from ci_check_runs where check_run_id = $3),
-					(select target_project_keys from ci_check_runs where check_run_id = $3),
 					(select count(*) from applied_deliveries where delivery_id = 'crossing-completed'),
 					(select count(*) from ci_event_parked)`, repo, number, int64(runID)).
-				Scan(&headSHA, &former, &conclusion, &targets, &claims, &parked); err != nil {
+				Scan(&headSHA, &former, &conclusion, &claims, &parked); err != nil {
 				t.Fatalf("read what the crossing committed: %v", err)
 			}
 			if headSHA != formerH1 || former != formerH0 {
 				t.Errorf("the head is at %.4s with the former heads %q, want %.4s and %.4s", headSHA, former, formerH1, formerH0)
 			}
-			if conclusion != "success" || !slices.Equal(targets, []string{deliveryProject}) {
-				t.Errorf("the check run concluded %q for the projects %v, want success for %s", conclusion, targets, deliveryProject)
+			if conclusion != "success" {
+				t.Errorf("the check run concluded %q, want success", conclusion)
 			}
 			if claims != 1 || parked != 0 {
 				t.Errorf("the message left %d claims and %d parked rows, want one and none", claims, parked)
@@ -550,18 +548,15 @@ func TestAHeadWriteThatMovesNoIssueWaitsForNoOwnerLock(t *testing.T) {
 		t.Errorf("the push left the former heads %v, want %.4s once", former, formerH0)
 	}
 	var credited string
-	var headKeyed, formerKeyed bool
+	var claimed bool
 	var moves int
-	if err := pool.QueryRow(ctx, `select h.issue_key, $3 = any(h.target_project_keys), $3 = any(f.target_project_keys),
-			(select count(*) from events where type = $4)
-		from pull_request_heads h join pull_request_former_heads f on f.repo = h.repo and f.number = h.number
-		where h.repo = $1 and h.number = $2`, deliveryRepo, number, deliveryProject, model.IssuePullRequestAttributionChanged.Type()).
-		Scan(&credited, &headKeyed, &formerKeyed, &moves); err != nil {
+	if err := pool.QueryRow(ctx, `select h.issue_key, h.issue_key = any(i.item_claim_issue_keys), (select count(*) from events where type = $3)
+		from pull_request_heads h join pull_request_items i on i.repo = lower(h.repo) and i.number = h.number
+		where h.repo = $1 and h.number = $2`, deliveryRepo, number, model.IssuePullRequestAttributionChanged.Type()).Scan(&credited, &claimed, &moves); err != nil {
 		t.Fatalf("read what the push committed: %v", err)
 	}
-	if credited != issue || !headKeyed || !formerKeyed || moves != 0 {
-		t.Errorf("the head is credited to %q with %s on its row %t and its former head %t after %d attribution events, want %s, true, true and 0",
-			credited, deliveryProject, headKeyed, formerKeyed, moves, issue)
+	if credited != issue || !claimed || moves != 0 {
+		t.Errorf("the head is credited to %q, which claims it: %t, after %d attribution events, want %s, true and 0", credited, claimed, moves, issue)
 	}
 }
 
@@ -842,20 +837,18 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 
 	var credited string
 	var deploys, written, groups, departures int
-	var deployReached bool
 	if err := pool.QueryRow(ctx, `select
 			(select issue_key from pull_request_heads where repo = $1 and number = $2),
 			(select count(*) from deploys where source = 'delivery_run' and run_id = $3),
 			(select count(*) from events where project_key = $4 and type = $5),
 			(select count(*) from events where project_key = $4 and type = $6),
-			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2),
-			(select coalesce('GDGT' = any(target_project_keys), false) from deploys where source = 'delivery_run' and run_id = $3)`,
+			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2)`,
 		deliveryRepo, number, runID, deliveryProject, model.DeployWritten.Type(), model.GroupRecordedEventType).
-		Scan(&credited, &deploys, &written, &groups, &departures, &deployReached); err != nil {
+		Scan(&credited, &deploys, &written, &groups, &departures); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
-	if credited != to || !deployReached {
-		t.Errorf("the head is credited to %q and its deploy carries the new project %t, want %s and true", credited, deployReached, to)
+	if credited != to {
+		t.Errorf("the head is credited to %q, want %s", credited, to)
 	}
 	if deploys != 1 || written != 1 {
 		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, model.DeployWritten.Type())
@@ -955,7 +948,7 @@ func TestAFinalHeadAndAnOwnerWriterKeepTheirLockOrder(t *testing.T) {
 	}
 }
 
-func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirCommits(t *testing.T) {
+func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirItem(t *testing.T) {
 	t.Parallel()
 	r := newItemProtectionRig(t)
 	const number = 933
@@ -980,18 +973,17 @@ func TestABareHeadAndItsGitSpellingLockTheirRowsBeforeTheirCommits(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(r.ctx, fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d, %s)`, store.ValueLockNamespace,
-		store.ValueLockKey("pull_request_item_heads", "'"+formerH1+"'"))); err != nil {
+	if _, err := holder.Exec(r.ctx, `select 1 from pull_request_items where repo = $1 and number = $2 for update`, gadgetsRepo, number); err != nil {
 		t.Fatal(err)
 	}
 	barePool, barePID := crossingPool(t, r.pool, nil, endsTheCycle)
 	bare := push(barePool, gadgetsRepo)
 	if err, ended := storetest.WaitForQueuedBehind(t, holder, barePID, bare); ended {
-		t.Fatalf("the bare head ended (%v) while the lock of its commit was held", err)
+		t.Fatalf("the bare head ended (%v) while its item was held", err)
 	}
 	if _, err := r.pool.Exec(r.ctx, `select 1 from pull_request_heads where repo = $1 and number = $2 for no key update nowait`,
 		gadgetsRepo+".git", number); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the bare head waits for its commit and has not locked the row of the other spelling: %v", err)
+		t.Errorf("the bare head waits for its item and has not locked the row of the other spelling: %v", err)
 	}
 	spelled := push(r.pool, gadgetsRepo+".git")
 	if err := holder.Rollback(r.ctx); err != nil {

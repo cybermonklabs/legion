@@ -285,12 +285,7 @@ func queuePullRequestRowLocks(batch *store.LockBatch, pulls ...PullRequestKey) {
 	}
 	store.QueueLockWait(batch, "lock the heads of the deliveries", headsAheadOfDeliveries, repos, numbers)
 	batch.QueueExec("lock the numbers of the deliveries", numbersAheadOfDeliveries, repos, numbers)
-	batch.Queue(store.EndNewItemLocksBound)
 	store.QueueLockWait(batch, "lock the items of the deliveries", itemsAheadOfDeliveries, repos, numbers)
-	store.QueueLockWait(batch, "lock the commits of the deliveries", commitsAheadOfDeliveries, repos, numbers)
-	store.QueueLockWait(batch, "lock the merge groups of the deliveries", groupsAheadOfDeliveries, repos, numbers)
-	store.QueueLockWait(batch, "lock the stagings of the deliveries", stagingsAheadOfDeliveries, repos, numbers)
-	store.QueueLockWait(batch, "lock the runs of the deliveries", runsAheadOfDeliveries, repos, numbers)
 	store.QueueLockWait(batch, "lock the delivery rows", `
 	select 1 from delivery_pull_requests d
 	join unnest($1::text[], $2::int[]) given(repo, number) on lower(d.repo) = lower(given.repo) and d.number = given.number

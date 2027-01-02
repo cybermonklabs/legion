@@ -133,18 +133,6 @@ func (r ItemRepair) Queue(b *store.WriteBatch) {
 	if !r.owed {
 		return
 	}
-	var inputs store.GraphSourceLockInputs
-	if err := r.indexing.AppendSourceLocks(&inputs); err != nil {
-		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	if r.mentions {
-		if err := r.refs.AppendSourceLocks(&inputs); err != nil {
-			b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-			return
-		}
-	}
-	store.QueueGraphSourceLocks(b, inputs)
 	r.indexing.Queue(b)
 	if r.mentions {
 		r.refs.Queue(b)

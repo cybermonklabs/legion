@@ -138,23 +138,6 @@ var sessionEntries = []sessionEntry{
 			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('step', '{id}', 'by', 'session', '{session}', now(), '` + carolWrites + `', 0)`,
 		}},
-	{name: "a reference to the agent", table: "refs", where: "t.to_kind = 'session' and t.to_id = '{session}'", reached: true,
-		inserts: []string{`insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'KEYCASE-2', 'session', '{session}')`}},
-	{name: "a document's block that names the agent", table: "block_refs", where: "t.artifact_id = '{id}'", reached: true,
-		inserts: []string{
-			`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values ('{id}', 'KEYCASE-2', 'SEEDB', 'plan-{id}', 'Plan', 'doc', '` + carolWrites + `')`,
-			`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values ('{id}', 'b1', '{id}#b1', 'session', '{session}', 'mentions', 1)`,
-		}},
-	{name: "a question's block that names the agent", table: "ask_block_refs", where: "t.ask_id = '{id}'", reached: true,
-		inserts: []string{
-			`insert into asks (id, issue_key, author, question) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'A question?')`,
-			`insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind) values ('{id}', 'b1', 'ask/{id}#b1', 'session', '{session}', 'mentions')`,
-		}},
-	{name: "a comment's block that names the agent", table: "comment_block_refs", where: "t.comment_id = '{id}'", reached: true,
-		inserts: []string{
-			`insert into comments (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
-			`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind) values ('{id}', 'b1', 'comment/{id}#b1', 'session', '{session}', 'mentions')`,
-		}},
 	{name: "a message's block that names the agent", table: "message_block_refs", where: "t.message_id = '{id}'", reached: true,
 		inserts: []string{
 			`insert into messages (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,

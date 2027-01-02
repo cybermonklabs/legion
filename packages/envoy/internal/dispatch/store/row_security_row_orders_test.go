@@ -3,9 +3,7 @@
 package store
 
 import (
-	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +23,7 @@ var statementOrders = map[string][]string{
 	"block_refs":                  {"artifact_id, block_id, to_kind, to_id, kind"},
 	"ci_check_runs":               {"check_run_id"},
 	"ci_check_suites":             {"check_suite_id"},
-	"ci_commit_statuses":          {"lower(repo), head_sha, context", "repo, head_sha, context"},
+	"ci_commit_statuses":          {"lower(repo), head_sha, context"},
 	"ci_workflow_jobs":            {"job_id"},
 	"ci_workflow_runs":            {"run_id, run_attempt"},
 	"comments":                    {"id", "created_at, id"},
@@ -36,8 +34,6 @@ var statementOrders = map[string][]string{
 	"events":                      {"id"},
 	"going_runs":                  {"id"},
 	"graph_nodes":                 {"kind, id", "id"},
-	"merge_bot_stagings":          {"repo, id"},
-	"merge_window_merge_groups":   {"received_at, repo, head_sha"},
 	"messages":                    {"created_at, id"},
 	"pull_request_heads":          {`repo collate "c", number`, `repo collate "c"`},
 	"pull_request_link_reads":     {"number"},
@@ -49,8 +45,8 @@ var statementOrders = map[string][]string{
 }
 
 // TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,
-// and that takes its keys from another table, is restamped in the same order, or the registry says why the two need
-// no order.
+// and that takes its keys from another table, is restamped in the same order, or the registry says why the two meet in
+// one row at most.
 func TestARestampTakesRowsInTheOrderOfTheServersStatements(t *testing.T) {
 	t.Parallel()
 	passes := func(parent, child string) bool {
@@ -99,8 +95,8 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 		{"embeddings", "id", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', $1, 'a window', 'hash')`, moveDocument},
 	}
 	for name, class := range RowSecurityClasses {
-		if class.OrdersRestamp && commitRowOrders[name] == [2]string{} && !slices.ContainsFunc(restamped, func(rows restampedRows) bool { return rows.table == name }) {
-			t.Errorf("%s has OrdersRestamp, and no test moves an item or stores a head with rows there", name)
+		if class.OrdersRestamp && !slices.ContainsFunc(restamped, func(rows restampedRows) bool { return rows.table == name }) {
+			t.Errorf("%s has OrdersRestamp, and this test moves no item with rows there", name)
 		}
 	}
 	for _, rows := range restamped {
@@ -110,96 +106,6 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 				proveRestampOrder(t, rows, ordered)
 			})
 		}
-	}
-}
-
-var commitRowOrders = map[string][2]string{
-	"ci_check_runs":      {"check_run_id = 1", "check_run_id = 2"},
-	"ci_check_suites":    {"check_suite_id = 1", "check_suite_id = 2"},
-	"ci_commit_statuses": {"context = 'status'", "context = 'status 2'"},
-	"ci_workflow_jobs":   {"job_id = 1", "job_id = 2"},
-	"ci_workflow_runs":   {"run_id = 1", "run_id = 2"},
-}
-
-// TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder: the head of a pull request is stored for a commit that has two rows in
-// each CI table, while another transaction locks the two rows of one table in their key order. Both finish. Without the
-// lock that the head's propagation takes first they deadlock.
-func TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder(t *testing.T) {
-	t.Parallel()
-	for table, rows := range commitRowOrders {
-		for _, ordered := range []bool{true, false} {
-			t.Run(table+map[bool]string{true: " with its lock", false: " without it"}[ordered], func(t *testing.T) {
-				t.Parallel()
-				proveCommitRowOrder(t, table, rows, ordered)
-			})
-		}
-	}
-}
-
-func proveCommitRowOrder(t *testing.T, table string, rows [2]string, ordered bool) {
-	t.Helper()
-	const number = 900
-	ctx := testwait.Context(t)
-	database, commit := openCIRows(t), commitNumber(number)
-	if !ordered {
-		var propagate string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.pull_request_item_heads_row_security_propagate'::regproc)`).Scan(&propagate); err != nil {
-			t.Fatal(err)
-		}
-		lock := regexp.MustCompile(`(?m)^\s*perform 1 from public\.` + table + ` t, .* for update of t;\n`)
-		if !lock.MatchString(propagate) {
-			t.Fatalf("the propagation of a head takes no lock on %s:\n%s", table, propagate)
-		}
-		changeRow(t, database, lock.ReplaceAllString(propagate, ""))
-	}
-	changeRow(t, database, `alter sequence ci_rows minvalue 1 maxvalue 2 increment by -1 start 2 restart`)
-	ciRowsOf(t, database, "acme/default", commit, "push", false)
-	changeRow(t, database, `update ci_commit_statuses set context = 'status 2'`)
-	ciRowsOf(t, database, "acme/default", commit, "push", false)
-	changeRow(t, database, `insert into pull_request_heads (repo, number, head_sha, head_ref, state) values ('acme/default', $1, $2, 'work', 'open')`, number, commit)
-
-	hold := func(row string) string { return `select from ` + table + ` where ` + row + ` for no key update` }
-	batch, batchPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if tag, err := batch.Exec(ctx, hold(rows[0])); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("lock the first row of %s: %d rows, %v", table, tag.RowsAffected(), err)
-	}
-	head, headPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	for _, setting := range append([]string{"set local enable_indexscan = off", "set local enable_indexonlyscan = off",
-		"set local enable_bitmapscan = off"}, explaintest.NestedLoopsOnly...) {
-		if _, err := head.Exec(ctx, setting); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stored := startRowSecurityStatement(t, ctx, head, `select public.settle_pull_request_item_claim_marks('acme/default', $1)`, number)
-	if err, early := awaitBlockedBy(t, database, batchPID, headPID, stored); early {
-		t.Fatalf("the head did not wait for the held row: %v", err)
-	}
-	_, batchErr := batch.Exec(ctx, hold(rows[1]))
-	if batchErr == nil {
-		batchErr = batch.Commit(ctx)
-	} else if err := batch.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	headErr := testwait.Receive(t, "the head after the batch ends", stored)
-	if headErr == nil {
-		headErr = head.Commit(ctx)
-	}
-	if !ordered {
-		if !ReadSQLState(batchErr).Is(pgerrcode.DeadlockDetected) && !ReadSQLState(headErr).Is(pgerrcode.DeadlockDetected) {
-			t.Fatalf("the two did not deadlock: the batch %v, the head %v", batchErr, headErr)
-		}
-		return
-	}
-	if batchErr != nil || headErr != nil {
-		t.Fatalf("the two cannot both finish: the batch %v, the head %v", batchErr, headErr)
-	}
-	want := []string{rows[0] + " * HIDE", rows[1] + " * HIDE"}
-	var read []string
-	for _, row := range rows {
-		read = append(read, rowsAsStored(t, database, fmt.Sprintf(`select %s || ' ' || array_to_string(target_project_keys, ' ') from %s where %s`, QuoteLiteral(row), table, row))...)
-	}
-	if !slices.Equal(read, want) {
-		t.Errorf("the rows of %s hold %q, want %q", table, read, want)
 	}
 }
 

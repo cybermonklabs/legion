@@ -59,5 +59,4 @@ func RequireItemLockedFirst(t *testing.T, pool *store.Pool, repo string, number 
 	}
 }
 
-var itemWriterLocks = store.NewItemLocksSQL(`select $1::text as repo, $2::integer as number`,
-	`select null::text as repo, null::integer as number, '' as head_sha, '' as head_ref, '' as read_via where false`)
+var itemWriterLocks = store.NewItemLocksSQL(`select $1::text as repo, $2::integer as number`)

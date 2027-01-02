@@ -14,8 +14,7 @@ import (
 // TestAGraphRowOfAServerThatLocksNoSourcesKeepsNoOldKey writes a row in plain SQL, as a server does that never calls
 // QueueGraphSourceLocks, beside a move of the row's document. The stamp of each table locks the document itself, so the
 // second transaction waits. The control takes that lock out of the stamps, and then the row keeps the project that the
-// document left. Two cases stay right in the control: a copied value keeps its key by design, and the foreign key of a
-// block's link locks the document too.
+// document left. One case stays right in the control: a copied value keeps its key by design.
 func TestAGraphRowOfAServerThatLocksNoSourcesKeepsNoOldKey(t *testing.T) {
 	t.Parallel()
 	const writer = `'{"kind":"user","id":"carol"}'::jsonb`
@@ -26,16 +25,12 @@ func TestAGraphRowOfAServerThatLocksNoSourcesKeepsNoOldKey(t *testing.T) {
 			values ('artifact', $1::text, '%s', '%s', '%s', now(), %s, 0, true)`, kind, toKind, toID, writer)
 	}
 	for _, row := range []struct {
-		name, insert, key         string
-		ofNode, copied, foreignly bool
+		name, insert, key string
+		ofNode, copied    bool
 	}{
 		{name: "a node", insert: node, key: `select subject_project from graph_nodes where kind = 'artifact'`},
 		{name: "a link", insert: tuple("mentions", "issue", "GAMMA-1"), key: `select project_key from graph_tuples where kind = 'mentions'`, ofNode: true},
 		{name: "a value", insert: tuple("title", "value", "words"), key: `select project_key from graph_tuples where kind = 'title'`, ofNode: true, copied: true},
-		{name: "a reference", insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1::text, 'issue', 'GAMMA-1')`,
-			key: `select project_key from refs`},
-		{name: "a block's link", insert: `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
-			values ($1::uuid, 'b1', $1::text || '#b1', 'issue', 'GAMMA-1', 1)`, key: `select project_key from block_refs`, foreignly: true},
 	} {
 		for _, locked := range []bool{true, false} {
 			for _, rowFirst := range []bool{true, false} {
@@ -50,7 +45,7 @@ func TestAGraphRowOfAServerThatLocksNoSourcesKeepsNoOldKey(t *testing.T) {
 						changeRow(t, database, node, rowSecurityFile)
 					}
 					if !locked {
-						for _, table := range []string{"graph_nodes", "graph_tuples", "refs", "block_refs"} {
+						for _, table := range []string{"graph_nodes", "graph_tuples"} {
 							takeKeyShareOutOfStamp(t, database, table)
 						}
 					}
@@ -85,7 +80,7 @@ func TestAGraphRowOfAServerThatLocksNoSourcesKeepsNoOldKey(t *testing.T) {
 						t.Fatal(err)
 					}
 					want := "BETA"
-					if rowFirst && row.copied || !locked && !(rowFirst && row.foreignly) {
+					if rowFirst && row.copied || !locked {
 						want = "ALPHA"
 					}
 					var source, key string

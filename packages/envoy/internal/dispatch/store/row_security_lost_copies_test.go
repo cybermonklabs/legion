@@ -32,13 +32,12 @@ var itemCopies = map[string]itemCopy{
 
 // markedElsewhere names the test of the marked rows of a table that itemCopies cannot fill by kind.
 var markedElsewhere = map[string]string{
-	"delivery_pull_requests": "TestItemClaimsReachEveryRowOfAPullRequestAndOutliveItsHead",
-	"going_request_sources":  "TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent",
-	"issue_facts":            "TestContentOptionalIssueParentsMayBeAbsent",
-	"issue_filings":          "TestContentOptionalIssueParentsMayBeAbsent",
-	"pull_request_heads":     "TestItemClaimsReachEveryRowOfAPullRequestAndOutliveItsHead",
-	"pull_request_items":     "TestItemClaimsReachEveryRowOfAPullRequestAndOutliveItsHead",
-	"word_questions":         "TestAWordQuestionWithoutItsSourceIsReadByNobody",
+	"going_request_sources": "TestAnAnswerAboutAHeldIssueIsClosedWithoutItsAgent",
+	"issue_facts":           "TestContentOptionalIssueParentsMayBeAbsent",
+	"issue_filings":         "TestContentOptionalIssueParentsMayBeAbsent",
+	"pull_request_heads":    "TestItemClaimsReachARowAboutAPullRequestAndOutliveItsHead",
+	"pull_request_items":    "TestItemClaimsReachARowAboutAPullRequestAndOutliveItsHead",
+	"word_questions":        "TestAWordQuestionWithoutItsSourceIsReadByNobody",
 }
 
 func itemOfKind(kind, id string) string {

@@ -52,7 +52,7 @@ func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx
 }
 
 func boundsAStatement(sql string) bool {
-	return strings.HasPrefix(sql, "select pg_catalog.set_config('statement_timeout', ")
+	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select pg_catalog.set_config('statement_timeout', ")
 }
 
 func loadNodes(

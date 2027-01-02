@@ -17,42 +17,29 @@ const eventRepository = "t.payload ->> 'repo'"
 const eventNamedRow = "(case t.type when 'deploy.written' then t.payload ->> 'id' when 'deploy.recorded' then t.payload ->> 'commit' else t.payload ->> 'number' end)"
 
 var (
-	deployWritten  = eventOfType("deploy.written")
-	deployRecorded = eventOfType("deploy.recorded")
 	groupRecorded  = eventOfType("merge_bot.group_recorded")
 	lendingChanged = eventOfType("merge_window.stack_lending_changed")
 
 	pullRequestEventTypes = []string{"issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed"}
-	repositoryCopyKinds   = append([]string{"deploy.written", "deploy.recorded"}, pullRequestEventTypes...)
 
 	laterEventTypes = []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
 
-	lendingPullRequests = numbersAt("t.payload", "$.lending[*].lower", "$.lending[*].lender")
+	lendingPullRequests = "jsonb_path_query_array(t.payload, '$.lending[*].lower') || jsonb_path_query_array(t.payload, '$.lending[*].lender')"
 )
 
 func configureRepositoryEvents(classes RowSecurityList) {
-	deploys := classes["deploys"]
-	deploys.KeyOrder, deploys.LockOrder = []string{"id"}, 2550
-	classes["deploys"] = deploys
-
-	written := secondProjectOf(lateRowOf("deploys", deployWritten+" and "+numberNamed("id", "t.payload ->> 'id'")))
-	written.Awaited, written.Lookup = deployWritten, eventNamedRow+" = p.id::text"
-
-	recorded := secondProjectOf(lateRowOf("deploys", deployRecorded+" and lower(p.repo) = lower("+eventRepository+
-		") and p.program = t.payload ->> 'program' and p.commit_sha = t.payload ->> 'commit'"))
-	recorded.Awaited, recorded.Lookup = deployRecorded, eventNamedRow+" = p.commit_sha"
-
 	pullRequest := secondProjectOf(lateRowOf("pull_request_items", eventOfType(pullRequestEventTypes...)+
 		" and "+numberNamed("number", "t.payload ->> 'number'")+" and p.repo = "+ItemRepositorySQL(eventRepository)))
 	pullRequest.Lookup = eventNamedRow + " = p.number::text"
 
-	lent := listedTargetOf(lendingPullRequests, arrayLists(lendingPullRequests))
-	lent.On = lendingChanged + " and " + strings.ReplaceAll(lent.On, "t.repo", eventRepository)
+	lent := secondProjectOf(lateRowOf("pull_request_items", lendingChanged+" and p.repo = "+ItemRepositorySQL(eventRepository)+
+		" and p.number = any(array(select "+listedPullRequestNumber+" from jsonb_array_elements("+lendingPullRequests+") listed(number)))"))
+	lent.Lookup = "(" + lendingPullRequests + ") @> jsonb_build_array(p.number)"
 
 	events := classes["events"]
-	events.Targets = append(slices.Clone(events.Targets), written, recorded, pullRequest, lent)
+	events.Targets = append(slices.Clone(events.Targets), pullRequest, lent)
 	events.SourceRule, events.Repository = true, eventRepository
-	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, repositoryCopyKinds...)...)
+	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, pullRequestEventTypes...)...)
 	judged := strings.Replace(events.EveryProjectWhen, QuoteLiterals(judgedEventTypes), QuoteLiterals(slices.Concat(judgedEventTypes, laterEventTypes)), 1)
 	events.EveryProjectWhen = "(" + judged + ") or " + groupRecorded + " or " + events.SourceRuleFor + " and " + eventRepository + " is null"
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +

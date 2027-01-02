@@ -5,9 +5,8 @@ import (
 )
 
 var graphRowSecurityRelations = []string{
-	"ask_block_refs", "backlink_count_epochs", "backlink_counts", "backlink_marks", "backlink_pending",
-	"block_refs", "comment_block_refs", "graph_edges", "graph_nodes", "graph_tuples", "issue_resolved",
-	"message_block_refs", "priority_members", "priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
+	"graph_nodes", "graph_tuples", "issue_resolved", "message_block_refs", "priority_members", "priority_nodes", "priority_tuples",
+	"workflow_nodes", "workflow_tuples",
 }
 
 var projectOfAgent = rowOf("projects", `t.asserted and t.to_kind = 'session' and t.kind in ('answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')
@@ -29,7 +28,7 @@ func activateGraphRowSecurity(classes RowSecurityList) {
 		if !found {
 			panic("graph relation has no canonical row-security class: " + name)
 		}
-		table.Unkeyed, table.Activated = false, true
+		table.Unkeyed, table.Activated, table.ClosedLater = false, true, policyLater
 		switch name {
 		case "graph_nodes":
 			table.Parents = append(slices.Clone(table.Parents), questionOfInteraction)

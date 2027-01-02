@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
@@ -48,7 +47,7 @@ func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill
 			writable = append(writable, row)
 		}
 		if len(writable) > 0 {
-			written, err := writeBlockRefBatch(ctx, database, writable)
+			written, err := retryBlockRefBatch(ctx, database, writable)
 			if err != nil {
 				return done, err
 			}
@@ -199,13 +198,6 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 func lockBlockRefSources(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
 	var inputs store.GraphSourceLockInputs
 	for _, row := range batch {
-		document, err := uuid.Parse(row.artifactID)
-		if err != nil {
-			return fmt.Errorf("lock what the references of document %q name: %w", row.artifactID, err)
-		}
-		inputs.DocumentIDs = append(inputs.DocumentIDs, document)
-		inputs.DocumentToKinds = append(inputs.DocumentToKinds, row.toKind)
-		inputs.DocumentToIDs = append(inputs.DocumentToIDs, row.toID)
 		inputs.TupleFromKinds = append(inputs.TupleFromKinds, refs.BlockNodeKind)
 		inputs.TupleFromIDs = append(inputs.TupleFromIDs, row.address)
 		inputs.TupleKinds = append(inputs.TupleKinds, row.kind)

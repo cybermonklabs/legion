@@ -40,70 +40,29 @@ func (r *itemProtectionRig) requireStored(t *testing.T, when, query string, want
 	}
 }
 
-func markedAndHidden(table string) string {
-	return "select (target_project_keys @> '{" + store.EveryProjectTarget + "}')::text || ' ' || (target_project_keys @> '{HIDE}')::text from " + table +
-		" where number in (1, 5) and repo in ('acme/fresh', '" + gadgetsRepo + "')"
-}
-
-// A stored head can be without its item: the release before stored it and the key fill has not come to it, or a build that
-// registers no writer stored it and its mark is not settled.
-func TestACheckTakesTheProjectOfItsCommitWhenTheItemIsMade(t *testing.T) {
-	t.Parallel()
-	for name, make := range map[string]func(t *testing.T, rig *itemProtectionRig){
-		"by the key fill": func(t *testing.T, rig *itemProtectionRig) {
-			claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks`)
-			claimMarkExec(t, rig.pool, `select fill_pull_request_item_claims(repo, number) from pull_request_heads`)
-		},
-		"by the settlement of its mark": func(t *testing.T, rig *itemProtectionRig) { rig.settle(t) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newItemProtectionRig(t)
-			claimMarkExec(t, rig.pool, `insert into pull_request_heads
-				(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete, title, read_via)
-				values ('acme/gadgets', 1, 'head', 'work', 'main', 'open', $1, 'title_body', true, 'Work', null),
-					('acme/source', 2, 'through', 'work', 'main', 'open', $1, 'title_body', true, 'Work', 'acme/gadgets')`, hiddenIssue)
-			claimMarkExec(t, rig.pool, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/gadgets', 1, 'former')`)
-			claimMarkExec(t, rig.pool, `insert into ci_check_runs (stub, check_run_id, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
-				select true, n, 'acme/gadgets', sha, now(), now(), n, 1, 'check-' || n
-				from unnest('{head,former,through,unknown}'::text[]) with ordinality c(sha, n)`)
-			rig.requireStored(t, "without an item", `select count(*)::text from pull_request_items where number in (1, 2)`, "0")
-			rig.requireStored(t, "without an item", `select concat_ws(' ', head_sha, target_project_keys, words_unread) from ci_check_runs order by check_run_id`,
-				"head {} t", "former {} t", "through {} t", "unknown {} f")
-			make(t, rig)
-			rig.requireStored(t, "with the item", `select concat_ws(' ', head_sha, target_project_keys) from ci_check_runs order by check_run_id`,
-				"head {HIDE}", "former {HIDE}", "through {HIDE}", "unknown {}")
-			rig.requireStored(t, "with the item", `select words_unread::text from ci_check_runs where head_sha = 'unknown'`, "false")
-		})
-	}
-}
+const markedAndHiddenHeads = "select (target_project_keys @> '{" + store.EveryProjectTarget + "}')::text || ' ' || (target_project_keys @> '{HIDE}')::text" +
+	" from pull_request_heads where number in (1, 5) and repo in ('acme/fresh', '" + gadgetsRepo + "')"
 
 // No project names the repository here, so the source rule hides nothing in it. The title alone names the hidden issue.
 func TestAPullRequestIsMarkedUntilItsWordsAreRead(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ table, insert string }{
-		{"pull_request_heads", `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
-			values ('acme/fresh', 1, 'a commit', 'work', 'main', 'open', 'HIDE-1: the secret', $1, 'external_link')`},
-		{"delivery_pull_requests", `insert into delivery_pull_requests (repo, number, title, url, author, issue_key, merged_at)
-			values ('acme/fresh', 1, 'HIDE-1: the secret', 'https://github.com/acme/fresh/pull/1', 'octocat', $1, now())`},
-	} {
-		for _, asks := range []bool{true, false} {
-			t.Run(row.table+map[bool]string{true: "", false: ", where unsettled claims read as read ones"}[asks], func(t *testing.T) {
-				t.Parallel()
-				rig := newItemProtectionRig(t)
-				if !asks {
-					var held string
-					if err := rig.pool.QueryRow(rig.ctx, `select pg_get_functiondef(('public.' || $1 || '_row_security_stamp()')::regprocedure)`, row.table).Scan(&held); err != nil || !strings.Contains(held, unsettledClaims) {
-						t.Fatalf("the stamp of %s asks for unsettled claims: %t, %v", row.table, strings.Contains(held, unsettledClaims), err)
-					}
-					claimMarkExec(t, rig.pool, strings.ReplaceAll(held, unsettledClaims, "t.item_claims_unread"))
+	for _, asks := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the stamp asks for unsettled claims: %t", asks), func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			if !asks {
+				var held string
+				if err := rig.pool.QueryRow(rig.ctx, `select pg_get_functiondef('public.pull_request_heads_row_security_stamp()'::regprocedure)`).Scan(&held); err != nil || !strings.Contains(held, unsettledClaims) {
+					t.Fatalf("the stamp of the heads asks for unsettled claims: %t, %v", strings.Contains(held, unsettledClaims), err)
 				}
-				claimMarkExec(t, rig.pool, row.insert, rig.own)
-				rig.requireStored(t, "before the settlement", markedAndHidden(row.table), fmt.Sprintf("%t false", asks))
-				rig.settle(t)
-				rig.requireStored(t, "after the settlement", markedAndHidden(row.table), "true true")
-			})
-		}
+				claimMarkExec(t, rig.pool, strings.ReplaceAll(held, unsettledClaims, "t.item_claims_unread"))
+			}
+			claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, issue_key, attribution_source)
+				values ('acme/fresh', 1, 'a commit', 'work', 'main', 'open', 'HIDE-1: the secret', $1, 'external_link')`, rig.own)
+			rig.requireStored(t, "before the settlement", markedAndHiddenHeads, fmt.Sprintf("%t false", asks))
+			rig.settle(t)
+			rig.requireStored(t, "after the settlement", markedAndHiddenHeads, "true true")
+		})
 	}
 }
 
@@ -119,7 +78,7 @@ func TestTheGuardRefusesAMarkedPullRequestBeforeItsKeysMove(t *testing.T) {
 			rig.refreshWhole(t, fake, number)
 			require := func(when, stored string, admitted bool) {
 				t.Helper()
-				rig.requireStored(t, when, markedAndHidden("pull_request_heads"), stored)
+				rig.requireStored(t, when, markedAndHiddenHeads, stored)
 				var admits bool
 				if err := rig.requests.QueryRow(rig.outsider, `select admitted from public.pull_request_item_admission($1, $2)`, gadgetsRepo, number).Scan(&admits); err != nil || admits != admitted {
 					t.Errorf("%s, the guard admits a member without HIDE: %t, %v; want %t", when, admits, err, admitted)
@@ -175,7 +134,7 @@ func TestAWriteOfAMemberLeavesNoMarkOnItsPullRequest(t *testing.T) {
 			rig := newItemProtectionRig(t)
 			write.do(t, rig)
 			rig.requireStored(t, "after the write", `select exists (select from pull_request_item_claim_marks where repo = '`+gadgetsRepo+`' and number = 5)::text`, write.marks)
-			rig.requireStored(t, "after the write", markedAndHidden("pull_request_heads"), write.stored)
+			rig.requireStored(t, "after the write", markedAndHiddenHeads, write.stored)
 		})
 	}
 }

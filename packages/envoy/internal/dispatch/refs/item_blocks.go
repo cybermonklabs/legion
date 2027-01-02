@@ -844,12 +844,9 @@ func (i ItemIndexing) SettlingGrammar() ItemIndexing {
 // the item for the mark of the replies naming those blocks, which the batch sends after every
 // other statement (queueReplyListsRaise).
 func (i ItemIndexing) Queue(b *store.WriteBatch) {
-	var inputs store.GraphSourceLockInputs
-	if err := i.AppendSourceLocks(&inputs); err != nil {
-		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
+	if i.kind == ItemMessage {
+		i.queueMessageSourceLocks(b)
 	}
-	store.QueueGraphSourceLocks(b, inputs)
 	i.queueStateLock(b)
 	if i.changed {
 		i.queueBlocks(b)
@@ -1365,58 +1362,33 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 	return blockPairs(everyBlock(nodes), located, nil)
 }
 
-// AppendSourceLocks includes this item's source and all old, new, retained and excerpt-moved targets.
-func (i ItemIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+func (i ItemIndexing) queueMessageSourceLocks(b *store.WriteBatch) {
 	if i.firstIndexing && len(i.pairs) == 0 {
-		return nil
+		return
 	}
-	source, err := uuid.Parse(i.itemID)
+	message, err := uuid.Parse(i.itemID)
 	if err != nil {
-		return fmt.Errorf("lock references of %s %q: %w", i.kind, i.itemID, err)
+		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, fmt.Errorf("lock the references of message %q: %w", i.itemID, err) })
+		return
 	}
-	if _, err := i.kind.tables(); err != nil {
-		return err
-	}
-	add := func(target Target) {
-		switch i.kind {
-		case ItemAsk:
-			inputs.AskIDs = append(inputs.AskIDs, source)
-			inputs.AskToKinds = append(inputs.AskToKinds, target.Kind)
-			inputs.AskToIDs = append(inputs.AskToIDs, target.ID)
-		case ItemComment:
-			inputs.CommentIDs = append(inputs.CommentIDs, source)
-			inputs.CommentToKinds = append(inputs.CommentToKinds, target.Kind)
-			inputs.CommentToIDs = append(inputs.CommentToIDs, target.ID)
-		case ItemMessage:
-			inputs.MessageIDs = append(inputs.MessageIDs, source)
-			inputs.MessageToKinds = append(inputs.MessageToKinds, target.Kind)
-			inputs.MessageToIDs = append(inputs.MessageToIDs, target.ID)
-		}
-	}
-	add(Target{})
+	targets := append([]Target{{}}, i.moved...)
 	for _, pair := range i.pairs {
-		add(pair.target)
+		targets = append(targets, pair.target)
 	}
 	for _, link := range i.index.held {
-		add(link.target)
+		targets = append(targets, link.target)
 	}
-	for _, target := range i.moved {
-		add(target)
+	var inputs store.GraphSourceLockInputs
+	for _, target := range targets {
+		inputs.MessageIDs = append(inputs.MessageIDs, message)
+		inputs.MessageToKinds = append(inputs.MessageToKinds, target.Kind)
+		inputs.MessageToIDs = append(inputs.MessageToIDs, target.ID)
 	}
-	return nil
+	store.QueueGraphSourceLocks(b, inputs)
 }
 
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
-	if len(i.dropped)+len(pairs) == 0 {
-		return
-	}
-	var inputs store.GraphSourceLockInputs
-	if err := i.AppendSourceLocks(&inputs); err != nil {
-		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	store.QueueGraphSourceLocks(b, inputs)
 	if len(i.dropped) > 0 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
 		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
@@ -1435,9 +1407,6 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from p
 		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
-		where (p.block_id, p.kind, p.to_kind, p.to_id) not in (
-			select standing.block_id, standing.kind, standing.to_kind, standing.to_id
-			from `+tables.refs+` standing where standing.`+tables.item+` = $1::uuid)
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
 }

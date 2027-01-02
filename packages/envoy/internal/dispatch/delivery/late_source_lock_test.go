@@ -5,7 +5,6 @@ package delivery
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -42,42 +41,14 @@ func storingNewPullRequest(title string) []crossingWriter {
 	return writes
 }
 
-func TestRowsThatNameAPullRequestAndItsFirstWriteAgree(t *testing.T) {
-	t.Parallel()
-	for _, write := range storingNewPullRequest("GDGT-48: work") {
-		rows := storingRows(newPullRequest, pushedCommit)
-		for _, order := range [][2]crossingWriter{{rows, write}, {write, rows}} {
-			for _, locked := range []bool{true, false} {
-				if !locked && order[1].name == "delivery_pull_requests" {
-					continue
-				}
-				t.Run(fmt.Sprintf("%s then %s, with the lock %t", order[0].name, order[1].name, locked), func(t *testing.T) {
-					t.Parallel()
-					m, database, _ := newKeyedPullRequest(t, false, "GDGT-647")
-					m.withoutRows()
-					if !locked {
-						executing(`drop trigger pull_request_items_value_lock on pull_request_items`)(m)
-					}
-					runCrossing(t, m.pool, order[0], committing, order[1])
-					if err := database.SettleItemClaimMarks(m.ctx, ""); err != nil {
-						t.Fatal(err)
-					}
-					if stale := slices.Sorted(maps.Keys(staleKeys(t, m.ctx, m.pool))); (len(stale) == 0) != locked {
-						t.Errorf("tables with stale keys after both: %v; want none: %t", stale, locked)
-					}
-				})
-			}
-		}
-	}
-}
-
-func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.Store, table string) []string {
+func targetsOfNewPullRequest(t *testing.T, ctx context.Context, database *store.Store, _ string) []string {
 	t.Helper()
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	var targets []string
-	if err := database.Pool.QueryRow(ctx, `select target_project_keys from `+table+` where number = $1`, newPullRequest).Scan(&targets); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select array(select distinct i.project_key from issues i where i.key = any(item.item_claim_issue_keys) order by i.project_key)
+		from pull_request_items item where item.number = $1`, newPullRequest).Scan(&targets); err != nil {
 		t.Fatal(err)
 	}
 	return targets

@@ -218,7 +218,7 @@ const graphSourceLocksOmitted = `graph_sources_locked as (select 1)`
 
 func graphSourceLockArm(first int, claims bool) string {
 	parameter := func(offset int) string { return "$" + strconv.Itoa(first+offset) + "::text[]" }
-	args := make([]string, 0, 24)
+	args := make([]string, 0, 11)
 	for offset := range 8 {
 		args = append(args, parameter(offset))
 	}
@@ -228,12 +228,7 @@ func graphSourceLockArm(first int, claims bool) string {
 			args[index+3] = `(select coalesce(array_agg(input.` + column + `), '{}'::text[]) from graph_lock_tuples input)`
 		}
 	}
-	for range 4 {
-		args = append(args, "null::text[]")
-	}
-	for range 4 {
-		args = append(args, "null::uuid[]", "null::text[]", "null::text[]")
-	}
+	args = append(args, "null::uuid[]", "null::text[]", "null::text[]")
 	input := ""
 	if claims {
 		input = `graph_lock_tuples as materialized (

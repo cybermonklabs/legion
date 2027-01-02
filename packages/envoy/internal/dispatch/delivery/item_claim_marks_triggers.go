@@ -173,7 +173,21 @@ create or replace function public.pull_request_items_item_heads() returns trigge
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
-    ` + store.StoredItemCommitsSQL("new.repo", "new.number") + `
+    select distinct new.repo, new.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
+        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
+    from (
+        select h.head_sha, h.head_ref, h.read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number
+        union all
+        select f.head_sha, null, (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
+        from public.pull_request_former_heads f
+        where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
+    ) stored
+    where stored.head_sha <> '' and (stored.head_ref is not null or not exists (
+        select from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number and lower(h.head_sha) = lower(stored.head_sha)))
     on conflict do nothing;
     return null;
 end $$;

@@ -598,18 +598,6 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 		queueSettleSourceOwed(b, p.kind, p.id, true)
 		return
 	}
-	var inputs store.GraphSourceLockInputs
-	if p.indexed {
-		if err := p.indexing.AppendSourceLocks(&inputs); err != nil {
-			b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-			return
-		}
-	}
-	if err := p.replacement.AppendSourceLocks(&inputs); err != nil {
-		b.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
-		return
-	}
-	store.QueueGraphSourceLocks(b, inputs)
 	if p.indexed {
 		p.indexing.Queue(b)
 	}

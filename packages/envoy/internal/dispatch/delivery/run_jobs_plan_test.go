@@ -113,9 +113,12 @@ const earlierFailedJobsForRunsQuery = `select ` + JobColumns + ` from delivery_r
 func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	for _, table := range []string{"delivery_runs", "delivery_run_jobs"} {
-		if _, err := pool.Exec(ctx, "alter table "+table+" disable trigger user"); err != nil {
-			t.Fatalf("stop the triggers of %s: %v", table, err)
+	for _, trigger := range []struct{ table, name string }{
+		{"delivery_runs", "delivery_runs_changed"},
+		{"delivery_run_jobs", "delivery_run_jobs_changed"},
+	} {
+		if _, err := pool.Exec(ctx, "alter table "+trigger.table+" disable trigger "+trigger.name); err != nil {
+			t.Fatalf("stop logging %s's changes: %v", trigger.table, err)
 		}
 	}
 	if _, err := pool.Exec(ctx, `
