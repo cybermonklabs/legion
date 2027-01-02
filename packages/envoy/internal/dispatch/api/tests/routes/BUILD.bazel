@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")  # keep
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -153,4 +153,21 @@ go_test(
 test_parts(
     capped_parts = ["route_tour_test"],
     long_parts = ["route_tour_test"],
+)
+
+# keep
+go_test_part(
+    name = "outside_settlement_tour_test",
+    size = "medium",
+    timeout = "long",
+    of = "routes_test",
+    args = ["-test.run", anchored(["TestIndependentOutsideSettlementMountedJSON"]), "-test.count=1", "-test.timeout=120s", "-test.v"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/routes/outside_settlement_tour_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 135,
+    gotags = ["testhooks"],
+    race = "off",
+    services = ["postgres_dispatch"],
+    tags = ["manual"],
+    tools = ["git", "postgresql", "source_tree"],
 )

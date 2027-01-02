@@ -589,6 +589,40 @@ daemon_test_parts(_DAEMON_TEST_ENV)
 composed_workflow_test_parts(_DAEMON_TEST_ENV, _DAEMON_TEST_DATA)
 
 # keep
+[
+    go_test_part(
+        name = name,
+        size = "medium",
+        timeout = "long",
+        of = "step_records_writer_live_test",
+        args = ["-test.run", anchored([test]), "-test.count=1", "-test.timeout=275s", "-test.v"],
+        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/%s.tsv" % name,
+        data = _DAEMON_TEST_DATA,
+        deadline = 290,
+        env = _DAEMON_TEST_ENV,
+        images = [],
+        services = ["postgres_dispatch"],
+        shared = True,
+        tags = ["manual"],
+        tools = ["bun", "git", "jj", "tmux"],
+    )
+    for name, test in [
+        ("outside_correction_live_test", "TestIndependentSignedOutsideCorrectionAndReplay"),
+        ("outside_producer_report_test", "TestIndependentSignedOutsideProducerReport"),
+    ]
+]
+
+# keep
+test_suite(
+    name = "outside_correction_mounted_tests",
+    tags = ["manual"],
+    tests = [
+        ":outside_correction_live_test",
+        "//packages/envoy/internal/dispatch/api/tests/routes:outside_settlement_tour_test",
+    ],
+)
+
+# keep
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
