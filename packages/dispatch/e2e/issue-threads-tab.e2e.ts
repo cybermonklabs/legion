@@ -9,6 +9,7 @@ import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
+import { expectAgentNamed } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -3869,12 +3870,12 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
               .toBe(3);
             await expectLoadSettled(traffic);
           }
-          await expect(
-            head
-              .locator("xpath=ancestor::article[1]")
-              .getByRole("link", { exact: true, name: THREAD_SESSION.title }),
+          await expectAgentNamed(
+            head.locator("xpath=ancestor::article[1]"),
+            THREAD_SESSION.session_id,
+            THREAD_SESSION.title,
             `${at}: the writer's name`
-          ).toBeVisible();
+          );
           await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
           drawn[read] = await threadParts(page);
           await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);
@@ -4212,6 +4213,13 @@ test("an ask's head names its urgency only while the ask is open: an answered, d
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: its urgency`).toHaveText(
             "High"
           );
+        } else if (state === "answered") {
+          await expect(
+            card.first().locator("[data-ask-result-headline]"),
+            `${at}: its answer`
+          ).toBeVisible();
+          await expect(head.locator("[data-ask-state]"), `${at}: no end word`).toHaveCount(0);
+          await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);
         } else {
           await expect(head.locator("[data-ask-state]"), `${at}: its state`).toBeVisible();
           await expect(head.locator("[data-ask-head-urgency]"), `${at}: no urgency`).toHaveCount(0);

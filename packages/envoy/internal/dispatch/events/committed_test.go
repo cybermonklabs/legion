@@ -46,6 +46,17 @@ func committedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 
 	return counts
 }
 
+func everyType(counted map[string]int64) map[string]int64 {
+	counts := map[string]int64{metrics.Other: 0}
+	for _, eventType := range contracts.DispatchEventTypes {
+		counts[eventType] = 0
+	}
+	maps.Copy(counts, counted)
+	return counts
+}
+
+// Each type Dispatch writes, and other, reads 0 before the broker is handed an event, so the first
+// event of a type is a rise of a series that a monitoring already holds.
 // A type Dispatch writes is counted under its own label when the broker is handed an event of it,
 // and a type Dispatch does not write under other, so no type can add a series of its own that no
 // release names. Whether each writer hands its committed events to the broker is the writers' own
@@ -57,15 +68,18 @@ func TestACommittedEventCountsUnderItsTypeOrOther(t *testing.T) {
 		name, eventType, label string
 	}{
 		{"a type Dispatch writes", "comment.created", "comment.created"},
-		{"a type Dispatch does not write", "issue.renamed_by_a_later_release", otherEventType},
+		{"a type Dispatch does not write", "issue.renamed_by_a_later_release", metrics.Other},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			registry := metrics.New()
 			broker := NewBroker()
 			t.Cleanup(broker.Count(registry, nil))
+			if counts := committedCounts(t, registry); !maps.Equal(counts, everyType(nil)) {
+				t.Fatalf("before any commit the counts are %v, want 0 under each type and %s", counts, metrics.Other)
+			}
 			broker.Committed(model.Event{ID: 1, Type: row.eventType})
-			if counts := committedCounts(t, registry); counts[row.label] != 1 || len(counts) != 1 {
+			if counts := committedCounts(t, registry); !maps.Equal(counts, everyType(map[string]int64{row.label: 1})) {
 				t.Fatalf("one committed %s counted %v, want 1 under %q alone", row.eventType, counts, row.label)
 			}
 		})
@@ -325,7 +339,7 @@ func awaitCounts(t *testing.T, registry *metrics.Registry, want map[string]int64
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the committed events to count %v", want), func() (map[string]int64, bool) {
 		counts := committedCounts(t, registry)
-		return counts, maps.Equal(counts, want)
+		return counts, maps.Equal(counts, everyType(want))
 	})
 }
 

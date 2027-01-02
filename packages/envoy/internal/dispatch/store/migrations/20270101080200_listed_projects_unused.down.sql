@@ -1,14 +1,23 @@
--- Run it before the down files of 20261229060000 and 20261229080236, which name sync_route_roster_session_projects() and fail
--- while that function is gone.
---
 -- The next write of route_roster fills route_roster_session_projects again. Until then the table holds the list as it stood
 -- when the up file ran.
 --
--- PUBLIC gets no EXECUTE on the function that this makes, as 20261229060000 leaves it.
+-- PUBLIC gets no EXECUTE on the function that this makes.
+--
+-- It refuses, before it changes anything, once 20270101194000_limited_member_own_agents is applied. The two functions below
+-- would take the place of that migration's rule for a limited member, and the next deploy would leave it so.
 --
 -- Writes to route_roster queue behind the lock that create trigger waits for, so the wait ends after 500 ms. Run the file
 -- again when it does.
 set local lock_timeout = '500ms';
+
+do $$
+begin
+    if exists (select from public.schema_migrations where version = 20270101194000) then
+        raise exception using errcode = 'object_not_in_prerequisite_state',
+            message = '20270101194000_limited_member_own_agents is applied, and this file holds an older rule for a limited member; keep this schema and roll back the image alone';
+    end if;
+end
+$$;
 
 create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp

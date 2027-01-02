@@ -455,6 +455,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "merge-bot-shadow": SESSION_COMMAND,
   "merge-bot-staging": SESSION_COMMAND,
   message: SESSION_COMMAND,
+  milestone: SESSION_COMMAND,
   "next-issue": SESSION_COMMAND,
   "open-asks": SESSION_COMMAND,
   "parent-approve": SESSION_COMMAND,
@@ -1738,7 +1739,7 @@ function startCodexThreadRuntime(
         transcriptSources(sessionId).kind === "none"
       const records = {
         ...store,
-        isEmpty: async () => ({ kind: "found", value: isFirst }) as const,
+        isFirstStart: async () => ({ kind: "found", value: isFirst }) as const,
       }
       return { kind: "found", value: { records, view: opened.value } }
     }
@@ -2242,7 +2243,7 @@ function startCodexThreadRuntime(
           if (served?.session_id !== next) return false
           if (served.source !== "startup" && served.source !== "clear") return false
           const began = await personBeganAt(served.transcript_path)
-          const read = await stores.get(previous)?.latestTurn(previous)
+          const read = await (stores.get(previous) ?? left).latestTurn(previous)
           if (began === undefined || read?.kind !== "found") return false
           const { value: turn } = read
           const isOver =
@@ -2363,7 +2364,7 @@ function startCodexThreadRuntime(
         dispatch: sessionDispatch,
         ...(legacy === undefined || podSession !== undefined
           ? {}
-          : { handoffPid: codexPid, waitsForLeftRole: true }),
+          : { handoffPid: codexPid, notesEveryMove: true }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),

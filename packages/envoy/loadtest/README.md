@@ -237,6 +237,8 @@ sleep $(($(date -d "$start" +%s) + 120 - $(date +%s)))
 The step itself fails by design, since its listener exits; the script accepts that failure alone.
 
 `run-step.sh` can also restart Dispatch at a moment of the window, with dashboard sockets that reconnect as the dashboard does (some an hour behind, after `seed --min-events`) and can refetch, and comments that mention live sessions through a slow listener.
+A direct `loadgen run -restart-at` takes its default `-stack` and its default inputs from the root that the restart command resolves, Bash's `cd` and `pwd -P` of `${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}`.
+It refuses a `-stack` that is not that root's `stack.json` before it reads its seed or writes its step directory, and it refuses `-preflight-mix`, which restarts nothing.
 
 ### The series
 
@@ -348,9 +350,9 @@ Each table of `TABLES.md` has a row per step; "cores" are CPU-seconds a second; 
 | Generator pacing and accept backlog | What the generators sent against their schedule, and the accept queue. |
 | Write latency by kind | Each kind's latency from arrival to the end of its answer. |
 | Resources | Each process's cores and memory, connections, pool waiters and the pod's throttling. |
-| Pools and admission | Dispatch's pool metrics, empty on the local stack for a Dispatch that serves `/metrics` on its HTTP port rather than `LOADTEST_METRICS_PORT`. |
+| Pools and admission | Dispatch's pool and admission metrics from its `/metrics` on the API port; this tree's Dispatch serves `dispatch_db_pool_in_use_conns` and `envoy_dispatch_db_pool_acquire_seconds` of them, so the other metric columns read `-`. Its maxima are over the scrapes that answered in the window, and its counts are the counters' increase over those scrapes, with a restarted Dispatch's counters counted from 0, as in Advisory locks. |
 | Session delivery, listener and NATS | Consumers, relay frames and duplicates. |
-| Commit-order lock | An advisory lock that this tree's Dispatch does not take, so 0. |
+| Advisory locks | The waits and holds of each advisory lock that Dispatch's Go code takes through the registry, by registry row, from the lock timers of its `/metrics`, over the scrapes that answered in the window; a row per step and lock. A lock taken in SQL, by a Go caller that still sends `pg_advisory_*` itself, or through store's helpers (`store.LockAdvisory`, `ExecLockWait`, `QueueLockWait`) has no series. |
 | Delivery from sending, and live socket frames | Delivery from the client's send, and the dashboard streams' frames. |
 | Ungranted locks, Transaction ids, Transaction-id holds | Postgres lock waits, transaction ids a second, and how long Dispatch holds one. |
 | Live reconnects, Restart, Comment mentions | The restart scenario. |
@@ -362,7 +364,7 @@ Its floors (editors under 90% of their rate, under 1,000 paired markers, no stor
 
 Delivery latency times a write's first event to each session that gets it: from the client's send, from its arrival in Dispatch's socket (so the queue before the commit counts), and from its commit (`pg_xact_commit_timestamp`), which needs `loadgen` and Postgres on one clock; `clock_anomalies` above 0 says they disagree.
 A write that timed out but committed counts as committed.
-Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank.
+Percentiles are the lower nearest rank; `server-latency` and `accesslog` take the nearest rank, and a histogram's percentile (Pools and admission, Advisory locks) is the upper bound of the bucket that holds the nearest rank.
 
 ## Replay
 
@@ -463,7 +465,7 @@ It needs a copy brought up with a `browsertype` commit, and typed steps stay out
 `loadgen open-docs` holds a multiple of production's peak of open documents on one Dispatch, each at its row's size with its row's sockets, every socket typing once a minute.
 The peak is [open-docs-2026-11-30.json](open-docs-2026-11-30.json), which `loadgen` carries and `loadgen open-docs-day` makes from a production day.
 `loadgen open-docs-series` turns a run into each Dispatch process's working set and the documents open every 15 s, and `loadgen open-docs-judge` fails an ended process (a day's inferred rollout passes), a missing reading, a working set at 80% of its limit, a socket with no access line, or documents under 95% of the target.
-By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a quarter of its memory limit.
+By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a third of its memory limit.
 It closes a socket past either limit with 4503, which `open-docs.json` counts under `closes`.
 `cluster.sh open-docs` runs the drive in the Job of [cluster/manifests/drive.yaml](cluster/manifests/drive.yaml), and `step` and `replay` can run it beside their load; elsewhere, sample `cgroup.jsonl` from 15 s before the drive until its end.
 [testdata/opendocs](testdata/opendocs/README.md) holds the capture fixtures.

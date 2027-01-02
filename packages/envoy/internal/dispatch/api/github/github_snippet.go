@@ -2,7 +2,6 @@ package github
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -29,15 +28,15 @@ import (
 )
 
 type gitHubSnippetQuery struct {
-	Blob string `query:"blob"`
-	From int    `query:"from" min:"1" max:"2147483647"`
+	Blob string `query:"blob" required:"true"`
+	From int    `query:"from" required:"true" min:"1" max:"2147483647"`
 	To   *int   `query:"to" min:"1" max:"2147483647"`
 }
 
 type snippetsQuery struct {
 	Repo string `query:"repo" required:"true"`
 	Blob string `query:"blob" required:"true"`
-	From int    `query:"from" min:"1" max:"2147483647"`
+	From int    `query:"from" required:"true" min:"1" max:"2147483647"`
 	To   *int   `query:"to" min:"1" max:"2147483647"`
 }
 
@@ -130,31 +129,29 @@ func gitHubSnippetRefusals() []apicode.Refusal {
 }
 
 func (s *Server) getRepositorySnippet(w http.ResponseWriter, r *http.Request) {
-	s.getGitHubSnippet(w, r, core.V2Query[gitHubSnippetQuery](r), func() (owner, name string, err error) {
-		return reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
-	})
+	w.Header().Set("Cache-Control", "private, no-store")
+	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
+	if err != nil {
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
+		return
+	}
+	s.getGitHubSnippet(w, r, owner+"/"+name, core.V2Query[gitHubSnippetQuery](r))
 }
 
 func (s *Server) getSnippets(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[snippetsQuery](r)
-	s.getGitHubSnippet(w, r, gitHubSnippetQuery{Blob: query.Blob, From: query.From, To: query.To}, func() (owner, name string, err error) {
-		owner, name, err = reponame.ParseGitHubRepo(strings.TrimSpace(query.Repo))
-		if err != nil {
-			return "", "", fmt.Errorf(`repo must name a repository "owner/name" (got %q)`, query.Repo)
-		}
-		return owner, name, nil
-	})
-}
-
-func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query gitHubSnippetQuery, repositoryOf func() (owner, name string, err error)) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	caller, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	owner, name, err := repositoryOf()
+	query := core.V2Query[snippetsQuery](r)
+	owner, name, err := reponame.Key(query.Repo)
 	if err != nil {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
+		return
+	}
+	s.getGitHubSnippet(w, r, owner+"/"+name, gitHubSnippetQuery{Blob: query.Blob, From: query.From, To: query.To})
+}
+
+func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, repository string, query gitHubSnippetQuery) {
+	caller, human, ok := s.AdmittedCaller(w, r)
+	if !ok {
 		return
 	}
 	segments, first, last, err := query.lines()
@@ -167,7 +164,6 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repository := strings.ToLower(owner + "/" + name)
 	viewer, err := s.ViewerAt(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -184,7 +180,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
-	owner, name, _ = strings.Cut(repository, "/")
+	owner, name, _ := strings.Cut(repository, "/")
 	warn := func(message string, err error) {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
 			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)

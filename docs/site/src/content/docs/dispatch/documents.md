@@ -489,7 +489,8 @@ span: a document keeps no escape of its own, since it stores `\#q2` as `#q2`, an
 text on every surface.
 
 Every issue, document, and ask has a **Referenced by** list of what links to it. A document page
-shows the list open; an issue shows it in its header.
+shows the list open; an issue shows it at the foot of its page, in every view but **Threads** and,
+where the page has that tab, **Artifacts**.
 
 ## Search
 
