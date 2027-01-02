@@ -1,12 +1,12 @@
 package daemon
 
 import (
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -793,7 +794,19 @@ func newGenRig(t *testing.T, start genStart) *genRig {
 		g.run(`update issues set phase = 'verifying' where key = $1`, xpRoot)
 		g.startRetro(true)
 	default:
-		g.run(`update issues set phase = $2 where key = $1`, xpRoot, start.row)
+		at := phase.Phase(start.row)
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), g.pool, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, xpRoot)
+			if err != nil {
+				return err
+			}
+			_, err = recordtest.SeedAt(ctx, tx, records, *issue, at)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("ZZSTAND %s %+v", start.row, g.issue().OwnState)
 	}
 	return g
 }
