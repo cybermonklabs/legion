@@ -1,7 +1,5 @@
-import { Button } from "@legion/design/ui";
-import { skipToken, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
-import type { z } from "zod";
 import {
   card,
   linkText,
@@ -9,28 +7,31 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../../../dispatch/web/src/theme/shell-classes";
-import { type Scope, type Selection, selectionParams } from "../../../../shared/contract";
-import {
-  experimentCollectionSchema,
-  experimentItemSchema,
-} from "../../../../shared/experiment-api";
+import { experimentLabelKey, type Selection, selectionParams } from "../../../../shared/contract";
 import { hours } from "../../../../shared/timeline";
-import { readActivityResponse, untilWarm } from "../../api";
 import { receiptTime as clock, LoadError, useNow } from "../../receipt";
-import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import type { SurfaceProps } from "../../surface";
 import { TableScroll } from "../../table-scroll";
-import { answerInstant, windowTime } from "./answer-time";
+import { answerInstant } from "./answer-time";
+import { ComparePanel } from "./compare";
+import {
+  type ExperimentItem,
+  experimentItemQuery,
+  isExperimentScope,
+  itemPath,
+} from "./item-query";
+import { type CountName, countDetail, countNames, gradeAddedText } from "./proof-counts";
 import { RecordPanel, recordHeading } from "./record";
 import { sourceAge } from "./source-age";
 
-export type ExperimentItem = z.output<typeof experimentItemSchema>;
+export type { ExperimentItem } from "./item-query";
+
 type Total = ExperimentItem["total"];
 type Split = Pick<Total, "parts" | "parts_unknown" | "parts_may_include">;
 type PartName = keyof Split["parts"];
 type Tools = Total["tools"];
 type Role = ExperimentItem["roles"][number];
 type GraderCount = ExperimentItem["proofs"]["functions"];
-type CountName = keyof ExperimentItem["proofs"];
 type GradeRun = NonNullable<ExperimentItem["grades"]["measures"][number]["runs"]>[number];
 type SourceName = keyof ExperimentItem["sources"];
 
@@ -67,11 +68,6 @@ const countOrUnknown = (value: number | null) => (value === null ? "Unknown" : c
 const panel = `min-w-0 rounded-lg border ${card} p-4`;
 const heading = "mb-3 text-sm font-semibold";
 const mergesHeading = "Merged pull requests";
-/** Each grader count as the page names it. */
-const countNames: Record<CountName, { one: string; many: string; label: string }> = {
-  points: { one: "point theorem", many: "point theorems", label: "Point theorems added" },
-  functions: { one: "proved function", many: "proved functions", label: "Proved functions added" },
-};
 /** The grader's function verdicts rest on the team's contracts, so CI's checked counts omit them. */
 const contractsLine =
   "The function verdicts are judged against the team's contracts, which CI's checked counts do not include.";
@@ -79,10 +75,7 @@ const contractsLine =
 const tableClasses = 12;
 /** A session row shows this many of its classes of tool call, those with the most time. */
 const sessionClasses = 3;
-const listLimit = 50;
-const hourMs = 3_600_000;
 const numberCell = "px-2 py-1 text-end tabular-nums";
-const between = (from: string, to: string) => `${windowTime(from)} to ${windowTime(to)} UTC`;
 const at = (time: string) => clock.format(answerInstant(time));
 const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`);
 /**
@@ -506,22 +499,6 @@ function perCountValue(
   return added !== null && added < 0 ? "Count fell" : "Unknown";
 }
 
-/**
- * Where a grader count starts and ends, of the release's total at its end, and for proved
- * functions how many of them are linked and how many functions the grader could not judge.
- */
-function countDetail(graded: GraderCount | ExperimentItem["proofs"]["points"]) {
-  const of = graded.total === null ? "" : ` of ${count.format(graded.total)}`;
-  const span =
-    graded.start !== null && graded.end !== null
-      ? `From ${count.format(graded.start)} to ${count.format(graded.end)}${of}`
-      : graded.end !== null
-        ? `${count.format(graded.end)}${of} at the window's last graded reading`
-        : "No graded reading in the window";
-  if (!("linked" in graded) || graded.linked === null || graded.unmeasured === null) return span;
-  return `${span}; ${count.format(graded.linked)} of them linked, ${count.format(graded.unmeasured)} not judged`;
-}
-
 /** When a known count starts at the window's first graded reading, the page says so. */
 const startNote = (graded: GraderCount | ExperimentItem["proofs"]["points"]) =>
   graded.covers_window === false && graded.from !== null
@@ -532,11 +509,13 @@ const startNote = (graded: GraderCount | ExperimentItem["proofs"]["points"]) =>
 
 export function ExperimentPage({
   experiment,
-  timelineWindow = experiment.window,
+  compareRef = experiment.experiment,
+  timeline = { window: experiment.window },
 }: {
   experiment: ExperimentItem;
-  /** The shell's window, so the Timeline link keeps a rolling window rolling. */
-  timelineWindow?: Selection["window"];
+  compareRef?: string;
+  /** Where the role drill-down opens the Timeline: this experiment over the shell's window. */
+  timeline?: { window: Selection["window"] };
 }) {
   const {
     merged_pulls: merged,
@@ -553,9 +532,11 @@ export function ExperimentPage({
     names.map((name) => sourceAge(experiment.sources[name], now, sourceLabels[name]));
   // The role drill-down opens the Timeline for this experiment over the shell's window, so a
   // session's row needs no link of its own.
+  // The Timeline reads an experiment by its ID, so a label scope opens it by the ID the answer
+  // names, not by the label.
   const timelineHref = `/timeline?${selectionParams({
     scope: { kind: "experiments", ids: [experiment.experiment] },
-    window: timelineWindow,
+    window: timeline.window,
   })}`;
   const work = partOf(total, "work");
   const waiting = total.parts.waiting;
@@ -614,9 +595,6 @@ export function ExperimentPage({
   return (
     <main className="@container grid min-w-0 gap-4">
       <section className={panel} aria-label="Summary">
-        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-          Window: {between(window.from, window.to)}
-        </p>
         <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-3 @min-[64rem]:grid-cols-4">
           {graderStats("points")}
           <Stat
@@ -691,10 +669,6 @@ export function ExperimentPage({
           Tool time by kind of call
         </h3>
         <Notes texts={callNotes} />
-        <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-          The hours that tool calls ran in the window, {between(window.from, window.to)}, by the
-          telemetry pipeline's kind of call.
-        </p>
         {why(total.tools_unknown, total.tools.length > 0).map((text) => (
           <p key={text} className={`mb-3 ${textSecondaryOnSurface}`}>
             {text}
@@ -806,10 +780,15 @@ export function ExperimentPage({
         {grades.measures.length === 0 && grades.reason === null && (
           <p className={textSecondaryOnSurface}>No grade measure is listed for this window.</p>
         )}
-        {grades.measures.map(({ measure, before, runs, reason }) => (
+        {grades.measures.map(({ measure, before, runs, added, reason }) => (
           <div key={measure}>
             <h4 className="mt-3 font-medium">{measure}</h4>
             {reason !== null && <p className={textSecondaryOnSurface}>{sentence(reason)}</p>}
+            {added !== null && (
+              <p className={textSecondaryOnSurface} data-grade-added={measure}>
+                {gradeAddedText(added)}
+              </p>
+            )}
             {before !== null && (
               <>
                 <p className={textSecondaryOnSurface}>Baseline</p>
@@ -820,6 +799,13 @@ export function ExperimentPage({
           </div>
         ))}
       </section>
+
+      <ComparePanel
+        key={JSON.stringify([compareRef, window.from, window.to])}
+        experiment={compareRef}
+        window={window}
+        className={panel}
+      />
 
       <section
         className={`text-xs ${textSecondaryOnSurface}`}
@@ -835,246 +821,43 @@ export function ExperimentPage({
   );
 }
 
-const v2 = "/api/v2";
-
-/** The item route of a scope, or null when no `/api/v2` route reads it. */
-function itemPath(scope: Scope): string | null {
-  if (scope.kind === "label")
-    return `${v2}/projects/${encodeURIComponent(scope.project)}/activity/experiments/${encodeURIComponent(scope.label)}`;
-  const [id] = scope.kind === "experiments" && scope.ids.length === 1 ? scope.ids : [];
-  return id === undefined ? null : `${v2}/activity/experiments/${encodeURIComponent(id)}`;
-}
-
-/**
- * The window a `/api/v2` route reads. Those routes take exact bounds and no `hours` (plan decision
- * 7), so a rolling window is the hours up to `now`, and the answer's `window` is the part the
- * server admitted.
- */
-function windowQuery(window: Selection["window"], now: number): URLSearchParams {
-  if (!("hours" in window)) return new URLSearchParams(window);
-  return new URLSearchParams({
-    from: new Date(now - window.hours * hourMs).toISOString(),
-    to: new Date(now).toISOString(),
-  });
-}
-
-function ExperimentChooser({
-  project,
-  listWindow,
+function ChooseOne({
+  ids,
+  window,
   setSelection,
-}: Pick<SurfaceProps, "setSelection"> & { project: string; listWindow: Selection["window"] }) {
-  const [page, setPage] = useState<{ offset: number; window: Selection["window"] }>({
-    offset: 0,
-    window: listWindow,
-  });
-  const query = useQuery({
-    queryKey: ["experiment-collection", project, page],
-    queryFn: async ({ signal }) => {
-      const params = windowQuery(page.window, Date.now());
-      params.set("limit", String(listLimit));
-      params.set("offset", String(page.offset));
-      const path = `${v2}/projects/${encodeURIComponent(project)}/activity/experiments`;
-      return readActivityResponse(
-        await untilWarm(`${path}?${params}`, { signal }),
-        experimentCollectionSchema,
-        "The server returned an invalid experiment list.",
-        signal
-      );
-    },
-    retry: false,
-  });
-  if (!query.data)
-    return query.error ? (
-      <LoadError error={query.error} reload={() => query.refetch()} />
-    ) : (
-      <p role="status" className="loading">
-        Loading experiments…
-      </p>
-    );
-  const { items, total, total_unknown: totalUnknown, limit, offset, window: answered } = query.data;
-  const lastStart = total === null ? null : Math.max(0, Math.floor((total - 1) / limit) * limit);
-  const more = total === null ? items.length === limit : offset + limit < total;
-  const back = Math.max(0, offset - limit);
-  const move = (to: number) => setPage({ offset: to, window: answered });
-  return (
-    <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
-      <h3 id="experiment-choose" className={heading}>
-        Choose an experiment
-      </h3>
-      <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-        Experiments of the {project} project with sessions from{" "}
-        {between(answered.from, answered.to)}
-      </p>
-      {totalUnknown !== null && (
-        <p className={`mb-3 ${textSecondaryOnSurface}`}>
-          {sentence(`How many experiments the list holds is unknown: ${totalUnknown.detail}`)}
-        </p>
-      )}
-      {items.length === 0 ? (
-        <p className={textSecondaryOnSurface}>
-          {total === 0
-            ? "No experiment has sessions in this window."
-            : total === null
-              ? "This page lists no experiment."
-              : `This page starts past the end of the list, which now holds ${count.format(total)} experiments.`}
-        </p>
-      ) : (
-        <ul className="grid gap-1">
-          {items.map((item) => (
-            <li key={item.label} className="flex items-center gap-3">
-              {item.experiment === null ? (
-                <span className={textSecondaryOnSurface}>
-                  {item.label}: this label names no experiment ID, so it cannot be opened.
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className={secondaryButtonCompact}
-                  onClick={() =>
-                    setSelection({
-                      scope: { kind: "label", project, label: item.label },
-                      window: answered,
-                    })
-                  }
-                >
-                  {item.label}
-                </button>
-              )}
-              <span className={`text-sm tabular-nums ${textSecondaryOnSurface}`}>
-                {item.sessions === null
-                  ? sentence(`Sessions unknown: ${item.sessions_unknown}`)
-                  : sessionCount(item.sessions)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {(offset > 0 || items.length > 0) && (
-        <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
-          <button
-            type="button"
-            className={secondaryButtonCompact}
-            disabled={offset === 0}
-            onClick={() => move(lastStart === null ? back : Math.min(lastStart, back))}
-          >
-            Previous
-          </button>
-          {items.length > 0 && (
-            <span className={`tabular-nums ${textSecondaryOnSurface}`}>
-              {count.format(offset + 1)}–{count.format(offset + items.length)}
-              {total === null ? "" : ` of ${count.format(total)}`}
-            </span>
-          )}
-          <button
-            type="button"
-            className={secondaryButtonCompact}
-            disabled={!more}
-            onClick={() => move(offset + limit)}
-          >
-            Next
-          </button>
-        </div>
-      )}
-    </section>
-  );
-}
-/** Leaves a project or issue-tree scope for all projects, with the same window. */
-function AllProjects({
-  selection,
-  setSelection,
-}: Pick<SurfaceProps, "selection" | "setSelection">) {
-  return (
-    <Button
-      variant="secondary-compact"
-      onClick={() => setSelection({ ...selection, scope: { kind: "all" } })}
-    >
-      Switch to all projects
-    </Button>
-  );
-}
-
-/** The page for a scope that names no single experiment and no project. */
-function ChooseScope({
-  selection,
-  setSelection,
-}: Pick<SurfaceProps, "selection" | "setSelection">) {
-  const { scope, window } = selection;
+}: Pick<SurfaceProps, "setSelection"> & { ids: readonly string[]; window: Selection["window"] }) {
   return (
     <section className={panel} aria-labelledby="experiment-choose">
       <h3 id="experiment-choose" className={heading}>
         Choose an experiment
       </h3>
-      {scope.kind === "experiments" ? (
-        <>
-          <p className={`mb-3 ${textSecondaryOnSurface}`}>
-            The page reads one experiment at a time. Choose one of the {scope.ids.length}.
-          </p>
-          <ul className="grid gap-1">
-            {scope.ids.map((id) => (
-              <li key={id}>
-                <button
-                  type="button"
-                  className={secondaryButtonCompact}
-                  onClick={() =>
-                    setSelection({ scope: { kind: "experiments", ids: [id] }, window })
-                  }
-                >
-                  {id}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        <>
-          <p className={`mb-3 ${textSecondaryOnSurface}`}>
-            The list of experiments is read for one project. Choose One project in the scope, or
-            Experiments to open one experiment by its ID.
-          </p>
-          {scope.kind === "roots" && (
-            <AllProjects selection={selection} setSelection={setSelection} />
-          )}
-        </>
-      )}
+      <ul className="grid gap-1">
+        {ids.map((id) => (
+          <li key={id}>
+            <button
+              type="button"
+              className={secondaryButtonCompact}
+              onClick={() => setSelection({ scope: { kind: "experiments", ids: [id] }, window })}
+            >
+              {id}
+            </button>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
 
-function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfaceProps) {
-  const path = itemPath(selection.scope);
-  const query = useQuery({
-    queryKey: ["experiment", selection],
-    queryFn:
-      path === null
-        ? skipToken
-        : async ({ signal }) =>
-            readActivityResponse(
-              await untilWarm(`${path}?${windowQuery(selection.window, Date.now())}`, { signal }),
-              experimentItemSchema,
-              "The server returned an invalid experiment.",
-              signal
-            ),
-    retry: false,
-  });
+export function ExperimentPanels({ selection, setSelection, onWindowRead }: SurfaceProps) {
+  const query = useQuery(experimentItemQuery(selection));
   const windowRead = query.data?.window;
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
-  if (selection.scope.kind === "project")
-    return (
-      <>
-        <div className="mb-3">
-          <AllProjects selection={selection} setSelection={setSelection} />
-        </div>
-        <ExperimentChooser
-          key={JSON.stringify([selection.scope.project, selection.window])}
-          project={selection.scope.project}
-          listWindow={selection.window}
-          setSelection={setSelection}
-        />
-      </>
-    );
-  if (path === null) return <ChooseScope selection={selection} setSelection={setSelection} />;
+  const { scope } = selection;
+  if (!isExperimentScope(scope)) return null;
+  if (itemPath(scope) === null && scope.kind === "experiments")
+    return <ChooseOne ids={scope.ids} window={selection.window} setSelection={setSelection} />;
   if (!query.data)
     return (
       <main>
@@ -1087,13 +870,15 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
         )}
       </main>
     );
-  return <ExperimentPage experiment={query.data} timelineWindow={selection.window} />;
+  return (
+    <ExperimentPage
+      experiment={query.data}
+      timeline={{ window: selection.window }}
+      compareRef={
+        scope.kind === "label"
+          ? experimentLabelKey(scope.project, scope.label)
+          : query.data.experiment
+      }
+    />
+  );
 }
-
-const surface: SurfaceDescriptor = {
-  path: "/experiment",
-  label: "Experiment",
-  order: 5,
-  Component: ExperimentSurface,
-};
-export default surface;

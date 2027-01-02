@@ -11,7 +11,7 @@ import {
   experimentModel,
   provedExperimentModel,
 } from "../../../../server/surfaces/experiment/read.fixture";
-import type { Selection } from "../../../../shared/contract";
+import type { Scope, Selection } from "../../../../shared/contract";
 import {
   experimentCollectionSchema,
   experimentItemSchema,
@@ -20,9 +20,11 @@ import { registerDom } from "../../../test/dom";
 import { withBoxWidth } from "../../../test/layout";
 import { subscribeWarming, warmingNotice } from "../../api";
 import { scrollLine } from "../../table-scroll";
-import type { ExperimentItem } from "./index";
+import { comparisonPath } from "./compare";
+import { type ExperimentItem, experimentItemQuery } from "./item-query";
 import {
   ago,
+  window as answerWindow,
   countFell,
   experimentId,
   fixture,
@@ -52,11 +54,18 @@ const { act, fireEvent, render, waitFor, within } = await registerDom(
   "http://activity.test/experiment"
 );
 // React DOM checks for a document when it loads, so the page loads after the DOM.
-const { default: surface, ExperimentPage } = await import("./index");
+const { ExperimentPanels, ExperimentPage } = await import("./panels");
+const { ExperimentList } = await import("./scope-choice");
 
 /** Renders an answer only once the schema the server enforces accepts it. */
 const show = (experiment: ExperimentItem) =>
-  render(createElement(ExperimentPage, { experiment: experimentItemSchema.parse(experiment) }));
+  render(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient({ defaultOptions: { queries: { enabled: false } } }) },
+      createElement(ExperimentPage, { experiment: experimentItemSchema.parse(experiment) })
+    )
+  );
 
 function linesOf(element: Element) {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -1050,22 +1059,31 @@ test("the notes of the answer are listed under how these numbers are made", () =
   );
 });
 
-type Served = { asked: URL[]; [Symbol.dispose](): void };
+type Served = { asked: URL[]; compared: URL[]; [Symbol.dispose](): void };
 
-/** Answers every fetch of the page with `answer`, and keeps each address it asked. */
+/**
+ * Answers every fetch of the page with `answer`, and keeps each address it asked. The comparison
+ * panel asks for its own comparison as the page loads; those addresses are kept apart in
+ * `compared`, and `compare.test.tsx` holds what the panel asks for and shows.
+ */
 function serve(answer: (url: URL) => Response | Promise<Response>): Served {
   const asked: URL[] = [];
+  const compared: URL[] = [];
   const spy = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async (input: string | URL | Request) => {
         const url = new URL(String(input), location.href);
+        if (url.pathname === comparisonPath) {
+          compared.push(url);
+          return problem(400, "BAD_REQUEST", "fixture: no comparison in this test");
+        }
         asked.push(url);
         return answer(url);
       },
       { preconnect: globalThis.fetch.preconnect }
     )
   );
-  return { asked, [Symbol.dispose]: () => spy.mockRestore() };
+  return { asked, compared, [Symbol.dispose]: () => spy.mockRestore() };
 }
 
 const problem = (status: number, code: string, detail: string, retryAfter?: string) =>
@@ -1089,7 +1107,7 @@ function showSurface(
     createElement(
       QueryClientProvider,
       { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
-      createElement(surface.Component, {
+      createElement(ExperimentPanels, {
         selection,
         setSelection,
         onWindowRead,
@@ -1101,10 +1119,24 @@ function showSurface(
   );
 }
 
+function showChooser(
+  project: string,
+  listWindow: Selection["window"],
+  choose: (scope: Scope) => void = () => {}
+) {
+  return render(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+      createElement(ExperimentList, { project, listWindow, choose })
+    )
+  );
+}
+
 const asking = (url: URL) => ({ path: url.pathname, query: [...url.searchParams] });
 const summaryOf = (root: Element) => root.querySelector("section[aria-label='Summary']");
 
-test("an experiment ID is read from the v2 item route with the exact window, and the page shows the window the answer admits", async () => {
+test("an experiment ID is read from the v2 item route with the exact window, and the window the answer admits goes to the shell, not into the panels again", async () => {
   const asked = { from: "2026-12-21T19:09:00.123Z", to: "2026-12-22T01:09:00.456Z" };
   const admitted = { from: "2026-12-21T19:19:00.123456789Z", to: "2026-12-22T01:09:00.456Z" };
   // The fixture's grader counts end before the admitted window, so this answer sends them unknown.
@@ -1128,9 +1160,106 @@ test("an experiment ID is read from the v2 item route with the exact window, and
       ],
     },
   ]);
-  expect(summary).toContain("Window: 21 Dec, 19:19:00.123456789 to 22 Dec, 01:09:00.456 UTC");
+  expect(summary).not.toContain("19:19");
   expect(read).toEqual([admitted]);
 });
+
+// Fails if the drill-down sends the Timeline a scope it cannot read, such as a label scope.
+test("the role drill-down of a label scope opens the Timeline by the experiment ID over the shell's window", async () => {
+  using served = serve(() => Response.json(fixture()));
+  const view = showSurface({ scope: { kind: "label", project, label }, window: { hours: 168 } });
+  await waitFor(() => expect(summaryOf(view.container)).not.toBeNull());
+  expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+    "/api/v2/projects/WREN/activity/experiments/experiment%3Awren-one",
+  ]);
+  for (const button of view.container.querySelectorAll("tbody th button")) fireEvent.click(button);
+  const destinations = [...view.container.querySelectorAll("a")]
+    .map((link) => new URL(link.getAttribute("href") ?? "", location.href))
+    .filter(({ pathname }) => pathname === "/timeline");
+  view.unmount();
+  expect(destinations.length).toBeGreaterThan(0);
+  for (const { searchParams } of destinations) {
+    expect([...searchParams].sort()).toEqual([
+      ["experiment", experimentId],
+      ["hours", "168"],
+    ]);
+  }
+});
+
+const labelRef = `${project}/${label}`;
+const shorter = { from: "2026-12-21T00:00:00.000Z", to: answerWindow.to };
+
+test.each([
+  {
+    change: "another experiment",
+    next: {
+      scope: { kind: "experiments", ids: ["wren-two"] },
+      window: answerWindow,
+    } satisfies Selection,
+    answer: () => ({ ...fixture(), experiment: "wren-two", label: null }),
+    asked: {
+      experiment: "wren-two",
+      from: answerWindow.from,
+      to: answerWindow.to,
+      compare_from: "2026-12-13T00:00:00.000Z",
+      compare_to: answerWindow.from,
+    },
+  },
+  {
+    change: "another window",
+    next: { scope: { kind: "label", project, label }, window: shorter } satisfies Selection,
+    answer: () => ({ ...fixture(), window: shorter }),
+    asked: {
+      experiment: labelRef,
+      from: shorter.from,
+      to: shorter.to,
+      compare_from: "2026-12-15T00:00:00.000Z",
+      compare_to: shorter.from,
+    },
+  },
+])(
+  "the comparison starts over for $change when the new answer is cached",
+  async ({ next, answer, asked }) => {
+    using served = serve(() => Response.json(fixture()));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(experimentItemQuery(next).queryKey, experimentItemSchema.parse(answer()));
+    const panels = (selection: Selection) =>
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(ExperimentPanels, {
+          selection,
+          setSelection: () => {},
+          onWindowRead: () => {},
+          queryParameters: new URLSearchParams(),
+          setQueryParameters: () => {},
+          ask: () => {},
+        })
+      );
+    const view = render(panels({ scope: { kind: "label", project, label }, window: answerWindow }));
+    const page = within(view.container);
+    await waitFor(() => expect(served.compared).toHaveLength(1));
+    fireEvent.change(page.getByLabelText(/Compared experiment/), {
+      target: { value: "WREN/experiment:wren-nine" },
+    });
+    fireEvent.click(page.getByRole("button", { name: "Compare" }));
+    await waitFor(() => expect(served.compared).toHaveLength(2));
+    view.rerender(panels(next));
+    try {
+      await waitFor(() =>
+        expect(Object.fromEntries(served.compared.at(-1)?.searchParams ?? [])).toEqual(asked)
+      );
+      expect(page.getByLabelText<HTMLInputElement>(/Compared experiment/).value).toBe("");
+      expect(served.asked.map(({ pathname }) => pathname)).toEqual([
+        "/api/v2/projects/WREN/activity/experiments/experiment%3Awren-one",
+      ]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a project's label is read from the v2 label route, and a rolling window is sent as exact bounds ending at the clock", async () => {
   const clock = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-27T09:09:00.123Z"));
@@ -1189,7 +1318,7 @@ test("an experiment with no membership row answers 404, and the page shows the s
   ]);
 });
 
-test("a scope with no project and no single experiment reads nothing, and a set of experiments offers each one alone", async () => {
+test("a scope that selects no experiment shows and reads nothing, and a set of experiments offers each one alone", async () => {
   using served = serve(() => Response.json(fixture()));
   const chosen: Selection[] = [];
   const window = { from: "2026-12-21T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" };
@@ -1206,7 +1335,7 @@ test("a scope with no project and no single experiment reads nothing, and a set 
   // that reads one experiment is already in `asked` here.
   await act(async () => {});
   expect(served.asked).toEqual([]);
-  expect(allText).toContain("The list of experiments is read for one project.");
+  expect(allText).toBe("");
   expect(chosen).toEqual([
     { scope: { kind: "experiments", ids: ["wren-one"] }, window },
     { scope: { kind: "experiments", ids: ["wren-two"] }, window },
@@ -1258,10 +1387,8 @@ test("the chooser reads a project's v2 collection, reaches every label one page 
   const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
   const list = items(120);
   using served = serve(collection(() => list, window));
-  const chosen: Selection[] = [];
-  const view = showSurface({ scope: { kind: "project", project }, window }, (selection) =>
-    chosen.push(selection)
-  );
+  const chosen: Scope[] = [];
+  const view = showChooser(project, window, (scope) => chosen.push(scope));
   const pages: string[][] = [];
   await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
   pages.push(labelsOf(view.container));
@@ -1296,7 +1423,7 @@ test("the chooser reads a project's v2 collection, reaches every label one page 
     })),
     lastNext: true,
     range: "101–120 of 120",
-    chosen: [{ scope: { kind: "label", project, label: "experiment:wren-117" }, window }],
+    chosen: [{ kind: "label", project, label: "experiment:wren-117" }],
   });
 });
 
@@ -1305,7 +1432,7 @@ test("paging after a rolling first page keeps the exact window that the first an
   const clock = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-27T09:10:00.000Z"));
   try {
     using served = serve(collection(() => items(60), window));
-    const view = showSurface({ scope: { kind: "project", project }, window: { hours: 24 } });
+    const view = showChooser(project, { hours: 24 });
     await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
     fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
     await waitFor(() => expect(labelsOf(view.container)).toHaveLength(10));
@@ -1336,7 +1463,7 @@ test("a list whose total is unknown shows the server's detail and no count, and 
   using served = serve(
     collection(() => items(60), window, { reason: "unverified_candidate", detail })
   );
-  const view = showSurface({ scope: { kind: "project", project }, window });
+  const view = showChooser(project, window);
   await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
   const range = () =>
     within(view.container).getByRole("button", { name: "Next" }).previousElementSibling
@@ -1363,7 +1490,7 @@ test("a list that the membership read refused shows the server's detail, not an 
   const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
   const detail = "fixture cause: the membership replica refused the read";
   using served = serve(collection(() => [], window, { reason: "membership_refused", detail }));
-  const view = showSurface({ scope: { kind: "project", project }, window });
+  const view = showChooser(project, window);
   await waitFor(() => expect(view.container.textContent).toContain(detail));
   const text = view.container.textContent ?? "";
   view.unmount();
@@ -1385,7 +1512,7 @@ test("a label whose session count is unknown shows its reason beside it, and a k
       window
     )
   );
-  const view = showSurface({ scope: { kind: "project", project }, window });
+  const view = showChooser(project, window);
   await waitFor(() => expect(view.container.querySelectorAll("li")).toHaveLength(2));
   const rows = [...view.container.querySelectorAll("li")].map(linesOf);
   view.unmount();
@@ -1400,7 +1527,7 @@ test("a list page past the end of a list that shrank says how many the list hold
   const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
   let list = items(60);
   using served = serve(collection(() => list, window));
-  const view = showSurface({ scope: { kind: "project", project }, window });
+  const view = showChooser(project, window);
   await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
   list = list.slice(0, 41);
   fireEvent.click(within(view.container).getByRole("button", { name: "Next" }));
@@ -1417,9 +1544,9 @@ test("a list page past the end of a list that shrank says how many the list hold
 test("a list refused at a bound shows the server's words", async () => {
   const detail = "to must be at most 7 days after from: the window is 7 days or less";
   using served = serve(() => problem(400, "INVALID_QUERY", detail));
-  const view = showSurface({
-    scope: { kind: "project", project },
-    window: { from: "2026-12-01T00:00:00.000Z", to: "2026-12-09T00:00:00.000Z" },
+  const view = showChooser(project, {
+    from: "2026-12-01T00:00:00.000Z",
+    to: "2026-12-09T00:00:00.000Z",
   });
   await waitFor(() =>
     expect(within(view.container).getByRole("alert").textContent).toContain(detail)
@@ -1546,7 +1673,7 @@ test("the server's own collection for a window it does not cover shows its detai
     ).json()
   );
   expect(answer.total_unknown?.reason).toBe("window_not_covered");
-  const view = showSurface({ scope: { kind: "project", project }, window: outside });
+  const view = showChooser(project, outside);
   await waitFor(() =>
     expect(view.container.textContent).toContain(answer.total_unknown?.detail ?? "–")
   );
@@ -1652,7 +1779,7 @@ async function itemShown(scope: Selection["scope"]) {
 
 /** The day's chooser of ACME: its rows and the whole page. */
 async function chooserShown() {
-  const view = showSurface({ scope: { kind: "project", project: "ACME" }, window: theDay });
+  const view = showChooser("ACME", theDay);
   await waitFor(() =>
     expect(view.container.querySelector("[aria-labelledby='experiment-choose']")).not.toBeNull()
   );

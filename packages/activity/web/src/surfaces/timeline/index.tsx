@@ -45,6 +45,8 @@ import { openDetail } from "../../detail/open";
 import { useActivityPages } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { isExperimentScope } from "../experiment/item-query";
+import { ExperimentProofFacts } from "../experiment/proof-facts";
 import { type Group, groupParam, sessionName, type Target, targetData } from "./inspector";
 import { Lane, Ruler } from "./plot";
 import {
@@ -839,7 +841,7 @@ function TimelineView({ selection, setSelection, onWindowRead, queryParameters }
     const [issue, host, session] = addressText.split("\n");
     return issue && session ? { issue, host: host || null, session } : null;
   }, [addressText]);
-  const experimentScope = selection.scope.kind === "experiments";
+  const experimentScope = isExperimentScope(selection.scope);
   const query = useActivityPages(
     timelinePath,
     timelinePageSchema,
@@ -1002,6 +1004,7 @@ function TimelineView({ selection, setSelection, onWindowRead, queryParameters }
 
   return (
     <main className="timeline">
+      {experimentScope && <ExperimentProofFacts selection={selection} />}
       {coverage && (
         <header className="timeline-head">
           {/* With no issue-snapshot receipt, the gap the counts state is a row of the panel too,
