@@ -5,14 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/projects/{key}/architecture"),
+		Sight: routing.SightPath, OnRequestPool: true, OwnerRules: []ownerrule.Rule{store.OwnerReadsIssueInheritance},
+		Read: s.DeclaredRead("GET /api/v1/projects/{key}/architecture"),
 		Description: "A project's component tree with the work attached: " +
 			"its sources' sync bookkeeping, each component with its source repository, " +
 			"per-component counts and issue rows, the issues outside the model - unassigned or declared not " +

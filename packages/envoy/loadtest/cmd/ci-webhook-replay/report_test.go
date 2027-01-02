@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,13 @@ type reportWorld struct {
 	marks   [][3]string
 	backlog map[string]any
 	limit   int64
+	heads   map[string]int
+	views   []string
 }
+
+var reportRuns = []string{"1x", "10x", "1x-after", "offline", "live"}
+
+func viewLine(number int, s float64) string { return fmt.Sprintf("%d\t%s", number, at(s)) }
 
 func at(s float64) string {
 	return reportT0.Add(time.Duration(s * float64(time.Second))).Format("2006-01-02T15:04:05.000000000Z")
@@ -37,8 +44,16 @@ func metricsText(applied, parked, under, total float64, lag, age float64) string
 	}, "\n")
 }
 
+func waitsText(under, total float64) string {
+	return fmt.Sprintf("\nenvoy_dispatch_ci_intake_view_wait_seconds_bucket{le=\"10\"} %g\nenvoy_dispatch_ci_intake_view_wait_seconds_bucket{le=\"+Inf\"} %g", under, total)
+}
+
+func notedText(heads int, oldest float64) string {
+	return fmt.Sprintf("\nenvoy_dispatch_ci_intake_noted_heads %d\nenvoy_dispatch_ci_intake_oldest_noted_head_seconds %g", heads, oldest)
+}
+
 func newReportWorld() *reportWorld {
-	w := &reportWorld{limit: 1 << 30, backlog: map[string]any{"messages": 50, "by_kind": map[string]int{"check_run": 50}, "last_sequence": 500}}
+	w := &reportWorld{heads: map[string]int{"1x": 100, "10x": 100, "1x-after": 100, "offline": 60, "live": 40}, limit: 1 << 30, backlog: map[string]any{"messages": 50, "by_kind": map[string]int{"check_run": 50}, "last_sequence": 500}}
 	phases := []string{"1x", "10x", "1x-after", "live"}
 	for i, phase := range phases {
 		start, end := float64(i*100), float64(i*100+100)
@@ -55,9 +70,9 @@ func newReportWorld() *reportWorld {
 			}
 			sample := map[string]any{
 				"time": at(s), "phase": phase,
-				"metrics":  metricsText(10*n, n/10, 9*n, 10*n, lag, lag),
+				"metrics":  metricsText(10*n, n/10, 9*n, 10*n, lag, lag) + waitsText(6*s/10, 7*s/10) + notedText(0, 0),
 				"consumer": map[string]any{"num_pending": 0, "num_ack_pending": 0, "ack_floor": map[string]any{"stream_seq": int(400 + s/3)}},
-				"stream":   map[string]any{"bytes": 1000},
+				"stream":   map[string]any{"bytes": 1000, "last_seq": int(400 + s/3)},
 				"live":     nil,
 			}
 			if phase == "live" {
@@ -67,6 +82,13 @@ func newReportWorld() *reportWorld {
 		}
 	}
 	w.marks = append(w.marks, [3]string{"rebind", "start", at(300)})
+	first := 0
+	for i, run := range reportRuns {
+		for head := range w.heads[run] {
+			w.views = append(w.views, viewLine(first+head+1, float64(min(i, 3)*100+50)))
+		}
+		first += w.heads[run]
+	}
 	return w
 }
 
@@ -108,10 +130,20 @@ func (w *reportWorld) run(t *testing.T) (int, string, map[string]any) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var heads strings.Builder
+	first := 0
+	for _, run := range reportRuns {
+		if sent, ok := w.heads[run]; ok {
+			fmt.Fprintf(&heads, "%s\t%d\t%d\t%d\n", run, first, sent, sent)
+			first += sent
+		}
+	}
 	out := filepath.Join(dir, "report.json")
 	var printed strings.Builder
 	code := report([]string{"-samples", write("samples.jsonl", samples.String()), "-phases", write("phases.tsv", marks.String()),
-		"-backlog", write("backlog.json", string(backlog)), "-stream-max-bytes", fmt.Sprint(w.limit), "-out", out}, &printed)
+		"-backlog", write("backlog.json", string(backlog)), "-stream-max-bytes", fmt.Sprint(w.limit), "-heads", write("heads.tsv", heads.String()),
+		"-views", write("views.tsv", strings.Join(w.views, "\n")+"\n"), "-ordinary-per-second", "2",
+		"-round-trips", write("round-trips.jsonl", `{"when":"start","added_ms":0.8}`+"\n"+`{"when":"end","added_ms":0.7}`+"\n"), "-out", out}, &printed)
 	var written map[string]any
 	if body, err := os.ReadFile(out); err == nil {
 		if err := json.Unmarshal(body, &written); err != nil {
@@ -136,7 +168,7 @@ func TestAHealthyRunPassesEveryVerdictWithItsFigures(t *testing.T) {
 		t.Errorf("10x's p99 is %v, want above the 0.1 s bucket (a tenth of the applies fall above it)", p99)
 	}
 	verdicts := written["verdicts"].(map[string]any)
-	for _, name := range []string{"lag_zero_within_10m_of_10x", "rebind_drained_within_1h", "rebind_live_lag_under_10m"} {
+	for _, name := range []string{caughtUpVerdict, "rebind_drained_within_1h", "rebind_live_lag_under_10m", "window_views_in_each_phase"} {
 		if verdicts[name] != "PASS" {
 			t.Errorf("%s reads %v, want PASS", name, verdicts[name])
 		}
@@ -148,6 +180,121 @@ func TestAHealthyRunPassesEveryVerdictWithItsFigures(t *testing.T) {
 	live, _ := curve[len(curve)-1].(map[string]any)["live"].(map[string]any)
 	if live["count"] != float64(120) || live["pending"] != float64(3) || live["oldest_seconds"] != float64(30) {
 		t.Errorf("the last point's live snapshot is %v, want count 120, pending 3 and oldest_seconds 30", live)
+	}
+}
+
+// The report shows how far the views of the heads fell behind, how many were written for the heads that
+// each phase sent, how many waited more than 10 s, and the round trips that the run had.
+func TestTheReportShowsTheNotedHeadsAndTheRoundTrips(t *testing.T) {
+	t.Parallel()
+	w := newReportWorld()
+	for i, s := range w.samples {
+		heads := 0
+		if s["phase"] == "10x" {
+			heads = 78 + 2*i
+		}
+		s["metrics"] = strings.Replace(s["metrics"].(string), notedText(0, 0), notedText(heads, float64(heads)/100), 1)
+	}
+	last := w.samples[len(w.samples)-1]
+	last["metrics"] = strings.Replace(last["metrics"].(string), "noted_heads 0", "noted_heads 2", 1)
+	code, printed, written := w.run(t)
+	if code != 0 {
+		t.Fatalf("a healthy run with noted heads exits %d:\n%s", code, printed)
+	}
+	want := `{"end":{"heads":2,"oldest_seconds":0},"peak":{"heads":120,"oldest_seconds":1.2}}`
+	if got, err := json.Marshal(written["noted_heads"]); err != nil || string(got) != want {
+		t.Errorf("the noted heads read %s, %v; want %s", got, err, want)
+	}
+	phase := written["phases"].(map[string]any)["10x"].(map[string]any)
+	if got, err := json.Marshal(phase["view_waits"]); err != nil || string(got) != `{"counted":70,"noted":90,"over_10s":10}` {
+		t.Errorf("the 10x phase's waits read %s, %v; want 90 noted, 70 counted and 10 over 10 s", got, err)
+	}
+	if phase["heads_sent"] != 100.0 || phase["least_views"] != 70.0 || phase["views_written"] != 100.0 {
+		t.Errorf("the 10x phase reads %v heads sent, at least %v views and %v written, want 100, 70 and 100", phase["heads_sent"], phase["least_views"], phase["views_written"])
+	}
+	var added []any
+	for _, one := range written["round_trips"].([]any) {
+		added = append(added, one.(map[string]any)["when"], one.(map[string]any)["added_ms"])
+	}
+	if want := []any{"start", 0.8, "end", 0.7}; !slices.Equal(added, want) {
+		t.Errorf("the round trips read %v, want %v", added, want)
+	}
+}
+
+// A run in which a phase wrote far fewer merge window views than it sent heads fails, and so does one
+// whose intake has no such metric, for it did not measure what the views cost.
+func TestAPhaseWithTooFewViewsOfTheMergeWindowFails(t *testing.T) {
+	t.Parallel()
+	const waits, noted = "\nenvoy_dispatch_ci_intake_view_wait_seconds_bucket", "\nenvoy_dispatch_ci_intake_noted_heads"
+	replaced := func(text, metric, with string) string {
+		before, after, _ := strings.Cut(text, metric)
+		if metric == noted {
+			return before + with
+		}
+		_, after, _ = strings.Cut(after, noted)
+		return before + with + noted + after
+	}
+	for name, row := range map[string]struct {
+		phases []string
+		metric string
+		with   func(n int) string
+	}{
+		"the waits are absent":       {[]string{"10x"}, waits, func(int) string { return "" }},
+		"no head was noted":          {[]string{"1x-after"}, waits, func(int) string { return waitsText(5, 5) }},
+		"69 views for 100 heads":     {[]string{"live"}, waits, func(n int) string { return waitsText(6.9*float64(n), 6.9*float64(n)) }},
+		"the noted heads are absent": {[]string{"1x", "10x", "1x-after", "live"}, noted, func(int) string { return "" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, n := newReportWorld(), 0
+			for _, s := range w.samples {
+				if slices.Contains(row.phases, s["phase"].(string)) {
+					s["metrics"] = replaced(s["metrics"].(string), row.metric, row.with(n))
+					n++
+				}
+			}
+			code, printed, written := w.run(t)
+			if code != 1 {
+				t.Fatalf("the run exits %d, want 1:\n%s", code, printed)
+			}
+			for verdict, got := range written["verdicts"].(map[string]any) {
+				want := "PASS"
+				if verdict == "window_views_in_each_phase" {
+					want = "FAIL"
+				}
+				if got != want {
+					t.Errorf("%s reads %v, want %s", verdict, got, want)
+				}
+			}
+		})
+	}
+}
+
+// The ended waits say how many views a phase wrote only while each of them ended with a view, so a
+// phase also needs the views themselves, each last written before the phase ended.
+func TestAPhaseNeedsItsViewsWrittenBeforeItEnds(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		from, to int
+		written  float64
+		want     string
+	}{
+		"30 views are older than the phase":                  {101, 130, 0, "PASS"},
+		"31 views are older than the phase":                  {101, 131, 0, "FAIL"},
+		"31 views were written after the phase":              {101, 131, 201, "FAIL"},
+		"31 views of the offline hour are from its own time": {301, 331, 299, "FAIL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newReportWorld()
+			for number := row.from; number <= row.to; number++ {
+				w.views[number-1] = viewLine(number, row.written)
+			}
+			_, printed, written := w.run(t)
+			if written == nil || written["verdicts"].(map[string]any)["window_views_in_each_phase"] != row.want {
+				t.Fatalf("the verdict on the views is not %s:\n%s", row.want, printed)
+			}
+		})
 	}
 }
 
@@ -191,6 +338,11 @@ func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 				}
 			}
 		}, "live"},
+		{"no count of the offline hour's heads", func(t *testing.T, w *reportWorld) { delete(w.heads, "offline") }, "how many heads the run offline sends"},
+		{"a view without the time of its write", func(t *testing.T, w *reportWorld) { w.views[0] = "1" }, "is no pull request's number with the time of its view"},
+		{"no last sequence of the stream after the 10x phase", func(t *testing.T, w *reportWorld) {
+			delete(w.sample(t, "10x", 200)["stream"].(map[string]any), "last_seq")
+		}, "does not hold the stream's last sequence"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -240,8 +392,8 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 		want     string
 		seconds  any
 	}{
-		{"caught up at the boundary", 600, "PASS", 600.0},
-		{"caught up after the boundary", 610, "FAIL", nil},
+		{"the third sample at the boundary", 580, "PASS", 580.0},
+		{"the third sample after the boundary", 590, "FAIL", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newReportWorld()
@@ -257,7 +409,7 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 					s["metrics"] = strings.Replace(s["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 5", "envoy_dispatch_ci_intake_lag_messages 7", 1)
 				}
 			}
-			for _, extra := range []float64{end + 600, end + 610} {
+			for _, extra := range []float64{end + 580, end + 590, end + 600, end + 610} {
 				lag := 7.0
 				if extra-end >= row.caughtAt {
 					lag = 0
@@ -269,7 +421,7 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 				})
 			}
 			code, printed, written := w.run(t)
-			verdict := written["verdicts"].(map[string]any)["lag_zero_within_10m_of_10x"]
+			verdict := written["verdicts"].(map[string]any)[caughtUpVerdict]
 			if verdict != row.want || fmt.Sprint(written["peak_catchup_seconds"]) != fmt.Sprint(row.seconds) {
 				t.Fatalf("exit %d, verdict %v, catch-up %v; want %s and %v:\n%s", code, verdict, written["peak_catchup_seconds"], row.want, row.seconds, printed)
 			}
@@ -277,7 +429,7 @@ func TestTheCatchUpBoundaryIsTenMinutesAfterTheTenXEnd(t *testing.T) {
 	}
 }
 
-func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
+func TestTheCatchUpCountsOnlyBoundSamplesInARowWithTheTenXEventsWritten(t *testing.T) {
 	const end = 200.0
 	lagUntil := func(t *testing.T, w *reportWorld, until float64) {
 		t.Helper()
@@ -298,64 +450,98 @@ func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
 		sample["metrics"] = strings.Replace(sample["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 7", "envoy_dispatch_ci_intake_lag_messages 0", 1)
 		return sample
 	}
+	threeInARow := func(t *testing.T, w *reportWorld) {
+		t.Helper()
+		for _, s := range []float64{260, 270, 280} {
+			caught(t, w, s)
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		edit    func(t *testing.T, w *reportWorld)
 		code    int
 		verdict any
 		seconds any
+		most    any
 	}{
-		{"a bound sample with nothing pending", func(t *testing.T, w *reportWorld) {
+		{"three bound samples in a row with nothing pending", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
-			caught(t, w, 260)
-		}, 0, "PASS", 60.0},
-		{"the hold lost with work pending, then a bound catch-up", func(t *testing.T, w *reportWorld) {
+			threeInARow(t, w)
+		}, 0, "PASS", 60.0, 0.0},
+		{"one second of ordinary events waits", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
-			lost := caught(t, w, 210)
-			lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
-			lost["consumer"].(map[string]any)["num_pending"] = 5
-			caught(t, w, 260)
-		}, 0, "PASS", 60.0},
+			threeInARow(t, w)
+			waiting := w.sample(t, "1x-after", 270)
+			waiting["metrics"] = strings.Replace(waiting["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages 0", "envoy_dispatch_ci_intake_lag_messages 2", 1)
+			waiting["consumer"].(map[string]any)["num_pending"] = 1
+			waiting["consumer"].(map[string]any)["num_ack_pending"] = 1
+		}, 0, "PASS", 60.0, 2.0},
+		{"only two samples in a row", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			for _, s := range []float64{210, 220, 240, 250} {
+				caught(t, w, s)
+			}
+		}, 1, "FAIL", nil, nil},
+		{"nothing pending and an event of the 10x phase not acknowledged", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			threeInARow(t, w)
+			for _, s := range w.samples {
+				if s["phase"] == "1x-after" {
+					s["consumer"].(map[string]any)["ack_floor"] = map[string]any{"stream_seq": 465}
+				}
+			}
+		}, 1, "FAIL", nil, nil},
+		{"the hold lost, then a bound catch-up", func(t *testing.T, w *reportWorld) {
+			lagUntil(t, w, 600)
+			for _, s := range []float64{210, 220, 230} {
+				lost := caught(t, w, s)
+				lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
+			}
+			threeInARow(t, w)
+		}, 0, "PASS", 60.0, 0.0},
 		{"nothing pending but acknowledgements awaited, then a bound catch-up", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
-			acking := caught(t, w, 210)
-			acking["consumer"].(map[string]any)["num_ack_pending"] = 3
-			caught(t, w, 260)
-		}, 0, "PASS", 60.0},
-		{"the only zero-lag sample is the lost hold", func(t *testing.T, w *reportWorld) {
+			for _, s := range []float64{210, 220, 230} {
+				caught(t, w, s)["consumer"].(map[string]any)["num_ack_pending"] = 3
+			}
+			threeInARow(t, w)
+		}, 0, "PASS", 60.0, 0.0},
+		{"the only samples without a lag are the lost hold", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
-			lost := caught(t, w, 210)
-			lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
-			lost["consumer"].(map[string]any)["num_pending"] = 5
-		}, 1, "FAIL", nil},
+			for _, s := range []float64{210, 220, 230} {
+				lost := caught(t, w, s)
+				lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
+				lost["consumer"].(map[string]any)["num_pending"] = 5
+			}
+		}, 1, "FAIL", nil, nil},
 		{"a sample in the window with no bound gauge", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
 			missing := w.sample(t, "1x-after", 210)
 			missing["metrics"] = strings.Replace(missing["metrics"].(string), "\nenvoy_dispatch_ci_intake_bound 1", "", 1)
-			caught(t, w, 260)
-		}, 2, nil, nil},
+			threeInARow(t, w)
+		}, 2, nil, nil, nil},
 		{"a sample in the window with no pending count", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
 			delete(w.sample(t, "1x-after", 210)["consumer"].(map[string]any), "num_pending")
-			caught(t, w, 260)
-		}, 2, nil, nil},
+			threeInARow(t, w)
+		}, 2, nil, nil, nil},
 		{"a sample in the window with no acknowledgement-pending count", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
 			delete(w.sample(t, "1x-after", 210)["consumer"].(map[string]any), "num_ack_pending")
-			caught(t, w, 260)
-		}, 2, nil, nil},
+			threeInARow(t, w)
+		}, 2, nil, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newReportWorld()
 			row.edit(t, w)
 			code, printed, written := w.run(t)
-			var verdict, seconds any
+			var verdict, seconds, most any
 			if written != nil {
-				verdict = written["verdicts"].(map[string]any)["lag_zero_within_10m_of_10x"]
-				seconds = written["peak_catchup_seconds"]
+				verdict = written["verdicts"].(map[string]any)[caughtUpVerdict]
+				seconds, most = written["peak_catchup_seconds"], written["most_waiting_after_catchup"]
 			}
-			if code != row.code || (row.code != 2 && (verdict != row.verdict || fmt.Sprint(seconds) != fmt.Sprint(row.seconds))) {
-				t.Fatalf("exit %d, verdict %v, catch-up %v; want exit %d, %v and %v:\n%s", code, verdict, seconds, row.code, row.verdict, row.seconds, printed)
+			if code != row.code || (row.code != 2 && (verdict != row.verdict || fmt.Sprint(seconds) != fmt.Sprint(row.seconds) || most != row.most)) {
+				t.Fatalf("exit %d, verdict %v, catch-up %v, most waiting %v; want exit %d, %v, %v and %v:\n%s", code, verdict, seconds, most, row.code, row.verdict, row.seconds, row.most, printed)
 			}
 		})
 	}
