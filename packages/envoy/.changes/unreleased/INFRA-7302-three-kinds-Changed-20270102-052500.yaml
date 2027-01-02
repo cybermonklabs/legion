@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `DISPATCH_MEANING_VECTOR_ARMS=on` finds only issues, asks and messages by meaning through
+  `meaning_vectors`. Comments and documents are found as with `off`: by their words, and ranked by the
+  meaning of their own text too. So one that shares no word with the search is not found, and a search
+  of comments or documents alone takes a meaning slot only if one is free, and does not wait for one.
+  The header `Dispatch-Meaning-Vector-Arms` takes the value `all`, which finds comments and documents
+  through `meaning_vectors` too, for its own search. Its value `on` does what the setting does.
+time: 2027-01-02T05:25:00Z
+custom:
+  Issue: INFRA-7302

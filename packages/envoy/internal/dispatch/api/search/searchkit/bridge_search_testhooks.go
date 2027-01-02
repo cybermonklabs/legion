@@ -947,7 +947,7 @@ var ServerMeaningGraphKindOfForTest = func(s *core.Server, arm *meaningVectorArm
 	return Of(s).meaningGraphKindOf(arm)
 }
 
-var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked bool) core.FillState {
+var ServerMeaningVectorArmsFillForTest = func(s *core.Server, ctx apicontext.Context, q apistore.Queryer, asked core.MeaningVectorArms) core.FillState {
 	return Of(s).meaningVectorArmsFill(ctx, q, asked)
 }
 

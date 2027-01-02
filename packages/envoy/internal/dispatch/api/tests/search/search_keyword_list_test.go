@@ -686,7 +686,7 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 // word, the newest first in the keyword list. Only those past the hundredth place have a window, as
 // many as the walk over own windows reads. A hundred comments without the word are nearer to the
 // query. With the vector arms off, each comment past the hundredth place adds its place among the
-// windows of the comments that words find. With the arms on, the arm can find those comments, and its
+// windows of the comments that words find. With every arm on, the arm can find those comments, and its
 // list holds the hundred nearer ones, so each keeps its place in the keyword list alone.
 func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testing.T) {
 	t.Parallel()
@@ -694,7 +694,11 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 	for _, arms := range []bool{true, false} {
 		t.Run(fmt.Sprintf("vector arms %t", arms), func(t *testing.T) {
 			t.Parallel()
-			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: arms, SearchOneKeywordList: true, KeywordListWideRows: 1})
+			run := core.MeaningVectorArmsOff
+			if arms {
+				run = core.MeaningVectorArmsAll
+			}
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: filteredEmbedder{}, MeaningVectorArms: run, SearchOneKeywordList: true, KeywordListWideRows: 1})
 			host := apitest.CreateInteractionIssue(t, handler, project, "Keep the ledger", "").Key
 			written := 0
 			write := func(text string, similarity int) string {

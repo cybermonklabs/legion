@@ -130,12 +130,12 @@ func TestAVectorArmsSearchIsRerankedOnlyWithAReranker(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
 		name        string
-		armsSetting bool
+		armsSetting core.MeaningVectorArms
 		headers     map[string]string
 		everySearch bool
 	}{
-		{"the arms setting and every search reranked", true, nil, true},
-		{"both headers in one request", false, map[string]string{searchkit.MeaningVectorArmsHeader: "on", searchkit.RerankerHeader: "on"}, false},
+		{"the arms setting and every search reranked", core.MeaningVectorArmsOn, nil, true},
+		{"both headers in one request", core.MeaningVectorArmsOff, map[string]string{searchkit.MeaningVectorArmsHeader: "on", searchkit.RerankerHeader: "on"}, false},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
@@ -908,7 +908,7 @@ func TestABareRunIDOverTheVectorArmsIsNotReranked(t *testing.T) {
 	const runID, prose = "4815162342", "run 4815162342 passed"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{runID: apitest.QueryVector(), prose: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, MeaningVectorArms: true},
+		SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsOn},
 	})
 	host := apitest.CreateInteractionIssue(t, handler, "RUNVEC", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, 30)

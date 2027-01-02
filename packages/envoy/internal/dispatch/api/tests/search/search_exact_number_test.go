@@ -1162,7 +1162,7 @@ func TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem(t *testing.T) {
 
 	search := func(t *testing.T, request *http.Request) displaymodel.SearchResponse {
 		t.Helper()
-		request.Header.Set(searchkit.MeaningVectorArmsHeader, "on")
+		request.Header.Set(searchkit.MeaningVectorArmsHeader, "all")
 		response := rig.Serve(request)
 		apitest.RequireTaken(t, "search for a run id", response, http.StatusOK)
 		answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
