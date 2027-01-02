@@ -16,6 +16,7 @@ import { TREE_WORDS } from "./tree-words";
 
 export type BulletAct =
   | "beside"
+  | "criterion"
   | "write"
   | "edit"
   | "indent"

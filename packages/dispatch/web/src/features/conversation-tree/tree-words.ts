@@ -1,5 +1,5 @@
 import { ANALYSIS_WORDS } from "./analyses/analysis-words";
-import { isProposalKind, type RowKind } from "./assemble";
+import { holdsNodeState, type RowKind } from "./assemble";
 import type { NodeState } from "./conversation-wire";
 
 export const TREE_WORDS = {
@@ -11,6 +11,7 @@ export const TREE_WORDS = {
   contents: "Contents",
   editLabel: "Row words",
   fieldLabel: "Row words",
+  criterionLabel: (kind: string, author: string) => `Criterion under the ${kind} by ${author}`,
   empty: "Nothing has a place in the conversation yet.",
   failed: "The tree could not be read.",
   refreshFailed: "Couldn't refresh the tree.",
@@ -19,6 +20,7 @@ export const TREE_WORDS = {
     answer: "answer",
     check: "check",
     constraint: "constraint",
+    criterion: "criterion",
     post: "post",
     question: "question",
     requirement: "requirement",
@@ -54,6 +56,7 @@ export const TREE_WORDS = {
   menu: {
     beside: "Write beside it",
     copy: "Copy reference",
+    criterion: "Write a criterion",
     delete: "Delete",
     edit: "Edit",
     fold: "Fold",
@@ -100,5 +103,5 @@ export const TREE_WORDS = {
 } as const;
 
 export function stateWord(kind: RowKind, state: NodeState): string {
-  return state === "gone" && isProposalKind(kind) ? TREE_WORDS.rejected : TREE_WORDS.states[state];
+  return state === "gone" && holdsNodeState(kind) ? TREE_WORDS.rejected : TREE_WORDS.states[state];
 }

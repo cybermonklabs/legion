@@ -5,12 +5,18 @@ import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conver
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 import { rowIdOf } from "./row-id";
 
-export type LineKind = "post" | "question" | "requirement" | "check";
+export type LineKind = "post" | "question" | "requirement" | "check" | "criterion";
 
-export const LINE_KINDS: readonly LineKind[] = ["post", "question", "requirement", "check"];
+export const LINE_KINDS: readonly LineKind[] = [
+  "post",
+  "question",
+  "requirement",
+  "check",
+  "criterion",
+];
 
 export interface StoredNode {
-  readonly kind: "comment" | "ask" | "requirement" | "check";
+  readonly kind: "comment" | "ask" | "requirement" | "check" | "criterion";
   readonly id: string;
   readonly revision?: string;
 }
@@ -128,6 +134,7 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
     if (parentLine.kind === "requirement") return ["post", "question", "check"];
     if (parentLine.kind === "check") return ["post", "question"];
     if (parentLine.kind === "question") return [];
+    if (parentLine.kind === "criterion") return ["requirement"];
     return ["post", "question", "requirement"];
   }
   if (parent === undefined) return ["post", "question"];
@@ -141,6 +148,8 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
       return ["post", "question", "check"];
     case "check":
       return ["post", "question"];
+    case "criterion":
+      return ["requirement"];
     case "constraint":
       return ["post", "question", "requirement"];
     case "lens":
@@ -416,6 +425,7 @@ export function underAddress(
     case "requirement":
     case "check":
     case "constraint":
+    case "criterion":
       return nodeAddress(node);
     default:
       return undefined;
@@ -505,6 +515,12 @@ export function createRequest(
       return nodeOperationsRequest(issueKey, [
         { kind: "requirement", op: "create", text, ...place },
       ]);
+    case "criterion":
+      return {
+        body: { ops: [{ kind: "criterion", op: "create", text, ...place }] },
+        method: "POST",
+        path: `/api/v2/issues/${issue}/node-operations`,
+      };
     case "check": {
       if (parseDispatchReference(under)?.kind !== "requirement") return undefined;
       const negative = line.negative?.trim() ?? "";
@@ -560,6 +576,15 @@ export function editRequest(stored: StoredNode, text: string): WriteRequest | un
   return undefined;
 }
 
+const CRITERION_ADDRESS = /^dispatch:\/\/criterion\/([0-9A-Za-z-]+)$/u;
+
+function criterionRoute(
+  address: string
+): { readonly kind: "criterion"; readonly id: string } | undefined {
+  const id = CRITERION_ADDRESS.exec(address)?.[1];
+  return id === undefined ? undefined : { id, kind: "criterion" };
+}
+
 export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefined {
   if (typeof answer !== "object" || answer === null) return undefined;
   if (kind === "post" || kind === "question") {
@@ -576,8 +601,8 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   if (!Array.isArray(nodes)) return undefined;
   const address: unknown = nodes[0]?.address;
   if (typeof address !== "string") return undefined;
-  const route = parseDispatchReference(address);
-  if (!isTreeNodeRoute(route)) return undefined;
+  const route = criterionRoute(address) ?? parseDispatchReference(address);
+  if (route?.kind !== "criterion" && !isTreeNodeRoute(route)) return undefined;
   const revision: unknown = nodes[0]?.revision;
   return {
     id: route.id,

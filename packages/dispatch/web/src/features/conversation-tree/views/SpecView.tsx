@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
+import { TREE_WORDS } from "../tree-words";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
   COLUMNS_WIDE_FIRST,
@@ -67,6 +68,11 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
   const further = furtherSources(tree, row);
   return (
     <Item data-view-requirement={id} row={row}>
+      {row.kind === "criterion" ? (
+        <span className="text-xs text-page-quiet" data-view-criterion={id}>
+          {TREE_WORDS.kinds.criterion}
+        </span>
+      ) : null}
       <Words row={row} tone="text-page-ink" />
       <WaitLine row={row} />
       {further.length === 0 ? null : (

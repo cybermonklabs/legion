@@ -30,9 +30,10 @@ const STORED = {
   post: "comment",
   question: "ask",
   requirement: "requirement",
+  criterion: "criterion",
 } as const satisfies Record<LineKind, StoredNode["kind"]>;
 
-const KINDS = Object.keys(STORED) as LineKind[];
+const KINDS = (Object.keys(STORED) as LineKind[]).filter((kind) => kind !== "criterion");
 
 const ANSWERS = ["answer", "cut", "forbid", "forget", "lose"] as const;
 const PAGE_STEPS = [

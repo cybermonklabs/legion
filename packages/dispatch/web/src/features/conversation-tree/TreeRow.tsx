@@ -24,7 +24,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { AnalysisLines, AnalysisWords } from "./analyses/AnalysisRow";
 import { lensTargetOf } from "./analyses/LensMenu";
-import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
+import { closedOf, holdsNodeState, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
 import { ChosenLabels } from "./ChosenLabels";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
@@ -134,6 +134,7 @@ export const BULLET: Record<RowKind, string> = {
   answer: "rounded-full",
   check: "rotate-45 rounded-xs",
   constraint: "rounded-xs",
+  criterion: "rounded-full",
   finding: "rounded-full",
   lens: "rounded-full",
   post: "rounded-full",
@@ -154,6 +155,8 @@ function bulletColour(row: Row): { fill: string; ring: string } {
       return { fill: "bg-page-check", ring: "border-page-check" };
     case "constraint":
       return { fill: "bg-page-step", ring: "border-page-step" };
+    case "criterion":
+      return { fill: "bg-page-statement", ring: "border-page-statement" };
     case "lens":
     case "finding":
     case "risk":
@@ -500,7 +503,7 @@ function TreeRowView({
   const point = pointLook(here);
   const hasChildren = row.children.length > 0;
   const colour = bulletColour(row);
-  const hollow = isProposalKind(row.kind) && row.state === "proposed";
+  const hollow = holdsNodeState(row.kind) && row.state === "proposed";
   const waits = hollow && maySettle;
   const decided = row.kind === "question" && row.node.answer !== undefined;
   const closed = closedOf(row);
