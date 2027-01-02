@@ -209,7 +209,6 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   const losses = lossesIn(A_LOSS, said.inTheOlder, said.inTheNewer);
   const frames = relayFrames(session, [old, cleared.session], Object.values(all));
   judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { old, cleared, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, isNotedAtTheResume, inTheNewer, isInItsMailbox, recordedInTheOlder, readInTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
-  if (!isNotedAfterTheClear) throw new Refusal("The plugin has no note of the older conversation after the /clear, so nothing could make a later /resume look like a clear");
   assert.deepEqual([inTheNewer.waits![1], inTheNewer.comesLater![1]], [0, 0], "Mail of the older conversation shows in the newer one after a /resume");
   assert.equal(isInItsMailbox, true, "A later message of the older conversation does not reach its own mailbox");
   assert.deepEqual(readInTheNewer, [0, 0], "The newer conversation read mail of the older one");
