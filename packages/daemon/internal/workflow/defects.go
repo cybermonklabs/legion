@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -151,7 +152,8 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 }
 
 func (e *Engine) withdrawDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, defect record.Defect, why string) (intake.Result, error) {
-	ended, err := e.store.WithdrawDefect(ctx, tx, issue.Key, defect.ID, strings.TrimSpace(why), e.now())
+	now, reason := e.now(), strings.TrimSpace(why)
+	ended, err := e.store.WithdrawDefect(ctx, tx, issue.Key, defect.ID, reason, now)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -159,7 +161,67 @@ func (e *Engine) withdrawDefect(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
 	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "kind", defect.Kind, "phase", issue.Phase)
+	withdrawn := record.WaitWithdrawal{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}
+	if err := e.endChangeWithNoReasonLeft(ctx, tx, issue, withdrawn); err != nil {
+		return intake.Result{}, err
+	}
 	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+}
+
+func (e *Engine) endChangeWithNoReasonLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn record.WaitWithdrawal) error {
+	if !RunsNextChange(issue) || issue.StoppedBy != "" {
+		return nil
+	}
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(open, func(defect record.Defect) bool { return record.CarriedNow(defect, issue) }) {
+		return nil
+	}
+	set, err := e.pullRequestSet(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(set, func(pr record.PullRequest) bool { return !e.followedMerge(issue, &pr) }) {
+		return nil
+	}
+	var stored record.StoredWait
+	if len(issue.CloseWait) > 0 {
+		if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
+			return fmt.Errorf("read the stored wait of %s at the end of its change %d: %w", issue.Key, issue.NextChange, err)
+		}
+	}
+	now, generation := withdrawn.At, issue.NextChange
+	closeWait, err := json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: generation,
+		Ended: &record.WaitChangeEnd{Generation: generation, At: now}, Withdrawn: append(stored.Withdrawn, withdrawn)})
+	if err != nil {
+		return fmt.Errorf("record the end of change %d of %s: %w", generation, issue.Key, err)
+	}
+	ended := issue
+	ended.NextChange, ended.Hold, ended.Awaiting = 0, nil, nil
+	ended.SetChildrenWait(nil)
+	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
+		return err
+	}
+	ended.OwnState, ended.Status, ended.CloseWait = record.IssueVerifying, PhaseStatus(phase.Verifying), closeWait
+	if err := e.WriteIssue(ctx, tx, ended); err != nil {
+		return err
+	}
+	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
+		return err
+	}
+	if issue.DispatchStatus != record.DoneStatus {
+		if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, "", generation)); err != nil {
+			return err
+		}
+	}
+	e.logOnCommit(ctx, "workflow: a next change that opened no pull request ended when its last reason was withdrawn", "issue", issue.Key,
+		"generation", generation, "defect", withdrawn.ID, "mergeCommit", issue.Merge.SHA)
+	return nil
 }
 
 func (e *Engine) unmergedHeadWithdrawal(ctx context.Context, tx pgx.Tx, issue record.Issue, reason record.Defect, fact intake.DefectWithdrawal) (intake.Result, error) {

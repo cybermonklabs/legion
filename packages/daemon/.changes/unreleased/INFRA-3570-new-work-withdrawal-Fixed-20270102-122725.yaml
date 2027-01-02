@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The owner's withdrawal of the last reason of a next change that opened no pull request of its own ends
+  that change. Before, the withdrawal wrote only the request row, so a change started by the controller's
+  `todo` on merged work stayed open with no reason left. Now the change ends at once: the issue returns to
+  `verifying` at the same generation, its stored wait records the end with no pull request and the
+  withdrawal, and the daemon asks Dispatch for the verified close of that generation, so the usual close
+  conditions still apply. A parked or stopped change stays as it is, and the owner's withdrawal of a
+  person's request stays refused (`DEFECT_REQUEST_OF_A_PERSON`).
+time: 2027-01-02T12:27:25Z
+custom:
+  Issue: INFRA-3570

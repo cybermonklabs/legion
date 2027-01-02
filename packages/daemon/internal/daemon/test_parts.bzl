@@ -134,6 +134,10 @@ _MARK_LAUNCH = [
     "TestAMarkTheLaunchCouldNotWriteStaysDue",
 ]
 
+_NEXT_CHANGE_WITHDRAWAL = [
+    "TestTheOwnersWithdrawalEndsTheControllersNextChangeAndNotAPersons",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
@@ -181,6 +185,7 @@ PART_TESTS = (
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
+    + _NEXT_CHANGE_WITHDRAWAL
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -617,6 +622,29 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_next_change_withdrawal_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_NEXT_CHANGE_WITHDRAWAL),
+        ],
+        deadline = 60,
+        images = [],
+        services = [
+            "nats_jetstream_pool",
+            "postgres_dispatch",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
+        tools = ["jj"],
     )
 
     for name, test in _ATTESTATION.items():
