@@ -130,7 +130,8 @@ A wave `again` shows how long a real return takes, where the others compare two 
   The driver locks the table `session_paths` for that time.
 
 - Then the paths are there again, and the wave begins.
-  Each session gets a second token from the auth service and signs in.
+  Each session asks the auth service for a second token and dials the hub beside that.
+  The hub refuses it until it has that token, and then it dials at once.
 
 - A session that the hub refuses waits as the TypeScript client does: 2 to 4 seconds, twice as long each time, and 10 to 20 at most.
   The wait counts from the start of its last try.
@@ -204,7 +205,7 @@ It writes the verdict into the second file, prints the table and each missed lim
 - `events.jsonl` has one line for each wave, with the refusals by what the client was told and by the auth service's own reason.
   `connection_cut` is the state of the cut that each process logged, and `ended_rows` the rows of each table of ended pods and accounts right before the wave.
   `seconds` has one entry for each second from the start of the wave until the last session was in: how many were in, how many were refused in it, and the processor time in ms of each process and of the pod.
-  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token, and when the last session had its first new token.
+  A wave `again` also says how many sessions were in after five minutes, how many dropped their token (`refused_twice`), how many refusals met a session whose token named no path (`refused_without_a_path`), how many paths were stored as in use (`renewed`), what came of the token requests that brought no usable token, and when the last token came.
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.

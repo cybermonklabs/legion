@@ -47,6 +47,7 @@ type wavesTally struct {
 	began                 time.Time
 	took                  []time.Duration
 	refused, refusedTwice int
+	refusedWithoutAPath   int
 	told, tokens          map[string]int
 	lastToken             time.Duration
 }
@@ -131,7 +132,7 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 	}
 	if again {
 		soon, _ := slices.BinarySearch(took, wavesAgainIn)
-		row["in_after_five_minutes"], row["refused_twice"] = soon, tally.refusedTwice
+		row["in_after_five_minutes"], row["refused_twice"], row["refused_without_a_path"] = soon, tally.refusedTwice, tally.refusedWithoutAPath
 		row["tokens"], row["last_token_ms"] = tally.tokens, tally.lastToken.Milliseconds()
 	}
 	return began, row
