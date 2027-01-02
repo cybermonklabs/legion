@@ -317,7 +317,7 @@ func TestTheInboxLeavesOutOnlyThePlanWhoseReadFails(t *testing.T) {
 			*api.ServerAgentReadsForTest(w.Server) = http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 				if failing.Load() && strings.HasPrefix(r.URL.Path, comment) {
 					refused.Add(1)
-					core.WriteErrorForTest(out, r, apicode.EnvoyUnavailable, "the comment read is away")
+					core.WriteErrorForTest(out, r, apicode.DatabaseUnavailable, "the comment read is away")
 					return
 				}
 				reads.ServeHTTP(out, r)
