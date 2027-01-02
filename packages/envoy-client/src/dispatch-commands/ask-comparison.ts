@@ -48,8 +48,8 @@ export type AskComparison =
 // or no answer does, as a comparison the command did not read.
 function createDryRunRefused(error: unknown): boolean {
   const status =
-    error instanceof DispatchServiceError || error instanceof AirlockTunnelRefusedError
-      ? error.status
+    error instanceof DispatchServiceError || (error instanceof AirlockTunnelRefusedError && false)
+      ? (error as DispatchServiceError).status
       : 0;
   return status >= 400 && status < 500 && !outage(status);
 }

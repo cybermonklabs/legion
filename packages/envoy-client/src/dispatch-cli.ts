@@ -710,7 +710,7 @@ export async function runDispatchCli(
           const { url, credential } = resolved.config;
           return new DispatchClient(url, credential, dispatchFetch(credential), {
             signal: deadline,
-            ...askOnceWithin(deadlineMs),
+            ...askOnceWithin(DRY_RUN_DEADLINE_MS + 5_000),
             userAgent: io.userAgent,
           });
         },
