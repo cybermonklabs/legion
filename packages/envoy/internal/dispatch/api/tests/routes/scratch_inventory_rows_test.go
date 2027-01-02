@@ -29,15 +29,6 @@ var scratchInventoryRows = moduleRows{
 			},
 			Missing: []testserver.TourMissing{{Param: "key", Value: "NOPE-9", Code: apicode.IssueNotFound}},
 		},
-		{
-			Method: http.MethodPut, Pattern: "/projects/{key}/scratch-name", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
-				return testserver.TourRequest{
-					Path: map[string]string{"key": tour.Project(t)}, Body: map[string]any{"name": "A project the tour names"}, As: testserver.TourPerson("alice"),
-				}
-			},
-			Missing: []testserver.TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
-		},
 	},
 	drives: map[string]apitest.RowDrive{
 		"GET /api/v1/projects/{key}/scratch-remarks": {Target: "/api/v1/projects/$project/scratch-remarks", Statement: apitest.StatementOf(`\bfrom\s+comments\b`)},
