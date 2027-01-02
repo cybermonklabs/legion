@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { api, ApiError, issueStateOf, type WriteBounds } from "../../api/client";
+import { ApiError, api, issueStateOf, type WriteBounds } from "../../api/client";
 import { holdBackReads, replaceQueryData } from "../../api/query-client";
 import type { PinnedItemV2, UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";

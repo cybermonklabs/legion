@@ -209,7 +209,9 @@ export const markWrites: Endpoint = {
       const { id, kind, ...fields } = item;
       const write = WRITES.get(kind);
       if (write === undefined || typeof id !== "string" || id === "") {
-        throw new UnmodelledRequest(`expected an id and a kind of ${[...WRITES.keys()].join(", ")}`);
+        throw new UnmodelledRequest(
+          `expected an id and a kind of ${[...WRITES.keys()].join(", ")}`
+        );
       }
       if (named.has(`${kind}:${id}`)) {
         throw new UnmodelledRequest(`unmodelled list: it names the ${kind} mark on ${id} twice`);

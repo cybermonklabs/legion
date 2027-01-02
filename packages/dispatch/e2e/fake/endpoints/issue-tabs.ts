@@ -262,14 +262,5 @@ export function issueTabReads(
     queries: ["dependency_kind", "from", "kind", "since", "to", "view"],
   };
 
-  return [
-    text,
-    blocks,
-    references,
-    coverage,
-    specMarks,
-    handoffs,
-    results,
-    architectureSources,
-  ];
+  return [text, blocks, references, coverage, specMarks, handoffs, results, architectureSources];
 }

@@ -670,9 +670,7 @@ async function snoozeRefusedAfterLostAnswer(
 
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
-      firstAttempt?.reject(
-        new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
-      );
+      firstAttempt?.reject(new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch")));
       await settle();
     });
     act(() => hook.result.current.write.second.submit(UNTIL));

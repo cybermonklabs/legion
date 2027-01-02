@@ -1,4 +1,3 @@
-import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import type {
   AskAnswer,
   MyAnswerRow,
@@ -6,6 +5,7 @@ import type {
   MyAnswerToken,
   MyReplyThreadRow,
 } from "@legion/contracts";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
 import type { AnsweredAsk } from "./list-row";

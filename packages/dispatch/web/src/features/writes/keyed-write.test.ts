@@ -9,9 +9,9 @@ import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { markRefusalBody } from "../../__tests__/mark-refusals";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
+  ApiError,
   agentStateRequest,
   agreementRequest,
-  ApiError,
   askSnoozeRequest,
   createApiClient,
   documentReadRequest,

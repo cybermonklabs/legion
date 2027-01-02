@@ -17,7 +17,7 @@ import { focusThePage } from "./issue-page-g";
 import { expectView, openView, viewPanel, viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { onBody, openIssue } from "./keyboard-issue";
-import { markFields, MARKS_ROUTE, writesMark } from "./mark-requests";
+import { MARKS_ROUTE, markFields, writesMark } from "./mark-requests";
 import { expect, type Page, type Request, test } from "./test";
 import { commentBox } from "./undo-reading";
 import { asUser } from "./users";

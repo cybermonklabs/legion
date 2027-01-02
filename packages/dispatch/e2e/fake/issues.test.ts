@@ -763,11 +763,7 @@ test("the pinned list holds the marks with pinned set, in Go's order, each row f
   ]);
   await mark(running, "INFRA-7", { last_read_seq: 3 });
   expect(await pinnedList()).toHaveLength(3);
-  expect((await issueMarks(running)).map(({ id }) => id)).toEqual([
-    "CORE-12",
-    "CORE-9",
-    "INFRA-7",
-  ]);
+  expect((await issueMarks(running)).map(({ id }) => id)).toEqual(["CORE-12", "CORE-9", "INFRA-7"]);
   await mark(running, "INFRA-7", { pinned: false });
   expect(await pinnedList()).toEqual(["CORE-12 backlog open", "CORE-9 done closed"]);
   expect((await report(running)).offContract).toEqual([]);
@@ -1286,7 +1282,7 @@ test("a mark PATCH that writes an integer member as a decimal is left unmodelled
   for (const fields of ['"seq":1.0', '"last_read_seq":1e0', '"seq":10E-1']) {
     expect((await send(fields)).status).toBe(501);
   }
-  const pinned_items = [
+  const pinned_items: MarkV2["pinned_items"] = [
     { id: "row 1.0", kind: "comment" },
     { id: "2e5", kind: "comment" },
   ];
