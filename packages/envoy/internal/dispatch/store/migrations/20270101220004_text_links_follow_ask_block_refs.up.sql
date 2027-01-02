@@ -1,25 +1,42 @@
 -- 20270101220004_text_links_follow_ask_block_refs.up.sql — text_links follows each write of ask_block_refs.
 --
 -- At the commit, text_links_follow makes the rows of each text right whose links in ask_block_refs changed.
--- text_links_changed forgets before each statement which texts were followed, so a write after the
--- first follow of a transaction counts again. Both fire in a session with
+-- The WHEN conditions queue one call for each text, not one for each row. 20270101220000_text_links.up.sql
+-- says how. They name OLD or NEW, so each event has a trigger of its own. All three fire in a session with
 -- session_replication_role = replica too, such as a restore.
 --
--- Each names the columns that a row of text_links is made from, so a write of the keys alone fires
--- neither.
+-- The trigger of an update names the columns that a row of text_links is made from, so a write of the keys
+-- alone fires none.
 --
 -- The triggers change no answer, and the release before writes ask_block_refs under them as before, so a
 -- rollback is an image rollback.
 set local lock_timeout = '500ms';
 
-create trigger text_links_changed
-  before insert or delete or update of
+create constraint trigger text_links_follow_insert
+  after insert on public.ask_block_refs deferrable initially deferred for each row
+  when (case when strpos(concat(current_setting('dispatch.text_links_queued', true)), ',ask ' || new.ask_id || ',') = 0
+    then set_config('dispatch.text_links_queued',
+      concat(right(current_setting('dispatch.text_links_queued', true), 1000), ',ask ' || new.ask_id || ','), true) <> ''
+    else false end)
+  execute function public.text_links_follow_row();
+create constraint trigger text_links_follow_update
+  after update of
     ask_id, block_id, kind, to_kind, to_id, created_at, source_seq
-  on public.ask_block_refs for each statement execute function public.text_links_changed();
-create constraint trigger text_links_follow
-  after insert or delete or update of
-    ask_id, block_id, kind, to_kind, to_id, created_at, source_seq
-  on public.ask_block_refs deferrable initially deferred for each row execute function public.text_links_follow_row();
+  on public.ask_block_refs deferrable initially deferred for each row
+  when (case when strpos(concat(current_setting('dispatch.text_links_queued', true)), ',ask ' || old.ask_id || ',') = 0
+      or strpos(concat(current_setting('dispatch.text_links_queued', true)), ',ask ' || new.ask_id || ',') = 0
+    then set_config('dispatch.text_links_queued',
+      concat(right(current_setting('dispatch.text_links_queued', true), 1000), ',ask ' || old.ask_id || ',', ',ask ' || new.ask_id || ','), true) <> ''
+    else false end)
+  execute function public.text_links_follow_row();
+create constraint trigger text_links_follow_delete
+  after delete on public.ask_block_refs deferrable initially deferred for each row
+  when (case when strpos(concat(current_setting('dispatch.text_links_queued', true)), ',ask ' || old.ask_id || ',') = 0
+    then set_config('dispatch.text_links_queued',
+      concat(right(current_setting('dispatch.text_links_queued', true), 1000), ',ask ' || old.ask_id || ','), true) <> ''
+    else false end)
+  execute function public.text_links_follow_row();
 alter table public.ask_block_refs
-  enable always trigger text_links_changed,
-  enable always trigger text_links_follow;
+  enable always trigger text_links_follow_insert,
+  enable always trigger text_links_follow_update,
+  enable always trigger text_links_follow_delete;

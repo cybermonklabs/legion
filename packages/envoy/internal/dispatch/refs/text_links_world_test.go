@@ -124,7 +124,7 @@ func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
 	t.Helper()
 	for _, mode := range []string{"disable", "enable always"} {
 		for _, table := range oldLinkTables {
-			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow, `+mode+` trigger text_links_changed`)
+			w.save(t, `alter table `+table+` `+mode+` trigger text_links_follow_insert, `+mode+` trigger text_links_follow_update, `+mode+` trigger text_links_follow_delete`)
 		}
 		if mode == "disable" {
 			write()

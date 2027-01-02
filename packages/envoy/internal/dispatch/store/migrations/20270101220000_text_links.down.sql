@@ -10,7 +10,6 @@ set local lock_timeout = '500ms';
 delete from public.table_copy_open where copy = 'text_links';
 delete from public.table_copies where copy = 'text_links';
 drop function if exists public.text_links_follow_row();
-drop function if exists public.text_links_changed();
 drop function if exists public.text_links_follow(text, uuid, boolean);
 drop function if exists public.text_links_large(text, uuid);
 drop table if exists public.text_links;

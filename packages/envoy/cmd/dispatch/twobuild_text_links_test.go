@@ -39,7 +39,7 @@ func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {
 	}
 	follow := func(mode string) {
 		for _, table := range []string{"refs", "block_refs", "comment_block_refs", "message_block_refs", "ask_block_refs"} {
-			if _, err := pool.Exec(testwait.Context(t), `alter table `+table+` `+mode+` trigger text_links_follow`); err != nil {
+			if _, err := pool.Exec(testwait.Context(t), `alter table `+table+` `+mode+` trigger text_links_follow_insert, `+mode+` trigger text_links_follow_update, `+mode+` trigger text_links_follow_delete`); err != nil {
 				t.Fatalf("%s the trigger of %s: %v", mode, table, err)
 			}
 		}
