@@ -160,8 +160,10 @@ beforeEach(() => {
       spyOn(api, "listIssues").mockImplementation(async (filters = {}, { signal } = {}) => {
         wholes.push(Date.now());
         const rows = freshList(filters);
+        const failed = failing([]);
         await later(wholeMs);
         signal?.throwIfAborted();
+        if (failed) throw new Error("no answer");
         return rows;
       }),
       spyOn(api, "listIssuePage").mockImplementation((query, { signal } = {}) => {
@@ -600,6 +602,35 @@ test("a failed read of named rows is made good by the next whole read, with no e
   await advance(WHOLE_REREAD_INTERVAL_MS, 100);
   expect(titleOf(client, "CORE-1")).toBe("Renamed");
   expect(wholes).toHaveLength(2);
+});
+
+test("a whole read that failed is made good by the next one, at most once a minute, with no event after it", async () => {
+  server = rowsTo(3);
+  const client = pageClient();
+  show(client);
+  await advance(1_500);
+  write("CORE-1", { title: "Renamed" });
+  failing = () => true;
+  readingAs(backgroundRead(), () => void client.refetchQueries());
+  await advance(3 * WHOLE_REREAD_INTERVAL_MS + 1_000, 100);
+  expect(titleOf(client, "CORE-1")).toBe("Issue 1");
+  expect(wholes).toHaveLength(5);
+  failing = () => false;
+  await advance(WHOLE_REREAD_INTERVAL_MS, 100);
+  expect(titleOf(client, "CORE-1")).toBe("Renamed");
+  await advance(5 * WHOLE_REREAD_INTERVAL_MS, 100);
+  expect(wholes).toHaveLength(6);
+});
+
+test("a first read of a list that failed is not read again by itself", async () => {
+  server = rowsTo(3);
+  failing = () => true;
+  const client = pageClient();
+  show(client);
+  await advance(1_500);
+  expect(client.getQueryState(projectIssuesQuery("CORE", []).queryKey)?.status).toBe("error");
+  await advance(5 * WHOLE_REREAD_INTERVAL_MS, 100);
+  expect(wholes).toHaveLength(1);
 });
 
 test("while an issue opens or closes each second, the next whole read repairs all that no event named", async () => {

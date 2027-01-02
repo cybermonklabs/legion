@@ -487,7 +487,8 @@ function settlePaying(
   if (paid === undefined) return;
   state.paying.delete(hash);
   const lacked = state.lacks.get(hash);
-  if (paid !== "whole") healLater(state, queryClient, query);
+  const holdsRows = query.meta?.readsRows === true && query.state.data !== undefined;
+  if (paid !== "whole" || (!landed && holdsRows)) healLater(state, queryClient, query);
   if (!landed) {
     state.lacks.set(hash, joinedReach(lacked === undefined ? [paid] : [lacked, paid]));
     want(state, hash, [paid]);

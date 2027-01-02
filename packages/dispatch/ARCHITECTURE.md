@@ -95,6 +95,8 @@ Each concern goes through one module (paths under `web/src/`):
   On a priority's list that read leaves the priority out and reads the found issues again by key, so that an issue which no longer matches leaves the list.
   No event tells that a claim's agent ended either, so a row is read again when the agents' roster contradicts its holder's state (`features/project/issue-list-claim-roster.ts`).
   One whole read follows the named ones, also those that failed, at the earliest a minute after the last whole read began, so that nothing stays wrong.
+  The same holds after a whole read that failed, while the list shows its earlier rows.
+  A list that holds no rows is not read again by itself, because its first read has retries of its own and then shows its error.
 
 - An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
   A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.

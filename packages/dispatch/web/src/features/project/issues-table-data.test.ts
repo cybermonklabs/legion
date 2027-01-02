@@ -5,6 +5,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
+import type { IssueFilters, IssuePageQuery } from "../../api/issue-pages";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { issuePageOf } from "./issue-page-fixture";
@@ -76,20 +77,33 @@ function answerReads(wholes: WholeRead[], firstRows = rows) {
   const unexpected: WholeRead = async () => {
     throw new Error("no more whole reads were expected");
   };
-  const listing = spyOn(api, "listIssues").mockImplementation(() =>
-    (wholes.shift() ?? unexpected)()
-  );
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(firstRows, options)
-  );
+  const whole: IssueFilters[] = [];
+  const first: IssuePageQuery[] = [];
+  let latest: readonly IssueSummary[] = [];
+  const readWhole = async (asked: IssueFilters) => {
+    whole.push(asked);
+    const answer = await (wholes.shift() ?? unexpected)();
+    latest = answer;
+    return answer;
+  };
+  const listing = spyOn(api, "listIssues").mockImplementation(readWhole);
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    const { key, limit, sort, ...asked } = options;
+    if (sort !== "created") {
+      first.push(options);
+      return issuePageOf(firstRows, options);
+    }
+    const items =
+      key === undefined
+        ? await readWhole(asked)
+        : latest.filter((listed) => key.includes(listed.key));
+    return { ...issuePageOf(items, options), items, next: null };
+  });
   restores.push(() => {
     listing.mockRestore();
     pages.mockRestore();
   });
-  return () => ({
-    first: pages.mock.calls.map(([options]) => options),
-    whole: listing.mock.calls.map(([options]) => options),
-  });
+  return () => ({ first: [...first], whole: [...whole] });
 }
 
 const refused = () => Promise.reject(new Error("refused"));
