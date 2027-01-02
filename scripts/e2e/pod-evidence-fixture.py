@@ -160,7 +160,8 @@ def refuse_surviving_identifiers(body, leg, allowed, originals, run_id, nodes):
             raise SystemExit(f"{leg}: the fixture still holds a run incarnation")
     if run_id and run_id in body:
         raise SystemExit(f"{leg}: the fixture still holds the run id")
-    if re.search(r"gk[e3]-", body) or any(name in body for name in CLUSTER_NAMES + ("theorem-us-centr",)):
+    # A node's providerID names its project, zone and instance: none of it may reach a fixture.
+    if "gce://" in body or re.search(r"gk[e3]-", body) or any(name in body for name in CLUSTER_NAMES + ("theorem-us-centr",)):
         raise SystemExit(f"{leg}: the fixture still names the cluster or one of its nodes")
     for node in nodes:
         if node in body:
