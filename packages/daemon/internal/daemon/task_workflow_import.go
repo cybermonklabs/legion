@@ -348,6 +348,9 @@ func ownsImportedRole(snapshot *dispatch.WorkflowSnapshot, plan *dispatch.Workfl
 func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapshot *dispatch.WorkflowSnapshot,
 	readDocument func(context.Context, string, int) (dispatch.DocumentVersion, error),
 ) error {
+	if snapshot != nil {
+		return nil
+	}
 	plan := snapshot.NativePlan()
 	if plan == nil || plan.Source != "owner" || plan.ArtifactID == nil || plan.Version == nil ||
 		!slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool { return ownsImportedRole(snapshot, plan, a) }) {
