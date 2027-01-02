@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func noFixtureEnv(string) string { return "" }
@@ -122,6 +124,63 @@ func TestFixturebucketsFinishesThePrivateProjectsListOnlyWhenAsked(t *testing.T)
 			}
 			if finished != row.finished {
 				t.Fatalf("the listener reads the list as finished: %t, want %t", finished, row.finished)
+			}
+		})
+	}
+}
+
+// TestFixturebucketsMakesTheStoresTheTopologyDeclares runs fixturebuckets once without its
+// optional flags and once with them, and then finds each store of topology.Declared on the server,
+// with the subjects and the durables of its row. The run without a flag does not make the store of
+// that flag. No run makes KV_envoy_webhook_handled: the listener makes that bucket.
+func TestFixturebucketsMakesTheStoresTheTopologyDeclares(t *testing.T) {
+	t.Parallel()
+	optional := []string{"KV_" + topology.PrivateProjectsBucket, topology.CICopiesStream, topology.CIReceiptsStream}
+	for _, row := range []struct {
+		name    string
+		flags   []string
+		skipped []string
+	}{
+		{"without the optional flags", nil, optional},
+		{"with -private-projects and -ci-evidence", []string{"-private-projects", "-ci-evidence"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			if err := run(append([]string{"-url", uri}, row.flags...), io.Discard, noFixtureEnv); err != nil {
+				t.Fatal(err)
+			}
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			skipped := append([]string{"KV_" + topology.WebhookHandledBucket}, row.skipped...)
+			declared := topology.Declared()
+			checked := 0
+			for _, store := range declared {
+				name := store.Name()
+				if slices.Contains(skipped, name) {
+					continue
+				}
+				checked++
+				info, err := js.StreamInfo(name)
+				if err != nil {
+					t.Errorf("%s: %v, want the store that its topology row declares", name, err)
+					continue
+				}
+				if want := store.Config().Subjects; !slices.Equal(info.Config.Subjects, want) {
+					t.Errorf("%s holds the subjects %q, want the declared %q", name, info.Config.Subjects, want)
+				}
+				for _, consumer := range store.Consumers {
+					if _, err := js.ConsumerInfo(name, consumer.Config.Durable); err != nil {
+						t.Errorf("durable %s on %s: %v, want the durable that its topology row declares", consumer.Config.Durable, name, err)
+					}
+				}
+			}
+			if want := len(declared) - len(skipped); checked == 0 || checked != want {
+				t.Fatalf("checked %d stores, want %d: topology.Declared holds %d and the test leaves out %q", checked, want, len(declared), skipped)
 			}
 		})
 	}
