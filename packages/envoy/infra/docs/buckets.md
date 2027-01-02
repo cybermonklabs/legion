@@ -68,15 +68,24 @@ so the restore needs a NATS credential of its own that the hub admits with `buck
 Give one of the two flags, with no NATS credential variable in the environment
 (`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`) and no `--break-glass`:
 the command refuses a second identity with exit 2 and reads no token.
-It also refuses with exit 2, before it reads a token or dials:
-a `--nats` URL that holds `@` anywhere, since the NATS client reads what comes before an `@` as a user name and password and presents it in place of the token;
+It also refuses with exit 2, before it reads a token or dials
+(`natsurl.TokenRefusal`, which the event store reader's token form also applies):
+a `--nats` URL that holds `@` anywhere.
+An `@` before the host ends a user name and password, which the NATS client presents in place of the token;
+an `@` elsewhere does not, and the refusal of it is a conservative input check.
+It refuses a `--nats` URL whose scheme is none of `nats`, `tls`, `ws` and `wss`, such as `https`,
+since the NATS client asks for TLS only for `tls` and `wss` and would send the token in clear text;
 a `--nats` URL with no host, which the NATS client would dial on this machine;
 and a `--token-file` path that is there and is no regular file, such as a named pipe, whose read can wait without end.
 A `--nats` URL of another form that `natsurl` refuses exits 1, with the same message as without a token flag.
 
 The first login presents the token that the command read for these checks.
 A later login reads the token again.
-Each read opens the file without waiting and refuses a file of more than 64 KiB;
+With `--google-audience`, a later login presents the token it read last
+while that token has more than 10 minutes left (`natscred.ServiceRenewBefore`),
+and asks the metadata server only after that.
+So a slow metadata server does not hold a reconnect past the NATS handshake's 5 s.
+Each read of a token file opens the file without waiting and refuses a file of more than 64 KiB;
 where the read fails, or the path is then no regular file,
 the command sends the hub no login at all, not one with an empty password, and tries again at the next reconnect.
 A read from a file system that stops answering can still wait.
@@ -84,8 +93,9 @@ A read from a file system that stops answering can still wait.
 The token goes to the hub as the NATS password.
 Over `nats://` it crosses the network in clear text:
 whoever reads that traffic can copy the token and sign in as the buckets service until the token expires.
-The clustered GCP hub and the AWS hub serve TLS only on their WebSocket port, not on port 4222,
-so on those hubs the token crosses the pod network or the VPC in clear text.
+The clustered GCP hub serves TLS only on its WebSocket port, not on port 4222.
+The AWS hub serves no TLS itself: its load balancer ends WebSocket TLS and passes clear text on to the hub.
+So on both hubs a `nats://` URL carries the token across the pod network or the VPC in clear text.
 Give a `tls://` URL where the hub serves TLS.
 
 ```sh

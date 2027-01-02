@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -291,12 +292,15 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 	}
 }
 
-func TestTheTokenReaderRefusesAURLWithNoHost(t *testing.T) {
+func TestTheTokenReaderRefusesAURLThatCannotCarryItsToken(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, url string }{
-		{"a NATS URL", "nats://:4222"},
-		{"no scheme", ":4222"},
-		{"a TLS URL", "tls://:4222"},
+	for _, row := range []struct{ name, url, want string }{
+		{"a NATS URL with no host", "nats://:4222", natsurl.TokenHostReason},
+		{"no scheme and no host", ":4222", natsurl.TokenHostReason},
+		{"a TLS URL with no host", "tls://:4222", natsurl.TokenHostReason},
+		{"an https URL", "https://b:4222", natsurl.TokenSchemeReason},
+		{"a URL that does not parse", "nats://b:not-a-port", natsurl.UnparsedReason},
+		{"a WebSocket URL after a NATS one", "ws://b:8080", natsurl.MixedReason},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -304,7 +308,7 @@ func TestTheTokenReaderRefusesAURLWithNoHost(t *testing.T) {
 			var refused *core.InputError
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, "natsUrls", refused.Input)
-			require.ErrorContains(t, err, "natsUrls[1] names no host, which the NATS client would dial on the reader's own machine: give the hub's host")
+			require.ErrorContains(t, err, "natsUrls[1] cannot carry the reader's token: "+row.want)
 		})
 	}
 	_, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", "b:4222", "tls://c:4222"}, "store:9000")
@@ -372,7 +376,7 @@ func TestTheTokenReaderRefusesAURLThatCarriesACredential(t *testing.T) {
 			var refused *core.InputError
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, "natsUrls", refused.Input)
-			require.ErrorContains(t, err, "natsUrls[1] carries a user name or password, which the NATS client would present in place of the reader's token (not echoed)")
+			require.ErrorContains(t, err, "natsUrls[1] cannot carry the reader's token: "+natsurl.TokenUserinfoReason)
 		})
 	}
 }

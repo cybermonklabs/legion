@@ -726,11 +726,9 @@ func serviceReader(ctx context.Context, env func(string) (string, bool), flags *
 			return nil, named[0] + " signs in as the buckets service, and " + variable + " is set in the environment; a run connects to NATS as one identity, so unset it"
 		}
 	}
-	if strings.Contains(natsURL, "@") {
-		return nil, named[0] + " signs in as the buckets service, and the --nats URL carries a user name or password, which the NATS client would present in place of the service's token (not echoed): give the URL without it"
-	}
-	if hostless(natsURL) {
-		return nil, named[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"
+	switch _, why := natsurl.TokenRefusal([]string{natsURL}); why {
+	case natsurl.TokenUserinfoReason, natsurl.TokenSchemeReason, natsurl.TokenHostReason:
+		return nil, named[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + why
 	}
 	if named[0] == "--token-file" {
 		if tokenFile == "" {
@@ -745,16 +743,29 @@ func serviceReader(ctx context.Context, env func(string) (string, bool), flags *
 	if audience == "" {
 		return nil, "--google-audience is set but empty"
 	}
-	return googleToken{ctx: ctx, audience: audience}, ""
+	return &googleToken{ctx: ctx, audience: audience}, ""
 }
 
 type googleToken struct {
 	ctx      context.Context
 	audience string
+
+	mu     sync.Mutex
+	cached string
 }
 
-func (g googleToken) Read() (string, error) {
-	return natscred.ReadServiceGoogle(g.ctx, g.audience, "--google-audience")
+func (g *googleToken) Read() (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if expiry, err := natscred.ExpiryOf(g.cached); err == nil && time.Until(expiry) > natscred.ServiceRenewBefore {
+		return g.cached, nil
+	}
+	token, err := natscred.ReadServiceGoogle(g.ctx, g.audience, "--google-audience")
+	if err != nil {
+		return "", err
+	}
+	g.cached = token
+	return token, nil
 }
 
 type firstToken struct {
@@ -774,13 +785,8 @@ func (f *firstToken) Read() (string, error) {
 	return f.reader.Read()
 }
 
-func hostless(natsURL string) bool {
-	u, err := url.Parse(natsurl.Named([]string{strings.TrimSpace(natsURL)})[0])
-	return err == nil && u.Hostname() == ""
-}
-
 func endpoint(natsURL string) string {
-	u, err := url.Parse(bus.NATSURLWithoutUserinfo(natsURL))
+	u, err := url.Parse(natsurl.Named([]string{bus.NATSURLWithoutUserinfo(natsURL)})[0])
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "the --nats URL"
 	}

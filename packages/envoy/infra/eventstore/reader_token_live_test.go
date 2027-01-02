@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+)
+
+const (
+	readerPhaseBound = time.Minute
+	readerStopBound  = 10 * time.Second
 )
 
 type readerLog struct {
@@ -75,6 +81,7 @@ func startTokenReader(t *testing.T, binary, hubURL, password string) *readerLog 
 	args := eventstore.ReaderArgs()
 	reader := exec.CommandContext(ctx, binary, args[0], config)
 	reader.Env = variables
+	reader.WaitDelay = readerStopBound
 	log := &readerLog{}
 	reader.Stdout, reader.Stderr = log, log
 	require.NoError(t, reader.Start())
@@ -123,16 +130,15 @@ func TestRedpandaConnectReadsBothDurablesWithTheTokenReadersConfigurationAndEnvi
 
 	refused := "refused-token-" + rand.Text()
 	refusedLog := startTokenReader(t, binary, hub.URL(), refused)
-	testwait.Until(t, "the hub's refusal of the reader with a token it does not hold, in the reader's log", func() (string, bool) {
-		text := refusedLog.text(refused)
-		return text, strings.Contains(strings.ToLower(text), "authorization violation")
+	testwait.WithinPolling(t, readerPhaseBound, testwait.Poll, "the hub's refusal of the reader with a token it does not hold, in the reader's log", func() bool {
+		return strings.Contains(strings.ToLower(refusedLog.text(refused)), "authorization violation")
 	})
 	require.Equal(t, map[string]uint64{"clickhouse-notifications": 0, "clickhouse-ci": 0}, delivered(), "control: a refused reader read a durable")
 	require.False(t, refusedLog.holds(refused), "the refused reader's log holds its token")
 
 	startTokenReader(t, binary, hub.URL(), token)
-	testwait.Until(t, "a delivery to each of the reader's two durables", func() (map[string]uint64, bool) {
+	testwait.WithinPolling(t, readerPhaseBound, testwait.Poll, "a delivery to each of the reader's two durables", func() bool {
 		counts := delivered()
-		return counts, counts["clickhouse-notifications"] > 0 && counts["clickhouse-ci"] > 0
+		return counts["clickhouse-notifications"] > 0 && counts["clickhouse-ci"] > 0
 	})
 }

@@ -265,8 +265,10 @@ func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
 }
 
-// WithStartContext bounds the start of Connect and ConnectOwningStream by ctx: once ctx ends, the start
-// dials no more and returns ctx's error, and the first read of the stream's subjects ends.
+// WithStartContext bounds the dials of Connect and ConnectOwningStream by ctx, and Connect's first read of
+// the stream's subjects: once ctx ends, they dial no more and return ctx's error, and Connect ends that read,
+// closes the connection and returns ctx's error. The read still ends within its own 2 s where ctx is
+// longer. ConnectOwningStream's install of the stream runs under the client's own stop context.
 func WithStartContext(ctx context.Context) DialOption {
 	return func(o *connectOpts) { o.startContext = ctx }
 }
@@ -838,7 +840,13 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, opts.keepInterval)
 	} else {
-		readable = c.readDeployedSubjects(cmp.Or(opts.startContext, context.Background()), nc, firstStreamSubjectsRead)
+		readCtx, cancel := context.WithTimeout(cmp.Or(opts.startContext, context.Background()), firstStreamSubjectsRead)
+		readable = c.readDeployedSubjects(readCtx, nc, firstStreamSubjectsRead)
+		cancel()
+		if opts.startContext != nil && opts.startContext.Err() != nil {
+			c.closeFailedStart()
+			return nil, stepInstall, context.Cause(opts.startContext)
+		}
 	}
 	if readable {
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)

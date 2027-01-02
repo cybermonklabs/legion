@@ -2,7 +2,6 @@ package eventstore
 
 import (
 	"fmt"
-	"net/url"
 	"strings"
 	"unicode"
 
@@ -58,21 +57,16 @@ func ReaderEnv(natsURLs []string, nkeyFile, clickHouseAddress string) ([]EnvVar,
 // its clickhouse entry lists. That entry, clickhouse/-/*=<account> in BROKER_NATS_SERVICES, needs a broker
 // that has the clickhouse service kind; an older one takes every password of user clickhouse for a NATS user
 // JWT and refuses the token. The platform sets ReaderNATSPasswordEnv from that token and ReaderPasswordEnv
-// from the ClickHouse password. It refuses a URL that holds @, which the NATS client would read as a user
-// name or password and present in place of the token, and a URL with no host, which it would dial on the
-// reader's own machine.
+// from the ClickHouse password. It refuses the URLs that natsurl.TokenRefusal refuses: an @ anywhere, a
+// URL that does not parse, a list the NATS client refuses, a scheme the NATS client would dial with no
+// TLS, and a URL with no host.
 func ReaderTokenEnv(natsURLs []string, clickHouseAddress string) ([]EnvVar, error) {
 	urls, err := readerURLs(natsURLs)
 	if err != nil {
 		return nil, err
 	}
-	for i, u := range natsURLs {
-		if strings.Contains(u, "@") {
-			return nil, core.InputErrorf("natsUrls", "natsUrls[%d] carries a user name or password, which the NATS client would present in place of the reader's token (not echoed): give the URL without it", i)
-		}
-		if parsed, err := url.Parse(natsurl.Named([]string{strings.TrimSpace(u)})[0]); err == nil && parsed.Hostname() == "" {
-			return nil, core.InputErrorf("natsUrls", "natsUrls[%d] names no host, which the NATS client would dial on the reader's own machine: give the hub's host", i)
-		}
+	if position, why := natsurl.TokenRefusal(natsURLs); why != "" {
+		return nil, core.InputErrorf("natsUrls", "natsUrls[%d] cannot carry the reader's token: %s", position-1, why)
 	}
 	return []EnvVar{
 		{ReaderNATSURLsEnv, urls},

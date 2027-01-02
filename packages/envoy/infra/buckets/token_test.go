@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const (
@@ -195,9 +196,14 @@ func tokenName(token, awaited string) string {
 
 func connectAsBuckets(t *testing.T, url, file string) *bus.Client {
 	t.Helper()
+	return connectAsBucketsWith(t, url, natscred.ServiceFile(file, "--token-file"))
+}
+
+func connectAsBucketsWith(t *testing.T, url string, reader natscred.TokenReader) *bus.Client {
+	t.Helper()
 	inbox, _ := inboxOption(InboxPrefix)
 	var stderr strings.Builder
-	nc := connect(t.Context(), &stderr, url, natscred.ServiceFile(file, "--token-file"),
+	nc := connect(t.Context(), &stderr, url, reader,
 		append(inbox, bus.WithEnvironment(operatorEnvironment(noCredential)), bus.WithName(t.Name()))...)
 	if nc == nil {
 		t.Fatalf("connect as the buckets service: %s", stderr.String())
@@ -332,8 +338,9 @@ func TestAConnectErrorNamesTheHubWithoutTheURLsPathOrQuery(t *testing.T) {
 	t.Parallel()
 	host := testport.Refused(t)
 	secret := "query-secret-" + rand.Text()
+	token := "buckets-token-" + rand.Text()
 	file := filepath.Join(t.TempDir(), "token")
-	writeToken(t, file, "buckets-token-"+rand.Text())
+	writeToken(t, file, token)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	run, client := noProof(t)
@@ -348,8 +355,8 @@ func TestAConnectErrorNamesTheHubWithoutTheURLsPathOrQuery(t *testing.T) {
 	if !ok {
 		t.Fatalf("create against a port that refuses every dial ran on past %s", bound)
 	}
-	if strings.Contains(got.stderr, secret) || strings.Contains(got.stdout, secret) {
-		t.Fatal("the connect error holds the --nats URL's path or query (output not shown)")
+	if strings.Contains(got.stderr+got.stdout, secret) || strings.Contains(got.stderr+got.stdout, token) {
+		t.Fatal("the connect error holds the --nats URL's path or query, or the service's token (output not shown)")
 	}
 	if got.code != 1 || !strings.Contains(got.stderr, "envoy-infra buckets: connect to ws://"+host+": ") {
 		t.Fatalf("create against a port that refuses every dial = %d, want 1 and an error that names ws://%s alone\nstdout: %s\nstderr: %s", got.code, host, got.stdout, got.stderr)
@@ -372,7 +379,7 @@ func TestACreateAgainstAHubThatAdmitsTheLoginAndThenNeverAnswersEndsWithItsConte
 		code := command(ctx, clock.Real(), noCredential, []string{"create", "--nats", url, "--token-file", file, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, run, client)
 		ended <- createResult{code, stdout.String(), stderr.String()}
 	}()
-	const slack = 10 * time.Second
+	const slack = 3 * time.Second
 	got, ok := testwait.Within(ended, bound+slack)
 	if !ok {
 		t.Fatalf("create against a hub that admits the login and then never answers ran on %s past its %s context", slack, bound)
@@ -380,89 +387,83 @@ func TestACreateAgainstAHubThatAdmitsTheLoginAndThenNeverAnswersEndsWithItsConte
 	if n := logins.Load(); n == 0 {
 		t.Fatalf("the hub got no CONNECT, so the run ended before any login (%d after %s)\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stderr)
 	}
-	if got.code != 1 || got.stdout != "" {
-		t.Fatalf("create against a hub that admits the login and then never answers = %d after %s, want 1\nstdout: %s\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stdout, got.stderr)
+	if got.code != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "envoy-infra buckets: connect to "+url+": ") || !strings.Contains(got.stderr, context.DeadlineExceeded.Error()) {
+		t.Fatalf("create against a hub that admits the login and then never answers = %d after %s, want 1 and the connect's end with its context\nstdout: %s\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stdout, got.stderr)
 	}
 }
 
 func silentHub(t *testing.T) (string, *atomic.Int64) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
 	var logins atomic.Int64
-	var held sync.Mutex
-	var conns []net.Conn
-	t.Cleanup(func() {
-		_ = listener.Close()
-		held.Lock()
-		defer held.Unlock()
-		for _, conn := range conns {
-			_ = conn.Close()
+	url := acceptHeld(t, func(conn net.Conn) {
+		if _, err := io.WriteString(conn, `INFO {"server_id":"silent","server_name":"silent","version":"2.10.0","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
+			return
 		}
-	})
-	go func() {
+		lines := bufio.NewReader(conn)
 		for {
-			conn, err := listener.Accept()
+			line, err := lines.ReadString('\n')
 			if err != nil {
 				return
 			}
-			held.Lock()
-			conns = append(conns, conn)
-			held.Unlock()
-			go func() {
-				if _, err := io.WriteString(conn, `INFO {"server_id":"silent","server_name":"silent","version":"2.10.0","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
+			switch {
+			case strings.HasPrefix(line, "CONNECT "):
+				logins.Add(1)
+			case strings.HasPrefix(line, "PING"):
+				if _, err := io.WriteString(conn, "PONG\r\n"); err != nil {
 					return
 				}
-				lines := bufio.NewReader(conn)
-				for {
-					line, err := lines.ReadString('\n')
-					if err != nil {
-						return
-					}
-					switch {
-					case strings.HasPrefix(line, "CONNECT "):
-						logins.Add(1)
-					case strings.HasPrefix(line, "PING"):
-						if _, err := io.WriteString(conn, "PONG\r\n"); err != nil {
-							return
-						}
-					}
-				}
-			}()
+			}
 		}
-	}()
-	return "nats://" + listener.Addr().String(), &logins
+	})
+	return url, &logins
 }
 
 func heldListener(t *testing.T) string {
+	t.Helper()
+	return acceptHeld(t, nil)
+}
+
+func acceptHeld(t *testing.T, serve func(net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	var held sync.Mutex
-	var conns []net.Conn
+	var (
+		held    sync.Mutex
+		closed  bool
+		conns   []net.Conn
+		running sync.WaitGroup
+	)
 	t.Cleanup(func() {
 		_ = listener.Close()
 		held.Lock()
-		defer held.Unlock()
+		closed = true
 		for _, conn := range conns {
 			_ = conn.Close()
 		}
+		held.Unlock()
+		running.Wait()
 	})
-	go func() {
+	running.Go(func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
 			held.Lock()
+			if closed {
+				held.Unlock()
+				_ = conn.Close()
+				return
+			}
 			conns = append(conns, conn)
 			held.Unlock()
+			if serve != nil {
+				running.Go(func() { serve(conn) })
+			}
 		}
-	}()
+	})
 	return "nats://" + listener.Addr().String()
 }
 
@@ -506,6 +507,42 @@ func TestTheBucketsServiceRunsCreateWithItsGoogleIdentityToken(t *testing.T) {
 	streamOf(t, js, bus.KnownSessionBucket)
 	if asked.Load() == 0 {
 		t.Fatal("the create asked the metadata server nothing")
+	}
+}
+
+func TestALoginAfterTheFirstPresentsTheGoogleTokenItHoldsWhileTheMetadataServerIsSlow(t *testing.T) {
+	// Not parallel: it sets GCE_METADATA_HOST, an environment variable of the whole process (t.Setenv).
+	const audience = "https://buckets.example"
+	token := platformToken(time.Now().Add(time.Hour))
+	var asked, delay atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		select {
+		case <-time.After(time.Duration(delay.Load())):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = fmt.Fprint(w, token)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(server.URL, "http://"))
+	hub := testnats.StartGranted(t, bucketsService(token))
+	nc := connectAsBucketsWith(t, hub.URL(), &googleToken{ctx: t.Context(), audience: audience})
+	relogged := nc.Conn.StatusChanged(natsgo.CONNECTED)
+	defer nc.Conn.RemoveStatusListener(relogged)
+
+	const slow = 6 * time.Second
+	delay.Store(int64(slow))
+	before := asked.Load()
+	if err := nc.Conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	const bound = 4 * time.Second
+	if _, ok := testwait.Within(relogged, bound); !ok {
+		t.Fatalf("the connection did not log in again within %s of a reconnect while the metadata server takes %s, past the NATS handshake's 5 s", bound, slow)
+	}
+	if n := asked.Load() - before; n != 0 {
+		t.Fatalf("the login after the first asked the metadata server %d times while the token it holds has an hour left, want none", n)
 	}
 }
 
@@ -569,7 +606,7 @@ func TestAServiceTokenFlagRefusesANATSURLThatCarriesACredential(t *testing.T) {
 			if strings.Contains(stdout+stderr, password) || strings.Contains(stdout+stderr, token) {
 				t.Fatalf("create with %s and a URL that carries a credential printed the URL's password or the service's token (the output is not shown)", flags[0])
 			}
-			want := "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL carries a user name or password, which the NATS client would present in place of the service's token (not echoed): give the URL without it\n"
+			want := "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + natsurl.TokenUserinfoReason + "\n"
 			if code != 2 || stdout != "" || stderr != want {
 				t.Fatalf("create with %s and a URL that carries a credential = %d, want 2 and only %q\nstdout: %s\nstderr: %s", flags[0], code, want, stdout, stderr)
 			}
@@ -606,9 +643,11 @@ func TestAServiceTokenIsReadOnlyAfterTheURLIsChecked(t *testing.T) {
 			want      string
 		}{
 			{"a URL that does not parse", "nats://127.0.0.1:not-a-port", 1, unreadableURL},
-			{"a URL with no host", "nats://:4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"},
-			{"a URL with no scheme and no host", ":4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"},
-			{"a WebSocket URL with no host", "ws://:8080/", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"},
+			{"a URL with no host", "nats://:4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + natsurl.TokenHostReason},
+			{"a URL with no scheme and no host", ":4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + natsurl.TokenHostReason},
+			{"a WebSocket URL with no host", "ws://:8080/", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + natsurl.TokenHostReason},
+			{"an https URL", "https://127.0.0.1:4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + natsurl.TokenSchemeReason},
+			{"a URL of another scheme", "http://127.0.0.1:4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL cannot carry the service's token: " + natsurl.TokenSchemeReason},
 		} {
 			t.Run(flags[0]+" "+row.name, func(t *testing.T) {
 				code, stdout, stderr := runCreateWithin(t, noCredential, append([]string{"create", "--nats", row.url, "--bucket", bus.KnownSessionBucket}, flags...)...)
@@ -619,7 +658,7 @@ func TestAServiceTokenIsReadOnlyAfterTheURLIsChecked(t *testing.T) {
 		}
 	}
 	if n := asked.Load(); n != 0 {
-		t.Fatalf("the runs with a URL that does not parse or names no host asked the metadata server %d times, want none", n)
+		t.Fatalf("the runs with a URL that does not parse or that cannot carry a token asked the metadata server %d times, want none", n)
 	}
 }
 
@@ -734,6 +773,9 @@ func TestTheFirstLoginPresentsTheTokenTheCommandAlreadyRead(t *testing.T) {
 	hub := testnats.StartGranted(t, bucketsService(token))
 
 	code, stdout, stderr := runCreateWithin(t, noCredential, "create", "--nats", hub.URL(), "--bucket", bus.KnownSessionBucket, "--google-audience", audience)
+	if strings.Contains(stdout+stderr, token) {
+		t.Fatal("create with a metadata server that serves one token printed the token (the output is not shown)")
+	}
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want {
 		t.Fatalf("create with a metadata server that serves one token = %d, want 0 and %q: the first login reads the token again\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -762,9 +804,8 @@ func TestATokenReadThatFailsSendsNoLoginToAHubThatTakesAnyPassword(t *testing.T)
 	if err := nc.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
-	testwait.Until(t, "two attempts of the connection with no token to read that ended with no CONNECT", func() (int64, bool) {
-		n := proxy.endedSilent.Load()
-		return n, n >= silent+2
+	testwait.WithinPolling(t, loginBound, testwait.Poll, "two attempts of the connection with no token to read that ended with no CONNECT", func() bool {
+		return proxy.endedSilent.Load() >= silent+2
 	})
 	if n := proxy.connects.Load(); n != 1 {
 		t.Fatalf("after the token file was removed the connection sent %d CONNECTs in all, want only the first: a failed read sends no login", n)
