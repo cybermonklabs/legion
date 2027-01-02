@@ -20,6 +20,7 @@ import {
   idleSince,
   instant,
   isDone,
+  issueFinish,
   lateChain,
   latenessOf,
   mostAtOnce,
@@ -1052,6 +1053,7 @@ test("the finish runs the same forecast with the quartile ratios, with the same 
     early: at(10),
     last: at(40),
     lateness: undefined,
+    sooner: false,
     undated: 0,
     unestimated: 1,
   });
@@ -1085,6 +1087,7 @@ test("the finish of a part of the tasks takes its ends from the forecast of all 
     early: at(10),
     last: at(40),
     lateness: undefined,
+    sooner: false,
     undated: 0,
     unestimated: 0,
   });
@@ -1093,6 +1096,7 @@ test("the finish of a part of the tasks takes its ends from the forecast of all 
     early: at(5),
     last: at(20),
     lateness: undefined,
+    sooner: false,
     undated: 0,
     unestimated: 0,
   });
@@ -1101,6 +1105,7 @@ test("the finish of a part of the tasks takes its ends from the forecast of all 
     early: at(10),
     last: at(40),
     lateness: "may_be_late",
+    sooner: false,
     undated: 1,
     unestimated: 1,
   });
@@ -1290,4 +1295,64 @@ test("a task with a bar whose need names a key no row has draws no arrow, though
   expect(needArrows([waiting, timelineTask("gone")], wider)).toEqual([
     { at: at(-1), from: "gone", last: true, start: NOW, to: "b" },
   ]);
+});
+
+test("a run with a result and no end counts only its known hours: 10h expected, 1h known and 5h to the due date may be late, and is late only once the due day has passed", () => {
+  const ratio = { median: 1, project: "CORE", q25: 0.5, q75: 2, tasks: 18 };
+  const finish = (last: TimelineRun, due: number, with_: typeof ratio | null = null) => {
+    const tasks = [
+      timelineTask("a", {
+        estimate_minutes: 10 * 60,
+        runs: [timelineRun("implement", -10, -9), last],
+      }),
+    ];
+    return finishOf(tasks, forecasts(tasks, NOW, with_), due, NOW, with_);
+  };
+  const unended = timelineRun("test", -8, null, { result: "passed" });
+  expect(finish(unended, at(5))).toEqual({
+    at: at(9),
+    early: NOW,
+    last: at(9),
+    lateness: "may_be_late",
+    sooner: true,
+    undated: 0,
+    unestimated: 0,
+  });
+  expect(finish(unended, at(9) + 1)?.lateness).toBe("in_time");
+  expect(finish(unended, NOW)?.lateness).toBe("late");
+  expect(finish(unended, at(3), ratio)).toMatchObject({ early: NOW, lateness: "may_be_late" });
+  expect(finish(timelineRun("test", -8, -1), at(5))).toMatchObject({
+    at: at(2),
+    lateness: "in_time",
+    sooner: false,
+  });
+  for (const uncounted of [
+    timelineRun("plan", -8, null, { result: "passed" }),
+    timelineRun("review", -8, null, { result: "passed", retrospective: true }),
+  ]) {
+    expect(finish(uncounted, at(5))).toMatchObject({
+      early: at(9),
+      lateness: "late",
+      sooner: false,
+    });
+  }
+});
+
+test("the issue's finish is a finish, or why it has none: tasks or issues under it left out of the read, or running tasks with no date holding every place", () => {
+  const read = (tasks: number, children: number) => ({
+    omitted_child_issues: children,
+    omitted_tasks: tasks,
+  });
+  const one = [timelineTask("a", { estimate_minutes: 120 })];
+  const finish = (left: ReturnType<typeof read>, tasks = one) =>
+    issueFinish(left, tasks, forecasts(tasks, NOW), undefined, NOW);
+  expect(finish(read(0, 0))).toMatchObject({ at: at(2) });
+  expect(finish(read(3, 0))).toEqual({ children: 0, reason: "left_out", tasks: 3 });
+  expect(finish(read(0, 1))).toEqual({ children: 1, reason: "left_out", tasks: 0 });
+  const held = [
+    timelineTask("r", { estimate_minutes: null, runs: [timelineRun("implement", -1, null)] }),
+    timelineTask("w"),
+  ];
+  expect(finish(read(0, 0), held)).toEqual({ holders: 1, reason: "held" });
+  expect(finish(read(0, 0), [])).toBeUndefined();
 });
