@@ -26,12 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func decisionMemberLink(t *testing.T, read nodes.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
@@ -118,56 +116,6 @@ const (
 		":::ask{#a3 urgency=\"low\" multiple=\"false\"}\nWhich logo?\n\n- Blue: The old one\n- Red: A new one\n:::\n\n" +
 		":::ask{#a4 urgency=\"high\" multiple=\"false\"}\nWho owns the rollout?\n\n- Ops: The ops team\n- Dev: The service team\n:::\n"
 )
-
-func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key string) {
-	t.Helper()
-	ctx := context.Background()
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
-		t.Fatalf("analyze the tables the plan reads: %v", err)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("open the transaction the plan is read in: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan", "enable_hashjoin", "enable_mergejoin"} {
-		if _, err := tx.Exec(ctx, `set local `+setting+` = off`); err != nil {
-			t.Fatalf("turn %s off: %v", setting, err)
-		}
-	}
-	rows, err := tx.Query(ctx, `explain (costs off) `+nodes.DecisionEntriesReadForTest(), key,
-		refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes())
-	if err != nil {
-		t.Fatalf("read the plan of the entries statement: %v", err)
-	}
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("scan a line of the plan: %v", err)
-		}
-		plan = append(plan, line)
-	}
-	rows.Close()
-	text := strings.Join(plan, "\n")
-	t.Logf("the plan of the entries statement:\n%s", text)
-	if strings.Contains(text, "Seq Scan") {
-		t.Errorf("the entries statement scans a table past the issue's own rows:\n%s", text)
-	}
-	for index, line := range plan {
-		if !strings.Contains(line, " on graph_nodes") && !strings.Contains(line, " on graph_tuples") {
-			continue
-		}
-		condition := ""
-		if index+1 < len(plan) {
-			condition = plan[index+1]
-		}
-		if !strings.Contains(condition, "Index Cond:") ||
-			!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") {
-			t.Errorf("the plan reads %q with %q, which binds no node's id", strings.TrimSpace(line), strings.TrimSpace(condition))
-		}
-	}
-}
 
 // If this test fails because it is brittle, delete it.
 func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {

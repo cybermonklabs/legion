@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -15,9 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -168,5 +172,75 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	}
 	if explain(tx, twin, nil) == 0 {
 		t.Fatalf("none of the present ask statements chose %s", twin)
+	}
+}
+
+func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
+		t.Fatalf("analyze the tables the plan reads: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction the plan is read in: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan", "enable_hashjoin", "enable_mergejoin"} {
+		if _, err := tx.Exec(ctx, `set local `+setting+` = off`); err != nil {
+			t.Fatalf("turn %s off: %v", setting, err)
+		}
+	}
+	explain := func(as string) []string {
+		t.Helper()
+		rows, err := tx.Query(ctx, `explain (costs off) `+nodes.DecisionEntriesReadForTest(), key,
+			refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes())
+		if err != nil {
+			t.Fatalf("read the plan of the entries statement as %s: %v", as, err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("scan the plan of the entries statement as %s: %v", as, err)
+		}
+		t.Logf("the plan of the entries statement as %s:\n%s", as, strings.Join(plan, "\n"))
+		return plan
+	}
+	requireKeyed := func(as string, plan []string, scan *regexp.Regexp) int {
+		t.Helper()
+		scans := 0
+		for index, line := range plan {
+			if !scan.MatchString(line) {
+				continue
+			}
+			scans++
+			condition := ""
+			if index+1 < len(plan) {
+				condition = plan[index+1]
+			}
+			if !strings.Contains(condition, "Index Cond:") ||
+				!strings.Contains(condition, "(id = ") && !strings.Contains(condition, "(from_id = ") && !strings.Contains(condition, "(to_id = ") {
+				t.Errorf("the plan as %s reads %q with %q, which binds no node's id", as, strings.TrimSpace(line), strings.TrimSpace(condition))
+			}
+		}
+		return scans
+	}
+	owners := explain("the owner")
+	if text := strings.Join(owners, "\n"); strings.Contains(text, "Seq Scan") {
+		t.Errorf("the entries statement scans a table past the issue's own rows:\n%s", text)
+	}
+	requireKeyed("the owner", owners, regexp.MustCompile(` on graph_(nodes|tuples)\b`))
+	for _, statement := range []string{
+		`alter table graph_nodes enable row level security`,
+		// PostgreSQL drops a rule that is always true, and such a rule costs no index. So this one reads a column.
+		`create policy named_in_a_test on graph_nodes using (id <> '')`,
+		`set local role ` + store.RequestRole,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	ownLookups := regexp.MustCompile(` on graph_nodes (g|r)(_\d+)?$`)
+	if scans := requireKeyed(store.RequestRole, explain(store.RequestRole), ownLookups); scans != 3 {
+		t.Errorf("the plan as %s finds the nodes of the questions, the decisions and the readings in %d scans, want 3", store.RequestRole, scans)
 	}
 }
