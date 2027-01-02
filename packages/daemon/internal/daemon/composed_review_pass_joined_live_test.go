@@ -248,10 +248,12 @@ func (r *reviewPassJoinedRound) requireFailureHolds(failed report.Receipt) {
 			launched = fmt.Sprintf("owner acceptance launched at H %s: %+v;", r.pull.head, frame.TaskLaunch)
 		default:
 		}
-		if broken == "" && (launched != "" || outcome.Report == nil || outcome.Report.ID != failed.ID || outcome.Report.Verdict != "fail" ||
-			outcome.Report.Commit != r.pull.head || outcome.Decision != "fail" || outcome.PassStands || acceptance.Ready || acceptance.Attempt != "") {
+		if launched != "" || outcome.Report == nil || outcome.Report.ID != failed.ID || outcome.Report.Verdict != "fail" ||
+			outcome.Report.Commit != r.pull.head || outcome.Decision != "fail" || outcome.PassStands || acceptance.Ready || acceptance.Attempt != "" {
+			if broken == "" {
+				deadline = time.Now().Add(reviewPassJoinedRoundEnd)
+			}
 			broken = fmt.Sprintf("review %+v", outcome)
-			deadline = time.Now().Add(reviewPassJoinedRoundEnd)
 		}
 		if broken != "" && (launched != "" || time.Now().After(deadline)) {
 			t.Fatalf("the authored failure did not retain its original verdict or held acceptance: %s implementation %+v (first attempt %s) acceptance %+v %s",
