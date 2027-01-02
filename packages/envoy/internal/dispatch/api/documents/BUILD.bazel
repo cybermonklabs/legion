@@ -7,6 +7,7 @@ go_library(
         "anchor_artifact_spelling_fill.go",
         "answers.go",
         "answers_of_artifact.go",
+        "answers_of_ask.go",
         "approval_request_replay.go",
         "artifact_changes.go",
         "artifact_changes_nohooks.go",

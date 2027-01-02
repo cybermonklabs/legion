@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The answers that recorded a review of one artifact: each act once, with every artifact that it reviewed. A carried approval is an act of its own. The order event_seq goes with exactly one artifact alone.",
+    "description": "The answers that recorded a review of one artifact, or those that one ask was given: each act once, with every artifact that it reviewed. About an artifact, a carried approval is an act of its own. An ask has its answers and its declines, with those that a later one replaced. A request names exactly one of artifact and ask. The orders event_seq and -event_seq go with artifact, and created_at and -created_at with ask; a later release may take more pairs.",
     "operationId": "getApiV2Answers",
     "parameters": [
       {
@@ -34,7 +34,14 @@
         "name": "artifact",
         "in": "query",
         "description": "The id of an artifact.",
-        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "ask",
+        "in": "query",
+        "description": "The id of an ask.",
         "schema": {
           "type": "string"
         }
@@ -42,12 +49,14 @@
       {
         "name": "sort",
         "in": "query",
-        "description": "event_seq is the number of a review in the log that the artifact's events go to. -event_seq gives the newest review first, and a review that is older than the numbers after all others. Reviews of one place follow by created_at and then by review_id. event_seq gives the exact reverse, so a review without a number comes first.",
-        "required": true,
+        "description": "With ask, created_at and -created_at: the time of the answer, and then its id as text. With artifact, which needs a sort, event_seq and -event_seq. event_seq is the number of a review in the log that the artifact's events go to. -event_seq gives the newest review first, and a review that is older than the numbers after all others. Reviews of one place follow by created_at and then by review_id. event_seq gives the exact reverse, so a review without a number comes first.",
         "schema": {
+          "default": "-created_at",
           "enum": [
             "event_seq",
-            "-event_seq"
+            "-event_seq",
+            "created_at",
+            "-created_at"
           ],
           "type": "string"
         }
@@ -148,6 +157,7 @@
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_NOT_FOUND": 404,
+      "ASK_NOT_FOUND": 404,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/dispatchops/answers"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,15 +23,28 @@ func AnswerOperations(server func() *core.Server) []routing.Binding {
 }
 
 func (s *Server) listAnswers(ctx context.Context, in *answers.ListInput) (*answers.ListOutput, error) {
-	pages := answers.Oldest
-	if in.Sort == "-event_seq" {
-		pages = answers.Newest
+	pagings := answers.OfArtifact
+	switch {
+	case (in.Artifact == "") == (in.Ask == ""):
+		return nil, apicode.RefuseInput("artifact", apicode.InvalidInput, "name exactly one of artifact and ask")
+	case in.Ask != "":
+		pagings = answers.OfAsk
 	}
-	page, err := pages.Open(in.Page())
+	paging, goes := pagings[in.Sort]
+	if !goes {
+		return nil, apicode.RefuseInput("sort", apicode.InvalidInput,
+			"sort is event_seq or -event_seq with artifact, and created_at or -created_at with ask")
+	}
+	page, err := paging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}
-	given, err := s.answersOfArtifact(ctx, in.Artifact, page.Order, page.Page, in.Trees == "1")
+	var given answers.GivenAnswers
+	if in.Ask != "" {
+		given, err = s.answersOfAsk(ctx, in.Ask, page.Page, in.Trees == "1")
+	} else {
+		given, err = s.answersOfArtifact(ctx, in.Artifact, page.Order, page.Page, in.Trees == "1")
+	}
 	if err != nil {
 		return nil, err
 	}

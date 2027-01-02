@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GET /api/v2/answers?ask=<id>` lists the answers and the declines that a question was given, also those that were
+  replaced since. The newest comes first, and `sort=created_at` gives the oldest first. A request names exactly one of
+  `artifact` and `ask`. A server without this change answers 400 `QUERY_KEY_UNKNOWN`.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: INFRA-10469

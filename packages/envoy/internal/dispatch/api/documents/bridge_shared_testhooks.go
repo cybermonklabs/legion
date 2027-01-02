@@ -6,7 +6,7 @@ import "github.com/sjawhar/envoy/dispatchops/answers"
 
 var ParsePremortemForTest = parsePremortem
 
-var NewestArtifactAnswersStatementForTest = artifactAnswersStatement(answers.ByEvent.Reversed(), false)
+var NewestArtifactAnswersStatementForTest = artifactAnswersStatement(pageOfReviews(answers.ByEvent.Reversed(), false))
 
 var ParseSpecRootsForTest = parseSpecRoots
 
