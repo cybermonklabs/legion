@@ -27,6 +27,9 @@ go_library(
 go_test(
     name = "sqlcheck_test",
     size = "small",
-    srcs = ["classify_test.go"],
+    srcs = [
+        "classify_test.go",
+        "report_test.go",
+    ],
     embed = [":sqlcheck"],
 )
