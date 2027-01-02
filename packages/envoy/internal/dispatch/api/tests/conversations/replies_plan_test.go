@@ -31,7 +31,7 @@ func clearTriggerUpdate(t *testing.T, tx pgx.Tx) string {
 	`).Scan(&body); err != nil {
 		t.Fatalf("read the clear trigger's function: %v", err)
 	}
-	update := regexp.MustCompile(`update public\.user_threads [^;]+`).FindString(body)
+	update := regexp.MustCompile(`update public\.user_threads set uncovered = [^;]+`).FindString(body)
 	if !strings.Contains(update, "new.id") || !strings.Contains(update, "v_root") {
 		t.Fatalf("the clear trigger has no update of the conversation's dismissals:\n%s", body)
 	}
