@@ -28,12 +28,14 @@ create table verification_handed_posts (
     primary key (repo, head_sha)
 );
 
--- The read login reads the table whole: it holds no secret.
+-- The read login gets column-level access to every column of both tables.
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (repo, head_sha, check_run_id, conclusion, title, summary_sha256, decision_revision)
       on verification_logged_runs to dispatch_reader;
+    grant select (repo, head_sha, app_id, conclusion, title, summary_sha256, decision_revision, pull_revisions)
+      on verification_handed_posts to dispatch_reader;
   end if;
 end
 $$;

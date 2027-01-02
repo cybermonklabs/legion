@@ -74,11 +74,12 @@ create index verification_decisions_pull_head_issue on verification_decisions (l
 create index verification_decisions_pull on verification_decisions (lower(repo), number, revision desc);
 create index verification_decisions_head on verification_decisions (lower(repo), head_sha, revision desc);
 
--- The read login reads the three tables whole: none holds a secret.
+-- The read login gets column-level access to every column of these tables.
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, issue_key, gen, xact_id, due_at, failures) on verification_owed to dispatch_reader;
+    grant select (xact_id, issue_key) on verification_owed_pending to dispatch_reader;
     grant select (id, app_id, repos, origin, prepared_at) on verification_writer_scope to dispatch_reader;
     grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
       on verification_decisions to dispatch_reader;
