@@ -1,0 +1,119 @@
+status: 200
+content-type: text/event-stream; charset=utf-8
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"role":"assistant"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"I need"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" respond to user asks"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" weather Paris call get_weather"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":". But latest"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"-choice"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" none must"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" not call tools next message."}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" Should obey"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" no"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":". Perhaps"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" explain cannot call? I"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" have system"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" says tools"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" but"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool choice"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" none. Should not call."}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" I should respond perhaps"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" \"I’m"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" unable to call get"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"_weather in this response"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":", so I can’t retrieve"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" the"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" current weather in Paris.\" Should"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" have"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" concise"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" no"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" fabricated weather"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":". I"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" need consider instructions"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" \"You answer with tools\""}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" but"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" explicit tool choice"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" none prohibits. Should"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" not call. I"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" should"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" say"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" cannot access"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" current weather without"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" tool. User specifically"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" asks call. I can't"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":". Perhaps"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" \"I can’t call get"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":"_weather in this response,"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" so I don’t have"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" the current weather for"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":" Paris.\" That's it"}}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":". Ensure no tool."}}]}
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"content":"I"}}]}
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"content":"’m unable to call `get"}}]}
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"content":"_weather` in this response"}}]}
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"content":", so I can’t retrieve"}}]}
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{"content":" the current weather in Paris."}}]}
+
+data: {"id":"chatcmpl-f724e650","object":"chat.completion.chunk","created":1798883994,"model":"kimi-k3.1-pro","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-f724e650","created":1798883994,"model":"kimi-k3.1-pro","object":"chat.completion.chunk","choices":[{"index":0,"delta":{}}],"usage":{"completion_tokens":192,"prompt_tokens":211,"total_tokens":403,"completion_tokens_details":{"reasoning_tokens":154},"prompt_tokens_details":{"cached_tokens":0},"cost":0.0029275000000000004}}
+
+data: [DONE]
+

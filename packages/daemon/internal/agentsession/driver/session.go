@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
@@ -61,6 +62,9 @@ type session struct {
 	modelDone    chan modelResult
 	retried      core.CallModel
 	stopping     bool
+	limit        string
+	timer        clock.Timer
+	timerAt      time.Time
 	callID       string
 	fixedWarned  bool
 	shrinkWarned bool
@@ -194,6 +198,7 @@ func (s *session) runHeld(run context.Context) (err error) {
 	defer func() {
 		bound, cancel := context.WithTimeout(context.WithoutCancel(s.ctx()), releaseBound)
 		defer cancel()
+		s.stopTurnTimer()
 		if errors.Is(err, errLeaseLost) || s.isLost(err) {
 			s.loseLease()
 		}
@@ -208,6 +213,7 @@ func (s *session) runHeld(run context.Context) (err error) {
 	d.reserveLocked(run, e, need)
 	d.mu.Unlock()
 	for {
+		s.stopAtTurnSeconds()
 		if err := s.drain(); err != nil {
 			return err
 		}
@@ -251,6 +257,7 @@ func (s *session) runHeld(run context.Context) (err error) {
 			if err := s.modelFinished(r); err != nil {
 				return err
 			}
+		case <-s.turnTimer():
 		}
 	}
 }
@@ -440,6 +447,7 @@ func (s *session) refreshAllowed() {
 		}
 		if len(cp.WindowHead.Models) != 0 {
 			s.def.Compaction = cp.WindowHead.Compaction
+			s.def.EndsTurn, s.def.Limits = cp.WindowHead.EndsTurn, cp.WindowHead.Limits
 			s.routes, s.setupErr = modelcall.Routes(s.d.cfg.Deployment, agentdef.Definition{
 				Name: s.head.Spec.Agent, Models: cp.WindowHead.Models,
 			})
@@ -458,7 +466,7 @@ func (s *session) workspaceTools(names []string) []string {
 }
 
 func (s *session) newWindowHead() event.WindowHead {
-	head, base, routes, order := s.reqHead, s.base, s.routes, s.def.Compaction
+	head, base, routes, order, endsTurn, limits := s.reqHead, s.base, s.routes, s.def.Compaction, s.def.EndsTurn, s.def.Limits
 	if s.policyHead != nil {
 		previous := *s.policyHead
 		previous.WorkspaceAtOpen = s.workspace != nil
@@ -476,9 +484,11 @@ func (s *session) newWindowHead() event.WindowHead {
 		}
 		head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
 		base, order = s.d.tools.Allowed(def.Tools, s.bound), def.Compaction
+		endsTurn, limits = def.EndsTurn, def.Limits
 	}
 	snapshot := reqctx.WindowHead(head, s.d.tools.Specs(base))
 	snapshot.Compaction = order
+	snapshot.EndsTurn, snapshot.Limits = endsTurn, limits
 	snapshot.WorkspaceAtOpen = s.workspace != nil
 	snapshot.WorkspaceTools = s.workspaceTools(base)
 	for _, r := range routes {
@@ -805,6 +815,7 @@ func historyFault(err error) error {
 
 func (s *session) drain() error {
 	for len(s.queue) > 0 && !s.state.Lost {
+		s.stopAtTurnSeconds()
 		eff := s.queue[0]
 		if s.model != nil && runsBeside(eff) {
 			return nil

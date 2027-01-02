@@ -25,7 +25,8 @@ import (
 // Request is what one model call sends to one route: History is the previous request's messages in
 // this window and Input what was added since, so the provider's cache mark falls where the previous
 // request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
-// a route whose model cannot render them fails its attempt (Call).
+// a route whose model cannot render them fails its attempt (Call). StreamLimit and ReplyLimit,
+// when set, lower the bytes a reply may stream and keep below the client's own bounds.
 type Request struct {
 	System          string
 	HeadDigest      string
@@ -38,6 +39,8 @@ type Request struct {
 	ToolChanges     []agentloop.ToolChange
 	OutputTokens    int
 	MaxOutputTokens int
+	StreamLimit     int64
+	ReplyLimit      int
 	Time            time.Duration
 	OnText          func(delta string) error
 	OnWait          func(until time.Time)
@@ -276,8 +279,8 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		ToolChoice:   req.ToolChoice,
 		ToolChanges:  req.ToolChanges,
 		OutputTokens: outputBudget(route, req),
-		StreamLimit:  maxStreamBytes,
-		ReplyLimit:   maxReplyBytes,
+		StreamLimit:  lowerBound(req.StreamLimit, maxStreamBytes),
+		ReplyLimit:   lowerBound(req.ReplyLimit, maxReplyBytes),
 		Time:         req.Time,
 		OnText:       req.OnText,
 		OnWait:       req.OnWait,
@@ -303,6 +306,14 @@ const (
 	maxReplyBytes  = 8 << 20
 	maxStreamBytes = 64 << 20
 )
+
+// lowerBound is limit where it is set and below bound, else bound.
+func lowerBound[T int | int64](limit, bound T) T {
+	if limit > 0 && limit < bound {
+		return limit
+	}
+	return bound
+}
 
 func outputBudget(route Route, req Request) int {
 	output := route.Entry.OutputTokens

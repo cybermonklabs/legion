@@ -46,6 +46,24 @@ func TestLiveCallToolChangeOpenAIResponses(t *testing.T) {
 	proveToolChanges(t, liveCallRequest(t, OpenAIResponses))
 }
 
+// A live probe of Kimi K3.1 Pro and Gemini 4 Neon on openai-chat answers as
+// TestRouteToolChangeCapability's recordings do: each calls the asked tool when unrestricted,
+// calls none under tool_choice none, and the gateway rejects allowed_tools, so neither takes tool
+// changes. AGENTLOOP_LIVE_MODEL may name any model; the test probes these two.
+func TestLiveRouteToolChangeCapability(t *testing.T) {
+	for _, id := range routeCapabilityModels {
+		t.Run(id, func(t *testing.T) {
+			req := liveCallRequest(t, OpenAIChat)
+			probe, err := ProbeToolChanges(t.Context(), Model{ID: id, Endpoint: req.Model.Endpoint}, req.Time)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s: %+v", id, probe)
+			checkRouteProbe(t, probe)
+		})
+	}
+}
+
 func liveCallRequest(t *testing.T, kind Kind) CallRequest {
 	t.Helper()
 	for _, name := range []string{liveBaseURLEnv, liveKeyFileEnv, liveModelEnv} {

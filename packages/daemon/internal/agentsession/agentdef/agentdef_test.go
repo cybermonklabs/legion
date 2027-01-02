@@ -322,6 +322,91 @@ func TestParseFrontMatter(t *testing.T) {
 	}
 }
 
+// TestEndsTurnMustBeListed reads ends_turn: each tool it names is one tools lists, in the case an
+// MCP server gives it, and Parse refuses a definition whose ends_turn names any other tool,
+// including one with no tools key.
+func TestEndsTurnMustBeListed(t *testing.T) {
+	t.Parallel()
+	def, err := Parse([]byte("---\nname: rewrite\nmodel: p/m\ntools: [read, mcp__dispatch__submit_Rewrite]\n" +
+		"ends_turn: [mcp__dispatch__submit_Rewrite]\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"mcp__dispatch__submit_Rewrite"}; !slices.Equal(def.EndsTurn, want) {
+		t.Errorf("ends_turn %q; want %q", def.EndsTurn, want)
+	}
+	if want := []string{"read", "mcp__dispatch__submit_Rewrite"}; !slices.Equal(def.Tools, want) {
+		t.Errorf("tools %q; want %q", def.Tools, want)
+	}
+	none, err := Parse([]byte("---\nname: plain\nmodel: p/m\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.EndsTurn != nil {
+		t.Errorf("a definition with no ends_turn key ends its turns at %q; want no tool", none.EndsTurn)
+	}
+	for _, bad := range []string{
+		"---\nname: x\nmodel: p/m\ntools: [read]\nends_turn: [mcp__dispatch__submit_rewrite]\n---\n",
+		"---\nname: x\nmodel: p/m\nends_turn: [read]\n---\n",
+		"---\nname: x\nmodel: p/m\ntools: []\nends_turn: [read]\n---\n",
+		"---\nname: x\nmodel: p/m\ntools: [mcp__dispatch__submit_Rewrite]\nends_turn: [mcp__dispatch__submit_rewrite]\n---\n",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "ends_turn") {
+			t.Errorf("Parse(%q) = %v; want a refusal naming ends_turn", bad, err)
+		}
+	}
+}
+
+func TestDefinitionLimits(t *testing.T) {
+	t.Parallel()
+	def, err := Parse([]byte("---\nname: bounded\nmodel: p/m\nlimits:\n  model_calls: 3\n  turn_seconds: 90\n" +
+		"  output_tokens: 2048\n  stream_bytes: 1048576\n  reply_bytes: 65536\n  tool_calls: {Bash: 2, mcp__dispatch__*: 1}\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := event.TurnLimits{ModelCalls: 3, TurnSeconds: 90, OutputTokens: 2048, StreamBytes: 1 << 20, ReplyBytes: 1 << 16,
+		ToolCalls: map[string]int{"bash": 2, "mcp__dispatch__*": 1}}
+	if got, _ := json.Marshal(def.Limits); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("limits %s; want %s", got, must(json.Marshal(want)))
+	}
+	if !MatchTool("mcp__dispatch__*", "mcp__dispatch__submit_rewrite") || MatchTool("mcp__dispatch__*", "mcp__other__x") ||
+		!MatchTool("bash", "bash") || MatchTool("bash", "bash2") {
+		t.Error("MatchTool matches a name other than by its key's name or prefix")
+	}
+	free, err := Parse([]byte("---\nname: free\nmodel: p/m\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !free.Limits.IsZero() {
+		t.Errorf("a definition with no limits key has limits %+v; want none", free.Limits)
+	}
+	for _, bad := range []string{
+		"limits: 3",
+		"limits: {model_call: 3}",
+		"limits: {model_calls: 0}",
+		"limits: {turn_seconds: -1}",
+		"limits: {turn_seconds: 9223372037}",
+		"limits: {output_tokens: 0}",
+		"limits: {stream_bytes: 0}",
+		"limits: {reply_bytes: -5}",
+		"limits: {tool_calls: {bash: 0}}",
+		"limits: {tool_calls: {bash: 1, BASH: 2}}",
+		"limits: {tool_calls: {'*': 1}}",
+		"limits: {tool_calls: {'mcp__*__x': 1}}",
+	} {
+		if _, err := Parse([]byte("---\nname: x\nmodel: p/m\n" + bad + "\n---\n")); err == nil || !strings.Contains(err.Error(), "limits") {
+			t.Errorf("Parse with %q = %v; want a refusal naming limits", bad, err)
+		}
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
 func TestTheModelTokenIsReadOnceUntilItsFileChanges(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

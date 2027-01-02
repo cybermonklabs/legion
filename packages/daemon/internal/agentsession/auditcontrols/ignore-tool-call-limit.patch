@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/limits.go
++++ b/packages/daemon/internal/agentsession/driver/limits.go
+@@ -28,7 +28,7 @@
+ // planned as many calls as a tool_calls key covering name allows, or "" when it may run. Every
+ // planned call counts, refused ones too: once a key's count reaches its limit, it stays there.
+ func (s *session) toolCallRefusal(name string, turn int) string {
+-	limits := s.def.Limits.ToolCalls
++	var limits map[string]int
+ 	var planned map[string]int
+ 	if s.facts.open && s.facts.turn.Turn == turn {
+ 		planned = s.facts.turn.ToolCalls

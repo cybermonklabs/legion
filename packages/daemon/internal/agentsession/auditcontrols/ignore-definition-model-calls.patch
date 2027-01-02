@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/limits.go
++++ b/packages/daemon/internal/agentsession/driver/limits.go
+@@ -18,7 +18,7 @@
+ // a lower number than the driver's MaxModelSteps, which no definition raises.
+ func (s *session) modelSteps() int {
+ 	steps := s.d.cfg.MaxModelSteps
+-	if n := s.def.Limits.ModelCalls; n > 0 && n < steps {
++	if n := s.def.Limits.ModelCalls; false && n > 0 && n < steps {
+ 		return n
+ 	}
+ 	return steps

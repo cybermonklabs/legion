@@ -306,6 +306,62 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestWritesRespectWorkspaceModes",
             "the write did not respect workspace permissions",
         ),
+        (
+            "ends-turn-unlisted",
+            _HARNESS + "agentdef",
+            "agentdef",
+            "TestEndsTurnMustBeListed",
+            "want a refusal naming ends_turn",
+        ),
+        (
+            "accept-nonpositive-limits",
+            _HARNESS + "agentdef",
+            "agentdef",
+            "TestDefinitionLimits",
+            "want a refusal naming limits",
+        ),
+        (
+            "ignore-definition-model-calls",
+            _HARNESS + "driver",
+            "driver",
+            "TestDefinitionModelCalls",
+            "want step_limit after 3",
+        ),
+        (
+            "ignore-definition-output-bounds",
+            _HARNESS + "driver",
+            "driver",
+            "TestDefinitionModelCalls",
+            "want the definition's 2048, 65536 and 4096",
+        ),
+        (
+            "ignore-turn-seconds",
+            _HARNESS + "driver",
+            "driver",
+            "TestTurnSecondsLimit",
+            "timed out waiting for the turn to end at its turn_seconds",
+        ),
+        (
+            "ignore-tool-call-limit",
+            _HARNESS + "driver",
+            "driver",
+            "TestToolCallLimit",
+            "the second bash call of the test ran",
+        ),
+        (
+            "drop-pinned-limits",
+            _HARNESS + "driver",
+            "driver",
+            "TestToolCallLimit",
+            "the fourth bash call of the test ran",
+        ),
+        (
+            "drop-ends-turn-mark",
+            _HARNESS + "driver",
+            "driver",
+            "TestRunToolEndsTheTurn",
+            "want done, ended by t1s1_submit",
+        ),
     ]
 ]
 

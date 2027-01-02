@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -447,7 +447,6 @@
+ 		}
+ 		if len(cp.WindowHead.Models) != 0 {
+ 			s.def.Compaction = cp.WindowHead.Compaction
+-			s.def.EndsTurn, s.def.Limits = cp.WindowHead.EndsTurn, cp.WindowHead.Limits
+ 			s.routes, s.setupErr = modelcall.Routes(s.d.cfg.Deployment, agentdef.Definition{
+ 				Name: s.head.Spec.Agent, Models: cp.WindowHead.Models,
+ 			})

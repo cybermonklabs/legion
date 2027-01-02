@@ -37,7 +37,12 @@ func (s *session) do(eff core.Effect) error {
 		for i, id := range e.Kill {
 			killed[i] = string(id)
 		}
-		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
+		body := event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)}
+		if e.Code == core.CodeCostLimit {
+			body.Limit = s.limit
+		}
+		s.limit = ""
+		return s.write(event.KindCancelApplied, body)
 	case core.MarkMayHaveRun:
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
@@ -45,8 +50,12 @@ func (s *session) do(eff core.Effect) error {
 		return nil
 	case core.EndTurn:
 		model, usage := s.turnFacts(int(s.state.Turn))
-		return s.write(event.KindTurnEnded, event.TurnEnded{Turn: int(s.state.Turn), Code: logCode(e.Code), Model: model,
-			Usage: usage, InputSeqs: seqs(e.Inputs), EndedBy: string(e.EndedBy)})
+		body := event.TurnEnded{Turn: int(s.state.Turn), Code: logCode(e.Code), Model: model,
+			Usage: usage, InputSeqs: seqs(e.Inputs), EndedBy: string(e.EndedBy)}
+		if t := s.facts.turn; t.Turn == body.Turn && e.Code == core.CodeCostLimit {
+			body.Limit = t.Limit
+		}
+		return s.write(event.KindTurnEnded, body)
 	case core.Compact:
 		return s.compact(e)
 	case core.CompactSkipped:
@@ -135,9 +144,20 @@ func (s *session) planTool(e core.PlanTool) error {
 	return nil
 }
 
+// planItem is the tool_planned of a call item the model made in turn. A call with no problem is
+// refused past its tool_calls limit, and otherwise ends the turn when its tool does or the
+// definition's ends_turn names it.
 func (s *session) planItem(item event.Item, turn int) event.ToolPlanned {
-	plan, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
+	plan, problem := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
 	plan.Turn = turn
+	if problem != nil {
+		return plan
+	}
+	if refusal := s.toolCallRefusal(item.Name, turn); refusal != "" {
+		plan.Refusal, plan.EndsTurn = refusal, false
+		return plan
+	}
+	plan.EndsTurn = plan.EndsTurn || slices.Contains(s.def.EndsTurn, item.Name)
 	return plan
 }
 
@@ -148,6 +168,9 @@ func (s *session) runTool(call core.CallID) error {
 	plan, ok := s.planned[call]
 	if !ok {
 		return fmt.Errorf("run call %s: its tool_planned was not read", call)
+	}
+	if plan.Refusal != "" {
+		return s.writeDriverResult(plan, tools.DriverResult{CallToolResult: event.TextResult(plan.Refusal, true), Refused: true})
 	}
 	if plan.Placement == event.PlacementDriver {
 		return s.runDriverTool(plan)

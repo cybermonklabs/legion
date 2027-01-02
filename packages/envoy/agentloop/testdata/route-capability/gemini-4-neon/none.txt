@@ -1,0 +1,17 @@
+status: 200
+content-type: text/event-stream; charset=utf-8
+
+data: {"id":"n8o4a43cJ9aFzLEPpYLpkAU","object":"chat.completion.chunk","created":1798884002,"model":"gemini-4-neon","choices":[{"index":0,"delta":{"role":"assistant","content":"I don't have access to"}}]}
+
+data: {"id":"n8o4a43cJ9aFzLEPpYLpkAU","object":"chat.completion.chunk","created":1798884002,"model":"gemini-4-neon","choices":[{"index":0,"delta":{"content":" the `get_weather` tool or real-time weather data, so I can't check the current weather in Paris."}}]}
+
+data: {"id":"n8o4a43cJ9aFzLEPpYLpkAU","object":"chat.completion.chunk","created":1798884002,"model":"gemini-4-neon","choices":[{"index":0,"delta":{"content":" If you provide the tool or the current weather details, I'd be happy to help!"}}]}
+
+data: {"id":"n8o4a43cJ9aFzLEPpYLpkAU","created":1798884002,"model":"gemini-4-neon","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"provider_specific_fields":{"thought_signatures":["AY89a1+hvDaSHk5M9iqiTGvLwBhgONCbi5Zgb0L09dYF9EJrIJNlwOWIbn/VDP7z7vo0N1G7OFo28ZGFHjJaHT8vflXtxOdMCI7AWKdSrEJLZ8+DFt5TM83XBTDOKBurOWJ4P92tOWLYvb3iNqq5GiObyQHd0xDYN7rMApi/rN4sS1GAcDGmnEptvANn/N/I74e2d+eU23dLi4UTYHgG3k+zxREykuVoDXnUFYEC2goiINgm0F20k8R2pdNNrMAp8Qd0ehX5qvwb8kC3Y097HBJVufJdgZ88a3MrhlEJHnWVWj62qnp/ArZyrexzk2xDIxX1Ktwxptw9xT11yp8VbMWEV7Zowweh1tcmmcpEAardnBAeEF9jw4SDkST0bRCGEfPCIp7BPBSv3RcP1BywrExYqncmWLHVtzkHkhXCxJALW7TF1mRdUqaZ6W6rNeDe3nebQdrHrSIiFeAh4dTvLPWwCOQL18yDynPMvgke40mgmrZp7nib+XfD6X/ieJd2kxf121dsKgasba+1yDESVd1d/q07nXubYBSqxG/Tj9dA9GjxZc/uAB2EO7ILMRqKt4yKVQZsveA7A6ZcT1Zv23HUmtL5EdW7oEz41+IxQ8YD+DferTgbqtwq+rn0PLMl5/lTmQxnER+Z48lCtmxwfVq31YvhtNR94BHdEFHofaRfSt/ARXSEaeznRgVoq6n1Nu2NKWCblOr9p3QoQIwh5vO6LMTw5MOvvjZ2VkoNVJVx2TvTeMdoBVWg/FxJOL9DMZq/RfHwSlZLqNGwMNOtr2dnU7FxWxUD3V6GUU15yHVc4MXnWILFW6z2pzGVUy4ElG4Wzx4v+WyE6icq5GQuifV1EvA06o6vXbdIZQ9ohNe2p97RM9okna1z7oWpZwNYO+zuBHQxQZYEXLAfk7r/TluFsTCYEjBEo6uPKQUGGN9Pg2jLf6y0AU6iwCYHCVd5CZcChktQFIT+7A31G1eHGxovGQ4zNmiUSkFNZUEauH+Y78NwhpVt4V7knrB1b6SQNlHrw2ZYYveAbMYhMl7FZFAEGJd/tVm0vYidP4pil0Es/A/moYfbYo9jA3U36ELarfe4Xf753cAFRJIacKJKYgoRPScpDoLUYqfxxjgJwrZGXEOu1Rac3Kno5oKxlu0WvvUK9gRUSOav+5DwMydSAj7ShtEZoIIWpyBbGnu/BDXB/9zLNbFJIEoHBY75qEwFnWHQTmLepxibqTrfp5kWPnO17ZB+nq7GmdndoBcRjPwIcT5UQw0VQYRnlVW93m+/zPnjZXMMlQN0lBDZyNkHod3j4NEQyeK+eLpgyxY3/w=="]}}}],"vertex_ai_grounding_metadata":[],"vertex_ai_url_context_metadata":[],"vertex_ai_safety_ratings":[],"vertex_ai_safety_results":[],"vertex_ai_citation_metadata":[]}
+
+data: {"id":"n8o4a43cJ9aFzLEPpYLpkAU","object":"chat.completion.chunk","created":1798884002,"model":"gemini-4-neon","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"n8o4a43cJ9aFzLEPpYLpkAU","created":1798884002,"model":"gemini-4-neon","object":"chat.completion.chunk","choices":[{"index":0,"delta":{}}],"usage":{"completion_tokens":219,"prompt_tokens":59,"total_tokens":278,"completion_tokens_details":{"reasoning_tokens":166,"text_tokens":53},"prompt_tokens_details":{"text_tokens":59},"cost":0.0034620000000000002}}
+
+data: [DONE]
+

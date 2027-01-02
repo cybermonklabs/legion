@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -233,7 +233,7 @@
+ 		if bound.n == nil {
+ 			continue
+ 		}
+-		if *bound.n < 1 {
++		if *bound.n < 0 {
+ 			return event.TurnLimits{}, fmt.Errorf("limits.%s is %d; want a positive integer", bound.key, *bound.n)
+ 		}
+ 		*bound.to = *bound.n

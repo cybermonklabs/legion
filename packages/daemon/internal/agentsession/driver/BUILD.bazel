@@ -11,6 +11,7 @@ go_library(
         "facts.go",
         "incarnation.go",
         "lease.go",
+        "limits.go",
         "memory.go",
         "model.go",
         "panic.go",

@@ -3,6 +3,7 @@ package driver
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 
@@ -32,10 +33,23 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 	switch ev.Kind {
 	case event.KindTurnStarted:
 		if b, err := event.Decode[event.TurnStarted](ev.Body); err == nil {
-			f.turn, f.open = event.CheckpointTurn{Turn: b.Turn}, true
+			f.turn, f.open = event.CheckpointTurn{Turn: b.Turn, Started: ev.At}, true
 		}
 	case event.KindTurnEnded:
 		f.open = false
+	case event.KindToolPlanned:
+		if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil && f.open && p.Turn == f.turn.Turn {
+			calls := maps.Clone(f.turn.ToolCalls)
+			if calls == nil {
+				calls = map[string]int{}
+			}
+			calls[p.Name]++
+			f.turn.ToolCalls = calls
+		}
+	case event.KindCancelApplied:
+		if b, err := event.Decode[event.CancelApplied](ev.Body); err == nil && f.open && b.Turn == f.turn.Turn {
+			f.turn.Limit = b.Limit
+		}
 	case event.KindSessionEnded:
 		if f.child {
 			if end, err := event.Decode[event.SessionEnded](ev.Body); err == nil {

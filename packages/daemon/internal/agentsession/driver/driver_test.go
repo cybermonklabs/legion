@@ -2230,6 +2230,200 @@ func TestTurnStopsAtTheModelStepLimitWithoutACharge(t *testing.T) {
 	}
 }
 
+// TestDefinitionModelCalls runs a definition whose limits set model_calls, output_tokens,
+// stream_bytes and reply_bytes: a turn ends step_limit after the lower of the definition's
+// model_calls and the driver's MaxModelSteps, which no definition raises, and each request carries
+// the definition's output and byte bounds. Controls: a driver that ignores model_calls makes a
+// fourth request under a limit of 3; one that ignores the output and byte bounds sends the
+// driver's own.
+func TestDefinitionModelCalls(t *testing.T) {
+	t.Parallel()
+	for _, leg := range []struct {
+		name              string
+		modelCalls, steps int
+		want              int
+	}{
+		{"the definition's lower limit", 3, 4, 3},
+		{"the driver's lower limit", 50, 2, 2},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, rigOptions{})
+			r.agents["bounded"] = fmt.Appendf(nil, "---\nname: bounded\nmodel: [fake/m1]\nlimits:\n  model_calls: %d\n"+
+				"  output_tokens: 2048\n  stream_bytes: 65536\n  reply_bytes: 4096\n---\nYou code.\n", leg.modelCalls)
+			r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
+				return agentloop.CallResult{FinishRaw: "pause_turn"}, nil
+			}
+			r.start("driver", func(c *Config) { c.MaxModelSteps = leg.steps })
+			sid := r.session(sessionlog.SessionSpec{Agent: "bounded"})
+			r.send(sid, "steps", "continue as long as allowed")
+			end := decode[event.TurnEnded](t, r.await(sid, "the turn to reach its model-call limit", turnEnded(1)))
+			seen := r.model.seen()
+			if end.Code != event.CodeStepLimit || len(seen) != leg.want {
+				t.Fatalf("the turn ended %s after %d model requests; want step_limit after %d", end.Code, len(seen), leg.want)
+			}
+			for i, req := range seen {
+				if req.outputTokens != 2048 || req.streamLimit != 65536 || req.replyLimit != 4096 {
+					t.Fatalf("request %d bounded output to %d tokens, the stream to %d and the reply to %d bytes; "+
+						"want the definition's 2048, 65536 and 4096", i, req.outputTokens, req.streamLimit, req.replyLimit)
+				}
+			}
+		})
+	}
+}
+
+// TestTurnSecondsLimit runs a definition whose limits set turn_seconds 1, and a model that calls
+// bash to sleep 30 seconds: at the deadline the driver feeds LimitReached, so cancel_applied and
+// turn_ended carry code cost_limit and limit turn_seconds, the turn ends within 3 seconds of its
+// turn_started, and the sleep's process group is gone. Control: a driver that ignores
+// turn_seconds lets the sleep run, and no turn ends within the bound.
+func TestTurnSecondsLimit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agents["timed"] = []byte("---\nname: timed\nmodel: [fake/m1]\ntools: [bash]\nlimits:\n  turn_seconds: 1\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("the sleep returned"), nil
+		}
+		return calls(toolCall{"sleep", "bash", `{"command":"sleep 30"}`}), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "timed", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "timed", "sleep")
+	pgid := decode[event.ToolStarted](t, r.await(sid, "the sleep to start", kind(event.KindToolStarted))).PGID
+	t.Cleanup(func() {
+		if pgid > 0 && !toolwrap.GroupGone(pgid) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	})
+	var started, applied, ended event.Event
+	testwait.WithinPolling(t, 10*time.Second, 20*time.Millisecond, "the turn to end at its turn_seconds", func() bool {
+		for _, ev := range r.events(sid) {
+			switch ev.Kind {
+			case event.KindTurnStarted:
+				started = ev
+			case event.KindCancelApplied:
+				applied = ev
+			case event.KindTurnEnded:
+				ended = ev
+			}
+		}
+		return ended.Kind != ""
+	})
+	if applied.Kind == "" {
+		t.Fatalf("the turn ended %s with no cancel_applied", ended.Body)
+	}
+	cancel, end := decode[event.CancelApplied](t, applied), decode[event.TurnEnded](t, ended)
+	took := ended.At.Sub(started.At)
+	if cancel.Code != event.CodeCostLimit || cancel.Limit != event.LimitTurnSeconds || end.Code != event.CodeCostLimit ||
+		end.Limit != event.LimitTurnSeconds || took < time.Second || took > 3*time.Second {
+		t.Fatalf("cancel_applied %s and turn_ended %s, %s after turn_started; want cost_limit with limit turn_seconds "+
+			"between 1 and 3 seconds after it", applied.Body, ended.Body, took)
+	}
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, fmt.Sprintf("the sleep's process group %d to exit", pgid), func() bool {
+		return toolwrap.GroupGone(pgid)
+	})
+}
+
+// TestToolCallLimit runs a definition whose limits allow one bash call a turn, under one driver for
+// the first turn and another for the second: in each turn the model's second bash call gets the
+// driver's refused error result, naming the limit, and never starts (no tool_started, and the
+// file it would touch stays absent), while the first runs. Controls: a driver that ignores
+// tool_calls runs the second call; a driver that takes the session over and does not read the
+// limits the window head pins runs the second call of the second turn.
+func TestToolCallLimit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agents["bounded"] = []byte("---\nname: bounded\nmodel: [fake/m1]\ntools: [bash]\nlimits:\n  tool_calls: {bash: 1}\n---\nYou code.\n")
+	var n atomic.Int32
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
+		switch n.Add(1) {
+		case 1:
+			return calls(toolCall{"first", "bash", `{"command":"touch first"}`}), nil
+		case 2:
+			return calls(toolCall{"second", "bash", `{"command":"touch second"}`}), nil
+		case 4:
+			return calls(toolCall{"third", "bash", `{"command":"touch third"}`}), nil
+		case 5:
+			return calls(toolCall{"fourth", "bash", `{"command":"touch fourth"}`}), nil
+		}
+		return say("done"), nil
+	}
+	_, stopA := r.start("driver-a", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "bounded", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "one", "touch two files")
+	if end := decode[event.TurnEnded](t, r.await(sid, "the first turn to end", turnEnded(1))); end.Code != event.CodeDone {
+		t.Fatalf("the first turn ended %s; want done", end.Code)
+	}
+	r.awaitRelease(sid)
+	stopA()
+	r.start("driver-b", nil)
+	r.send(sid, "two", "touch two more files")
+	if end := decode[event.TurnEnded](t, r.await(sid, "the second turn to end", turnEnded(2))); end.Code != event.CodeDone {
+		t.Fatalf("the second turn ended %s; want done", end.Code)
+	}
+	for name, ran := range map[string]bool{"first": true, "second": false, "third": true, "fourth": false} {
+		if _, err := os.Stat(filepath.Join(r.ws.Dir, name)); (err == nil) != ran {
+			t.Errorf("the %s bash call of the test ran: %v; want %v", name, err == nil, ran)
+		}
+	}
+	started := map[string]bool{}
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			started[decode[event.ToolStarted](t, ev).CallID] = true
+		case event.KindToolResult:
+			b := decode[event.ToolResult](t, ev)
+			refused := strings.HasSuffix(b.CallID, "_second") || strings.HasSuffix(b.CallID, "_fourth")
+			if !refused {
+				continue
+			}
+			if started[b.CallID] || !b.Refused || b.Status != event.StatusError || len(b.Result.Content) != 1 ||
+				!strings.Contains(b.Result.Content[0].Text, "limits.tool_calls") {
+				t.Errorf("the call past the limit %s has result %+v, started %v; want a refused error naming limits.tool_calls that never started",
+					b.CallID, b, started[b.CallID])
+			}
+		}
+	}
+}
+
+// TestRunToolEndsTheTurn runs a definition whose ends_turn names its MCP-named tool: the tool's
+// successful result ends the turn done, ended by that call, with no second model request.
+// Control: a driver that drops the ends_turn mark asks the model again.
+func TestRunToolEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	const name = "mcp__dispatch__submit_rewrite"
+	r := newRig(t, rigOptions{})
+	r.agents["rewrite"] = []byte("---\nname: rewrite\nmodel: [fake/m1]\ntools: [" + name + "]\nends_turn: [" + name + "]\n---\nYou rewrite.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) > 0 {
+			return say("asked again after the submission"), nil
+		}
+		return calls(toolCall{"submit", name, `{"text":"rewritten"}`}), nil
+	}
+	var runs atomic.Int32
+	r.start("driver", nil, WithTools(tools.Tool{
+		Name: name, Description: "Submits the rewrite.", Placement: event.PlacementDriver,
+		Schema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}}}`),
+		Run: func(context.Context, json.RawMessage) (event.CallToolResult, error) {
+			runs.Add(1)
+			return event.TextResult("submitted", false), nil
+		},
+	}))
+	sid := r.session(sessionlog.SessionSpec{Agent: "rewrite"})
+	r.send(sid, "rewrite", "rewrite this")
+	end := decode[event.TurnEnded](t, r.await(sid, "the turn to end", turnEnded(1)))
+	if seen := len(r.model.seen()); end.Code != event.CodeDone || end.EndedBy != "t1s1_submit" || runs.Load() != 1 || seen != 1 {
+		t.Fatalf("the turn ended %+v after %d runs and %d model requests; want done, ended by t1s1_submit, after one run and one request",
+			end, runs.Load(), seen)
+	}
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolPlanned && !decode[event.ToolPlanned](t, ev).EndsTurn {
+			t.Fatalf("the submission's tool_planned %s has no ends_turn mark", ev.Body)
+		}
+	}
+}
+
 func TestPartialOutputEndsTurnWithoutLosingTheReply(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.", "fake/m1", "fake/fallback")
