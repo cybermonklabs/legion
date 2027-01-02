@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -169,7 +170,7 @@ func markedIssueProject(ctx context.Context, tx pgx.Tx, key string) (string, err
 	return project, err
 }
 
-func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput, pinned *[]pinnedItemV2) (model.UserIssueState, model.Event, error) {
+func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput, pinned *[]markops.PinnedItemV2) (model.UserIssueState, model.Event, error) {
 	project, err := markedIssueProject(ctx, tx, key)
 	if err != nil {
 		return model.UserIssueState{}, model.Event{}, err

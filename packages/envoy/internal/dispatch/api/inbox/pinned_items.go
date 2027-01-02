@@ -5,30 +5,26 @@ import (
 	"slices"
 	"strings"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
-
-type pinnedItemV2 struct {
-	Kind string `json:"kind" required:"true" enum:"ask,comment,event,handoff"`
-	ID   string `json:"id" required:"true"`
-}
 
 const pinnedItemPrefix = "pinned_items:"
 
 var pinnedItemKinds = []string{"ask", "comment", "event", "handoff"}
 
-func pinnedItemOf(stored string) (pinnedItemV2, bool) {
+func pinnedItemOf(stored string) (markops.PinnedItemV2, bool) {
 	pin, prefixed := strings.CutPrefix(stored, pinnedItemPrefix)
 	kind, id, _ := strings.Cut(pin, ":")
 	if kind == "message" {
 		kind = "comment"
 	}
-	return pinnedItemV2{Kind: kind, ID: markTargetID(kind, id)}, prefixed && slices.Contains(pinnedItemKinds, kind) && id != ""
+	return markops.PinnedItemV2{Kind: kind, ID: markTargetID(kind, id)}, prefixed && slices.Contains(pinnedItemKinds, kind) && id != ""
 }
 
-func pinnedItemsOf(stored []string) []pinnedItemV2 {
-	var items []pinnedItemV2
+func pinnedItemsOf(stored []string) []markops.PinnedItemV2 {
+	var items []markops.PinnedItemV2
 	for _, pin := range stored {
 		if item, fits := pinnedItemOf(pin); fits {
 			items = append(items, item)
@@ -37,8 +33,8 @@ func pinnedItemsOf(stored []string) []pinnedItemV2 {
 	return eachPinOnce(items)
 }
 
-func eachPinOnce(items []pinnedItemV2) []pinnedItemV2 {
-	once, named := []pinnedItemV2{}, map[pinnedItemV2]bool{}
+func eachPinOnce(items []markops.PinnedItemV2) []markops.PinnedItemV2 {
+	once, named := []markops.PinnedItemV2{}, map[markops.PinnedItemV2]bool{}
 	for _, item := range items {
 		item.ID = markTargetID(item.Kind, item.ID)
 		if !named[item] {
@@ -49,7 +45,7 @@ func eachPinOnce(items []pinnedItemV2) []pinnedItemV2 {
 	return once
 }
 
-func pinnedItemsRefusal(items []pinnedItemV2) error {
+func pinnedItemsRefusal(items []markops.PinnedItemV2) error {
 	for index, item := range items {
 		if !slices.Contains(pinnedItemKinds, item.Kind) {
 			return core.Errorf(apicode.InvalidInput, "pinned_items[%d].kind must be one of %s", index, strings.Join(pinnedItemKinds, ", "))
@@ -61,8 +57,8 @@ func pinnedItemsRefusal(items []pinnedItemV2) error {
 	return nil
 }
 
-func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinnedItemV2) ([]string, error) {
-	storedAs := map[pinnedItemV2][]string{}
+func storedPins(ctx context.Context, q core.Queryer, held []string, items []markops.PinnedItemV2) ([]string, error) {
+	storedAs := map[markops.PinnedItemV2][]string{}
 	var others []string
 	for _, pin := range held {
 		if item, fits := pinnedItemOf(pin); fits {
@@ -86,7 +82,7 @@ func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinn
 		return nil, err
 	}
 	for _, id := range messages {
-		storedAs[pinnedItemV2{Kind: "comment", ID: id}] = []string{pinnedItemPrefix + "message:" + id}
+		storedAs[markops.PinnedItemV2{Kind: "comment", ID: id}] = []string{pinnedItemPrefix + "message:" + id}
 	}
 	pins := make([]string, 0, len(items)+len(others))
 	for _, item := range items {

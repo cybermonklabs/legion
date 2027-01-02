@@ -3,6 +3,7 @@ package inbox
 import (
 	"net/http"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -13,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightOpenOnly,
 		Description: "Write the caller's mark of one kind on one object, the fields the body names under that kind's " +
 			"rules, and answer the mark. The body's fields are the path's kind's: " +
-			markWriteText + " A field of the wrong JSON type is 400 INVALID_JSON. " +
+			markops.WriteText + " A field of the wrong JSON type is 400 INVALID_JSON. " +
 			"Needs the person scope, which a project-scoped session's token does " +
 			"not hold. A credential that proved a session, a token the secrets broker issued, writes the agent mark of " +
 			"that session alone: an agent mark of another session is 403 SESSION_SCOPE. The target must exist: 404 " +
@@ -21,13 +22,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"agent mark's session is not held to exist.",
 		Handler:  (&Server{Server: s}).patchMarkV2,
 		Resource: "marks", Kind: routing.KindItem, Key: "{kind}/{id}",
-		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: MarkArms},
+		Body: routing.RequestBody{Kind: routing.BodyKindUnion, Arms: markops.Arms},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: MarkV2{},
-			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: markStaleV2{}}},
+			Status: http.StatusOK, Response: markops.MarkV2{},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: markops.MarkStaleV2{}}},
 		},
 		Scope:    routing.ScopeSession,
 		IDs:      v2MarkIDs(),
-		Refusals: append(markWriteRefusals(), markKindUnknownRefusal),
+		Refusals: append(markops.WriteRefusals(), markKindUnknownRefusal),
 	}
 })

@@ -176,27 +176,27 @@ func markedByKey(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) MarkHiddenTargets(r *http.Request, documents, asks []string) (*http.Request, error) {
+func (s *Server) MarkHiddenTargets(ctx context.Context, documents, asks []string) (context.Context, error) {
 	if len(documents) == 0 && len(asks) == 0 {
-		return r, nil
+		return ctx, nil
 	}
-	caller, _, ok := core.AdmittedCallerOf(r)
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
-		return r, core.ErrNoAdmittedCaller
+		return ctx, core.ErrNoAdmittedCaller
 	}
-	r = core.RequestWithViewer(r, caller)
-	hiddenDocuments, err := s.unseen(r.Context(), unseenDocumentsStatement, documents)
+	ctx = core.WithRequestViewer(ctx, caller)
+	hiddenDocuments, err := s.unseen(ctx, unseenDocumentsStatement, documents)
 	if err != nil {
-		return r, err
+		return ctx, err
 	}
-	hiddenAsks, err := s.unseen(r.Context(), unseenAsksStatement, asks)
+	hiddenAsks, err := s.unseen(ctx, unseenAsksStatement, asks)
 	if err != nil {
-		return r, err
+		return ctx, err
 	}
 	if len(hiddenDocuments) == 0 && len(hiddenAsks) == 0 {
-		return r, nil
+		return ctx, nil
 	}
-	return MarkHidden(r, slices.Concat(hiddenDocuments, hiddenAsks), nil), nil
+	return access.Hide(ctx, slices.Concat(hiddenDocuments, hiddenAsks), nil), nil
 }
 
 func (s *Server) MarkHiddenThreads(r *http.Request, threads []string) (*http.Request, error) {

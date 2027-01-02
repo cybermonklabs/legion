@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,7 +19,7 @@ type inboxDismissRequest struct {
 	SeenReplies    map[string]json.RawMessage `json:"seen_replies"`
 	DismissThrough *string                    `json:"dismiss_through"`
 	Restore        bool                       `json:"restore"`
-	inboxThreadFilters
+	markops.InboxThreadFilters
 }
 
 type inboxTypedDismissRequest struct {
@@ -191,7 +192,7 @@ func (s *Server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	named := rows.named()
-	if named && (input.DismissThrough != nil || input.narrows()) {
+	if named && (input.DismissThrough != nil || narrows(input.InboxThreadFilters)) {
 		core.WriteError(w, r, apicode.InvalidQuery,
 			"name threads or the list's filters with dismiss_through, not both")
 		return
@@ -224,7 +225,7 @@ func (s *Server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxDismissMark(w, r, input.DismissThrough) {
 			return
 		}
-		scope, err = parseInboxReadScope(input.inboxThreadFilters)
+		scope, err = parseInboxReadScope(input.InboxThreadFilters)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

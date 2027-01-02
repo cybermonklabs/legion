@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -14,31 +15,18 @@ var inboxReadPriorityLevels = map[string]int32{"P0": 0, "P1": 1, "P2": 2, "P3": 
 
 const inboxThreadTypeCheckIn = "check-in"
 
-type inboxScopeFilters struct {
-	Priority []string `json:"priority"`
-	Urgency  []string `json:"urgency" closedset:"urgency_filter"`
-	Project  []string `json:"project"`
-	Issue    string   `json:"issue"`
-	Artifact string   `json:"artifact"`
-}
-
-func (filters inboxScopeFilters) narrows() bool {
+func scopeNarrows(filters markops.InboxScopeFilters) bool {
 	return len(filters.Priority) > 0 || len(filters.Urgency) > 0 || len(filters.Project) > 0 ||
 		filters.Issue != "" || filters.Artifact != ""
 }
 
-type inboxThreadFilters struct {
-	Kind []string `json:"kind"`
-	inboxScopeFilters
-}
-
-func (filters inboxThreadFilters) narrows() bool {
-	return len(filters.Kind) > 0 || filters.inboxScopeFilters.narrows()
+func narrows(filters markops.InboxThreadFilters) bool {
+	return len(filters.Kind) > 0 || scopeNarrows(filters.InboxScopeFilters)
 }
 
 type inboxTypedThreadFilters struct {
 	Type []string `json:"type"`
-	inboxScopeFilters
+	markops.InboxScopeFilters
 }
 
 type inboxReadScope struct {
@@ -82,7 +70,7 @@ func parseThreadTypes(values []string) (reply, agent bool, types []string, err e
 	return reply, agent, types, nil
 }
 
-func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
+func parseInboxReadScope(input markops.InboxThreadFilters) (inboxReadScope, error) {
 	reply, agent, err := parseThreadKinds(input.Kind)
 	if err != nil {
 		return inboxReadScope{}, err
@@ -90,7 +78,7 @@ func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 	if !reply && !agent {
 		reply, agent = true, true
 	}
-	scope, err := parseInboxScopeFilters(input.inboxScopeFilters)
+	scope, err := parseInboxScopeFilters(input.InboxScopeFilters)
 	if err != nil {
 		return scope, err
 	}
@@ -103,7 +91,7 @@ func parseInboxTypedScope(input inboxTypedThreadFilters) (inboxReadScope, error)
 	if err != nil {
 		return inboxReadScope{}, err
 	}
-	scope, err := parseInboxScopeFilters(input.inboxScopeFilters)
+	scope, err := parseInboxScopeFilters(input.InboxScopeFilters)
 	if err != nil {
 		return scope, err
 	}
@@ -111,7 +99,7 @@ func parseInboxTypedScope(input inboxTypedThreadFilters) (inboxReadScope, error)
 	return scope, nil
 }
 
-func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
+func parseInboxScopeFilters(input markops.InboxScopeFilters) (inboxReadScope, error) {
 	scope := inboxReadScope{priorityNone: true, projectNone: true, urgencyNone: true}
 	if len(input.Priority) > 0 {
 		scope.priorities, scope.priorityNone = []int32{}, false

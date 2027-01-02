@@ -188,7 +188,7 @@ func inboxDismissSeenOf[Drawn any](drawn map[string]Drawn, rows []string) []Draw
 func (s *Server) dismissInboxUnder(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) {
-	dismissed, events, committed, err := s.dismissInboxThreads(r, actor, plan, rows, scope)
+	dismissed, events, committed, err := s.dismissInboxThreads(r.Context(), actor, plan, rows, scope)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -198,10 +198,9 @@ func (s *Server) dismissInboxUnder(
 }
 
 func (s *Server) dismissInboxThreads(
-	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+	ctx context.Context, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, time.Time, error) {
-	ctx := r.Context()
-	credential, err := s.RequestCredentialArgument(r)
+	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}

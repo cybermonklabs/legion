@@ -5,13 +5,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -78,17 +78,17 @@ func seenMarkTargets(ctx context.Context, q core.Queryer, kind string, ids []str
 	return seen, nil
 }
 
-func (s *Server) namedAnswers(r *http.Request, ids []string) (map[int64]asks.NamedAnswer, error) {
+func (s *Server) namedAnswers(ctx context.Context, ids []string) (map[int64]asks.NamedAnswer, error) {
 	events := answerEventIDs(ids)
 	if len(events) == 0 {
 		return nil, nil
 	}
-	r, viewer, _, err := s.RequestViewerOf(r)
+	ctx, viewer, _, err := s.RequestViewerIn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer core.AuthTimeOf(r.Context()).Span()()
-	return asks.NamedAnswers(r.Context(), s.Database(), viewer, events)
+	defer core.AuthTimeOf(ctx).Span()()
+	return asks.NamedAnswers(ctx, s.Database(), viewer, events)
 }
 
 type namedMarkTargets struct {
@@ -97,12 +97,12 @@ type namedMarkTargets struct {
 	answers map[string]asks.NamedAnswer
 }
 
-func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) (namedMarkTargets, error) {
+func (s *Server) markTargetsNamed(ctx context.Context, kind string, named []string) (namedMarkTargets, error) {
 	targets := namedMarkTargets{ids: []string{}, place: map[string]int{}, answers: map[string]asks.NamedAnswer{}}
 	var answers map[int64]asks.NamedAnswer
 	if kind == "answer" {
 		var err error
-		if answers, err = s.namedAnswers(r, named); err != nil {
+		if answers, err = s.namedAnswers(ctx, named); err != nil {
 			return targets, err
 		}
 	}
@@ -127,7 +127,7 @@ func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) 
 	return targets, nil
 }
 
-func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, targets namedMarkTargets, has []string) ([]MarkV2, error) {
+func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, targets namedMarkTargets, has []string) ([]markops.MarkV2, error) {
 	marks, _, err := s.marksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
 	if err != nil {
 		return nil, err
@@ -143,12 +143,12 @@ func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind str
 		}
 		marks = append(marks, defaults...)
 	}
-	slices.SortFunc(marks, func(a, b MarkV2) int { return cmp.Compare(targets.place[a.ID], targets.place[b.ID]) })
+	slices.SortFunc(marks, func(a, b markops.MarkV2) int { return cmp.Compare(targets.place[a.ID], targets.place[b.ID]) })
 	return marks, nil
 }
 
-func (s *Server) defaultMarks(ctx context.Context, kind string, ids []string, recorded map[string]asks.NamedAnswer) ([]MarkV2, error) {
-	var marks []MarkV2
+func (s *Server) defaultMarks(ctx context.Context, kind string, ids []string, recorded map[string]asks.NamedAnswer) ([]markops.MarkV2, error) {
+	var marks []markops.MarkV2
 	switch kind {
 	case "answer":
 		for _, id := range ids {

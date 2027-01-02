@@ -3,7 +3,6 @@ package inbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -31,10 +31,7 @@ type markWrite struct {
 	answer asks.NamedAnswer
 }
 
-func (body marksPatchV2Input) itemWrites(sent []byte, types []string) ([]markWrite, error) {
-	if len(body.Items) == 0 && sendsItems(sent) {
-		return nil, core.Errorf(apicode.InvalidInput, "items names no mark: name one or more, or leave items out to send a filter with set")
-	}
+func itemWrites(body markops.MarksPatchV2Input, types []string) ([]markWrite, error) {
 	if len(body.Items) > 0 && (body.Filter != nil || body.Set != nil) {
 		return nil, core.Errorf(apicode.InvalidInput, "name items, or a filter with set, not both")
 	}
@@ -64,19 +61,19 @@ func sendsItems(body []byte) bool {
 	return json.Unmarshal(body, &sent) == nil && sent.Items != nil
 }
 
-func markItemWrite(index int, item MarkItemV2) (markWrite, error) {
-	arm, known := MarkItemArms[item.Kind]
+func markItemWrite(index int, item markops.MarkItemV2) (markWrite, error) {
+	arm, known := markops.ItemArms[item.Kind]
 	if !known {
-		return markWrite{}, core.Errorf(apicode.InvalidInput, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(MarkItemArms)), ", "))
+		return markWrite{}, core.Errorf(apicode.InvalidInput, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(markops.ItemArms)), ", "))
 	}
 	if item.ID == "" {
 		return markWrite{}, core.Errorf(apicode.InvalidInput, "items[%d].id is required: the id of the %s that the mark is on", index, item.Kind)
 	}
 	value := reflect.New(arm)
-	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
+	if err := json.Unmarshal(item.Members(), value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidInput, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
-	if err := refuseMembersOfOtherKinds(item.Kind, item.ID, item.members); err != nil {
+	if err := refuseMembersOfOtherKinds(item.Kind, item.ID, item.Members()); err != nil {
 		return markWrite{}, err
 	}
 	return markWrite{
@@ -104,15 +101,15 @@ func refuseMembersOfOtherKinds(kind, id string, body json.RawMessage) error {
 	return nil
 }
 
-type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (markUpdatesV2, []model.Event, error)
+type markStep func(ctx context.Context, tx pgx.Tx, held markHeld) (markops.MarkUpdatesV2, []model.Event, error)
 
 type markHeld map[string]string
 
-func markEvents(event *model.Event) (markUpdatesV2, []model.Event) {
+func markEvents(event *model.Event) (markops.MarkUpdatesV2, []model.Event) {
 	if event == nil {
-		return markUpdatesV2{}, nil
+		return markops.MarkUpdatesV2{}, nil
 	}
-	return markUpdatesV2{Updated: 1}, []model.Event{*event}
+	return markops.MarkUpdatesV2{Updated: 1}, []model.Event{*event}
 }
 
 type markDismissals struct {
@@ -129,68 +126,61 @@ type markPass struct {
 }
 
 type markStale struct {
-	mark MarkV2
+	mark markops.MarkV2
 }
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-func (s *Server) requestedMarks(w http.ResponseWriter, r *http.Request) (*http.Request, model.Actor, []markWrite, bool) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return r, actor, nil, false
-	}
-	var writes []markWrite
-	var err error
-	if kind, id := r.PathValue("kind"), r.PathValue("id"); kind != "" {
-		writes = []markWrite{{markTarget: markTarget{kind: kind, id: id, sent: id}, arm: core.V2BodyArm(r)}}
-		err = refuseMembersOfOtherKinds(kind, id, core.V2BodyBytes(r))
-	} else if writes, err = core.V2Body[marksPatchV2Input](r).itemWrites(core.V2BodyBytes(r), core.V2Query[marksPatchV2Query](r).Type); err == nil {
-		r, err = s.markHiddenMarkTargets(r, writes)
-	}
+func markOfPath(r *http.Request) ([]markWrite, error) {
+	kind, id := r.PathValue("kind"), r.PathValue("id")
+	return []markWrite{{markTarget: markTarget{kind: kind, id: id, sent: id}, arm: core.V2BodyArm(r)}},
+		refuseMembersOfOtherKinds(kind, id, core.V2BodyBytes(r))
+}
+
+func (s *Server) marksOfItems(ctx context.Context, in *markops.WriteInput) (context.Context, []markWrite, error) {
+	writes, err := itemWrites(in.Body, in.Type)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return r, actor, nil, false
+		return ctx, nil, err
 	}
-	if err := s.nameAnswers(r, writes); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return r, actor, nil, false
+	ctx, err = s.markHiddenMarkTargets(ctx, writes)
+	return ctx, writes, err
+}
+
+func (s *Server) requireMarks(ctx context.Context, writes []markWrite) error {
+	if err := s.nameAnswers(ctx, writes); err != nil {
+		return err
 	}
 	events := map[int64]bool{}
 	for _, write := range writes {
 		if write.kind != "answer" {
-			if !s.requireMarkTarget(w, r, write.markTarget) {
-				return r, actor, nil, false
+			if err := s.requireMarkTarget(ctx, write.markTarget); err != nil {
+				return err
 			}
 			continue
 		}
-		var err error
 		switch event := write.answer.Event; {
 		case event == 0:
-			err = missingAnswer(write.sent)
+			return missingAnswer(write.sent)
 		case events[event]:
-			err = core.Errorf(apicode.InvalidInput, "items names the answer mark on %s twice", write.sent)
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return r, actor, nil, false
+			return core.Errorf(apicode.InvalidInput, "items names the answer mark on %s twice", write.sent)
 		}
 		events[write.answer.Event] = true
 	}
-	return r, actor, writes, true
+	return nil
 }
 
 func missingAnswer(id string) error {
 	return core.Errorf(apicode.AnswerNotFound, "no answer has the id %s", id)
 }
 
-func (s *Server) nameAnswers(r *http.Request, writes []markWrite) error {
+func (s *Server) nameAnswers(ctx context.Context, writes []markWrite) error {
 	var ids []string
 	for _, write := range writes {
 		if write.kind == "answer" {
 			ids = append(ids, write.id)
 		}
 	}
-	answers, err := s.namedAnswers(r, ids)
+	answers, err := s.namedAnswers(ctx, ids)
 	if err != nil {
 		return err
 	}
@@ -203,64 +193,67 @@ func (s *Server) nameAnswers(r *http.Request, writes []markWrite) error {
 }
 
 // SeesMarked is whether a repeated mark passes what a first one is asked about each target that it names. If not, it
-// answers as a first one does. Both read their targets through requestedMarks: a check of the repeat's own would tell a
+// answers as a first one does. Both read their targets through requireMarks: a check of the repeat's own would tell a
 // hidden target from a missing one wherever the two differ.
 func (s *Server) SeesMarked(w http.ResponseWriter, r *http.Request) bool {
 	if !core.ViewerHidesRows(r.Context()) {
 		return true
 	}
-	r, _, writes, ok := s.requestedMarks(w, r)
-	if !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return false
 	}
+	ctx := r.Context()
+	var writes []markWrite
+	var err error
+	if r.PathValue("kind") != "" {
+		writes, err = markOfPath(r)
+	} else if sent, read := core.DecodedV2(r); read {
+		ctx, writes, err = s.marksOfItems(ctx, markops.Write.Input(&routing.Request{
+			Query: sent.Query, Values: sent.Values, Body: sent.Body, Members: sent.Members, Raw: sent.Raw,
+		}))
+	}
+	if err == nil {
+		err = s.requireMarks(ctx, writes)
+	}
 	for _, write := range writes {
-		mark, marksAgent := write.arm.(agentMarkV2Input)
-		if !marksAgent {
+		mark, marksAgent := write.arm.(markops.AgentMarkV2Input)
+		if err != nil || !marksAgent {
 			continue
 		}
-		state, err := parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(mark))
-		if err == nil {
-			err = requireMarkableAgent(r.Context(), s.Database(), write.id, state.readReplies)
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
+		var state userAgentStateWrite
+		if state, err = parseUserAgentStateInput(s.Clock().Now(), write.id, userAgentStateInput(mark)); err == nil {
+			err = requireMarkableAgent(ctx, s.Database(), write.id, state.readReplies)
 		}
 	}
-	return true
+	if err != nil {
+		s.writeMarkError(w, r.WithContext(ctx), err)
+	}
+	return err == nil
 }
 
-func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (markUpdatesV2, bool) {
+func (s *Server) writeMarks(ctx context.Context, actor model.Actor, writes []markWrite) (markops.MarkUpdatesV2, error) {
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
 	}
 	var steps []markStep
 	for _, write := range writes {
-		step, ok := s.planMarkWrite(w, r, actor, write, &dismissals)
-		if !ok {
-			return markUpdatesV2{}, false
+		step, err := s.planMarkWrite(ctx, actor, write, &dismissals)
+		if err != nil {
+			return markops.MarkUpdatesV2{}, err
 		}
 		if step != nil {
 			steps = append(steps, step)
 		}
 	}
-	updated, events, committed, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
-	var stale *markStale
-	if errors.As(err, &stale) {
-		core.WriteBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
-			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
-		})
-		return markUpdatesV2{}, false
-	}
+	updated, events, committed, err := s.writeMarksIn(ctx, actor, steps, dismissals)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return markUpdatesV2{}, false
+		return markops.MarkUpdatesV2{}, err
 	}
-	s.PublishAt(r.Context(), committed, events...)
-	return updated, true
+	s.PublishAt(ctx, committed, events...)
+	return updated, nil
 }
 
-func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
+func (s *Server) markHiddenMarkTargets(ctx context.Context, writes []markWrite) (context.Context, error) {
 	var documents, asks, issues []string
 	for _, write := range writes {
 		canonical, ok := access.CanonicalID(write.id)
@@ -274,18 +267,18 @@ func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 			asks = append(asks, canonical)
 		}
 	}
-	r, err := (&apiaccess.Server{Server: s.Server}).MarkHiddenTargets(r, documents, asks)
+	ctx, err := (&apiaccess.Server{Server: s.Server}).MarkHiddenTargets(ctx, documents, asks)
 	if err != nil {
-		return r, err
+		return ctx, err
 	}
-	hidden, err := core.HiddenIssueKeys(r.Context(), s.Deps.Store.Pool, issues)
+	hidden, err := core.HiddenIssueKeys(ctx, s.Deps.Store.Pool, issues)
 	if err != nil || len(hidden) == 0 {
-		return r, err
+		return ctx, err
 	}
-	return apiaccess.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
+	return access.Hide(ctx, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
-func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (markUpdatesV2, []model.Event, time.Time, error) {
+func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals) (markops.MarkUpdatesV2, []model.Event, time.Time, error) {
 	login := model.CanonicalLogin(actor.ID)
 	for _, rows := range []*inboxDismissRows{&dismissals.dismiss, &dismissals.restore} {
 		slices.Sort(rows.threads)
@@ -296,7 +289,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	asked := dismissals.dismiss.named() || dismissals.restore.named()
 	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
-		return markUpdatesV2{}, nil, time.Time{}, err
+		return markops.MarkUpdatesV2{}, nil, time.Time{}, err
 	}
 	var found *markTargets
 	tx, err := s.beginMarkInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -319,16 +312,16 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 		return lockMarkTargets(ctx, tx, login, *found)
 	})
 	if err != nil {
-		return markUpdatesV2{}, nil, time.Time{}, err
+		return markops.MarkUpdatesV2{}, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	var updated markUpdatesV2
+	var updated markops.MarkUpdatesV2
 	dismissed := 0
 	var events []model.Event
 	for _, pass := range []markPass{found.dismiss, found.restore} {
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor, pass.plan, pass.read, credential)
 		if err != nil {
-			return markUpdatesV2{}, nil, time.Time{}, err
+			return markops.MarkUpdatesV2{}, nil, time.Time{}, err
 		}
 		dismissed += newlyDismissed
 		updated.Updated += changed
@@ -337,7 +330,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	for _, step := range steps {
 		changed, announced, err := step(ctx, tx, found.threads.projects)
 		if err != nil {
-			return markUpdatesV2{}, nil, time.Time{}, err
+			return markops.MarkUpdatesV2{}, nil, time.Time{}, err
 		}
 		updated.Updated += changed.Updated
 		updated.Kept = append(updated.Kept, changed.Kept...)
@@ -347,12 +340,12 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	for _, event := range events {
 		written, err := s.AppendEvent(ctx, tx, event)
 		if err != nil {
-			return markUpdatesV2{}, nil, time.Time{}, err
+			return markops.MarkUpdatesV2{}, nil, time.Time{}, err
 		}
 		appended = append(appended, written)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return markUpdatesV2{}, nil, time.Time{}, err
+		return markops.MarkUpdatesV2{}, nil, time.Time{}, err
 	}
 	committed := s.Deps.Events.CommitReturned()
 	if asked {

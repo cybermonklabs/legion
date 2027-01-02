@@ -11,7 +11,7 @@ const InboxDismissReplyPrefixForTest = inboxDismissReplyPrefix
 
 const InboxReadLockThreadsForTest = inboxReadLockThreads
 
-type MarkUpdatesV2ForTest = markUpdatesV2
+type MarkUpdatesV2ForTest = markops.MarkUpdatesV2
 
 type MeInboxForTest = MeInbox
 
@@ -38,7 +38,7 @@ type AsksWaitingCountForTest = AsksWaitingCount
 
 type InboxAskForTest = InboxAsk
 
-type MarkV2ForTest = MarkV2
+type MarkV2ForTest = markops.MarkV2
 
 type UserAgentStateForTest = UserAgentState
 

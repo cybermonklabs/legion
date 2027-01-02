@@ -52,7 +52,6 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"POST /me/inbox/dismiss-by-type":           routing.KeptNoProject,
 	"POST /me/inbox/read":                      routing.KeptNoProject,
 	"POST /me/inbox/read-by-type":              routing.KeptNoProject,
-	"PATCH /me/marks":                          routing.KeptMarks,
 	"PATCH /me/marks/{kind}/{id}":              routing.KeptMarks,
 	"PUT /members/{email}":                     routing.KeptNoProject,
 	"POST /priorities":                         routing.KeptNoProject,

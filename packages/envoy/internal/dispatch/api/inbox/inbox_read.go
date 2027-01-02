@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	markops "github.com/sjawhar/envoy/dispatchops/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -142,7 +143,7 @@ func (s *Server) boundInboxStatements() string {
 
 type inboxReadRequest struct {
 	ReadThrough *string `json:"read_through"`
-	inboxThreadFilters
+	markops.InboxThreadFilters
 }
 
 type inboxTypedReadRequest struct {
@@ -203,7 +204,7 @@ func (s *Server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.markInboxReadUnder(w, r, actor, input.ReadThrough, func() (inboxReadScope, error) {
-		return parseInboxReadScope(input.inboxThreadFilters)
+		return parseInboxReadScope(input.InboxThreadFilters)
 	})
 }
 
@@ -239,7 +240,7 @@ func (s *Server) markInboxReadUnder(
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	marked, events, committed, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
+	marked, events, committed, err := s.markInboxReadThreads(r.Context(), actor, *readThrough, scope)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -435,10 +436,9 @@ func (s *Server) markInboxReadUnder(
 // the last node row its transaction takes, then its own event, and then what that node states with
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *Server) markInboxReadThreads(
-	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
+	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, time.Time, error) {
-	ctx := r.Context()
-	credential, err := s.RequestCredentialArgument(r)
+	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}

@@ -92,25 +92,34 @@ func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func
 }
 
 func (s *Server) RequestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer); carried && lazy.Read.Load() {
+	ctx, viewer, resolved, err := s.RequestViewerIn(r.Context())
+	if ctx != r.Context() {
+		r = r.WithContext(ctx)
+	}
+	return r, viewer, resolved, err
+}
+
+// RequestViewerIn is RequestViewerOf for a handler that has the request's context alone.
+func (s *Server) RequestViewerIn(ctx context.Context) (context.Context, model.Viewer, bool, error) {
+	if lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer); carried && lazy.Read.Load() {
 		if lazy.Err != nil {
-			return r, model.Viewer{}, false, ViewerReadRefusal(lazy.Err)
+			return ctx, model.Viewer{}, false, ViewerReadRefusal(lazy.Err)
 		}
-		return r, lazy.Viewer, true, nil
+		return ctx, lazy.Viewer, true, nil
 	}
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return r, model.Viewer{}, false, nil
+		return ctx, model.Viewer{}, false, nil
 	}
-	actor, _, ok := AdmittedCallerOf(r)
+	actor, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
-		return r, model.Viewer{}, false, ErrNoAdmittedCaller
+		return ctx, model.Viewer{}, false, ErrNoAdmittedCaller
 	}
-	r = RequestWithViewer(r, actor)
-	viewer, err := s.RequestViewer(r.Context())
+	ctx = WithRequestViewer(ctx, actor)
+	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
-		return r, model.Viewer{}, false, ViewerReadRefusal(err)
+		return ctx, model.Viewer{}, false, ViewerReadRefusal(err)
 	}
-	return r, viewer, true, nil
+	return ctx, viewer, true, nil
 }
 
 func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
