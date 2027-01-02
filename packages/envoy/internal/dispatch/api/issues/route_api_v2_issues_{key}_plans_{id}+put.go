@@ -57,12 +57,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
 			"and archives for removed work. " +
 			"With tasks_from_document true, a null tasks, source owner, an artifact_id and its version, Dispatch reads the tasks from " +
-			"the plan_task blocks of that version. A plan_role block there gives its role's type and model. A block under another task " +
+			"the plan_task blocks of that version. A plan_role block there gives the type and model of a role that is not one of " +
+			"Legion's own. A block under another task " +
 			"is a detail of it, and a task that attests others without a role goes to a reviewer. 400 PLAN_INPUT names each task that " +
 			"cannot run. " +
 			"Until a take records the issue's plan task, the proven daemon of the issue's project can select this form. So can, through " +
-			"its own proven session, the issue's current architect while the issue runs or, for an issue without an architect of its " +
-			"own, the nearest architect above it. " +
+			"its own proven session, the current architect of the nearest issue that runs: the issue itself or, while the issue is " +
+			"open, an issue above it in its project. " +
 			"After that, only the plan task's current holder can, through its team's proven daemon or its " +
 			"architect's own proven session. " +
 			"A new plan version selected under a held plan task must name each unfinished local implementation or joining task in another task's attests, even without a separate merge. " +
