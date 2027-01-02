@@ -6,7 +6,7 @@
 # the clean tree after each line.
 set -uo pipefail
 manifest=$1
-out=/work/faultrun
+out=${RUNNER_TEMP:-/tmp}/faultrun
 mkdir -p "$out"
 bindir=${RUNNER_TEMP:-/tmp}/faultrun-bin
 mkdir -p "$bindir"
