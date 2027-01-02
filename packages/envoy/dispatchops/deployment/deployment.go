@@ -65,7 +65,7 @@ var ForwardRUM = routing.Declare(Operations, routing.Operation[ForwardRUMInput, 
 			"also where the intake answers with a redirect, which Dispatch does not follow. Only a person's browser sign-in may call it: a token is answered as no caller is. " +
 			"A batch that is sent again is forwarded again.",
 		RequestBody: &huma.RequestBody{
-			Description: "The batch as the library wrote it.",
+			Description: "The batch as the library wrote it. Dispatch sends it on unread, with the request's Content-Type.",
 			Content:     map[string]*huma.MediaType{"*/*": {}},
 		},
 	},
