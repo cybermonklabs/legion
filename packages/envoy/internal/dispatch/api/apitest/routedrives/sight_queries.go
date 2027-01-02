@@ -324,6 +324,8 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 		return []string{"q=" + sightProjectNames[of.Key]}
 	case "within=true":
 		return []string{"kind=prevented_by,part_of"}
+	case "include=criteria":
+		return []string{"view=conversation"}
 	case "include=asks,pod":
 		session, _ := f.driveValue("session", of)
 		return []string{"ids=" + session}
