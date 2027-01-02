@@ -33,15 +33,20 @@ var meaningGraphSuffixesSQL = func() string {
 	return "array[" + strings.Join(quoted, ", ") + "]"
 }()
 
-// MeaningPartitionAwaitsGraphSQL is the condition under which a partition of meaning_vectors lacks one of its graphs.
-var MeaningPartitionAwaitsGraphSQL = `exists (select 1 from pg_inherits h
+var meaningGraphsAwaited = `from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
 		cross join unnest(` + meaningGraphSuffixesSQL + `) s(suffix)
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public' and not ` + HiddenProjectSQL + `
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
 			where x.relnamespace = c.relnamespace and x.relname = c.relname || s.suffix and i.indrelid = c.oid
-			  and ` + searchIndexReadable + `))`
+			  and ` + searchIndexReadable + `)`
+
+// MeaningPartitionAwaitsGraphSQL is the condition under which a partition of meaning_vectors lacks one of its graphs.
+var MeaningPartitionAwaitsGraphSQL = `exists (select 1 ` + meaningGraphsAwaited + `)`
+
+// MeaningGraphsAwaitedSQL is an array of the names of the graphs that the partitions of meaning_vectors lack.
+var MeaningGraphsAwaitedSQL = `array(select c.relname || s.suffix ` + meaningGraphsAwaited + ` order by 1)`
 
 var meaningVectorIndexesPending = `select f.done and not f.paused,
 	` + MeaningPartitionAwaitsGraphSQL + `,

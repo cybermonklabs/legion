@@ -30,9 +30,7 @@ func TestAProcessWithTheArmsOffPrewarmsTheMeaningGraphs(t *testing.T) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the project's partition of meaning_vectors: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the project's graphs: %v", err)
-	}
+	storetest.BuildMeaningGraphs(t, database)
 	warm := func() (graphs, recorded int) {
 		t.Helper()
 		indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool)

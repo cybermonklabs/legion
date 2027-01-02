@@ -2,10 +2,12 @@ package storetest
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var meaningVectorWriteTriggers = []struct{ table, trigger string }{
@@ -25,6 +27,27 @@ var meaningVectorWriteTriggers = []struct{ table, trigger string }{
 	{"asks", "meaning_vectors_ask_changed"},
 	{"asks", "meaning_vectors_ask_insert"},
 	{"artifact_deletions", "meaning_vectors_document_unmarked"},
+}
+
+// BuildMeaningGraphs builds every graph that the partitions of meaning_vectors lack, and fails naming those
+// that stay missing. One build of the store leaves a graph out, and returns no error, where another write
+// keeps the graph's project busy or no pooled connection comes for a second, so it builds until none is
+// missing. Like the store, it builds nothing while the fill is not done or is paused.
+func BuildMeaningGraphs(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, "no graph of meaning_vectors to be missing (those missing)", func() (string, bool) {
+		if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+			t.Fatalf("build the graphs of meaning_vectors: %v", err)
+		}
+		var builds bool
+		var missing []string
+		if err := database.Pool.QueryRow(ctx, `select f.done and not f.paused, `+store.MeaningGraphsAwaitedSQL+`
+			from public.meaning_vectors_fill f where f.singleton`).Scan(&builds, &missing); err != nil {
+			t.Fatalf("read which graphs of meaning_vectors are missing: %v", err)
+		}
+		return strings.Join(missing, ", "), !builds || len(missing) == 0
+	})
 }
 
 // StopMeaningVectorSync stops, on database, every write to meaning_vectors that a write to
