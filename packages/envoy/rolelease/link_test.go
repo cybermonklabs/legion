@@ -46,6 +46,8 @@ func TestTheWholeChain(t *testing.T) {
 	bobs.Principal = "bob"
 	old := link("s3", "s2")
 	old.At = ago(30 * 24 * time.Hour)
+	asBob := link("s4", "s3")
+	asBob.Principal, asBob.At = "bob", ago(48*time.Hour)
 	for _, row := range []struct {
 		what  string
 		links []rolelease.Link
@@ -54,6 +56,7 @@ func TestTheWholeChain(t *testing.T) {
 		{"it replaced nobody", nil, nil},
 		{"three behind it", []rolelease.Link{link("s4", "s3"), link("s3", "s2"), link("s2", "s1")}, []string{"s3", "s2", "s1"}},
 		{"another person's session in between", []rolelease.Link{link("s4", "s3"), bobs, link("s2", "s1")}, []string{"s3"}},
+		{"it was another person's before", []rolelease.Link{asBob, link("s4", "s2"), link("s3", "s0"), link("s2", "s1")}, []string{"s2", "s1"}},
 		{"a link that is over", []rolelease.Link{link("s4", "s3"), old, link("s2", "s1")}, []string{"s3"}},
 		{"two that replaced each other", []rolelease.Link{link("s4", "s3"), link("s3", "s4"), link("s3", "s2")}, []string{"s3", "s2"}},
 		{"two behind one, with one behind both", []rolelease.Link{link("s4", "s3"), link("s4", "s2"), link("s3", "s1"), link("s2", "s1")}, []string{"s3", "s1", "s2"}},
