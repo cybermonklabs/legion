@@ -275,6 +275,38 @@ func TestEachChangeOfTheSettledRecordAdvancesTheHeadAndChangesItsDigest(t *testi
 	}
 }
 
+func TestAReadAtTheCutOfTheWritesTransactionFindsTheHeadItLeft(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	var cut time.Time
+	nodes, tuples := f.requirementWrite(uuid.NewString(), graphstore.StateSettled, person)
+	if err := f.commit(func(tx pgx.Tx) error {
+		if err := graphstore.Write(f.ctx, tx, nodes, tuples); err != nil {
+			return err
+		}
+		return tx.QueryRow(f.ctx, `select now()`).Scan(&cut)
+	}); err != nil {
+		t.Fatalf("write a settled requirement: %v", err)
+	}
+	head := f.head(f.issue(1))
+	for _, name := range []string{specquery.ValueRevision, specquery.ValueDigest} {
+		var stated *string
+		if err := f.database.Pool.QueryRow(f.ctx, `select (select case when t.asserted then t.to_id end from graph_tuples t
+			where t.from_kind = $1 and t.from_id = $2 and t.kind = $3 and t.to_kind = $4 and t.at <= $5
+			order by t.seq desc limit 1)`, graphstore.KindIssue, f.issue(1), name, graphstore.KindValue, cut).Scan(&stated); err != nil {
+			t.Fatalf("read the %s of %s at the cut %s: %v", name, f.issue(1), cut, err)
+		}
+		want := head.Digest
+		if name == specquery.ValueRevision {
+			want = fmt.Sprint(head.Revision)
+		}
+		if stated == nil || *stated != want {
+			t.Errorf("at the cut of its write's transaction, %s, %s reads %s = %v, want %s: the write's head is stamped after its transaction's time",
+				cut.UTC().Format(time.RFC3339Nano), f.issue(1), name, stated, want)
+		}
+	}
+}
+
 func TestAProposalAdvancesTheHeadButLeavesItsDigest(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

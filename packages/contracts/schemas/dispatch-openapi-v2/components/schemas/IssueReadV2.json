@@ -366,8 +366,7 @@
     "verification_artifact_id",
     "plan_artifact_id",
     "decisions_artifact_id",
-    "last_seq",
-    "requirements_as_nodes"
+    "last_seq"
   ],
   "type": "object"
 }
