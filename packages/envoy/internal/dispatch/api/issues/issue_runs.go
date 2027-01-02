@@ -177,9 +177,13 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	if err != nil {
 		return IssueRuns{}, err
 	}
-	if at == nil {
-		steps, _ = workflowstore.OverNodes(steps, native)
+	for _, step := range steps {
+		if step.Ended() {
+			delete(undated, step.ID)
+		}
 	}
+	begun := slices.DeleteFunc(slices.Clone(native), func(run workflowstore.StepRead) bool { return len(run.Starts) == 0 })
+	steps, _ = workflowstore.OverNodes(steps, begun)
 	read := IssueRuns{Issue: key, Tasks: []IssueRunTask{}}
 	tasks := IssueStepTasks(key, versions, steps).Tasks
 	for _, task := range tasks {
@@ -221,7 +225,7 @@ func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, posit
 	}
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
-		runs = append(runs, madeRun{record: record, made: made[record.ID]})
+		runs = append(runs, madeRun{record: record, made: made[record.ID], undated: undated[record.ID]})
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded {

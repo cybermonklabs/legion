@@ -1029,6 +1029,36 @@ func TestIssuesPlansAnswersEachVersionOfARunsPlanAtItsOwnTime(t *testing.T) {
 	}
 }
 
+// A run's plan starts as the default plan, which names no document, and then takes its owner's
+// document at version 1. The read answers the default version with no document: the owner's
+// document at version 0 would name no version of it, since versions count from 1, and a read of
+// that document version is refused. The owner's version names the document at version 1.
+func TestIssuesPlansAnswersTheDefaultVersionBeforeAnOwnersDocumentWithNone(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	id, document := uuid.NewString(), uuid.NewString()
+	putPlan(t, pool, defaultPlan(id, "LEG-1", 1), minute(10))
+	putPlan(t, pool, PlanWrite{ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: document, Version: 1},
+		Tasks:    []PlanTask{{ID: "own", Steps: []string{"implementer", "tester"}}}}, minute(30))
+	got, err := IssuesPlans(context.Background(), pool, []string{"LEG-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := got["LEG-1"].Versions
+	if len(plans) != 2 {
+		t.Fatalf("the read answered %d plans of LEG-1 (%v), want the default version and the owner's", len(plans), plans)
+	}
+	if def := plans[0]; !def.Made.Equal(minute(10)) || len(def.Plan.Tasks) != 1 || def.Plan.Tasks[0].ID != "default" || def.Plan.Document != nil {
+		t.Errorf("the first version of LEG-1's plan is %s made %s, want the default task made %s with no document",
+			planText(def.Plan), def.Made, minute(10))
+	}
+	if owner := plans[1]; !owner.Made.Equal(minute(30)) || owner.Plan.Document == nil ||
+		*owner.Plan.Document != (PlanDocument{ArtifactID: document, Version: 1}) {
+		t.Errorf("the second version of LEG-1's plan is %s made %s, want the owner's plan made %s with document %s at version 1",
+			planText(owner.Plan), owner.Made, minute(30), document)
+	}
+}
+
 // since and until bound the close: an issue closed at since is listed and one closed at until is
 // not.
 func TestProjectPlansFiltersOnClosedAt(t *testing.T) {
@@ -1371,8 +1401,9 @@ func TestPlansOfIssuesReadsTheStartsOfARunOnce(t *testing.T) {
 		agents   int
 		end      *time.Time
 	}{
-		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, 1, nil},
-		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, 1, second},
+		{"the newest start has no session and goes on", []seededLaunch{{session: "one", ended: first}, {}}, nil, 1, 1, first},
+		{"the newest start has no session and ended", []seededLaunch{{session: "one", ended: first}, {ended: second}}, nil, 1, 1, first},
+		{"the newest start with a session goes on", []seededLaunch{{session: "one", ended: first}, {session: "two"}}, nil, 1, 1, nil},
 		{"a start before the newest one reported", []seededLaunch{{session: "one", ended: first}, {ended: second}},
 			&seededReport{launch: 1, decision: report.TaskPass}, 1, 1, first},
 		{"no start has a session", []seededLaunch{{ended: first}, {ended: second}}, nil, 0, 0, nil},

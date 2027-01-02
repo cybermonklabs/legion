@@ -277,6 +277,8 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 		return refused(launcherwire.RefusalOtherConversation)
 	case r.turn != nil && r.turn.message == q.Message:
 		return nil, true
+	case message.State == journal.MessageStopped && r.turn != nil && !r.turn.stopped && r.turn.kind != journal.KindProgram:
+		return nil, false
 	case message.State == journal.MessageStopped:
 		return refused(launcherwire.RefusalStopped)
 	case !r.admits():

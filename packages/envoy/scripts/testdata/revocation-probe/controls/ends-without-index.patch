@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -69,7 +69,7 @@
+ // of its Origin, each column with its table's name; a null in one of them counts as the zero of its field.
+ func EndedSQL(pod, account, issued string) string {
+ 	return `(exists (select from service_ends service_end where service_end.kind = '` + KindPod + `'
+-			and service_end.record = ` + pod + ` and service_end.record <> '')
++			and service_end.record || '' = ` + pod + ` and service_end.record <> '')
+ 		or exists (select from service_ends service_end where service_end.kind = '` + KindAccount + `'
+ 			and service_end.record = ` + account + ` and service_end.record <> ''
+ 			and service_end.ended_at >= coalesce(` + issued + `, '-infinity')))`

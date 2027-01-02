@@ -3,7 +3,9 @@
 package legion_test
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -35,8 +37,10 @@ const (
 	olderSessionList = `select l.issue_key, l.run_id::text, l.launch, l.binding_id::text, l.retired,
 			exists (select from workflow_run_reports r
 				where r.issue_key = l.issue_key and r.run_id = l.run_id and r.launch = l.launch and r.state <> 'returned'),
-			t.bound_at
-		from workflow_run_launches l left join workflow_launch_task_texts t using (issue_key, run_id, launch)
+			t.bound_at, l.worker_key_thumbprint, coalesce(a.team_project, '')
+		from workflow_run_launches l
+		left join workflow_launch_task_texts t using (issue_key, run_id, launch)
+		left join workflow_task_attempts a on a.issue_key = l.issue_key and a.id = l.run_id
 		where l.session = $1 and l.session <> '' and l.kind = 'task'
 		order by t.read_at nulls last, t.bound_at nulls last, l.issue_key, l.run_id, l.launch`
 	olderLockOfAClaim = `select request_digest from request_keys
@@ -64,6 +68,34 @@ const (
 		where receipt_id = $1
 		order by (convert_from(original_reply, 'UTF8')::jsonb->>'status' = 'accepted') desc nulls last
 		limit 1`
+	olderHoldOfAnAnswer = `select
+		exists (select from workflow_run_report_refusals where key_owner = $1 and request_key = $2) or
+		exists (select from workflow_run_report_acceptances where key_owner = $1 and request_key = $2)`
+	digestKeepOfARefusal = `insert into workflow_run_report_refusals
+			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason, submission_digest)
+		select login, idempotency_key, request_digest, $4, $5, $6, $7, $8, $9, $10, $12
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null`
+	digestKeepOfAReceipt = `insert into workflow_run_report_acceptances
+			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply, submission_digest)
+		select login, idempotency_key, request_digest, $4, $5, $6, $8
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null`
+	digestReadOfAnAnswer = `select code, receipt, submission_digest, pending
+		from (
+			select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason,
+				'' as receipt, null::bytea as reply, submission_digest, false as pending
+			from workflow_run_report_refusals where key_owner = $1 and request_key = $2
+			union all
+			select receipt.issue_key, receipt.run_id::text, receipt.launch, accepted.submitter_session,
+				accepted.request_digest, 0, '', '', receipt.id::text, accepted.original_reply, accepted.submission_digest, false
+			from workflow_run_report_acceptances accepted
+			join workflow_run_reports receipt on receipt.id = accepted.receipt_id
+			where accepted.key_owner = $1 and accepted.request_key = $2
+			union all
+			select issue_key, run_id::text, launch, submitter_session, '', 0, '', '', '', null::bytea, submission_digest, true
+			from workflow_run_report_notices where key_owner = $1 and request_key = $2 and pending
+		) original order by pending limit 1`
 )
 
 func requireConstraint(t *testing.T, what string, err error, code, name string) {
@@ -391,9 +423,9 @@ func shareTheAnswersToReports(t *testing.T, olderFirst bool) {
 				}
 				held := workflowstore.ReportKey{Owner: key.Login, Key: key.Key, Digest: digest}
 				if kind == "receipt" {
-					return workflowstore.KeepReportReceipt(ctx, tx, held, rig.Bound.Token, receipt, receiptReply)
+					return workflowstore.KeepReportReceipt(ctx, tx, held, nil, rig.Bound.Token, receipt, receiptReply)
 				}
-				return workflowstore.KeepReportRefusal(ctx, tx, held,
+				return workflowstore.KeepReportRefusal(ctx, tx, held, nil,
 					workflowstore.ReportedStart{Issue: rig.Issue.Key, Run: rig.Attempt, Launch: 1, Session: rig.Bound.Token}, refusal)
 			})
 		}
@@ -422,11 +454,85 @@ func shareTheAnswersToReports(t *testing.T, olderFirst bool) {
 				kept.Code != want.Code || kept.Reason != want.Error || answer.Receipt != want.ID || !slices.Equal(answer.Reply, wantReply) {
 				t.Errorf("the older build reads the %s as %+v %+v, want the answer %s", kind, answer, kept, first.Body)
 			}
+			var held bool
+			if err := pool.QueryRow(ctx, olderHoldOfAnAnswer, rig.owner, key).Scan(&held); err != nil || !held {
+				t.Errorf("the older build finds an answer for the key of a %s: %t, %v, want true", kind, held, err)
+			}
 			_, err := pool.Exec(ctx, `insert into request_keys (login, idempotency_key, request_digest, method, path) values ($1, $2, $3, 'PUT', $4)`,
 				rig.owner, key, rig.digest, "/api/v2/issues/"+rig.Issue.Key+"/runs/"+rig.Attempt+"/reports")
 			requireConstraint(t, "the older build claims the key of a "+kind, err, pgerrcode.CheckViolation, sent.refusedAs)
 		}
 	}
+}
+
+// A repeat may carry another saved_at, and only the digest of the submission shows that the rest is the same. So the
+// digest has to pass through the old names both ways, and an answer that was kept without one repeats for the same
+// request alone.
+func TestTheDigestOfASubmissionPassesBetweenTheBuilds(t *testing.T) {
+	t.Parallel()
+	rig := reportAnswers{TaskTextRig: testserver.NewTaskTextRig(t)}
+	rig.Saved(t, "bind the worker", rig.Bound.Token, nil)
+	accepted := report.Submission{Launch: 1, BindingID: rig.Binding, SavedAt: json.RawMessage(`"2027-01-01T10:00:00Z"`),
+		Facts: report.Facts{Summary: "Implemented the task", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
+	refused := accepted
+	refused.AfterReceipt = uuid.NewString()
+	for _, sent := range []struct {
+		kind       string
+		submission report.Submission
+		status     int
+	}{{"receipt", accepted, http.StatusOK}, {"refusal", refused, http.StatusConflict}} {
+		t.Run(sent.kind, func(t *testing.T) { rig.shareTheDigest(t, sent.kind, sent.submission, sent.status) })
+	}
+}
+
+func (rig reportAnswers) shareTheDigest(t *testing.T, kind string, submission report.Submission, status int) {
+	ctx, pool := t.Context(), rig.Database.Pool
+	savedLater := submission
+	savedLater.SavedAt = json.RawMessage(`"2027-01-01T11:00:00Z"`)
+	routed := uuid.NewString()
+	first := apitest.WantStatus(t, "this build answers the report with a "+kind, rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, submission, routed)), status)
+	var digest, reply []byte
+	if err := pool.QueryRow(ctx, `select key_owner, request_digest, submission_digest, original_reply from workflow_run_report_answers where request_key = $1`, routed).
+		Scan(&rig.owner, &rig.digest, &digest, &reply); err != nil || len(digest) != 32 {
+		t.Fatalf("this build kept the %s with the digest %x: %v", kind, digest, err)
+	}
+	want := apitest.DecodeBody[struct {
+		ID, Code, Error string
+	}](t, first)
+	refusal := workflowstore.ReportRefusal{Status: status, Code: want.Code, Reason: want.Error}
+
+	withDigest, without := rig.claim(t, uuid.NewString()), rig.claim(t, uuid.NewString())
+	var err error
+	if kind == "receipt" {
+		_, err = pool.Exec(ctx, digestKeepOfAReceipt, withDigest.Owner, withDigest.Key, withDigest.Attempt, rig.Bound.Token, want.ID, reply, withDigest.CreatedAt, digest)
+		if err == nil {
+			err = rig.olderKeepsAReceipt(t, without, want.ID, reply)
+		}
+	} else {
+		_, err = pool.Exec(ctx, digestKeepOfARefusal, withDigest.Owner, withDigest.Key, withDigest.Attempt, rig.Issue.Key, rig.Attempt, 1, rig.Bound.Token,
+			refusal.Status, refusal.Code, refusal.Reason, withDigest.CreatedAt, digest)
+		if err == nil {
+			err = rig.olderKeepsARefusal(t, without, refusal)
+		}
+	}
+	if err != nil {
+		t.Fatalf("the builds before this one keep the %s: %v", kind, err)
+	}
+	rig.sweep(t)
+
+	for what, key := range map[string]string{"this build": routed, "the build before": withDigest.Key} {
+		var code, receipt string
+		var kept []byte
+		var pending bool
+		if err := pool.QueryRow(ctx, digestReadOfAnAnswer, rig.owner, key).Scan(&code, &receipt, &kept, &pending); err != nil ||
+			code != want.Code || receipt != want.ID || !bytes.Equal(kept, digest) || pending {
+			t.Errorf("the build before reads the %s of %s as the code %q, the receipt %q and the digest %x: %v", kind, what, code, receipt, kept, err)
+		}
+		rig.requireRepeat(t, "the "+kind+" of "+what, submission, key, first)
+		rig.requireRepeat(t, "the "+kind+" of "+what+" for a later saved_at", savedLater, key, first)
+	}
+	rig.requireRepeat(t, "the "+kind+" without a digest", submission, without.Key, first)
+	apitest.RequireRefused(t, rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, savedLater, without.Key)), http.StatusUnprocessableEntity, "KEY_REUSED")
 }
 
 func TestEachReportKeepsItsAnswerWithoutTheOldNames(t *testing.T) {

@@ -182,11 +182,17 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 
 func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, stepType, standing string }{
-		{"testing", "testing", model.PassStandsYes},
-		{"active testing", "testing", model.PassStandsYes},
-		{"implementation", "implementation", model.PassStandsNo},
-		{"review", "review", model.PassStandsYes},
+	for _, row := range []struct {
+		name, stepType, standing string
+		active                   bool
+		startedBy                string
+	}{
+		{name: "testing", stepType: "testing", standing: model.PassStandsYes},
+		{name: "active testing", stepType: "testing", standing: model.PassStandsYes, active: true},
+		{name: "active testing that an import carried on from another session", stepType: "testing", standing: model.PassStandsNo,
+			active: true, startedBy: "ses-started-the-run"},
+		{name: "implementation", stepType: "implementation", standing: model.PassStandsNo},
+		{name: "review", stepType: "review", standing: model.PassStandsYes},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,13 +216,16 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 				"actor": daemon, "generation": 1, "task": "default", "step": 2, "kind": "step",
 				"role": role, "type": row.stepType, "agent": agent, "started_at": apitest.StepStart,
 			}
-			active := row.name == "active testing"
-			if !active {
+			if !row.active {
 				step["session"] = session
 			}
 			run := apitest.PutStepOK(t, handler, issue.Key, id, step)
-			if run.Type != row.stepType || active && run.Session != "" || !active && run.Session != session {
+			if run.Type != row.stepType || row.active && run.Session != "" || !row.active && run.Session != session {
 				t.Fatalf("wrong identity for %s step to test: %+v", row.name, run)
+			}
+			if row.startedBy != "" {
+				apitest.SeedTaskRun(t, database, apitest.TaskRun{ID: id, Issue: issue.Key, TaskKey: "default/default", Role: role, Type: row.stepType,
+					Started: apitest.StepStart, Starts: []apitest.TaskRunStart{{Session: row.startedBy, Agent: agent, Place: report.Placement{Repository: repo}}}})
 			}
 			testserver.PublishRoleHolderSessionSet(t, handler, issue.Key, []legionkit.IssueRoleHolderSetEntryForTest{
 				{Role: role, Session: session, Claim: agent, WorksStep: true},
@@ -242,7 +251,7 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 			if read, gate := result.PassStands.Answer, gate.Checks[0].PassStands.Answer; read != row.standing || gate != row.standing {
 				t.Errorf("%s held by the %s step: results=%s gate=%s; want %s", role, row.stepType, read, gate, row.standing)
 			}
-			if active {
+			if row.active && row.startedBy == "" {
 				apitest.PutStepOK(t, handler, issue.Key, id, apitest.WithFields(step, map[string]any{
 					"session": session, "result": "passed", "ended_at": apitest.StepEnd,
 				}))

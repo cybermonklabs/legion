@@ -160,10 +160,13 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		if first, ok := byGeneration[step.Generation]; step.Generation != 0 && (!ok || startedAt.Before(first)) {
 			byGeneration[step.Generation] = startedAt
 		}
-		if step.Kind == workflowstore.StepKindMerge && step.PullRequest != nil {
+		pull := step.PullRequest
+		if pull == nil && len(step.PullRequests) > 0 {
+			pull = &step.PullRequests[len(step.PullRequests)-1]
+		}
+		if step.Kind == workflowstore.StepKindMerge && pull != nil {
 			merges = append(merges, issueBlockerMerge{
-				Generation: step.Generation, Task: step.Task, Repo: step.PullRequest.Repo,
-				Number: step.PullRequest.Number, StartedAt: startedAt,
+				Generation: step.Generation, Task: step.Task, Repo: pull.Repo, Number: pull.Number, StartedAt: startedAt,
 			})
 		}
 	}

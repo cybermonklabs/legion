@@ -71,14 +71,15 @@ type RunLaunch struct {
 	EndResult               string
 	ReadinessRevision       int64
 	DefaultHead             string
+	WorkerKey               *string `json:"-" dispatch:"private"`
 }
 
-const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`
+const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports, worker_key_thumbprint`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
 	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired,
-		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.Placement)
+		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.WorkerKey, &launch.Placement)
 	return launch, err
 }
 
@@ -123,11 +124,12 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 func AttemptStarted(issue, id string) string {
 	return `exists (
 		select from workflow_run_launches started
-		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and ` + launchStarted("started") + `
+		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and ` + LaunchStarted("started") + `
 	)`
 }
 
-func launchStarted(launch string) string { return launch + `.session <> ''` }
+// LaunchStarted is the SQL condition that a session took up launch, a row of workflow_run_launches.
+func LaunchStarted(launch string) string { return launch + `.session <> ''` }
 
 // RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
 // that no session started and for a run that no attempt holds.
