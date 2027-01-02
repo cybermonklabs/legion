@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  With the answer card turned on in the command bar, the short answer stands in a bordered card whose foot says how many items Dispatch gave the model to read. The `end` frame of `GET /api/v2/going-requests/{id}/stream` carries that number as `given`, left out when the run gave the model no item; `items` still counts only the items the answer links. With the box empty, the command bar's Recent list shows the five items read last instead of eight.
+time: 2027-01-02T01:59:53Z
+custom:
+  Issue: INFRA-1588

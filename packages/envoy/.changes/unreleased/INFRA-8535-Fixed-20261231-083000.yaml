@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After a restore of the role service's stores, each holder that runs is told within a minute that messages can be missing. Before, a holder with no waiting message heard of it at its next read alone.
+time: 2026-12-31T08:30:00Z
+custom:
+  Issue: INFRA-8535
