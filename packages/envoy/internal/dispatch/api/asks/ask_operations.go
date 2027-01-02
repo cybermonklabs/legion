@@ -22,6 +22,7 @@ func AskOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(askops.List, handle.list, routing.Hooks{}),
 		routing.Bind(askops.Read, handle.read, routing.Hooks{ID: handle.wholeID}),
 		routing.Bind(askops.Change, handle.change, routing.Hooks{ID: handle.wholeID, Project: handle.project}),
+		routing.Bind(askops.Create, handle.create, routing.Hooks{AuthorizeStoredSuccess: handle.keptFor}),
 	}
 }
 

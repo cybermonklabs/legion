@@ -57,7 +57,7 @@ type Kit interface {
 	// ChargeActing does both for a session that the caller's person acts through, once MayNameSession
 	// has let them name it.
 	ChargeActing(r *http.Request, session string) error
-	UnderReader(r *http.Request) (model.Actor, error)
+	UnderReader(ctx context.Context, caller model.Actor) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// MayFollow refuses a new follower of the ask that the path names, which what its limited writer says there does not reach.
@@ -81,10 +81,10 @@ type Kit interface {
 	Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event)
 	// Trees reads the display trees of an answer, or none where wanted is false.
 	Trees(ctx context.Context, wanted bool) *texttrees.Reader
-	// Offer starts the search for what is related to a question that the caller is about to ask. offered
+	// Offer starts the search for what is related to a question that caller is about to ask. offered
 	// suggests it for the ask, which was stored at the time committed. end stops a search that nobody
 	// waits for.
-	Offer(r *http.Request, question string) (offered func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions, end func())
+	Offer(ctx context.Context, caller model.Actor, question string) (offered func(ask asks.Ask, committed time.Time) *displaymodel.Suggestions, end func())
 
 	// RewriteModel is the model that a request rewords an ask with, and false where the deployment
 	// has none.

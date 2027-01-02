@@ -17,6 +17,10 @@ var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
 	"GET /api/v2/related-check-stats",
 	"POST /api/v2/answers",
 	"POST /api/v2/answers: a review that nobody asked for",
+	"POST /api/v2/asks: a dry run on a document",
+	"POST /api/v2/asks: a dry run on an issue",
+	"POST /api/v2/asks: on a document",
+	"POST /api/v2/asks: on an issue",
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{

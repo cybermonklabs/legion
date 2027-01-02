@@ -37,6 +37,7 @@ var termsOwnerRoutes = []string{
 	"POST /api/v1/artifacts/{id}/asks",
 	"POST /api/v2/issues/{key}/asks",
 	"POST /api/v2/artifacts/{id}/asks",
+	"POST /api/v2/asks",
 	"POST /api/v1/artifacts/{id}/edits",
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits",
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits",

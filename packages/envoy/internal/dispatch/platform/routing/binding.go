@@ -2,6 +2,7 @@ package routing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -111,7 +112,8 @@ func LeaveOut(ctx context.Context, members ...string) {
 // check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
 // Principal is the verified principal that a browser's sign-in names for person: served is false where
 // the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
-// context or one made from it: the viewer the sight gate read, where it read one.
+// context or one made from it: the viewer the sight gate read, where it read one. StillResolves asks again,
+// for a handler that waited, whether the request's credential stands.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
 	From      func(supplied any) (any, error)
@@ -119,6 +121,8 @@ type Callers struct {
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+
+	StillResolves func(ctx context.Context) error
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
@@ -154,12 +158,21 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing,
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and not at all where it names none. The second runs before the key is
+// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing,
 // but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
 // AuthorizeStoredSuccess, and is refused where that is nil.
+//
+// KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
+// did not store. A write whose run is over, or is another person's, is answered from that decision.
+//
+// BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
+// no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
+// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
+// request. digest is the server's digest of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
@@ -167,8 +180,11 @@ type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
+	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 }
 
@@ -544,6 +560,28 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
+// answerTypesAt are the types of the JSON that op states for status: O's own first where status is that of
+// op's success, and O's own alone where op states none.
+func (op Operation[I, O]) answerTypesAt(status int) ([]reflect.Type, error) {
+	own, err := answerType(reflect.TypeFor[O]())
+	if err != nil {
+		return nil, err
+	}
+	var types []reflect.Type
+	if status == cmp.Or(op.Huma.DefaultStatus, http.StatusOK) {
+		types = append(types, own)
+	}
+	for _, also := range op.Answers.Also {
+		if also.Status == status && also.Body != nil {
+			types = append(types, reflect.TypeOf(also.Body))
+		}
+	}
+	if types == nil {
+		types = append(types, own)
+	}
+	return types, nil
+}
+
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
 // each frame through the Huma context's BodyWriter.
 type Stream = huma.StreamResponse
@@ -564,8 +602,9 @@ type Answer[O any] struct {
 // Decode decodes one answer of op: a refusal (status 400 and above) as a *Problem error; a JSON
 // answer into O's Body, refusing a member that Body's type lacks, but for the recipients of a
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
-// content type; a stream into its frames, each ending at a blank line. An answer 204 or 304 has no
-// body, and the output's stays empty.
+// content type; a Body that is an any into the first of the forms that op states for the status that has
+// every member of the answer, and where none has, Call alone reads the first form; a stream into its
+// frames, each ending at a blank line. An answer 204 or 304 has no body, and the output's stays empty.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	return op.decode(status, header, body, true)
 }
@@ -588,7 +627,7 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	decodeInto := func(into any) error {
+	decodeInto := func(into any, strict bool) error {
 		stated := body
 		if op.Huma.Method != http.MethodGet {
 			stated, answer.WriteRecipients = splitRecipients(body)
@@ -602,12 +641,24 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	decodeFirst := func(types []reflect.Type, strict bool) (reflect.Value, error) {
+		var refusals []error
+		for _, typ := range types {
+			decoded := reflect.New(typ)
+			err := decodeInto(decoded.Interface(), strict)
+			if err == nil {
+				return decoded.Elem(), nil
+			}
+			refusals = append(refusals, err)
+		}
+		return reflect.Value{}, errors.Join(refusals...)
+	}
 	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
 	case both && media != EventStreamType:
-		if err := decodeInto(either.json()); err != nil {
+		if err := decodeInto(either.json(), strict); err != nil {
 			return answer, err
 		}
 	case bodyField.Kind() == reflect.Func:
@@ -615,7 +666,7 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		typ, err := answerType(value.Type())
+		types, err := op.answerTypesAt(status)
 		if err != nil {
 			return answer, err
 		}
@@ -623,13 +674,16 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 			bodyField.Set(reflect.ValueOf(body))
 			break
 		}
-		decoded := reflect.New(typ)
-		if err := decodeInto(decoded.Interface()); err != nil {
+		decoded, err := decodeFirst(types, true)
+		if err != nil && !strict {
+			decoded, err = decodeFirst(types[:1], false)
+		}
+		if err != nil {
 			return answer, err
 		}
-		bodyField.Set(decoded.Elem())
+		bodyField.Set(decoded)
 	default:
-		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
+		if err := decodeInto(bodyField.Addr().Interface(), strict); err != nil {
 			return answer, err
 		}
 	}
