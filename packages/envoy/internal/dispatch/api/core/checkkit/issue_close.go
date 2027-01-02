@@ -101,9 +101,9 @@ func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merg
 // after-merge subject merge (model.CommitAtBasis), or that a task slot of the issue names in
 // fixes_defect. The second holds a defect whose fix is planned: the plan can change the subject
 // merge, as a child's planned fix does for the merge of its parent that delivered it. checks are
-// the issue's checks as its verified close reads them (CheckDefectChecks). A failure recorded after
-// a verified close is RetainedCheckDefects' instead. named limits the answer to those results;
-// includeRetracted keeps retracted results.
+// the issue's checks as its verified close reads them (CheckDefectChecks). RetainedCheckDefects
+// handles failures after close. named limits the answer to those results; includeRetracted keeps
+// retracted results.
 func OpenCheckDefects(
 	ctx context.Context, q core.Queryer, issue string, checks []displaymodel.CheckBlock, named []string, includeRetracted bool,
 ) ([]core.CloseReasonDetail, error) {

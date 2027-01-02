@@ -171,12 +171,13 @@ const (
 )
 
 type IssueCloseMark struct {
-	Disposition string  `json:"disposition"`
-	RequestID   *string `json:"request_id"`
-	Actor       Actor   `json:"actor"`
-	FoldedInto  string  `json:"folded_into,omitempty"`
-	Reason      string  `json:"reason,omitempty"`
-	ExpectedSeq int64   `json:"expected_sequence,omitempty"`
+	Disposition              string  `json:"disposition"`
+	RequestID                *string `json:"request_id"`
+	Actor                    Actor   `json:"actor"`
+	FoldedInto               string  `json:"folded_into,omitempty"`
+	Reason                   string  `json:"reason,omitempty"`
+	ExpectedSeq              int64   `json:"expected_sequence,omitempty"`
+	ProductionResultsPending bool    `json:"production_results_pending,omitempty" dispatch:"private"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

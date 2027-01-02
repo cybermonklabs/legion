@@ -1644,6 +1644,9 @@ _BROWSER_BUILT_RUNFILES = _CHROMIUM_NETLINK_RUNFILE | {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
+_PERSONAL_DONE_SPEC = "e2e/close-withdraws-asks.e2e.ts"
+_PERSONAL_DONE_DAEMON = "//packages/daemon/internal/daemon:rig_binary"
+
 _UTF8_LOCALE = {
     "LANG": "C.UTF-8",
     "LC_ALL": "C.UTF-8",
@@ -1749,12 +1752,16 @@ bun_test(
             ["e2e/shard-weights.json"] if group["split"] else []
         ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
+        ) + (
+            [_PERSONAL_DONE_DAEMON] if _PERSONAL_DONE_SPEC in group["specs"] else []
         ),
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
         } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}) | (
             {"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"} if "e2e/task-comment-drawing.e2e.ts" in group["specs"] else {}
+        ) | (
+            {"BUN_RUNNER_RUNFILE_ONLY_PERSONAL_DONE_DAEMON": "$(rlocationpath %s)" % _PERSONAL_DONE_DAEMON} if _PERSONAL_DONE_SPEC in group["specs"] else {}
         ),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",

@@ -33,6 +33,30 @@ const currentDeploysOfRepository = `select ` + deployColumns + ` from deploys
 	order by program, deployed_at desc, id desc)
 	order by program`
 
+// PreviousProductionDeploy first finds the intervening observation, then proves its order.
+// Skipping an unproved observation could use a pass from two builds back.
+// Route writes that did not move the pointer complete fan-out in the recording transaction.
+// Legacy writes may share that stamp; they are still ordered when every receipt was inserted later.
+func PreviousProductionDeploy(ctx context.Context, q store.Queryer, current model.Deploy) (model.Deploy, error) {
+	return scanCurrent(q.QueryRow(ctx, `select `+deployColumns+` from deploys d
+		where d.id = (
+			select prior.id from deploys prior
+			where prior.repo = $1 and prior.program = $2 and prior.id <> $4 and prior.deployed_at <= $3
+			order by prior.deployed_at desc, prior.id desc limit 1
+		)
+		and (
+			d.source = 'delivery_run' or d.order_outcome in ('current', 'superseded') or
+			((d.receipt_stored_at is null or d.receipt_stored_at <> d.recorded_at)
+				and (d.fanned_out_at is distinct from d.recorded_at or not exists (
+					select from deploys receipt where receipt.repo = d.repo and receipt.program = d.program
+						and receipt.receipt_stored_at is not null
+						and (receipt.id < d.id or receipt.receipt_stored_at <> receipt.recorded_at))))
+		)
+		and not exists (select from deploys tied where tied.repo = d.repo and tied.program = d.program
+			and tied.deployed_at = d.deployed_at and tied.id <> d.id)`,
+		current.Repo, current.Program, current.DeployedAt, current.ID))
+}
+
 // DeployPointerSwitched reports whether current is read from deploys.current and receipts are
 // admitted: the one switch an operator throws, for every server at once, after the current row of
 // every pair agrees with its greatest (deployed_at, id) (SwitchDeployPointer).

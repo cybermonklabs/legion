@@ -819,3 +819,678 @@ func TestARefusedCloseWaitsForItsOwnerWithoutHoldingOffDeploys(t *testing.T) {
 		})
 	}
 }
+
+const personalDoneDeployChecks = `:::check{#c-deploy-step when="after_merge" subject="production" program="dispatch" surface="cli" run="Read the deploy row written by the workflow." negative_control="Withhold the row."}
+The workflow wrote the row for this deploy.
+:::
+
+:::check{#c-real-live when="after_merge" subject="production" program="dispatch" surface="cli" run="Read the live program's result." negative_control="Use a result at the old deploy."}
+The live program answers at this deploy.
+:::
+
+:::check{#c-before when="before_merge"}
+The merged pull request's head passed.
+:::
+`
+
+func newPersonalDoneDeployRig(t *testing.T) (testserver.CloseRig, *apitest.AfterMergeGitHub) {
+	t.Helper()
+	return newPersonalDoneDeployRigForProgram(t, "dispatch")
+}
+
+func newPersonalDoneDeployRigForProgram(t *testing.T, program string) (testserver.CloseRig, *apitest.AfterMergeGitHub) {
+	t.Helper()
+	rig, github := testserver.NewAfterMergeCloseRig(t, "DONE")
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	rig.ApproveVerification(t, strings.ReplaceAll(personalDoneDeployChecks, `program="dispatch"`, `program="`+program+`"`))
+	rig.ProtectedMergeAt(t, 31, apitest.HeadCommit, apitest.AfterMergeM)
+	github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC1, apitest.AfterMergeC2)
+	github.Hold(apitest.AfterMergeM, apitest.AfterMergeC1, apitest.AfterMergeC2)
+	return rig, github
+}
+
+func recordPersonalDoneDeploy(t *testing.T, rig testserver.CloseRig, commit string, at time.Time) {
+	t.Helper()
+	recordPersonalDoneProgramDeploy(t, rig, "dispatch", commit, at)
+}
+
+func recordPersonalDoneProgramDeploy(t *testing.T, rig testserver.CloseRig, program, commit string, at time.Time) {
+	t.Helper()
+	_, wrote, err := delivery.RecordDeploy(t.Context(), rig.Database.Pool, events.NewBroker(), model.Deploy{
+		Repo: apitest.CloseRepo, Program: program, Commit: commit, DeployedAt: at,
+		RecordedBy: model.Actor{Kind: "system", ID: "fixture-deploy-workflow"},
+	})
+	if err != nil || !wrote {
+		t.Fatalf("record deploy %s: wrote=%t, err=%v", commit, wrote, err)
+	}
+}
+
+func patchPersonalDone(t *testing.T, rig testserver.CloseRig, caller testserver.TourCaller) *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.Serve(personalDoneRequest(t, rig, caller))
+}
+
+func personalDoneRequest(t *testing.T, rig testserver.CloseRig, caller testserver.TourCaller) *http.Request {
+	t.Helper()
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+		Method: http.MethodPatch, Pattern: "/api/v1/issues/" + rig.Issue,
+	}})
+	return rig.Request(t, route, testserver.TourRequest{As: caller, Body: map[string]any{"status": "done"}}, "")
+}
+
+func requirePersonalDoneStanding(t *testing.T, rig testserver.CloseRig, check, commit, answer, reason string) {
+	t.Helper()
+	standing := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue), check).PassStands
+	if standing.Answer != answer || standing.Reason != reason || standing.Deploy == nil || standing.Deploy.Commit != commit {
+		t.Fatalf("%s stands %+v at deploy %+v; want %s/%s on %s", check, standing, standing.Deploy, answer, reason, commit)
+	}
+}
+
+func requireOrdinaryPersonalDone(t *testing.T, rig testserver.CloseRig, response *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.WantStatus(t, "the signed-in person records ordinary Done", response, http.StatusOK)
+	state := rig.CloseState(t, testserver.TourPerson("alice"))
+	if rig.Status(t) != "done" || state.Disposition == nil || *state.Disposition != "ordinary" || state.CloseRequestID != nil {
+		t.Fatalf("expected ordinary Done with no close request; status=%s state=%+v", rig.Status(t), state)
+	}
+	if closed := rig.Events(t, "issue.closed"); closed != 1 {
+		t.Fatalf("got %d issue.closed events; want one", closed)
+	}
+	mark := rig.ClosedMark(t)
+	if mark == nil || mark.Disposition != "ordinary" || mark.RequestID != nil || mark.Actor.Kind != "user" ||
+		mark.Actor.ID != "alice" || !mark.Actor.Proven {
+		t.Fatalf("issue.closed has mark %+v; want ordinary Done by proven user alice without a request", mark)
+	}
+}
+
+func TestAPersonCanRecordOrdinaryDoneWhileBothNewDeployResultsAreMissing(t *testing.T) {
+	t.Parallel()
+	rig, _ := newPersonalDoneDeployRig(t)
+	at := apitest.DatabaseClock(t, rig.Database)
+	passPersonalDoneBeforeMerge(t, rig)
+	recordPersonalDoneDeploy(t, rig, apitest.AfterMergeC1, at.Add(-time.Minute))
+	for _, check := range []string{"c-deploy-step", "c-real-live"} {
+		testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.AfterMergeC1)
+		requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC1, "yes", "")
+	}
+	recordPersonalDoneDeploy(t, rig, apitest.AfterMergeC2, apitest.DatabaseClock(t, rig.Database))
+	for _, check := range []string{"c-deploy-step", "c-real-live"} {
+		requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC2, "unknown", "no_result_from_deploy")
+	}
+	path := "/api/v1/issues/" + rig.Issue + "/results"
+	before := apitest.WantStatus(t, "read results before Done",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.String()
+	revision := rig.Revision(t)
+	requireOrdinaryPersonalDone(t, rig, patchPersonalDone(t, rig, testserver.TourPerson("alice")))
+	history := apitest.WantStatus(t, "read issue history after Done", apitest.DispatchRequest(t, rig.Handler,
+		http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", rig.Issue, revision), nil, "alice"), http.StatusOK)
+	events := apitest.DecodeBody[[]struct {
+		Type    string                  `json:"type"`
+		Actor   model.Actor             `json:"actor"`
+		Payload model.IssueEventPayload `json:"payload"`
+	}](t, history)
+	if len(events) != 1 || events[0].Type != "issue.closed" || events[0].Actor.Kind != "user" ||
+		events[0].Actor.ID != "alice" || !events[0].Actor.Proven || !events[0].Payload.ClosedByPerson || events[0].Payload.Status != "done" {
+		t.Fatalf("the dashboard Done wrote unexpected issue history: %s", history.Body)
+	}
+	after := apitest.WantStatus(t, "read results after Done",
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.String()
+	if after != before {
+		t.Fatal("ordinary Done changed the result read")
+	}
+	if requests := rig.CloseRecords(t); requests != 0 {
+		t.Fatalf("ordinary Done stored %d close requests; want none", requests)
+	}
+}
+
+func passPersonalDoneBeforeMerge(t *testing.T, rig testserver.CloseRig) {
+	t.Helper()
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-before", "tester", "pass", apitest.HeadCommit)
+	rig.PassStands(t, "c-before", "yes")
+}
+
+func recordPersonalDonePrevious(t *testing.T, rig testserver.CloseRig, step, live string) {
+	t.Helper()
+	recordPersonalDoneDeploy(t, rig, apitest.AfterMergeC1, apitest.DatabaseClock(t, rig.Database))
+	for _, result := range []struct{ check, verdict string }{{"c-deploy-step", step}, {"c-real-live", live}} {
+		switch result.verdict {
+		case "pass":
+			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, result.check, "tester", "pass", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, result.check, apitest.AfterMergeC1, "yes", "")
+		case "fail":
+			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, result.check, "tester", "fail", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, result.check, apitest.AfterMergeC1, "no", "fail")
+		case "":
+			requirePersonalDoneStanding(t, rig, result.check, apitest.AfterMergeC1, "unknown", "no_result_from_deploy")
+		}
+	}
+}
+
+func recordPersonalDoneCurrent(t *testing.T, rig testserver.CloseRig) {
+	t.Helper()
+	recordPersonalDoneDeploy(t, rig, apitest.AfterMergeC2, apitest.DatabaseClock(t, rig.Database))
+	for _, check := range []string{"c-deploy-step", "c-real-live"} {
+		requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC2, "unknown", "no_result_from_deploy")
+	}
+}
+
+func newPendingPersonalDoneRig(t *testing.T) (testserver.CloseRig, *apitest.AfterMergeGitHub) {
+	t.Helper()
+	rig, github := newPersonalDoneDeployRig(t)
+	passPersonalDoneBeforeMerge(t, rig)
+	recordPersonalDonePrevious(t, rig, "pass", "pass")
+	recordPersonalDoneCurrent(t, rig)
+	return rig, github
+}
+
+func requirePersonalDoneOpen(t *testing.T, rig testserver.CloseRig) {
+	t.Helper()
+	state := rig.CloseState(t, testserver.TourPerson("alice"))
+	if rig.Status(t) != "triage" || state.State != "open" || state.Disposition != nil || state.CloseRequestID != nil {
+		t.Fatalf("the refused Done changed the issue: status=%s close=%+v", rig.Status(t), state)
+	}
+	if count := rig.Events(t, "issue.closed"); count != 0 {
+		t.Fatalf("the refused Done wrote %d issue.closed events; want none", count)
+	}
+}
+
+func TestPersonalDoneDuringADeployChecksEachProductionResult(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		previousStep, priorLive string
+		currentStep             string
+		wantDone                bool
+	}{
+		{"current pass and one valid pending result", "", "pass", "pass", true},
+		{"current failure and one valid pending result", "pass", "pass", "fail", false},
+		{"one missing result never passed", "pass", "", "", false},
+		{"one missing result failed on the preceding deploy", "pass", "fail", "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPersonalDoneDeployRig(t)
+			passPersonalDoneBeforeMerge(t, rig)
+			recordPersonalDonePrevious(t, rig, row.previousStep, row.priorLive)
+			recordPersonalDoneCurrent(t, rig)
+			if row.currentStep != "" {
+				testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-deploy-step", "tester", row.currentStep, apitest.AfterMergeC2)
+				if row.currentStep == "pass" {
+					requirePersonalDoneStanding(t, rig, "c-deploy-step", apitest.AfterMergeC2, "yes", "")
+				} else {
+					requirePersonalDoneStanding(t, rig, "c-deploy-step", apitest.AfterMergeC2, "no", "fail")
+				}
+			}
+			result := patchPersonalDone(t, rig, testserver.TourPerson("alice"))
+			if row.wantDone {
+				requireOrdinaryPersonalDone(t, rig, result)
+				requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC2, "unknown", "no_result_from_deploy")
+				return
+			}
+			if row.currentStep == "fail" {
+				apitest.RequireRefused(t, result, http.StatusConflict, apitest.CloseCheckNotPassing, "c-deploy-step (no, fail)")
+			} else {
+				testserver.WantCloseError(t, result, apicode.IssueChecksNotPassing)
+			}
+			requirePersonalDoneOpen(t, rig)
+		})
+	}
+}
+
+func TestPersonalDoneDoesNotSkipThePrecedingDeployOrCheckVersion(t *testing.T) {
+	t.Parallel()
+	t.Run("a successful intermediate deployment was recorded late", func(t *testing.T) {
+		t.Parallel()
+		rig, github := newPersonalDoneDeployRigForProgram(t, delivery.TimelineProgram)
+		passPersonalDoneBeforeMerge(t, rig)
+		github.Carry("main", apitest.IntegrationCommit, apitest.AfterMergeC2)
+		github.Hold(apitest.AfterMergeM, apitest.IntegrationCommit)
+		recordPersonalDoneProgramDeploy(t, rig, delivery.TimelineProgram, apitest.AfterMergeC1, apitest.DatabaseClock(t, rig.Database))
+		for _, check := range []string{"c-deploy-step", "c-real-live"} {
+			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC1, "yes", "")
+		}
+		intermediateAt := apitest.DatabaseClock(t, rig.Database)
+		recordPersonalDoneProgramDeploy(t, rig, delivery.TimelineProgram, apitest.AfterMergeC2, apitest.DatabaseClock(t, rig.Database))
+		apitest.SeedExec(t, rig.Database, "the successful intermediate timeline run reconciled after the latest deploy", `
+			insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at, fanned_out_at)
+			values ($1, 'delivery', $2, $3, 'delivery_run', 311, 1, '', $4, $3, now())`,
+			apitest.CloseRepo, apitest.IntegrationCommit, intermediateAt, delivery.DeployedEventActor)
+		for _, check := range []string{"c-deploy-step", "c-real-live"} {
+			requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC2, "unknown", "no_result_from_deploy")
+		}
+		testserver.WantCloseError(t, patchPersonalDone(t, rig, testserver.TourPerson("alice")), apicode.IssueChecksNotPassing)
+		requirePersonalDoneOpen(t, rig)
+	})
+	for _, row := range []struct {
+		name    string
+		prepare func(*testing.T, testserver.CloseRig, *apitest.AfterMergeGitHub)
+	}{
+		{"first deployment", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDoneCurrent(t, rig)
+		}},
+		{"only the deploy before the preceding one passed", func(t *testing.T, rig testserver.CloseRig, github *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "pass")
+			recordPersonalDoneCurrent(t, rig)
+			github.Carry("main", apitest.IntegrationCommit)
+			github.Hold(apitest.AfterMergeM, apitest.IntegrationCommit)
+			recordPersonalDoneDeploy(t, rig, apitest.IntegrationCommit, apitest.DatabaseClock(t, rig.Database))
+			for _, check := range []string{"c-deploy-step", "c-real-live"} {
+				requirePersonalDoneStanding(t, rig, check, apitest.IntegrationCommit, "unknown", "no_result_from_deploy")
+			}
+		}},
+		{"a prior-window pass named an undeployed build", func(t *testing.T, rig testserver.CloseRig, github *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "")
+			github.Hold(apitest.AfterMergeM, apitest.IntegrationCommit)
+			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "pass", apitest.IntegrationCommit)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "unknown", "no_result_from_deploy")
+			recordPersonalDoneCurrent(t, rig)
+		}},
+		{"an unlabelled preceding result has a different repository identity", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "")
+			id := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "pass", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "yes", "")
+			tag, err := rig.Database.Pool.Exec(t.Context(), `update check_results
+				set commit_repo = null, commit_repository_id = $2 where id = $1`,
+				id, apitest.TestRepositoryIDOf(apitest.InclusionRepo))
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the prior result's original repository identity: %d rows, %v", tag.RowsAffected(), err)
+			}
+			recordPersonalDoneCurrent(t, rig)
+		}},
+		{"a pass on the preceding build was retracted", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "")
+			id := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "pass", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "yes", "")
+			apitest.WantStatus(t, "the tester retracts the preceding pass", apitest.RetractAsSession(t, rig.Handler,
+				id, "ses-tester", "The result was recorded against the wrong installation."), http.StatusCreated)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "unknown", "no_result_from_deploy")
+			if pass := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, rig.Issue), "c-real-live", id); pass.Retracted == nil {
+				t.Fatalf("the retracted pass is still reported as unretracted: %+v", pass)
+			}
+			recordPersonalDoneCurrent(t, rig)
+		}},
+		{"a later failure replaced standing of a preceding pass", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "pass")
+			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC1)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "no", "fail")
+			recordPersonalDoneCurrent(t, rig)
+		}},
+		{"one preceding pass was for older approved check text", func(t *testing.T, rig testserver.CloseRig, _ *apitest.AfterMergeGitHub) {
+			recordPersonalDonePrevious(t, rig, "pass", "pass")
+			verification := apitest.ReadResults(t, rig.Handler, rig.Issue).VerificationArtifactID
+			apitest.ReviseDocument(t, rig.Handler, verification, "The live program answers at this deploy.",
+				"The live program reports the version written by the workflow.", 2)
+			apitest.ApproveVersion(t, rig.Handler, verification, "alice", 2)
+			requirePersonalDoneStanding(t, rig, "c-deploy-step", apitest.AfterMergeC1, "yes", "")
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC1, "unknown", "no_result_from_deploy")
+			recordPersonalDoneCurrent(t, rig)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, github := newPersonalDoneDeployRig(t)
+			passPersonalDoneBeforeMerge(t, rig)
+			row.prepare(t, rig, github)
+			testserver.WantCloseError(t, patchPersonalDone(t, rig, testserver.TourPerson("alice")), apicode.IssueChecksNotPassing)
+			requirePersonalDoneOpen(t, rig)
+		})
+	}
+}
+
+func TestPersonalDoneDuringADeployRefusesAProvenPersonScopedSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		currentPasses bool
+	}{
+		{"both fresh results absent", false},
+		{"the same caller can close after both fresh passes", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPendingPersonalDoneRig(t)
+			caller := testserver.NewBrokerCaller(t)
+			const token = "the-persons-session-token"
+			rig.BrokerSays(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+			who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
+			identity := apitest.DecodeBody[apitest.MeAnswer](t, apitest.WantStatus(t, "read the bearer session identity", who, http.StatusOK))
+			if identity.Session == nil || *identity.Session != apitest.BrokerTestSession ||
+				identity.Person == nil || *identity.Person != "alice" || identity.ProjectScope == nil || *identity.ProjectScope != "person" {
+				t.Fatalf("broker admitted %+v, want a proven session with alice's person scope", identity)
+			}
+			if row.currentPasses {
+				for _, check := range []string{"c-deploy-step", "c-real-live"} {
+					testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", apitest.AfterMergeC2)
+					requirePersonalDoneStanding(t, rig, check, apitest.AfterMergeC2, "yes", "")
+				}
+			}
+			person := testserver.TourPerson("alice")
+			revision := rig.Revision(t)
+			var before string
+			results := func() string {
+				t.Helper()
+				read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/results", nil, "alice")
+				return apitest.WantStatus(t, "read the person's current results", read, http.StatusOK).Body.String()
+			}
+			if !row.currentPasses {
+				before = results()
+			}
+			response := patchPersonalDone(t, rig, testserver.TourCaller{Token: token, Broker: caller})
+			if !row.currentPasses {
+				testserver.WantCloseError(t, response, apicode.IssueChecksNotPassing)
+				requirePersonalDoneOpen(t, rig)
+				if got := rig.Revision(t); got != revision || results() != before {
+					t.Fatalf("the refused session changed revision or results: revision %d -> %d", revision, got)
+				}
+				history := apitest.ReadFeed(t, rig.Handler, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", rig.Issue, revision))
+				if len(history) != 0 || rig.CloseRecords(t) != 0 {
+					t.Fatalf("the refused session changed issue history or created a close request: %+v", history)
+				}
+				requireOrdinaryPersonalDone(t, rig, patchPersonalDone(t, rig, person))
+				if results() != before {
+					t.Fatal("the person closed the same issue but changed its result evidence")
+				}
+				return
+			}
+			apitest.WantStatus(t, "the same person-scoped session records Done after both passes", response, http.StatusOK)
+			mark := rig.ClosedMark(t)
+			if mark == nil || mark.Disposition != "ordinary" || mark.RequestID != nil || mark.Actor.Owner == nil || *mark.Actor.Owner != "alice" {
+				t.Fatalf("expected the person's session to write ordinary Done, got %+v", mark)
+			}
+			apitest.RequireSessionProven(t, "the ordinary close actor", mark.Actor, true)
+		})
+	}
+}
+
+func TestVerifiedCloseStillWaitsForEachResultDuringAPersonalDoneWindow(t *testing.T) {
+	t.Parallel()
+	rig, _ := newPendingPersonalDoneRig(t)
+	person := testserver.TourPerson("alice")
+	testserver.WantCloseRefused(t, rig.Close(t, person, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "c-deploy-step", "c-real-live")
+	requirePersonalDoneOpen(t, rig)
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-deploy-step", "tester", "pass", apitest.AfterMergeC2)
+	refusal := testserver.WantCloseRefused(t, rig.Close(t, person, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "c-real-live")
+	if strings.Contains(refusal.Reason, "c-deploy-step") {
+		t.Fatalf("the verified close still reports the passing check: %s", refusal.Reason)
+	}
+	requirePersonalDoneOpen(t, rig)
+	testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "pass", apitest.AfterMergeC2)
+	request := uuid.NewString()
+	testserver.WantClosed(t, rig.Close(t, person, request, rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	mark := rig.ClosedMark(t)
+	if mark == nil || mark.Disposition != "verified" || mark.RequestID == nil || *mark.RequestID != request {
+		t.Fatalf("explicit Close with current passes recorded %+v, want verified with request %s", mark, request)
+	}
+}
+
+func TestPersonalDoneDoesNotExposeAnEligiblePrivateIssue(t *testing.T) {
+	t.Parallel()
+	rig, _ := newPendingPersonalDoneRig(t)
+	testserver.SeedMember(t, rig.Database, rig.Served.Deps, apitest.UnlistedPerson, "full", "")
+	apitest.SeedExec(t, rig.Database, "make the otherwise eligible project private",
+		`update projects set owner = 'alice', visibility = 'private' where key = $1`, rig.Project)
+	apitest.WantStatus(t, "the other person is signed in", apitest.DispatchRequest(t, rig.Handler,
+		http.MethodGet, "/api/v1/whoami", nil, apitest.UnlistedPerson), http.StatusOK)
+	apitest.WantStatus(t, "the eligible private issue remains hidden", patchPersonalDone(t, rig,
+		testserver.TourPerson(apitest.UnlistedPerson)), http.StatusNotFound)
+	requirePersonalDoneOpen(t, rig)
+	requireOrdinaryPersonalDone(t, rig, patchPersonalDone(t, rig, testserver.TourPerson("alice")))
+}
+
+func TestPersonalDoneDuringADeployWaitsForOtherBlockers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		rule  apicode.Code
+		block func(*testing.T, testserver.CloseRig) string
+	}{
+		{"an open child", apicode.CloseChildOpen, func(t *testing.T, rig testserver.CloseRig) string {
+			return apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "An outstanding child.\n").Key
+		}},
+		{"an open pull request", apicode.ClosePullRequestOpen, func(t *testing.T, rig testserver.CloseRig) string {
+			apitest.WriteHead(t, rig.Database, apitest.CloseRepo, 32, apitest.StrayCommit, "open", rig.Issue)
+			return apitest.CloseRepo + "#32"
+		}},
+		{"an unanswered ask", apicode.CloseAskOpen, func(t *testing.T, rig testserver.CloseRig) string {
+			return apitest.CreateIssueAsk(t, rig.Handler, rig.Issue, "What should the next deploy contain?")
+		}},
+		{"an undelivered task", apicode.CloseDeliveryMissing, func(t *testing.T, rig testserver.CloseRig) string {
+			apitest.WantStatus(t, "register a plan with work not delivered", rig.PutPlan(t, uuid.NewString(),
+				map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
+			return "work"
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPendingPersonalDoneRig(t)
+			key := row.block(t, rig)
+			close := rig.CloseState(t, testserver.TourPerson("alice"))
+			if !slices.ContainsFunc(close.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
+				return blocker.Rule == row.rule.Name() && slices.Contains(blocker.Keys, key)
+			}) {
+				t.Fatalf("the otherwise eligible issue has blockers %+v, want %s for %s", close.Blockers, row.rule.Name(), key)
+			}
+			apitest.WantStatus(t, "personal Done respects "+row.name, patchPersonalDone(t, rig, testserver.TourPerson("alice")), http.StatusConflict)
+			requirePersonalDoneOpen(t, rig)
+		})
+	}
+}
+
+func TestPersonalDoneDuringADeployDoesNotDeferAnUnrelatedRequiredCheck(t *testing.T) {
+	t.Parallel()
+	rig, _ := newPersonalDoneDeployRig(t)
+	recordPersonalDonePrevious(t, rig, "pass", "pass")
+	recordPersonalDoneCurrent(t, rig)
+	rig.PassStands(t, "c-before", "no")
+	apitest.RequireRefused(t, patchPersonalDone(t, rig, testserver.TourPerson("alice")),
+		http.StatusConflict, apitest.CloseCheckNotPassing, "c-before")
+	requirePersonalDoneOpen(t, rig)
+}
+
+func TestPersonalDoneDuringADeployNeedsReadableMergeCoverage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		why   string
+		code  apicode.Code
+		block func(*apitest.AfterMergeGitHub)
+	}{
+		{"the deployment lacks the merge", "deploy_not_merged", apicode.IssueChecksNotPassing, func(github *apitest.AfterMergeGitHub) {}},
+		{"the deployment comparison is unreadable", "read_failed", apicode.IssueChecksUnreadable, func(github *apitest.AfterMergeGitHub) {
+			github.Fail(apitest.StrayCommit)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, github := newPersonalDoneDeployRig(t)
+			passPersonalDoneBeforeMerge(t, rig)
+			recordPersonalDonePrevious(t, rig, "pass", "pass")
+			row.block(github)
+			recordPersonalDoneDeploy(t, rig, apitest.StrayCommit, apitest.DatabaseClock(t, rig.Database))
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.StrayCommit, "unknown", row.why)
+			testserver.WantCloseError(t, patchPersonalDone(t, rig, testserver.TourPerson("alice")), row.code)
+			requirePersonalDoneOpen(t, rig)
+		})
+	}
+}
+
+func TestPersonalDoneDuringADeployKeepsTheEarlierFailureAndItsRepair(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		repaired bool
+	}{
+		{"unresolved failure", false},
+		{"the fix is delivered", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, github := newPersonalDoneDeployRig(t)
+			passPersonalDoneBeforeMerge(t, rig)
+			work := apitest.CloseTask("work", nil)
+			apitest.WantStatus(t, "register the work's plan", rig.PutPlan(t, uuid.NewString(),
+				map[string]any{"tasks": []any{work}}), http.StatusOK)
+			rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":31}`)
+			github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC0, apitest.AfterMergeC1, apitest.AfterMergeC2)
+			github.Hold(apitest.AfterMergeM, apitest.AfterMergeC0)
+			recordPersonalDoneDeploy(t, rig, apitest.AfterMergeC0, apitest.DatabaseClock(t, rig.Database))
+			failed := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC0)
+			requirePersonalDoneStanding(t, rig, "c-real-live", apitest.AfterMergeC0, "no", "fail")
+			fix := apitest.CloseTask("fix", map[string]any{"fixes_defect": failed, "merges": row.repaired})
+			apitest.WantStatus(t, "register the fix for the recorded check failure", rig.PutPlan(t, uuid.NewString(),
+				map[string]any{"tasks": []any{work, fix}}), http.StatusOK)
+			if row.repaired {
+				rig.ProtectedMergeAt(t, 32, anotherCloseHead, apitest.MergeCommit)
+				rig.SeedAttemptAt(t, "fix", uuid.NewString(), uuid.NewString(),
+					`{"repository":"`+apitest.CloseRepo+`","number":32}`, anotherCloseHead)
+				github.Carry("main", apitest.MergeCommit, apitest.AfterMergeC1, apitest.AfterMergeC2)
+				github.Hold(apitest.MergeCommit, apitest.AfterMergeC1, apitest.AfterMergeC2)
+				testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-before", "tester", "pass", anotherCloseHead)
+			}
+			recordPersonalDonePrevious(t, rig, "pass", "pass")
+			recordPersonalDoneCurrent(t, rig)
+			state := rig.CloseState(t, testserver.TourPerson("alice"))
+			defectOpen := slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
+				return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Contains(blocker.Keys, failed)
+			})
+			if defectOpen == row.repaired {
+				t.Fatalf("the old failure is reported open=%t after repaired=%t; blockers=%+v", defectOpen, row.repaired, state.Blockers)
+			}
+			response := patchPersonalDone(t, rig, testserver.TourPerson("alice"))
+			if row.repaired {
+				requireOrdinaryPersonalDone(t, rig, response)
+			} else {
+				apitest.WantStatus(t, "personal Done refuses the unresolved defect", response, http.StatusConflict)
+				requirePersonalDoneOpen(t, rig)
+			}
+			read := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, rig.Issue), "c-real-live", failed)
+			if read.Verdict != "fail" || read.CommitSHA != apitest.AfterMergeC0 || read.Retracted != nil {
+				t.Fatalf("the earlier failing result did not survive the attempted close: %+v", read)
+			}
+			var linked bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select exists(
+				select from workflow_task_slots where issue_key = $1 and task_id = 'fix' and fixes_defect = $2
+			)`, rig.Issue, failed).Scan(&linked); err != nil || !linked {
+				t.Fatalf("the plan no longer links the fix to prior result %s: linked=%t, err=%v", failed, linked, err)
+			}
+		})
+	}
+}
+
+func TestPersonalDoneDuringADeployRechecksBeforeCommitting(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		request func(*testing.T, testserver.CloseRig) *http.Request
+		commit  string
+		answer  string
+		reason  string
+	}{
+		{"a newer deploy loses merge coverage", func(t *testing.T, _ testserver.CloseRig) *http.Request {
+			return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/deploys",
+				apitest.DeployBody("dispatch", apitest.StrayCommit), "alice")
+		}, apitest.StrayCommit, "unknown", "deploy_not_merged"},
+		{"a failure is recorded on the current deploy", func(t *testing.T, rig testserver.CloseRig) *http.Request {
+			body := apitest.ResultBody("c-real-live", "fail", apitest.AfterMergeC2, map[string]any{"failed": 1})
+			body["actor"] = map[string]any{"kind": "session", "id": "ses-tester"}
+			return apitest.NewAgentRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/results", body, "agent-token")
+		}, apitest.AfterMergeC2, "no", "fail"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPendingPersonalDoneRig(t)
+			read, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			t.Cleanup(release)
+			var held atomic.Bool
+			rig.Served.Hooks.AfterCloseSettlement = func(_ context.Context, key string) {
+				if key == rig.Issue && held.CompareAndSwap(false, true) {
+					close(read)
+					<-resume
+				}
+			}
+			response := apitest.StartResultRequest(rig.Handler, personalDoneRequest(t, rig, testserver.TourPerson("alice")))
+			select {
+			case <-read:
+			case early := <-response:
+				t.Fatalf("personal Done answered before settling its sampled checks: %d %s", early.Code, early.Body)
+			case <-testwait.Context(t).Done():
+				t.Fatal("personal Done did not settle after sampling its checks")
+			}
+			written := rig.Serve(row.request(t, rig))
+			apitest.WantStatus(t, row.name, written, http.StatusCreated)
+			requirePersonalDoneStanding(t, rig, "c-real-live", row.commit, row.answer, row.reason)
+			release()
+			apitest.RequireRefused(t, testwait.Receive(t, "the Done attempt after competing write", response),
+				http.StatusConflict, apitest.CloseCheckNotPassing, fmt.Sprintf("c-real-live (%s, %s)", row.answer, row.reason))
+			requirePersonalDoneOpen(t, rig)
+		})
+		t.Run("Done commits before "+row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newPendingPersonalDoneRig(t)
+			atCommit, resume := make(chan uint32, 1), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			ctx := store.WithBeforeCommit(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				var pid uint32
+				var closed bool
+				err := tx.QueryRow(ctx, `select pg_backend_pid(), exists (
+					select from issues where key = $1 and status = 'done')`, rig.Issue).Scan(&pid, &closed)
+				if err != nil || !closed {
+					return err
+				}
+				atCommit <- pid
+				<-resume
+				return nil
+			})
+			request := personalDoneRequest(t, rig, testserver.TourPerson("alice")).WithContext(ctx)
+			closed := apitest.StartResultRequest(rig.Handler, request)
+			var pid uint32
+			select {
+			case pid = <-atCommit:
+			case early := <-closed:
+				t.Fatalf("personal Done answered before its transaction held the issue: %d %s", early.Code, early.Body)
+			case <-testwait.Context(t).Done():
+				t.Fatal("personal Done did not reach its commit")
+			}
+			written := apitest.StartResultRequest(rig.Handler, row.request(t, rig))
+			testwait.Eventually(t, "the competing write waits for Done", func() bool {
+				select {
+				case early := <-written:
+					t.Fatalf("the competing write answered before Done committed: %d %s", early.Code, early.Body)
+				default:
+				}
+				if storetest.WritersInMemory(t, rig.Database.Pool) > 0 {
+					return true
+				}
+				var waiting bool
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (
+					select from pg_locks where not granted and $1 = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting
+			})
+			release()
+			requireOrdinaryPersonalDone(t, rig, testwait.Receive(t, "the committed Done", closed))
+			result := apitest.WantStatus(t, row.name, testwait.Receive(t, "the competing write after Done", written), http.StatusCreated)
+			requirePersonalDoneStanding(t, rig, "c-real-live", row.commit, row.answer, row.reason)
+			if rig.Status(t) != "done" || rig.Events(t, "issue.closed") != 1 || rig.CloseRecords(t) != 0 {
+				t.Fatal("the competing write changed the recorded ordinary Done")
+			}
+			if row.answer == "no" {
+				failure := apitest.DecodeBody[apitest.RecordedResult](t, result).Result
+				apitest.WantStatus(t, "the person explicitly starts the next change",
+					apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+						map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
+				plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{
+					apitest.CloseTask("repair", map[string]any{"fixes_defect": failure.ID}),
+				}})
+				kept := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "bind the retained production defect", plan, http.StatusOK))
+				if len(kept.Tasks) != 1 || kept.Tasks[0].FixesDefect != failure.ID || failure.ID == "" {
+					t.Fatalf("the plan did not keep the production defect %q: %+v", failure.ID, kept.Tasks)
+				}
+			}
+		})
+	}
+}

@@ -1,16 +1,32 @@
 /** @stack real close withdraws asks server-side, then reopen and version history are re-read */
+import { execFile } from "node:child_process";
+import { isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { Actor } from "@legion/contracts";
+import { newDpopKey } from "@legion/cipher-client/dpop";
+
+import type { Result } from "../web/src/api/paths";
 import {
+  baseUrl,
   createAsk,
   createIssue,
+  createIssueArtifact,
   createProject,
   editArtifact,
   getArtifact,
   getArtifactText,
   getArtifactVersion,
   getIssue,
+  getIssueEvents,
+  getIssueResults,
   patchIssue,
+  putProjectDefaultRepository,
+  recordCheckResult,
+  recordDeploy,
   requestApproval,
+  reviewArtifact,
+  setGatedSteps,
   withOpenedAsk,
 } from "./api";
 import {
@@ -20,9 +36,17 @@ import {
   pickVersion,
   reconnectedSockets,
 } from "./editor";
+import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
+import { seedFakeGithub } from "./fake-github-helpers";
+import { harnessPorts } from "./harness-ports";
+import { harnessSignIn } from "./harness-signin";
 import { inboxRow } from "./inbox-pane";
+import { databaseAddress, withDatabase } from "./pg-url";
+import { databaseUrl, sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
+import { verifiedPersonOf } from "./verified-identity";
 
 const asker = { actor: { id: "e2e-seed", kind: "session" } as Actor, as: "agent" as const };
 
@@ -208,6 +232,371 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     await page.context().close();
   }
 });
+
+const execFileAsync = promisify(execFile);
+
+async function runPersonalDoneDaemon(
+  binary: string,
+  stage: "prepare" | "replay" | "late",
+  issue: { key: string; project: string; repo: string; failure: string | undefined; late?: string }
+): Promise<void> {
+  const dispatch = databaseUrl();
+  const server = process.env.DISPATCH_E2E_SERVER_BIN;
+  if (
+    process.env.PLAYWRIGHT_BASE_URL ||
+    process.env.DATABASE_URL ||
+    !("path" in databaseAddress(dispatch)) ||
+    !isAbsolute(binary) ||
+    server === undefined ||
+    !isAbsolute(server)
+  ) {
+    throw new Error(
+      "Personal Done replay needs harness-owned PostgreSQL and absolute daemon test and Dispatch binaries"
+    );
+  }
+  const database = `personal_done_${issue.project.toLowerCase()}`;
+  const daemon = withDatabase(dispatch, database);
+  if (stage === "prepare") await sql(`CREATE DATABASE ${database}`);
+  const { stdout } = await execFileAsync(
+    binary,
+    ["-test.v", "-test.run=^TestPersonalDoneBrowserDaemon$", "-test.timeout=40s"],
+    {
+      env: {
+        ...process.env,
+        PERSONAL_DONE_STAGE: stage,
+        PERSONAL_DONE_DISPATCH_DB: dispatch,
+        PERSONAL_DONE_DAEMON_DB: daemon,
+        PERSONAL_DONE_DISPATCH_BIN: server,
+        PERSONAL_DONE_PROJECT: issue.project,
+        PERSONAL_DONE_ISSUE: issue.key,
+        PERSONAL_DONE_REPO: issue.repo,
+        PERSONAL_DONE_FAILURE: issue.failure ?? "",
+        PERSONAL_DONE_LATE_FAILURE: issue.late ?? "",
+        PERSONAL_DONE_GITHUB_PORT: String(harnessPorts().fakeGithub.port),
+        PERSONAL_DONE_ROOT: fileURLToPath(new URL("../../..", import.meta.url)),
+      },
+      timeout: 45_000,
+    }
+  );
+  expect(stdout).toMatch(/^--- PASS: TestPersonalDoneBrowserDaemon\b/m);
+}
+
+async function tryPersonalDoneAsAgent(key: string, project: string, person: string): Promise<void> {
+  const signer = await newDpopKey();
+  const session = crypto.randomUUID();
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + 60,
+    jkt: await jwkThumbprint(signer.publicJwk),
+    person,
+    project_scope: "person",
+    projects: [project],
+    scope: "person",
+    session,
+    valid_for: 8,
+  });
+  async function request(method: string, path: string, body?: { status: string }) {
+    const url = new URL(path, baseUrl).href;
+    return fetch(url, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: {
+        Authorization: `DPoP ${token}`,
+        DPoP: await signer.proof({ accessToken: token, method, url }),
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+    });
+  }
+
+  const identity = await request("GET", "/api/v2/me");
+  expect(identity.status).toBe(200);
+  expect(await identity.json()).toMatchObject({ person, session, project_scope: "person" });
+  const refused = await request("PATCH", `/api/v1/issues/${key}`, { status: "done" });
+  expect(refused.status).toBe(409);
+  const body = await refused.text();
+  expect(body).toContain("ISSUE_CHECKS_NOT_PASSING");
+  expect(body).toContain("c-deploy-step (unknown, no_result_from_deploy)");
+  expect(body).toContain("c-real-live (unknown, no_result_from_deploy)");
+}
+
+async function exercisePersonalDone(browser: Browser, repaired: boolean): Promise<void> {
+  const daemon =
+    test.info().project.name === "chromium" ? process.env.PERSONAL_DONE_DAEMON_TEST_BIN : undefined;
+  test.skip(repaired && daemon === undefined, "the repaired history needs the Chromium daemon fixture");
+  if (daemon !== undefined) test.setTimeout(150_000);
+  const project = repaired ? "LIVEDONE" : "FRESHDONE";
+  const repo = `acme/${project.toLowerCase()}`;
+  const person = harnessSignIn === "oidc" ? verifiedPersonOf("alice").email : "alice";
+  const pull = 31;
+  const head = "a".repeat(40);
+  const merge = "b".repeat(40);
+  const previous = "c".repeat(40);
+  const current = "d".repeat(40);
+  const checks = ["c-deploy-step", "c-real-live"];
+  await createProject({ key: project, name: "Personal Done after delivery" });
+  await putProjectDefaultRepository(project, repo);
+  const { key } = await createIssue({
+    project,
+    title: "Ship the deployed changes",
+    spec: "The deployed program answers the agreed checks.",
+  });
+  await patchIssue(key, { labels: ["legion"], status: "in_progress" });
+  await seedFakeGithub({
+    [repo]: {
+      branch_commits: { main: [merge, previous, current] },
+      commit_pulls: { [head]: [pull] },
+      contents: "read",
+      database_id: 312,
+      installation_id: 312,
+      pull_requests: "read",
+      pulls: {
+        [pull]: {
+          head_sha: head,
+          state: "closed",
+          merged: true,
+          merge_commit_sha: merge,
+          merged_at: new Date().toISOString(),
+          title: `${key} ship the changes`,
+        },
+      },
+    },
+  });
+  await sql(
+    `INSERT INTO merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+     VALUES ('${repo}', 'main', '${current}', '{}', now())`,
+    `INSERT INTO pull_request_heads
+       (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+        merge_commit_sha, merged_at, attribution_complete, verified_head_repository,
+        verified_repository_head_sha, verified_repository_event_at, pull_repository_id,
+        pull_request_id, verified_repository_pull_repository_id, verified_repository_pull_request_id)
+     VALUES ('${repo}', ${pull}, '${head}', 'ship', 'main', 'merged', ${sqlLiteral(key)}, now(),
+             now(), '${merge}', now(), true, '${repo}', '${head}', now(), 312, 1000, 312, 1000)`,
+    `INSERT INTO commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
+     VALUES ('${repo}', '${previous}', '${merge}', true, now()),
+            ('${repo}', '${current}', '${merge}', true, now())`
+  );
+  const content = checks
+    .map(
+      (id) =>
+        `:::check{#${id} when="after_merge" subject="production" program="dispatch" surface="api" run="Read ${id} on the deployed build."}\n` +
+        `The deployed build answers ${id}.\n:::\n`
+    )
+    .join("\n");
+  await setGatedSteps(project, ["criteria"]);
+  const { artifact } = await createIssueArtifact(key, { content, name: "verification.md" });
+  await reviewArtifact(artifact.id, { state: "approved" }, { login: "alice" });
+
+  const deploy = { repo, program: "dispatch" };
+  const oldResults: string[] = [];
+  let failure: string | undefined;
+  if (repaired && daemon !== undefined) {
+    await recordDeploy({ ...deploy, commit: merge });
+    const { result } = await recordCheckResult(
+      key,
+      {
+        check: "c-real-live",
+        commit: merge,
+        verdict: "fail",
+        surface: "api",
+        run: "Read c-real-live on the deployed build.",
+        observed: "The original check did not answer.",
+        negative_control: "A deployed build that answers the check does not produce this failure.",
+      },
+      asker
+    );
+    failure = result.id;
+    oldResults.push(failure);
+  }
+  await recordDeploy({ ...deploy, commit: previous });
+  for (const check of checks) {
+    const { result } = await recordCheckResult(
+      key,
+      {
+        check,
+        commit: previous,
+        verdict: "pass",
+        surface: "api",
+        run: `Read ${check} on the deployed build.`,
+        observed: "The deployed build answered the check.",
+        negative_control: "A build that does not answer the check fails.",
+      },
+      asker
+    );
+    oldResults.push(result.id);
+  }
+  const standings = (read: Result<"/api/v1/issues/{key}/results", "get">) =>
+    checks.map((id) => read.checks?.find((check) => check.block_id === id)?.pass_stands);
+  expect(standings(await getIssueResults(key))).toMatchObject(
+    checks.map(() => ({ answer: "yes", deploy: { commit: previous } }))
+  );
+  await recordDeploy({ ...deploy, commit: current });
+  const fixture = { key, project, repo, failure };
+  if (daemon !== undefined) {
+    await test.step("prepare and stop the first daemon", () =>
+      runPersonalDoneDaemon(daemon, "prepare", fixture)
+    );
+  }
+  const before = await getIssueResults(key);
+  expect(standings(before)).toMatchObject(
+    checks.map(() => ({
+      answer: "unknown",
+      reason: "no_result_from_deploy",
+      deploy: { commit: current },
+    }))
+  );
+  expect(
+    before.checks?.flatMap((check) => check.results?.map((result) => result.id) ?? []).sort()
+  ).toEqual(oldResults.sort());
+
+  const deliveryQuery = `SELECT repo, number, state, merge_commit_sha FROM pull_request_heads
+                          WHERE issue_key = ${sqlLiteral(key)} ORDER BY repo, number`;
+  const delivered = await sql(deliveryQuery);
+  expect(delivered).toBe(`${repo}|${pull}|merged|${merge}`);
+  const deployQuery = `SELECT commit_sha FROM deploys WHERE repo = '${repo}' AND program = 'dispatch'
+                       ORDER BY deployed_at, id`;
+  const deployments = (failure === undefined ? [previous, current] : [merge, previous, current]).join(
+    "\n"
+  );
+  expect(await sql(deployQuery)).toBe(deployments);
+  const alice = await asUser(browser, "alice");
+  try {
+    const closePath = `/api/v2/issues/${key}/close`;
+    const open = await alice.request.get(closePath);
+    expect(open.status()).toBe(200);
+    const openState = await open.json();
+    expect(openState).toMatchObject({
+      state: "open",
+      disposition: null,
+      blockers: [{ rule: "CLOSE_CHECK_PENDING", keys: expect.arrayContaining(checks), count: 2 }],
+    });
+    const history = await getIssueEvents(key);
+    expect(history.filter(({ type }) => type === "issue.closed")).toHaveLength(0);
+    const lastBeforeClose = Math.max(...history.map((event) => event.seq));
+    await test.step("the same person's proven agent cannot use the exception", async () => {
+      await tryPersonalDoneAsAgent(key, project, person);
+      const after = await alice.request.get(closePath);
+      expect(after.status()).toBe(200);
+      expect(await after.json()).toEqual(openState);
+      expect(await getIssueEvents(key)).toEqual(history);
+      expect(await getIssueResults(key)).toEqual(before);
+    });
+    const refused = await test.step("verified close waits for both current results", async () => {
+      const request = await alice.request.post(closePath, {
+        data: { request_id: crypto.randomUUID(), expected_revision: openState.revision },
+      });
+      expect(request.status()).toBe(409);
+      expect(await request.text()).toContain("CLOSE_CHECK_PENDING");
+      const state = await alice.request.get(closePath);
+      expect(state.status()).toBe(200);
+      const record = (await state.json()).request;
+      expect(record).toMatchObject({ code: "CLOSE_CHECK_PENDING" });
+      return record;
+    });
+
+    const page = await alice.newPage();
+    await page.goto(`/issues/${key}`);
+    await test.step("signed-in person clicks Close issue", async () => {
+      const [patched] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "PATCH" &&
+            new URL(response.url()).pathname === `/api/v1/issues/${key}`
+        ),
+        page.getByRole("button", { name: "Close issue", exact: true }).click(),
+      ]);
+      const headers = await patched.request().allHeaders();
+      expect(headers.cookie?.includes("dsession=")).toBe(true);
+      expect(headers.authorization).toBeUndefined();
+      expect(patched.request().postDataJSON()).toEqual({ status: "done" });
+      expect(patched.status(), "the signed-in Close issue PATCH status").toBe(200);
+      await expect(page.getByRole("button", { name: "Reopen", exact: true })).toBeVisible();
+    });
+
+    if (daemon !== undefined) {
+      await test.step("restart the daemon and replay the committed close and recorded defects", () =>
+        runPersonalDoneDaemon(daemon, "replay", fixture)
+      );
+    }
+
+    const closed = await alice.request.get(closePath);
+    expect(closed.status()).toBe(200);
+    expect(await closed.json()).toMatchObject({
+      state: "closed",
+      disposition: "ordinary",
+      close_request_id: null,
+      request: refused,
+    });
+    expect((await getIssue(key)).status).toBe("done");
+    expect(await getIssueResults(key)).toEqual(before);
+    expect(await sql(deliveryQuery)).toBe(delivered);
+    expect(await sql(deployQuery)).toBe(deployments);
+
+    const newEvents = await getIssueEvents(key, { after: lastBeforeClose });
+    const actor = {
+      kind: "user",
+      id: person,
+      proven: true,
+    };
+    expect(newEvents.filter(({ type }) => type === "issue.closed")).toMatchObject([
+      {
+        actor,
+        payload: {
+          status: "done",
+          closed_by_person: true,
+          close: { actor, disposition: "ordinary", request_id: null },
+        },
+      },
+    ]);
+    expect(
+      newEvents.filter(
+        ({ type }) =>
+          type === "issue.updated" || type === "result.recorded" || type === "pull_request.finalized"
+      )
+    ).toEqual([]);
+
+    if (daemon !== undefined && failure !== undefined) {
+      await test.step("keep the new production failure across another daemon boot", async () => {
+        const { result } = await recordCheckResult(
+          key,
+          {
+            check: "c-real-live",
+            commit: current,
+            verdict: "fail",
+            surface: "api",
+            run: "Read c-real-live on the deployed build.",
+            observed: "The new deployed build no longer answers.",
+            negative_control: "The preceding deployed build answered the check.",
+          },
+          asker
+        );
+        const failed = await getIssueResults(key);
+        expect(standings(failed)).toMatchObject([
+          { answer: "unknown", reason: "no_result_from_deploy", deploy: { commit: current } },
+          { answer: "no", reason: "fail", results: [result.id], deploy: { commit: current } },
+        ]);
+        const afterFailure = await getIssueEvents(key);
+        expect(afterFailure.filter(({ type }) => type === "issue.closed")).toHaveLength(1);
+        await runPersonalDoneDaemon(daemon, "late", { ...fixture, late: result.id });
+        expect(await getIssueResults(key)).toEqual(failed);
+        expect(await getIssueEvents(key)).toEqual(afterFailure);
+        expect((await getIssue(key)).status).toBe("done");
+      });
+    }
+  } finally {
+    await alice.close();
+  }
+}
+
+for (const [history, repaired] of [
+  ["with a delivered repair", true],
+  ["without defect history", false],
+] as const) {
+  // SLOW(>=2s): an approved verification, two deployments, and a signed-in page that closes against real Dispatch.
+  test(`a person's Close records ordinary Done between production results ${history}`, ({ browser }) =>
+    exercisePersonalDone(browser, repaired)
+  );
+}
 
 // SLOW(>=2s): the six-call seed and two pages, one of them the document editor with its own
 test("an agent session's close names the session on the withdrawn decision", async ({

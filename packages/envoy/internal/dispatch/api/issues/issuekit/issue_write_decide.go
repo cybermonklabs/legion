@@ -406,6 +406,11 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if w.decided.closing && w.opened.verified != nil && w.opened.verified.personal != nil {
+		if err := w.server.judgePersonalDone(ctx, tx, before, w.opened.verified); err != nil {
+			return nil, err
+		}
+	}
 	if err := w.scope.judgeParentStatus(ctx, tx, plan, call.Writer.CallerProject); err != nil {
 		return nil, err
 	}
