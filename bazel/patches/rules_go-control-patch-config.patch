@@ -22,19 +22,179 @@ index 9ca117a..fd52786 100644
              fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
      runfiles = source.runfiles.merge_all(files)
  
-diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
-index 03c6087..b0292e4 100644
---- a/go/private/rules/library.bzl
-+++ b/go/private/rules/library.bzl
-@@ -37,6 +37,7 @@ load(
+diff --git a/go/private/context.bzl b/go/private/context.bzl
+index 3fb201b..81399b7 100644
+--- a/go/private/context.bzl
++++ b/go/private/context.bzl
+@@ -110,7 +110,9 @@ def go_rule(implementation, attrs = {}, fragments = [], toolchains = [], **kwarg
+     """
+     return rule(
+         implementation = implementation,
+-        attrs = attrs | CGO_ATTRS,
++        attrs = attrs | CGO_ATTRS | {
++            "_control": attr.label(default = "@@//bazel/control:library", providers = [BuildSettingInfo]),
++        },
+         fragments = fragments + CGO_FRAGMENTS,
+         toolchains = [GO_TOOLCHAIN] + CGO_TOOLCHAINS + toolchains,
+         **kwargs
+@@ -361,6 +363,49 @@ def _deprecated_library_to_source(go, attr, library, coverage_instrumented, veri
+         verify_resolver_deps = verify_resolver_deps,
+     )
+ 
++def go_deps(ctx):
++    """Returns the archives of ctx's deps, for a rule whose deps have control_deps_transition.
++
++    A dependency that a control can change is the control's own build of it. Any other is the build
++    without the control, which the control shares with every other target. All packages of a binary
++    get the same build of a dependency, as the choice depends on the dependency alone.
++    """
++    builds = ctx.split_attr.deps
++    if "control" not in builds:
++        return [get_archive(dep) for dep in ctx.attr.deps]
++    control = {dep.label: dep for dep in builds["control"]}
++    plain = {dep.label: dep for dep in builds.get("plain", [])}
++    archives = []
++    for label in {dep.label: None for dep in ctx.attr.deps}:
++        # Bazel gives a dependency whose own transition makes the two builds one, such as a
++        # third-party package, under one of the two keys only.
++        dep = control.get(label) or plain[label]
++        if not getattr(get_source(dep), "_control_can_change", True):
++            dep = plain.get(label, dep)
++        archives.append(get_archive(dep))
++    return archives
++
++def _control_can_change(go, go_info, data, embed):
++    """Returns whether the control of this configuration can change the package of go_info.
++
++    The patch of a control is in files that an action writes, and reaches a package through its
++    inputs or its dependencies. A package with any other written input is taken as changed, since
++    nothing here tells whether that file depends on the patch.
++    """
++    control = getattr(go._ctx.attr, "_control", None)
++    if control and not control[BuildSettingInfo].value:
++        return False
++    if not control or go_info["cdeps"]:
++        return True
++    parts = [dep.source for dep in go_info["deps"]] + [get_source(e) for e in embed]
++    if any([getattr(part, "_control_can_change", True) for part in parts]):
++        return True
++    inputs = depset(
++        go_info["srcs"] + go_info["embedsrcs"],
++        transitive = [files for t in data for files in (t[DefaultInfo].files, t[DefaultInfo].data_runfiles.files)],
++    )
++    return any([not f.is_source for f in inputs.to_list()])
++
+ def new_go_info(
+         go,
+         attr,
+@@ -433,6 +478,7 @@ def new_go_info(
+         _merge_embed(go_info, e)
+ 
+     go_info["deps"] = _dedup_archives(go_info["deps"])
++    go_info["_control_can_change"] = _control_can_change(go, go_info, data, getattr(attr, "embed", []))
+ 
+     x_defs = go_info["x_defs"]
+ 
+diff --git a/go/private/rules/binary.bzl b/go/private/rules/binary.bzl
+index 1619351..b2a63b4 100644
+--- a/go/private/rules/binary.bzl
++++ b/go/private/rules/binary.bzl
+@@ -28,6 +28,7 @@ load(
+     "//go/private:context.bzl",
+     "CGO_TOOLCHAINS",
+     "go_context",
++    "go_deps",
+     "go_rule",
+     "maybe_needs_cc_toolchain",
+     "new_go_info",
+@@ -53,6 +54,7 @@ load(
  )
  load(
      "//go/private/rules:transition.bzl",
++    "control_deps_transition",
+     "go_transition",
+     "non_go_transition",
+ )
+@@ -140,7 +142,7 @@ def _go_binary_impl(ctx):
+     )
+ 
+     generated_srcs = []
+-    deps = ctx.attr.deps
++    deps = go_deps(ctx)
+ 
+     if go.coverage_enabled:
+         coverage_shim = ctx.actions.declare_file(ctx.attr.name + "_coverage_shim.go")
+@@ -149,14 +151,14 @@ def _go_binary_impl(ctx):
+             target_file = ctx.file._coverage_shim,
+         )
+         generated_srcs.append(coverage_shim)
+-        deps = list(deps) + [ctx.attr._bincov]
++        deps = deps + [ctx.attr._bincov[GoArchive]]
+ 
+     is_main = go.mode.linkmode not in (LINKMODE_SHARED, LINKMODE_PLUGIN)
+     go_info = new_go_info(
+         go,
+         ctx.attr,
+         generated_srcs = generated_srcs,
+-        deps = [dep[GoArchive] for dep in deps],
++        deps = deps,
+         importable = False,
+         is_main = is_main,
+     )
+@@ -287,6 +289,7 @@ def _go_binary_kwargs(go_cc_aspects = []):
+             "deps": attr.label_list(
+                 providers = [GoInfo],
+                 aspects = go_cc_aspects,
++                cfg = control_deps_transition,
+                 doc = """List of Go libraries this package imports directly.
+                 These may be `go_library` rules or compatible rules with the [GoInfo] provider.
+                 """,
+diff --git a/go/private/rules/library.bzl b/go/private/rules/library.bzl
+index 03c6087..a5830f7 100644
+--- a/go/private/rules/library.bzl
++++ b/go/private/rules/library.bzl
+@@ -12,6 +12,10 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
++load(
++    "@bazel_skylib//rules:common_settings.bzl",
++    "BuildSettingInfo",
++)
+ load(
+     "//go/private:common.bzl",
+     "asm_exts",
+@@ -22,6 +26,7 @@ load(
+ load(
+     "//go/private:context.bzl",
+     "go_context",
++    "go_deps",
+     "go_rule",
+     "maybe_needs_cc_toolchain",
+     "new_go_info",
+@@ -37,6 +42,8 @@ load(
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "control_deps_transition",
 +    "go_library_transition",
      "non_go_transition",
  )
  
-@@ -80,6 +81,7 @@ def _go_library_impl(ctx):
+@@ -52,7 +59,11 @@ def _go_library_impl(ctx):
+         maybe_needs_cc_toolchain = maybe_needs_cc_toolchain(ctx.attr),
+     )
+ 
+-    go_info = new_go_info(go, ctx.attr)
++    go_info = new_go_info(go, ctx.attr, deps = go_deps(ctx))
++    if ctx.attr._control[BuildSettingInfo].value and not go_info._control_can_change:
++        # go_deps gives every importer the build without the control, so this one has no actions.
++        # An archive without data fails the analysis of a rule that does not call go_deps.
++        return [go_info, GoArchive(source = go_info)]
+     archive = go.archive(go, go_info)
+     validation_output = archive.data._validation_output
+     nogo_diagnostics = archive.data._nogo_diagnostics
+@@ -80,6 +91,7 @@ def _go_library_impl(ctx):
  
  go_library = go_rule(
      _go_library_impl,
@@ -42,8 +202,70 @@ index 03c6087..b0292e4 100644
      attrs = {
          "data": attr.label_list(
              allow_files = True,
+@@ -103,6 +115,7 @@ go_library = go_rule(
+         ),
+         "deps": attr.label_list(
+             providers = [GoInfo],
++            cfg = control_deps_transition,
+             doc = """
+             List of Go libraries this package imports directly.
+             These may be `go_library` rules or compatible rules with the [GoInfo] provider.
+@@ -235,6 +248,7 @@ def _go_tool_library_impl(ctx):
+ 
+ go_tool_library = go_rule(
+     _go_tool_library_impl,
++    cfg = go_library_transition,
+     attrs = {
+         "data": attr.label_list(allow_files = True),
+         "srcs": attr.label_list(allow_files = True),
+@@ -246,6 +260,9 @@ go_tool_library = go_rule(
+         "x_defs": attr.string_dict(),
+         "_go_config": attr.label(default = "//:go_config"),
+         "_stdlib": attr.label(default = "//:stdlib"),
++        "_allowlist_function_transition": attr.label(
++            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
++        ),
+     },
+ )
+ # This is used instead of `go_library` for dependencies of the `nogo` rule and
+diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
+index bb85b19..f8ef78c 100644
+--- a/go/private/rules/test.bzl
++++ b/go/private/rules/test.bzl
+@@ -30,6 +30,7 @@ load(
+     "//go/private:context.bzl",
+     "CGO_TOOLCHAINS",
+     "go_context",
++    "go_deps",
+     "go_rule",
+     "maybe_needs_cc_toolchain",
+     "new_go_info",
+@@ -50,6 +51,7 @@ load(
+ )
+ load(
+     "//go/private/rules:transition.bzl",
++    "control_deps_transition",
+     "go_transition",
+     "non_go_transition",
+ )
+@@ -79,6 +81,7 @@ def _go_test_impl(ctx):
+         go,
+         ctx.attr,
+         testfilter = "exclude",
++        deps = go_deps(ctx),
+     )
+     internal_archive = go.archive(go, internal_go_info)
+     if internal_archive.data._validation_output:
+@@ -269,6 +272,7 @@ _go_test_kwargs = {
+         ),
+         "deps": attr.label_list(
+             providers = [GoInfo],
++            cfg = control_deps_transition,
+             doc = """List of Go libraries this test imports directly.
+             These may be go_library rules or compatible rules with the [GoInfo] provider.
+             """,
 diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
-index 13f9a65..8213a12 100644
+index 13f9a65..55d5649 100644
 --- a/go/private/rules/transition.bzl
 +++ b/go/private/rules/transition.bzl
 @@ -16,6 +16,10 @@ load(
@@ -57,7 +279,7 @@ index 13f9a65..8213a12 100644
  load(
      "//go/private:mode.bzl",
      "LINKMODES",
-@@ -179,6 +183,76 @@ go_transition = transition(
+@@ -179,6 +183,89 @@ go_transition = transition(
      ] + TRANSITIONED_GO_SETTING_KEYS + _SETTING_KEY_TO_ORIGINAL_SETTING_KEY.values(),
  )
  
@@ -131,10 +353,23 @@ index 13f9a65..8213a12 100644
 +    outputs = _THIRD_PARTY_SETTING_KEYS,
 +)
 +
++def _control_deps_transition_impl(settings, _attr):
++    """Configures each dependency of a control's target with the control and without it."""
++    if not settings["@@//bazel/control:library"]:
++        return {"plain": dict(settings)}
++    return {"control": dict(settings), "plain": _CONTROL_DEFAULTS}
++
++# For the deps of a rule that calls go_deps, which takes one of the two builds of each.
++control_deps_transition = transition(
++    implementation = _control_deps_transition_impl,
++    inputs = _CONTROL_DEFAULTS.keys(),
++    outputs = _CONTROL_DEFAULTS.keys(),
++)
++
  # Every Go setting at its default value. The tool transitions below start from
  # this so that their configurations differ from the default one in as few
  # settings as possible, as each difference forks the configuration of
-@@ -193,7 +267,7 @@ _reset_transition_dict = dict({
+@@ -193,7 +280,7 @@ _reset_transition_dict = dict({
      "//go/config:linkmode": "auto",
      "//go/config:tags": [],
      "//go/config:pgoprofile": Label("//go/config:empty"),

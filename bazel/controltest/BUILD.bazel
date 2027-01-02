@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel:controls.bzl", "control_must_fail_test", "go_control_run_test")
 load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -35,6 +36,32 @@ go_control_run_test(
     message = "the fixture answer changed",
     patch = "change-answer.patch",
     test = "//bazel/controltest/fixture:fixture_test",
+)
+
+go_control_run_test(
+    name = "control_imported_library",
+    size = "small",
+    filter = "TestAnswer",
+    library = "//bazel/controltest/fixture",
+    message = "the answer through two packages changed",
+    patch = "change-answer.patch",
+    test = ":importer_test",
+)
+
+go_control_run_test(
+    name = "control_noop_imported_library_inner",
+    size = "small",
+    filter = "TestAnswer",
+    inner = True,
+    library = "//bazel/controltest/fixture",
+    message = "the answer through two packages changed",
+    patch = "noop.patch",
+    test = ":importer_test",
+)
+
+control_must_fail_test(
+    name = "control_noop_imported_library_must_fail",
+    control = ":control_noop_imported_library_inner",
 )
 
 go_control_run_test(
@@ -167,6 +194,80 @@ go_library(
         ("race_testhooks", "testhooks", "on", "race"),
     ]
 ]
+
+# keep
+go_library(
+    name = "unrelated",
+    srcs = ["testdata/unrelated/unrelated.go"],
+    data = ["change-answer.patch"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/unrelated",
+    visibility = ["//visibility:private"],
+)
+
+# keep
+go_library(
+    name = "embedded",
+    srcs = ["testdata/embedded/embedded.go"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/embedded",
+    visibility = ["//visibility:private"],
+)
+
+# keep
+go_library(
+    name = "embedding",
+    embed = [":embedded"],
+    visibility = ["//visibility:private"],
+)
+
+write_file(
+    name = "written_data",
+    out = "written.txt",
+    content = ["written by a build action"],
+    visibility = ["//visibility:private"],
+)
+
+# keep
+go_library(
+    name = "written",
+    srcs = ["testdata/written/written.go"],
+    data = [":written_data"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/written",
+    visibility = ["//visibility:private"],
+)
+
+# keep
+go_library(
+    name = "relay",
+    srcs = ["testdata/relay/relay.go"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/relay",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":unrelated",
+        "//bazel/controltest/fixture",
+    ],
+)
+
+# keep
+go_library(
+    name = "importer",
+    srcs = ["testdata/importer/importer.go"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/importer",
+    visibility = ["//visibility:private"],
+    deps = [
+        ":embedding",
+        ":relay",
+        ":unrelated",
+        ":written",
+    ],
+)
+
+# keep
+go_test(
+    name = "importer_test",
+    size = "small",
+    srcs = ["testdata/importer/importer_test.go"],
+    embed = [":importer"],
+)
 
 third_party_builds_test(
     name = "third_party_builds_test",
