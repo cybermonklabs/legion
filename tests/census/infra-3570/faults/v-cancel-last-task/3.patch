@@ -1,0 +1,13 @@
+Fault: cancelling a task that still holds unmerged reported work no longer requires its verified remote archive, so an empty cancellation that omits the archive is accepted instead of refused.
+Expect: want 400 PLAN_INPUT
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe31..8980a1217ea 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -241,6 +241,2 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
+ 			}
+-			placement := taskArchiveReportPlacement(reported)
+-			if !ok || placement == nil || !archive.matchesRepository(placement.Repository, placement.RepositoryID) || archive.Commit != reported.Report.Commit {
+-				return core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, reported.Report.Commit)
+-			}
+ 		}
