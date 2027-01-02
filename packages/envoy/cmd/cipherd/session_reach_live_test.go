@@ -154,7 +154,14 @@ func (s *reachStand) requireOwnMailAlone(t *testing.T, transport, address string
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("the read service answers a receipt for the other session %s", me.asksReadService(t, native.SessionCallVerbReceipt, requestID, receipt))
+		said := me.asksReadService(t, native.SessionCallVerbReceipt, requestID, receipt)
+		answer, err := native.DecodeSessionReceiptAnswer(said)
+		if err != nil || answer.Result == nil {
+			t.Fatalf("the read service answers a receipt for the other session %q (%v), want the places of the session that sent it", said, err)
+		}
+		if _, named := answer.Result.Places[other.name]; named || len(answer.Result.Places) != 1 {
+			t.Errorf("the read service answers the places %+v, want that of %s alone", answer.Result.Places, me.name)
+		}
 		other.requireHolds(t, theirs)
 	})
 
