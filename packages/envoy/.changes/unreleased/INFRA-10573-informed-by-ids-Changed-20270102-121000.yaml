@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In `POST /api/v2/issues/{key}/node-operations`, `informed_by` refuses an id written as `urn:uuid:…` with `400 NODE_OPERATION_INPUT`, as each other member of an operation does. It took one before.
+time: 2027-01-02T12:10:00Z
+custom:
+  Issue: INFRA-10573
