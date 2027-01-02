@@ -54,6 +54,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/copywrite",
         "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
         "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/state",
         "//packages/envoy/internal/fanout/unanswered",
@@ -123,6 +124,7 @@ go_test(
     size = "small",
     srcs = [
         "arrangement_test.go",
+        "beside_live_test.go",
         "claim_live_test.go",
         "disks_test.go",
         "entries_test.go",
