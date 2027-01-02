@@ -170,7 +170,7 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
 	apitest.MarkMeaningVectorsFillDone(t, database)
-	buildAwaitedGraphs(t, database)
+	storetest.BuildMeaningGraphs(t, database)
 	for _, project := range projects {
 		for _, kind := range store.MeaningGraphKinds {
 			var valid bool
