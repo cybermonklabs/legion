@@ -1924,8 +1924,7 @@ func (s *Server) BeginProjectWrite(ctx context.Context, key string) (pgx.Tx, err
 	})
 }
 
-// readyPool is the pool a route reads through before it opens its transaction, with the
-// refusal begin would make when there is no database.
+// ReadyPool is the system pool, for every route, or the refusal that begin makes when there is no database.
 func (s *Server) ReadyPool() (*store.Pool, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")

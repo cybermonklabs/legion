@@ -51,18 +51,22 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 	rig.Broker.Says(ownScope, apitest.PersonScopedTokenAnswer(rig.Caller.Jkt))
 
 	storetest.HideFromRequests(t, rig.Database, "request_keys", "true")
-	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path)
-		values ($1, 'held', '', 'GET', '/')`, apitest.BrokerTestPerson); err != nil {
-		t.Fatalf("keep a key: %v", err)
-	}
 	claim := core.RequestKeyClaim{Login: apitest.BrokerTestPerson, Key: "held", Generation: "held", Attempt: 1}
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select created_at from request_keys where idempotency_key = 'held'`).Scan(&claim.CreatedAt); err != nil {
-		t.Fatalf("read the key: %v", err)
+	if err := rig.Database.Pool.QueryRow(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path)
+		values ($1, 'held', '', 'GET', '/') returning created_at`, apitest.BrokerTestPerson).Scan(&claim.CreatedAt); err != nil {
+		t.Fatalf("keep a key: %v", err)
 	}
 
 	token := ""
 	request := func() *http.Request {
 		return rig.Caller.Presenting(t, http.MethodGet, "/api/v2/projects", token, nil)
+	}
+	ask := func(handler http.Handler, request *http.Request) askedOfStore {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		apitest.RequireTaken(t, "ask the store", answer, http.StatusOK)
+		return apitest.DecodeBody[askedOfStore](t, answer)
 	}
 	serve := func(onRequests bool, inner http.Handler) http.Handler {
 		at := slices.IndexFunc(api.ServerRoutesForTest(rig.Served), func(route core.ApiRouteForTest) bool {
@@ -84,21 +88,11 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 				t.Errorf("record that a write outside the database starts: %v", err)
 			}
 			if inner != nil {
-				answer := httptest.NewRecorder()
-				inner.ServeHTTP(answer, request().WithContext(r.Context()))
-				apitest.RequireTaken(t, "serve the route inside", answer, http.StatusOK)
-				asked.Inner = apitest.DecodeBody[askedOfStore](t, answer).Role
+				asked.Inner = ask(inner, request().WithContext(r.Context())).Role
 			}
 			routing.WriteJSON(w, http.StatusOK, asked)
 		}
 		return api.ServerRouteHandlerForTest(rig.Served, route)
-	}
-	ask := func(handler http.Handler, request *http.Request) askedOfStore {
-		t.Helper()
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, request)
-		apitest.RequireTaken(t, "ask the store", answer, http.StatusOK)
-		return apitest.DecodeBody[askedOfStore](t, answer)
 	}
 	stays, owner := serve(false, nil), storetest.Login(t, rig.Database)
 	moved := serve(true, stays)

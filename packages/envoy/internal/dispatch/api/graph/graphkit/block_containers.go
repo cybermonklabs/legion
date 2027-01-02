@@ -246,7 +246,7 @@ func (s *Server) DocumentBlockPlacements(ctx context.Context, blocks []refs.Docu
 			held = append(held, block)
 		}
 	}
-	outermost, err := refs.OutermostContainers(ctx, s.Deps.Store.Pool, held)
+	outermost, err := refs.OutermostContainers(ctx, s.StoreOf(ctx).Pool, held)
 	if err != nil {
 		return nil, err
 	}

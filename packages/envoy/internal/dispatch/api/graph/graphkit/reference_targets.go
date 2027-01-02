@@ -72,11 +72,11 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	}
 	// Read before the names: a pass that ends between the two leaves a new name with the mark, and never an old name
 	// without it.
-	behind, err := refs.BlockIndexesBehind(ctx, s.Deps.Store.Pool, who, holding)
+	behind, err := refs.BlockIndexesBehind(ctx, s.StoreOf(ctx).Pool, who, holding)
 	if err != nil {
 		return nil, err
 	}
-	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
+	names, err := refs.TargetNames(ctx, s.StoreOf(ctx).Pool, who, named, s.Deps.Origins)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
 	}
-	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.Deps.Store.Pool, who, unresolved)
+	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.StoreOf(ctx).Pool, who, unresolved)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +191,7 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if err != nil {
 		return nil, err
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.Deps.Store.Pool, &who, projects, asked)
+	whole, many, err := refs.ResolvePrefixes(ctx, s.StoreOf(ctx).Pool, &who, projects, asked)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +234,7 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if len(blocks) == 0 {
 		return nil
 	}
-	texts, documents, err := refs.BlockTexts(ctx, s.Deps.Store.Pool, who, blocks)
+	texts, documents, err := refs.BlockTexts(ctx, s.StoreOf(ctx).Pool, who, blocks)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A limited member can read references: `GET /api/v2/references`, `GET /api/v2/reference-targets`, `GET /api/v2/nodes` and `GET /api/v1/references/questions` answer them with what they may see, where they got 403 `RESTRICTED_MEMBER`. An item that they may not see is answered as one that nobody has. `GET /api/v2/definitions` and `GET /api/v2/me/definitions` are for full members only and answer a limited member 403 `RESTRICTED_MEMBER`.
+time: 2027-01-02T03:15:00.000000Z
+custom:
+  Issue: INFRA-7284

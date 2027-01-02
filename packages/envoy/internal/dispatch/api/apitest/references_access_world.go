@@ -934,8 +934,8 @@ type referencesAccessNode struct {
 // its label names as this database holds it, or, for a node only the full seed holds, at the
 // address the full seed's database holds it at, which names no row here. The second reader and the
 // agent send every form of each. The first sends one form for each node and issue, which shows that
-// the seed holds it and that a comparison can fail. The third, whose whole read the route refuses before it
-// looks for a node, sends every backlinks read, each question map, each block-links read, the whole
+// the seed holds it and that a comparison can fail. The third
+// sends every backlinks read, each question map, each block-links read, the whole
 // reads of one readable and one hidden node, and one page.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
