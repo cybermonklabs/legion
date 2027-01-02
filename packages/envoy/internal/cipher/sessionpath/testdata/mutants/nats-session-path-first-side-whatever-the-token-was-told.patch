@@ -8,12 +8,12 @@
 # must fail: TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath/an-actor-from-before-the-offer/new-sessions-on-legacy
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -235,7 +235,7 @@
- 		}
- 		kept := true
+@@ -292,7 +292,7 @@
+ 		judged, kept := rules.judge(l, h), true
  		switch {
--		case path == "" && (l.Refused || l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
-+		case path == "" && l.Refused:
+ 		case h.path == "" && h.oldPathEnded && judged.twoSubscribes():
+-		case h.path == "" && (l.Refused || judged.first != Legacy || judged.refused != ""):
++		case h.path == "" && l.Refused:
  			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
- 		case path == "":
- 			path = Legacy
+ 		case h.path == "":
+ 			h.path = Legacy

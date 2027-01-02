@@ -57,6 +57,7 @@ func TestARefusalWritesNothing(t *testing.T) {
 	const (
 		tooOld     = "  sign_in_too_old: the sign-in service does not name the link of its path. Update the service first\n"
 		noRight    = "  not_operator: the login of this command may not move a session. Give it the right\n"
+		ended      = "refused: the sign-in service says that ses_moved has ended. Nothing was written.\n  session_ended: its old path has ended, by a person's decision or while it was long away. "
 		backIsOpen = "refused: move eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee of ses_moved to legacy is open. Nothing was written.\n  other_move: only a command to legacy goes on with it\n"
 		forged     = "a\nhanded over: native serves ses_moved after 900, change 1"
 		noSide     = "damaged_record: the record's state is neither open nor closed, so nobody can tell the side. The record waits for the command after a restore"
@@ -73,6 +74,9 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"it is not offered", bare, sessionmove.Command{}, legacy + "  not_offered: the stack does not offer native to it\n"},
 		{"its program is too old", func(w *world) { w.Programs = nil }, sessionmove.Command{}, legacy + "  program_too_old: its program has not said that it can run native. Start or update the program\n"},
 		{"it has no path", func(w *world) { w.Path, w.Link = sessionmove.PathNone, "" }, sessionmove.Command{}, "refused: the sign-in service stores no path for ses_moved. Nothing was written.\n  no_path: the sign-in service stores no path for it\n"},
+		{"it has ended", func(w *world) { w.Path = sessionmove.PathEnded }, sessionmove.Command{}, ended + "At its next connection it gets native where its program can run it and new sessions get native\n"},
+		{"it has ended, and the command goes the other way", func(w *world) { w.Path = sessionmove.PathEnded }, sessionmove.Command{To: native.SideLegacy}, ended + "At its next connection it gets native where its program can run it and new sessions get native\n"},
+		{"it has moved back and ended", func(w *world) { w.movedBefore(morning.Add(-oldLogins)); w.Path = sessionmove.PathEnded }, sessionmove.Command{}, ended + "It had gone back to the old path, so it gets no new one. Start a new session in its place\n"},
 		{"the sign-in is too old", func(w *world) { w.Link = "" }, sessionmove.Command{}, legacy + tooOld},
 		{"the sign-in is too old, and the record is damaged", func(w *world) { w.Link = ""; w.damage("{") }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n" + tooOld},
 		{"the sign-in is too old, and the record is unknown", func(w *world) { w.Link = ""; w.store(unknown()) }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved does not say who serves it. Nothing was written.\n" + tooOld},

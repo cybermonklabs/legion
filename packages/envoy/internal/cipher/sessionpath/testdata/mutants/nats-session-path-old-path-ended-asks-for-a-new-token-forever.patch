@@ -1,0 +1,15 @@
+# nats-session-path-old-path-ended-asks-for-a-new-token-forever: a token that says old_path_ended counts as that of a program that can run legacy alone, so the next token is told the same and refused again.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhatASessionGetsThatHasNoPathAnyMore
+--- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
++++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
+@@ -138,8 +138,7 @@
+ }
+ 
+ func (l Login) programs() []Path {
+-	saysSomething := l.Told.Path != "" || l.Told.Problem == OldPathEnded
+-	if known := knownOf(l.Programs); l.Actor || saysSomething && known != nil {
++	if known := knownOf(l.Programs); l.Actor || l.Told.Path != "" && known != nil {
+ 		return known
+ 	}
+ 	return []Path{Legacy}

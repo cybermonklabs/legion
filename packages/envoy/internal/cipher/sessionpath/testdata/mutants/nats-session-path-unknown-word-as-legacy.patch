@@ -3,10 +3,10 @@
 # must fail: TestAPathThatCannotBeToldRefusesUntilItCanBeRead/unknown-word
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -51,7 +51,7 @@
+@@ -113,7 +113,7 @@
  	case err != nil:
  		return storedPath{}, false, fmt.Errorf("sessionpath: read the stored path: %w", err)
- 	case !p.path.Known():
+ 	case !p.path.isStored():
 -		return p, true, ErrUnknownPath
 +		p.path = Legacy
  	}

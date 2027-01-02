@@ -67,12 +67,30 @@ type fakePaths struct {
 	change       func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error)
 	read         func(session string) (sessionpath.State, error)
 	changedSince func(changedSinceCall) ([]sessionpath.SessionChange, string, error)
+	end          func() (time.Time, *sessionpath.ChangeRefused, error)
+	resume       func() (sessionpath.OldPath, error)
 
 	mu      sync.Mutex
 	changes []sessionpath.ChangeRequest
 	rules   []sessionpath.Rules
 	reads   []string
 	lists   []changedSinceCall
+	ended   []string
+	resumed []string
+}
+
+func (f *fakePaths) EndSession(_ context.Context, session string) (time.Time, *sessionpath.ChangeRefused, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ended = append(f.ended, session)
+	return f.end()
+}
+
+func (f *fakePaths) ResumeOldPath(_ context.Context, by string) (sessionpath.OldPath, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.resumed = append(f.resumed, by)
+	return f.resume()
 }
 
 func (f *fakePaths) Change(_ context.Context, rules sessionpath.Rules, r sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
@@ -104,8 +122,8 @@ func (f *fakePaths) requireUntouched(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.changes)+len(f.reads)+len(f.lists) != 0 {
-		t.Fatalf("the store was asked: changes %+v, reads %v, lists %v; want no call", f.changes, f.reads, f.lists)
+	if len(f.changes)+len(f.reads)+len(f.lists)+len(f.ended)+len(f.resumed) != 0 {
+		t.Fatalf("the store was asked: changes %+v, reads %v, lists %v, ends %v, resumes %v; want no call", f.changes, f.reads, f.lists, f.ended, f.resumed)
 	}
 }
 
@@ -307,6 +325,8 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 			`{"error":"change_open","message":"another move changed the session's path, and from_path_ended is still false: send the request again later",` + pathStateJSON + `}`},
 		{"transfer_used", "transfer_used", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
 			`{"error":"transfer_used","message":"the transfer is the id of another session's move",` + pathStateJSON + `}`},
+		{"old_path_ended", "old_path_ended", sessionpath.Changed{Path: "native", Change: &change, FromPathEnded: true}, http.StatusConflict,
+			`{"error":"old_path_ended","message":"the old path has ended on this stack, so no session goes to legacy","path":"native","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`},
 		{"program_too_old", "program_too_old", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
 			`{"error":"program_too_old","message":"the session's last token request did not say that its program can run \"to\", or there was none: start or update the program",` + pathStateJSON + `}`},
 		{"not_offered", "not_offered", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
@@ -696,6 +716,8 @@ func pathCallsOfAStranger() map[string]pathCall {
 	calls["an invalid body"] = pathCall{http.MethodPut, pathRoute, `{"force":true}`}
 	calls["the operator's own request"] = pathCall{http.MethodPut, pathRoute, pathRestore}
 	calls["the operator's request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
+	calls["the end of a session"] = pathCall{http.MethodPost, pathEndRoute, pathEndBody}
+	calls["the old path taken back"] = pathCall{http.MethodPut, oldPathRoute, oldPathBody}
 	calls["an invalid session"] = pathCall{http.MethodGet, "/v1/nats/sessions/ses%2A/path", ""}
 	calls["an invalid query"] = pathCall{http.MethodGet, "/v1/nats/sessions", ""}
 	return calls

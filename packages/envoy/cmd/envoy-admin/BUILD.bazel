@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "main.go",
         "move.go",
+        "oldpath.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/envoy-admin",
     visibility = ["//visibility:private"],
@@ -33,6 +34,7 @@ go_test(
     srcs = [
         "main_test.go",
         "move_test.go",
+        "oldpath_test.go",
     ],
     data = [":envoy-admin"],  # keep
     embed = [":envoy-admin_lib"],
