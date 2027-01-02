@@ -186,6 +186,18 @@ func TestApprovalCorrectionTransaction(t *testing.T) {
 	}
 }
 
+func TestAnEditThatWasPutBackRefusesNoApproval(t *testing.T) {
+	t.Parallel()
+	f := newApprovalTransactionFixture(t, "unsettled sibling")
+	documents := testserver.DocumentServiceIn(t, f.uses.Docs)
+	stored := apitest.StoredUpdateCount(t, f.db, f.sibling)
+	apitest.ReplaceTextAsABrowserDoes(t, documents, f.sibling, "One.", "Two.")
+	apitest.ReplaceTextAsABrowserDoes(t, documents, f.sibling, "Two.", "One.")
+	apitest.AwaitStoredUpdates(t, f.db, f.sibling, stored+2)
+	acted, err := f.act(t.Context(), f.approve(nil))
+	f.requireWritten(t, acted, err, "Approve", "approved", 1)
+}
+
 func TestADeclineIsFinalAndCorrectsNothing(t *testing.T) {
 	t.Parallel()
 	f := newApprovalTransactionFixture(t, "")

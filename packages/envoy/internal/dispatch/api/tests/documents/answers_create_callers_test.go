@@ -154,6 +154,26 @@ func TestOneDecisionSentTwiceAtOnceIsWrittenOnce(t *testing.T) {
 	}
 }
 
+func TestAPersonNamedInADecisionIsTold(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ on, outcome, member string }{
+		{"question", "answered", "text"}, {"question", "declined", "reason"}, {"request", "changes_requested", "reason"},
+	} {
+		t.Run(c.on+" "+c.outcome, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			apitest.SeedPeople(t, database, apitest.MentionBob)
+			d := newDecided(t, handler, database, c.on)
+			words := "As [@Bob](dispatch://person/" + apitest.MentionBob + ") said."
+			requireDecided(t, "the decision", d.send(t, d.body(t, c.outcome, map[string]any{c.member: words})), http.StatusCreated)
+			told := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/mentions", nil, apitest.MentionBob)
+			if told.Code != http.StatusOK || !strings.Contains(told.Body.String(), d.ask) {
+				t.Fatalf("the mentions of %s = %d %s, want the ask %s", apitest.MentionBob, told.Code, told.Body, d.ask)
+			}
+		})
+	}
+}
+
 func TestADecisionRecordsItsSessionAndTokenAsTheOldRoutesDo(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
