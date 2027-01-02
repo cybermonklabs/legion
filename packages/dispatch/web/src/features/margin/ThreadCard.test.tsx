@@ -54,7 +54,11 @@ import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
-import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
+import {
+  type CommentActionFailure,
+  LOST_ACCEPT_WORDS,
+  useCommentActionQueue,
+} from "./useCommentActionQueue";
 import type { Thread, ThreadComment } from "./useMarginItems";
 import { useMarginReply } from "./useMarginReply";
 
@@ -2113,6 +2117,108 @@ test("a failed action shows its reason, with Retry only when a retry can succeed
     } finally {
       view.unmount();
     }
+  }
+});
+
+const REFUSED: CommentActionFailure = {
+  id: "root-1",
+  kind: "accept",
+  message: "not allowed",
+  retryable: true,
+};
+
+function inDrawnOrder(...parts: (Element | null)[]): boolean {
+  return parts.every(
+    (part, place) =>
+      part !== null &&
+      (place === 0 ||
+        Boolean(
+          parts[place - 1]?.compareDocumentPosition(part) === Node.DOCUMENT_POSITION_FOLLOWING
+        ))
+  );
+}
+
+test.each([
+  ["the whole sentence", () => openWithSentences(root)],
+  ["the words alone", () => {}],
+])(
+  "a refused Accept stands once, under %s that it changes and above the reason and the replies",
+  async (_shown, open) => {
+    open();
+    const view = renderCard(
+      {
+        ...suggestionThread({ body: "Red reads better here." }),
+        lastReplyAt: reply.created_at,
+        replies: [reply],
+      },
+      { actionFailure: REFUSED }
+    );
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const [refusal = null, ...more] = within(card).getAllByRole("alert");
+      expect(more).toHaveLength(0);
+      const reason = await within(card).findByText("Red reads better here.");
+      const replies = within(card).getByRole("list", { name: "Replies" });
+      expect(
+        inDrawnOrder(
+          within(card).getByRole("button", { name: "Reject suggestion" }),
+          card.querySelector("del"),
+          card.querySelector("ins"),
+          refusal,
+          reason,
+          replies
+        )
+      ).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("on a closed card a refused Accept stands once, between the words it changes and the link to the document", () => {
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+    artifacts: [
+      { id: "artifact-1", issue_key: "CORE-1", kind: "doc", primary: true, slug: "spec" },
+    ],
+  } as IssueDetails);
+  const view = renderCard(
+    suggestionThread(),
+    { actionFailure: REFUSED, expanded: false },
+    queryClient
+  );
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const [refusal = null, ...more] = within(card).getAllByRole("alert");
+    expect(more).toHaveLength(0);
+    expect(
+      inDrawnOrder(
+        card.querySelector("del"),
+        card.querySelector("ins"),
+        refusal,
+        within(card).getByRole("link", IN_DOCUMENT)
+      )
+    ).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused Resolve stands once, under the row of its Resolve and above the replies", () => {
+  const view = renderCard(thread(), { actionFailure: { ...REFUSED, kind: "resolve" } });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const [refusal = null, ...more] = within(card).getAllByRole("alert");
+    expect(more).toHaveLength(0);
+    expect(
+      inDrawnOrder(
+        within(card).getByRole("button", { name: "Resolve" }),
+        refusal,
+        within(card).getByRole("list", { name: "Replies" })
+      )
+    ).toBe(true);
+  } finally {
+    view.unmount();
   }
 });
 

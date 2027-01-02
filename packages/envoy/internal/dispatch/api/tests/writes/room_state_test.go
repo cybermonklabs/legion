@@ -562,7 +562,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		if before := readRoomState(t, database, art.ID); before.exists {
 			t.Fatalf("row before api edit = %+v, want none", before)
 		}
-		resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+		resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Beta.\n"}},
 		}, "alice")
 		if resp.Code != http.StatusOK {
@@ -593,7 +593,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			t.Fatalf("row before rebuild route = %+v, want none", before)
 		}
 		rig.broken.FailNextLoad(art.ID)
-		rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+		rebuilt := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/rebuilds", map[string]any{}, "alice")
 		if rebuilt.Code != http.StatusOK {
 			t.Fatalf("rebuild route (no row): status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
 		}
@@ -603,7 +603,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		requireHeadSignal(t, "rebuild route from no row", notes, art.ID, 1, head1)
 
 		rig.broken.FailNextLoad(art.ID)
-		rebuilt2 := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+		rebuilt2 := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/rebuilds", map[string]any{}, "alice")
 		if rebuilt2.Code != http.StatusOK {
 			t.Fatalf("rebuild route (second): status=%d body=%s", rebuilt2.Code, rebuilt2.Body.String())
 		}
@@ -810,7 +810,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		handler, database, rig := newRoomStateRig(t, testserver.TestServerOptions{})
 		issue := apitest.CreateArtifactIssue(t, handler)
 		art := newDocument(t, handler, issue.Key, "compaction.md", "Line one.\n")
-		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Line two.\n"}},
 		}, "alice")
 		if edited.Code != http.StatusOK {
@@ -973,7 +973,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 			countBefore := apitest.StoredUpdateCount(t, database, art.ID)
 
 			arm(t, database, art.ID)
-			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/edits", map[string]any{
+			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Rolled back.\n"}},
 			}, "alice")
 			if resp.Code == http.StatusOK {
@@ -996,7 +996,7 @@ func TestAChangeThatRollsBackLeavesItsDocumentsRoomStateAsItStood(t *testing.T) 
 
 			arm(t, database, art.ID)
 			rig.broken.FailNextLoad(art.ID)
-			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+art.ID+"/rebuild", map[string]any{}, "alice")
+			resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+art.ID+"/rebuilds", map[string]any{}, "alice")
 			if resp.Code == http.StatusOK {
 				t.Fatalf("rebuild route succeeded (200) with the deferred abort armed, want error")
 			}

@@ -196,6 +196,7 @@ function CommentBody({
   comment,
   elementTiming,
   owner,
+  sentence = null,
   showOrphan,
   showReference,
 }: {
@@ -204,6 +205,7 @@ function CommentBody({
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
+  sentence?: ReactNode;
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
@@ -267,9 +269,10 @@ function CommentBody({
       ) : null}
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
-          {children ?? (
+          {sentence ?? (
             <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
           )}
+          {children}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
@@ -744,6 +747,23 @@ export function ThreadCard({
               },
             }
   );
+  const decisionFailed = offer.failure?.kind === "accept" || offer.failure?.kind === "reject";
+  const failureUnderWords =
+    decisionFailed &&
+    (expanded
+      ? !editing(root) && rootSuggestion !== null && root.anchor !== null
+      : showSuggestionDiff);
+  const failureLine =
+    offer.failure === undefined ? null : (
+      <div className="my-2 font-sans last:mb-0" ref={failureLeft}>
+        <QueryError
+          message={offer.failure.message}
+          onRetry={offer.failure.retryable ? onRetryAction : undefined}
+          retryRef={failureLeft}
+          retrying={pending}
+        />
+      </div>
+    );
 
   return (
     <>
@@ -833,6 +853,7 @@ export function ThreadCard({
             ) : null}
           </header>
         )}
+        {decisionFailed && !failureUnderWords ? failureLine : null}
         {expanded ? (
           <>
             {editing(root) ? (
@@ -854,10 +875,11 @@ export function ThreadCard({
                   comment={root}
                   elementTiming={elementtiming}
                   owner={owner}
+                  sentence={sentence}
                   showOrphan
                   showReference={showReference}
                 >
-                  {sentence}
+                  {failureUnderWords ? failureLine : null}
                 </CommentBody>
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
                 <DeliveriesOf comment={root} deliveries={deliveries} />
@@ -912,6 +934,7 @@ export function ThreadCard({
                 {documentLink}
               </div>
             )}
+            {decisionFailed ? null : failureLine}
             {terminalSuggestion ? (
               <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel}
@@ -1103,6 +1126,7 @@ export function ThreadCard({
             </TextButton>
           </div>
         )}
+        {expanded || !failureUnderWords ? null : failureLine}
         {expanded || documentLink === null ? null : (
           <p className="mt-2 empty:hidden">{documentLink}</p>
         )}
@@ -1111,16 +1135,7 @@ export function ThreadCard({
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
-        {offer.failure === undefined ? null : (
-          <div className="mt-2" ref={failureLeft}>
-            <QueryError
-              message={offer.failure.message}
-              onRetry={offer.failure.retryable ? onRetryAction : undefined}
-              retryRef={failureLeft}
-              retrying={pending}
-            />
-          </div>
-        )}
+        {expanded || decisionFailed ? null : failureLine}
       </article>
     </>
   );
