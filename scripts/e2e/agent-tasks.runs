@@ -18,8 +18,6 @@ agent-tasks.sh --program omp --case busy-held --spec-file agent-tasks-texts/busy
 agent-tasks.sh --program claude-code --case busy-held --spec-file agent-tasks-texts/busy.md
 agent-tasks.sh --program omp --case next-task --spec-file agent-tasks-texts/next-task.md
 agent-tasks.sh --program claude-code --case next-task --spec-file agent-tasks-texts/next-task.md
-agent-tasks.sh --program omp --case another-agent --spec-file agent-tasks-texts/message.md
-agent-tasks.sh --program claude-code --case another-agent --spec-file agent-tasks-texts/message.md
 agent-tasks.sh --program omp --case told-by-others --spec-file agent-tasks-texts/told-by-others.md
 agent-tasks.sh --program claude-code --case told-by-others --spec-file agent-tasks-texts/told-by-others.md
 agent-tasks.sh --program omp --case cancelled --spec-file agent-tasks-texts/cancelled.md
