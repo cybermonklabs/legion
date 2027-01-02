@@ -143,14 +143,14 @@ func TestGoingCandidateDocumentReadTakesTheDocumentItsOwnerNames(t *testing.T) {
 	t.Parallel()
 	handler, database, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "PIER", "Inspect the ferry manifest")
-	for _, owner := range []struct{ argument, key, path string }{
-		{"issue", issue, "/api/v2/issues/" + issue},
-		{"project", "PIER", "/api/v2/projects/PIER"},
+	for _, owner := range []struct{ argument, key string }{
+		{"issue", issue},
+		{"project", "PIER"},
 	} {
 		t.Run(owner.argument, func(t *testing.T) {
 			upload := func(name string) string {
 				t.Helper()
-				made := apitest.DispatchRequest(t, handler, http.MethodPost, owner.path+"/artifacts",
+				made := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?"+owner.argument+"="+owner.key,
 					map[string]string{"name": name, "content": "The text of " + name + " of the " + owner.argument + "."}, "alice")
 				if made.Code != http.StatusCreated {
 					t.Fatalf("store %s: %d %s", name, made.Code, made.Body)
@@ -250,7 +250,7 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 	const id = "4bba4871-2eb3-4cfc-ac9c-78a6804c5be1"
 	want := []string{
 		"/api/v2/search-results?kind=issue&kind=document&limit=2&project=TEST&q=harbour",
-		"/api/v2/issues/TEST-1/artifacts?include_deleted=true&limit=200&offset=0&slug=notes",
+		"/api/v2/artifacts?issue=TEST-1&include_deleted=true&limit=200&slug=notes",
 		"/api/v2/artifacts/" + id + "?include=blocks",
 		"/api/v2/search-results?kind=document&limit=1&offset=9007199254740992&q=harbour",
 		"/api/v2/artifacts/" + id + "?include=text&version=2",
@@ -265,8 +265,8 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		body := `{"id":"` + id + `","kind":"doc"}`
 		switch r.URL.Path {
-		case "/api/v2/issues/TEST-1/artifacts":
-			body = `{"items":[{"id":"` + id + `","slug":"notes","name":"notes.md","kind":"doc"}],"total":1,"limit":200,"offset":0}`
+		case "/api/v2/artifacts":
+			body = `{"items":[{"id":"` + id + `","slug":"notes","name":"notes.md","kind":"doc"}],"total":1,"next":null}`
 		case "/api/v2/artifacts/" + id:
 			body = `{"id":"` + id + `","kind":"doc","markdown":"Second.","selected_version":{"number":2}}`
 		case "/api/v2/users":
@@ -288,6 +288,32 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 	got, err := api.ServerGoingPeopleCandidatesForTest((&api.ServerForTest{Server: &core.Server{}}), t.Context(), doer, "Ada", 2)
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
+	}
+}
+
+// TestGoingCandidateDocumentReadFollowsTheListsPages: a document is found by its file name on a
+// page after the first, and the address of that page is sent as the page before it gave it.
+func TestGoingCandidateDocumentReadFollowsTheListsPages(t *testing.T) {
+	t.Parallel()
+	const id, next = "4bba4871-2eb3-4cfc-ac9c-78a6804c5be1", "/api/v2/artifacts?project=TEST&issue=none&limit=200&page_token=b2Zm"
+	pages := []struct{ address, answer string }{
+		{"/api/v2/artifacts?project=TEST&include_deleted=true&issue=none&limit=200&slug=berths.md", `{"items":[{"id":"1","slug":"berths-md","name":"berths.txt","kind":"doc"}],"total":1,"next":null}`},
+		{"/api/v2/artifacts?project=TEST&include_deleted=true&issue=none&limit=200", `{"items":[{"id":"1","slug":"berths-md","name":"berths.txt","kind":"doc"}],"total":2,"next":"` + next + `"}`},
+		{next, `{"items":[{"id":"` + id + `","slug":"berths-md-2","name":"berths.md","kind":"doc"}],"total":2,"next":null}`},
+		{"/api/v2/artifacts/" + id + "?include=text", `{"id":"` + id + `","kind":"doc"}`},
+	}
+	doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
+		if len(pages) == 0 || r.URL.RequestURI() != pages[0].address {
+			t.Fatalf("got %s %s; remaining reads %v", r.Method, r.URL.RequestURI(), pages)
+		}
+		w := httptest.NewRecorder()
+		_, _ = w.WriteString(pages[0].answer)
+		pages = pages[1:]
+		return w.Result(), nil
+	})
+	got, err := candidateReadForTest(t.Context(), doer, "dispatch_doc_read", json.RawMessage(`{"project":"TEST","artifact":"berths.md"}`))
+	if err != nil || got.Status != http.StatusOK || !strings.Contains(string(got.Body), id) || len(pages) != 0 {
+		t.Fatalf("the read answered %+v, %v; remaining reads %v", got, err, pages)
 	}
 }
 
@@ -409,7 +435,7 @@ func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 			t.Errorf("%s has no candidate route", tool.Spec.Name)
 		}
 		for _, route := range tool.Routes {
-			if route.Method != http.MethodGet || !mounted[route.Pattern] {
+			if address, _, _ := strings.Cut(route.Pattern, "?"); route.Method != http.MethodGet || !mounted[address] {
 				t.Errorf("%s binds %s %s, which is not a mounted read", tool.Spec.Name, route.Method, route.Pattern)
 			}
 		}

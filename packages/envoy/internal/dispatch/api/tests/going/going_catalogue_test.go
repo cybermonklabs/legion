@@ -157,6 +157,14 @@ func TestAGoingCallTakesTheRowItsArgumentsFill(t *testing.T) {
 		{"a follow of an ask", "dispatch_follow", map[string]any{"ask": ask}, http.MethodPut, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
 		{"an unfollow of an ask", "dispatch_unfollow", map[string]any{"ask": ask}, http.MethodDelete, "/api/v2/asks/" + ask + "/followers/" + session, map[string]any{}},
 		{"a follow of a comment", "dispatch_follow", map[string]any{"comment": comment}, http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
+		{"an upload to an issue", "dispatch_artifact", map[string]any{"issue": "INFRA-1042", "name": "plan.md", "content": "Plan."},
+			http.MethodPost, "/api/v2/artifacts?issue=INFRA-1042", map[string]any{"name": "plan.md", "content": "Plan."}},
+		{"an upload to a project", "dispatch_artifact", map[string]any{"project": "INFRA", "name": "plan.md", "content": "Plan."},
+			http.MethodPost, "/api/v2/artifacts?project=INFRA", map[string]any{"name": "plan.md", "content": "Plan."}},
+		{"an upload that names no owner", "dispatch_artifact", map[string]any{"name": "plan.txt", "content": "Plan."},
+			http.MethodPost, "/api/v2/artifacts?agent=" + session, map[string]any{"name": "plan.txt", "content": "Plan."}},
+		{"an upload to an owner whose key ends a query's value", "dispatch_artifact", map[string]any{"issue": "A&project=B C", "name": "plan.md", "content": "Plan."},
+			http.MethodPost, "/api/v2/artifacts?issue=A%26project%3DB+C", map[string]any{"name": "plan.md", "content": "Plan."}},
 		{"an unfollow of a comment", "dispatch_unfollow", map[string]any{"comment": comment}, http.MethodDelete, "/api/v2/comments/" + comment + "/followers/" + session, map[string]any{}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
@@ -377,6 +385,13 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
 		routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
 		t.Fatalf("the issue create names the routes %+v, want POST /api/v2/issues with no fixed body", routes)
+	}
+	var uploads []string
+	for _, route := range actions["dispatch_artifact"].Routes {
+		uploads = append(uploads, route.Method+" "+route.Pattern)
+	}
+	if want := []string{"POST /api/v2/artifacts?issue={key}", "POST /api/v2/artifacts?project={key}", "POST /api/v2/artifacts?agent={session_id}"}; !slices.Equal(uploads, want) {
+		t.Fatalf("the upload names the routes %v, want %v", uploads, want)
 	}
 	resolve := actions["dispatch_resolve_ask"].Routes
 	if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
