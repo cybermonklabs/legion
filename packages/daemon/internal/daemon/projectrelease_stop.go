@@ -218,7 +218,8 @@ func (w *workflowRuntime) openProjectTaskGrant(ctx context.Context, client dispa
 	if closed.Launches == nil {
 		return fmt.Errorf("release %s returned no confirmed-launch census", closed.ReleaseID)
 	}
-	if _, err := w.endTaskGrant(ctx, issue, closed.Task, team); err != nil {
+	closed, err := w.endClosedTaskGrant(ctx, issue, team, closed)
+	if err != nil {
 		return err
 	}
 	s := w.outbox.supervisor
