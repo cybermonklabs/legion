@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -145,12 +147,6 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 		"0008_another_name.up.sql": full[renamed], "0010_same_text.up.sql": full[lost], "0012_other_work.up.sql": "select 13;\n",
 		"0011_another_name.up.sql": "-- replaces: " + replaced + " sha256:" + pgmigrate.Checksum([]byte(full[replaced])) + "\n" + full[replaced],
 	})
-	inMigrations := func(names ...string) []string {
-		for i, name := range names {
-			names[i] = migrationsPath + "/" + name
-		}
-		return names
-	}
 	for _, row := range []struct {
 		name   string
 		commit string
@@ -158,14 +154,86 @@ func TestTheLostMigrationsAreThoseThatMainDeletedAndNoBaselineNames(t *testing.T
 		want   []string
 	}{
 		{"main deleted nothing", all, full.with(crafted{passing: "select 8;\n"}), nil},
-		{"main deleted files", repo.commit(after), after, inMigrations(lost, renamed, passing, overwritten, named, alone, left, leftTwice)},
+		{"main deleted files", repo.commit(after), after, []string{lost, renamed, passing, overwritten, named, alone, left, leftTwice}},
 	} {
 		set := row.set.load(t)
 		held, _ := pgmigrate.NewestBaseline(set)
-		if got, err := lostMigrations(context.Background(), repo.dir, &trunk{commit: row.commit, set: set, newest: held}); err != nil || !slices.Equal(got, row.want) {
+		gone, err := lostMigrations(context.Background(), repo.dir, &trunk{commit: row.commit, set: set, newest: held})
+		var got []string
+		for _, file := range gone {
+			got = append(got, file.Name)
+		}
+		if err != nil || !slices.Equal(got, row.want) {
 			t.Errorf("where %s, the lost migrations are %q, %v; want %q", row.name, got, err, row.want)
 		}
 	}
+}
+
+func TestADeletedMigrationMayMoveWhereNoDatabaseRecordedIt(t *testing.T) {
+	t.Parallel()
+	const gone, other, movedGone, movedOther = "0012_gone.up.sql", "0012_other.up.sql", "0021_gone.up.sql", "0020_other.up.sql"
+	const person, steps = "A person must decide", "main must get each of them back"
+	goneText := "-- 0012 makes gone, as 0012_gone says.\ncreate table gone (id integer);\n"
+	otherText := "create table other (id integer);\n"
+	goneAt := func(number string) string { return strings.ReplaceAll(goneText, "0012", number) }
+	repo := newScratchRepo(t)
+	files := crafted{wholeA: "select 1;\n"}
+	from := repo.commit(files)
+	old := files.with(crafted{"0007_baseline.up.sql": baselineBetween(t, from, from, files)})
+	repo.commit(old.with(crafted{gone: goneText}))
+	then := repo.commit(old.with(crafted{other: otherText}))
+	onGone, onOther, onMoved := crafted{gone: goneText}, crafted{other: otherText}, crafted{movedGone: goneAt("0021")}
+	for _, row := range []struct {
+		name                string
+		now                 crafted
+		production, staging crafted
+		says, not           []string
+	}{
+		{name: "the other file is recorded, and the deleted one moved", now: onOther.with(onMoved), production: onOther},
+		{name: "the deleted file is recorded and back, and the other one moved", now: onGone.with(crafted{movedOther: otherText}), production: onGone},
+		{name: "neither is recorded, and the deleted one moved", now: onOther.with(onMoved)},
+		{name: "neither is recorded, and the other one moved", now: onGone.with(crafted{movedOther: otherText})},
+		{name: "a file that moved and still names its old number", now: onOther.with(crafted{movedGone: goneText})},
+		{name: "neither is recorded, and the deleted one is gone", now: onOther, says: []string{"/" + gone + "\n", steps}, not: []string{person, "(recorded by"}},
+		{name: "the other file is recorded, and the deleted one is gone", now: onOther, production: onOther, says: []string{"/" + gone + "\n", steps}, not: []string{person, "(recorded by"}},
+		{name: "the deleted file is recorded, and the other one has its number", now: onOther, staging: onGone, says: []string{"/" + gone + " (recorded by staging)\n", steps}, not: []string{person}},
+		{name: "the recorded file moved", now: onOther.with(onMoved), production: onGone, staging: onGone, says: []string{"/" + gone + " (recorded by production and staging)\n", steps, "delete that other file"}, not: []string{person}},
+		{name: "each of the two is recorded in a database of its own", now: onOther, production: onGone, staging: onOther, says: []string{"/" + gone + " (recorded by production), and " + other + " (recorded by staging)\n", person}, not: []string{steps, "`-- replaces:`", "number of its own"}},
+		{name: "the deleted file is recorded under its old number and under its new one", now: onOther.with(onMoved), production: onGone, staging: onMoved, says: []string{"/" + gone + " (recorded by production), and " + movedGone + " (recorded by staging)\n", person}, not: []string{steps}},
+		{name: "the file that moved changed another byte", now: onOther.with(crafted{movedGone: strings.Replace(goneAt("0021"), "integer", "bigint", 1)}), production: onOther, says: []string{"/" + gone + "\n", steps}, not: []string{person, movedGone}},
+	} {
+		now := old.with(row.now)
+		repo.git("checkout", "-q", "--detach", then)
+		main := &trunk{commit: repo.commit(now), set: now.load(t)}
+		main.newest, _ = pgmigrate.NewestBaseline(main.set)
+		lost, err := lostMigrations(context.Background(), repo.dir, main)
+		if err != nil || len(lost) != 1 {
+			t.Fatalf("where %s, the deleted migrations are %v, %v; want one", row.name, lost, err)
+		}
+		err = refuseLost(lost, main.newest.Name, []deployed{recordsOf(t, "production", row.production), recordsOf(t, "staging", row.staging)})
+		if row.says == nil {
+			if err != nil {
+				t.Errorf("where %s, the cut stops: %v", row.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("where %s, the cut goes on", row.name)
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			requireWords(t, err.Error(), row.says...)
+			requireNoWords(t, err.Error(), row.not...)
+		})
+	}
+}
+
+func recordsOf(t *testing.T, name string, files crafted) deployed {
+	t.Helper()
+	if len(files) == 0 {
+		return deployed{name: name}
+	}
+	return ranFiles(t, name, files, slices.Sorted(maps.Keys(files))...)
 }
 
 func TestTheReplayedFilesKeepTheNewestBaselineAndEachFileThroughTheCut(t *testing.T) {
@@ -343,6 +411,49 @@ func TestACutRunsInEachStateOfMain(t *testing.T) {
 			sameButForTheSource(t, state.got.text, state.got.source, want.text, want.source)
 		}
 	}
+}
+
+func TestTheLaterRunsOfACutTakeTheRowsAsPrintedWhereMainMovedAMigration(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	const gone, moved, taken = "20261205000000_gone.up.sql", "20261206000000_gone.up.sql", "20261205000000_other.up.sql"
+	text := "-- 20261205000000 makes gone.\ncreate table gone (id integer primary key);\n"
+	c.commit(c.set.with(crafted{gone: text}))
+	c.setMain(c.commit(c.set.with(crafted{taken: "create table other (id integer primary key);\n", moved: strings.ReplaceAll(text, "20261205", "20261206")})))
+	code, cut, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	if code != exitDone {
+		t.Fatalf("the cut exited %d; want %d", code, exitDone)
+	}
+	requireWords(t, cut, "keep those files until the cut is on main")
+	requireNoWords(t, cut, "remove them:\n     rm -r")
+	c.runLines(cut, "git add ", "reads=")
+	asPrinted := func(text, flag string) (int, string) {
+		t.Helper()
+		_, rest, found := strings.Cut(text, " "+calibration.CutCommand+" --recorded ")
+		if flag != "" && found {
+			_, rest, found = strings.Cut(rest, " "+calibration.CutCommand+" --recorded ")
+		}
+		if !found {
+			t.Fatalf("the output prints no later run with its rows")
+		}
+		rest, _, _ = strings.Cut(rest, "\n")
+		words, err := c.shell(t.TempDir(), "records="+flag+"\nset -- --recorded "+strings.TrimSuffix(rest, " &&")+"\nprintf '%s\\n' \"$@\"\n")
+		if err != nil {
+			t.Fatalf("the printed run %q is no command: %v\n%s", rest, err, words)
+		}
+		code, stdout, _ := c.run(strings.Split(strings.TrimSuffix(words, "\n"), "\n")...)
+		return code, stdout
+	}
+	code, steps := asPrinted(cut, "")
+	if code != exitDone {
+		t.Errorf("the run that step 3 prints exited %d; want %d", code, exitDone)
+	}
+	requireWords(t, steps, "1. This step is done")
+	code, last := asPrinted(steps, recordsIn(t, recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)))
+	if code != exitDone {
+		t.Errorf("the run that step 4 prints exited %d; want %d", code, exitDone)
+	}
+	requireWords(t, last, "The checkout holds the new baseline and its calibration", calibration.CutCommand+" --recorded 'production="+c.recorded+"'")
 }
 
 func TestACutStopsAtAMigrationThatMainLost(t *testing.T) {

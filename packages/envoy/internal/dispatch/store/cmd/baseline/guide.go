@@ -276,14 +276,28 @@ func (c *nextCut) startAgain(ctx context.Context, main *trunk, over startOver) i
 	return exitNoAnswer
 }
 
+func (c *nextCut) command() string {
+	command := calibration.CutCommand
+	if !c.rowsAgain {
+		return command
+	}
+	if len(c.recorded) == 0 {
+		return command + " --recorded <name>=<file>"
+	}
+	for _, rows := range quoted(c.recorded...) {
+		command += " --recorded " + rows
+	}
+	return command
+}
+
 func (c *nextCut) sameRun() string {
 	switch {
 	case c.calibration != "":
-		return calibration.CutCommand + " --calibration " + quoted(c.calibration)[0]
+		return c.command() + " --calibration " + quoted(c.calibration)[0]
 	case c.calibrate:
-		return calibration.CutCommand + " --calibrate"
+		return c.command() + " --calibrate"
 	}
-	return calibration.CutCommand
+	return c.command()
 }
 
 func (c *nextCut) printNeeds(about string, needs []string) {
@@ -401,13 +415,17 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 {{- end}}
 {{- if .goesOn}}
 
-After the commit of step 1, nothing uses the PostgreSQL server or the files of the rows. In a Legion pod, see which of them are still there:
+{{if .rowsAgain}}After the commit of step 1, nothing uses the PostgreSQL server. But the later runs of this command read the files of the rows, because main moved a migration. So keep those files until the cut is on main. In a Legion pod, see which of them are still there:
+{{- else}}After the commit of step 1, nothing uses the PostgreSQL server or the files of the rows. In a Legion pod, see which of them are still there:
+{{- end}}
      ls -d "${TMPDIR:-/tmp}"/next-baseline-*
    If the answer names the server, stop it and remove it:
      /usr/lib/postgresql/18/bin/pg_ctl --pgdata {{.server}}/data stop
      rm -r {{.server}}
+{{- if not .rowsAgain}}
    If the answer names the rows, remove them:
      rm -r {{.rows}}
+{{- end}}
    On a machine with Docker, remove the container dispatch-pg and its data if you made it only for this cut:
      docker rm --force --volumes dispatch-pg
 {{- end}}
@@ -465,7 +483,7 @@ func (c *nextCut) calibrationSteps(ctx context.Context, main *trunk, set []pgmig
 	if len(back) > 0 {
 		back = append(back, "HEAD")
 	}
-	again := calibration.CutCommand
+	again := c.command()
 	if c.calibrate || !done.goesOn {
 		again += " --calibrate"
 	}
@@ -481,8 +499,9 @@ func (c *nextCut) calibrationSteps(ctx context.Context, main *trunk, set []pgmig
 		"workflow":         workflowPath,
 		"scratch":          `"` + strings.TrimSuffix(baseline.Name, ".up.sql") + `-$(git rev-parse --short=12 HEAD)-cold-migration-calibration"`,
 		"scratches":        `"refs/heads/` + strings.TrimSuffix(baseline.Name, ".up.sql") + `-*-cold-migration-calibration"`,
-		"command":          calibration.CutCommand,
+		"command":          c.command(),
 		"again":            again,
+		"rowsAgain":        c.rowsAgain,
 		"server":           serverDir,
 		"rows":             rowsDir,
 		"undo":             undoOf(baseline.Name, done.base, done.entries),
@@ -748,7 +767,7 @@ var testsOfACut = []string{
 	"//packages/envoy/internal/dispatch/embedqueue:embedqueue_test",
 }
 
-func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, main *trunk, covered changesInCovered, since string, machine []string, shards int) string {
+func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done progress, main *trunk, covered changesInCovered, since string, machine []string, shards int, command string) string {
 	values := figuresOf(record)
 	maps.Copy(values, map[string]any{
 		"onBranch":     done.branch,
@@ -760,7 +779,7 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"calibratedOn": machine,
 		"committed":    done.record && done.baseline && done.command,
 		"directory":    commandDir,
-		"command":      calibration.CutCommand,
+		"command":      command,
 		"pins":         pinsPath,
 		"entry":        strings.Join(done.entries, ", "),
 		"entries":      entriesPath,

@@ -42,6 +42,7 @@ type nextCut struct {
 	calibration string
 	logins      []string
 	noWait      bool
+	rowsAgain   bool
 }
 
 func runNext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -232,9 +233,14 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	if _, err := directoryHead(c.path(migrationsPath)); err != nil {
 		return c.refuse(stopped(fmt.Errorf("the migrations of the checkout do not load: %w", err)))
 	}
-	if err := c.refuseLostMigrations(ctx, main); err != nil {
+	lost, err := lostMigrations(ctx, c.repo, main)
+	if err != nil {
+		return c.refuse(err)
+	}
+	if err := refuseLost(lost, main.newest.Name, databases); err != nil {
 		return c.refuse(stopped(err))
 	}
+	c.rowsAgain = rowsDecide(lost)
 	whole, commits, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "whole"))
 	if err != nil {
 		return c.refuse(stopped(fmt.Errorf("the migrations that the newest baseline of main covers: %w", err)))
@@ -552,7 +558,17 @@ func (c *nextCut) sayUnusedInput() {
 
 func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pgmigrate.Migration) int {
 	c.printf("cut: the checkout holds the baseline %s, which main does not hold, so this run goes on with that cut\n", newest.Name)
-	c.sayUnusedInput()
+	lost, err := lostMigrations(ctx, c.repo, main)
+	if err != nil {
+		return c.refuse(err)
+	}
+	var databases []deployed
+	needsRows := ""
+	if c.rowsAgain = rowsDecide(lost); !c.rowsAgain {
+		c.sayUnusedInput()
+	} else if databases, needsRows = c.databases(); needsRows != "" {
+		c.recorded = nil
+	}
 	pins, err := pinsText(ctx, c.repo, head.migrations)
 	if err != nil {
 		return c.startAgain(ctx, main, startOver{files: []string{newest.Name}, cuts: []string{newest.Name}, why: fmt.Sprintf("the pins of its history cannot be made: %v", err)})
@@ -588,7 +604,10 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 		}
 		return c.needsOnly(c.sameRun(), append(needs, needsLowerBaseline(newest.Name, main))...)
 	}
-	if err := c.refuseLostMigrations(ctx, main); err != nil {
+	if needsRows != "" {
+		return c.needsOnly(c.sameRun(), needsRows)
+	}
+	if err := refuseLost(lost, main.newest.Name, databases); err != nil {
 		return c.refuse(stopped(err))
 	}
 	covered, err := c.changesInCovered(ctx, main, newest)
@@ -628,7 +647,7 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pg
 	if err != nil {
 		return c.refuse(err)
 	}
-	c.printf("%s", lastSteps(newest, record, done, main, covered, since, machine, shards))
+	c.printf("%s", lastSteps(newest, record, done, main, covered, since, machine, shards, c.command()))
 	return exitDone
 }
 

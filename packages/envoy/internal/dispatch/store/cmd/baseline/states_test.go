@@ -37,6 +37,17 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			c.mainGets(crafted{renamed: text})
 		}
 	}
+	moves := func(c *baselinedCheckout) {
+		c.calibratedCut()
+		c.mainGets(crafted{newer: "select 3;\n"})
+		delete(c.set, newer)
+		c.mainGets(crafted{strings.Replace(newer, "20261203", "20261204", 1): "select 3;\n"})
+	}
+	rowOf := func(file string) string {
+		number, _, _ := strings.Cut(strings.TrimLeft(file, "0"), "_")
+		sum := strings.Repeat("0", 64)
+		return number + "\t" + file + "\t" + sum + "\t" + sum + "\n"
+	}
 	const (
 		noServer, noCheckout = "--database-url", "The checkout does not hold the migrations of main"
 		noAnswer             = "origin did not answer"
@@ -412,6 +423,23 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.mainGets(nil)
 			},
 			code: exitNoAnswer, says: []string{migrationsPath + "/" + newer, "main must get"}, not: []string{nextA, nextB},
+		},
+		{
+			name:  "a calibrated cut, and main moved a migration, with no rows",
+			state: moves,
+			code:  exitNoAnswer, first: "--recorded <name>=<file>", says: []string{calibration.CutCommand + " --recorded <name>=<file>\n"}, not: []string{"main must get", "this step does not use"},
+		},
+		{
+			name:  "a calibrated cut, and main moved a migration that no database recorded",
+			state: moves,
+			args:  []string{"--recorded", "production=" + writeRecorded(t, rowOf(nextA))},
+			first: mergeMain, not: []string{"main must get", "this step does not use"},
+		},
+		{
+			name:  "a calibrated cut, and main moved a migration that a database recorded",
+			state: moves,
+			args:  []string{"--recorded", "production=" + writeRecorded(t, rowOf(newer))},
+			code:  exitNoAnswer, says: []string{migrationsPath + "/" + newer + " (recorded by production)\n", "main must get"},
 		},
 		{
 			name: "a cut over a file whose older name its replaces line gives, and main changed a statement of that file",

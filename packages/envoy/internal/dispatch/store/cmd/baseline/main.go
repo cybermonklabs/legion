@@ -3,7 +3,8 @@
 // (pgmigrate.Baseline). The set can lack those files: cut then reads them from Git history, and
 // stops at any other ordinary migration that main deleted. It does not stop for a file that main
 // only ever held beside another file of its number: no set with two files of one number loads, so
-// no server ran it.
+// no server ran it. It also does not stop for a file whose work main holds under another number, if
+// no database given by --recorded ran it under the old one: such a database would run it again.
 //
 // A file that the newest baseline covers can be gone from the set. envoy-dispatch migrate and a
 // boot then refuse a database with rows in schema_migrations that lacks the version of such a file,
