@@ -12,7 +12,12 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
-import { accessChangeReads, eventRefreshTargets, lostConnectionReads } from "./event-refresh";
+import {
+  accessChangeReads,
+  eventRefreshTargets,
+  lostConnectionReads,
+  unknownEventTargets,
+} from "./event-refresh";
 import { issuesAcrossKey } from "./issue-query";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
@@ -329,6 +334,48 @@ test.each([
       eventRefreshTargets(eventOf(type, { ...PAYLOAD_BASE, ...payload }), VIEWER),
       visible
     )
+  ).toBe(true);
+  client.clear();
+});
+
+test.each(["route", "title", "labels", "assignee", "parent", "claim"])(
+  "a %s change refreshes a loaded ranked row only",
+  (change) => {
+    const client = new QueryClient();
+    const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+    const targets = eventRefreshTargets(
+      eventOf("issue.updated", { ...PAYLOAD_BASE, changed: [change] }),
+      VIEWER
+    );
+    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+    expect(refreshes(client, targets, queryKey)).toBe(false);
+    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-1" }] }] });
+    expect(refreshes(client, targets, queryKey)).toBe(true);
+    client.clear();
+  }
+);
+
+test.each(["rank", "status", "closed_at"])(
+  "a %s change can reorder the list beyond loaded rows",
+  (change) => {
+    const client = new QueryClient();
+    const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+    client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+    const targets = eventRefreshTargets(
+      eventOf("issue.updated", { ...PAYLOAD_BASE, changed: [change] }),
+      VIEWER
+    );
+    expect(refreshes(client, targets, queryKey)).toBe(true);
+    client.clear();
+  }
+);
+
+test("an issue deletion event invalidates the ranked list even for a row that is not loaded", () => {
+  const client = new QueryClient();
+  const queryKey = [...issuesAcrossKey, VIEWER, "open-rank"];
+  client.setQueryData(queryKey, { pages: [{ items: [{ key: "CORE-2" }] }] });
+  expect(
+    refreshes(client, unknownEventTargets({ type: "issue.deleted", issue_key: "CORE-1" }), queryKey)
   ).toBe(true);
   client.clear();
 });

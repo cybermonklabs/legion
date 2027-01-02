@@ -23,7 +23,7 @@ import {
   useFocusPlace,
 } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { IssueRow } from "../../components/list/IssueRow";
+import { IssueRow, StartNextAction } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -812,12 +812,19 @@ export function IssuesTable({
                     />
                   ) : (
                     <IssueRow
-                      allIn={issues.allIn}
-                      busy={busy}
+                      actions={
+                        rowActions ? (
+                          issues.allIn && (row.original.queue ?? 0) > 1 ? (
+                            <StartNextAction
+                              busy={busy}
+                              onPress={() => startNext([row.original.issue.key])}
+                            />
+                          ) : null
+                        ) : undefined
+                      }
                       index={index}
                       measure={measure}
                       moved={moved}
-                      onStartNext={rowActions ? (key) => startNext([key]) : undefined}
                       row={row}
                     />
                   )

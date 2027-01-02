@@ -8,16 +8,13 @@ const keys = (rows: readonly IssueSummary[]) => rows.map(({ key }) => key);
 const shown = ["AA-1", "BB-1", "CC-1", "AA-2"].map((key) => issue(key));
 
 test("a move follows a named neighbour even when its position in the cache has changed", () => {
-  expect(planListMove(shown, "AA-2", { before: "BB-1" })?.input).toEqual({
-    rank: { before: "BB-1" },
-  });
-  expect(keys(planListMove(shown, "AA-2", { before: "BB-1" })?.rows ?? [])).toEqual([
+  expect(keys(planListMove(shown, "AA-2", { before: "BB-1" }) ?? [])).toEqual([
     "AA-1",
     "AA-2",
     "BB-1",
     "CC-1",
   ]);
-  expect(keys(planListMove(shown, "AA-1", { after: "CC-1" })?.rows ?? [])).toEqual([
+  expect(keys(planListMove(shown, "AA-1", { after: "CC-1" }) ?? [])).toEqual([
     "BB-1",
     "CC-1",
     "AA-1",
@@ -42,7 +39,7 @@ test("a move across pages keeps each continuation token and page length", () => 
   };
   const moved = planListMove(listedIssues(data.pages), "AA-1", { after: "AA-2" });
   if (moved === undefined) throw new Error("expected a move");
-  const placed = withListOrder(data, moved.rows);
+  const placed = withListOrder(data, moved);
   expect(placed.pages.map((page) => [page.next, keys(page.items)])).toEqual([
     ["page-2", ["BB-1", "CC-1"]],
     [undefined, ["AA-2", "AA-1"]],

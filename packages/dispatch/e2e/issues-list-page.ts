@@ -1,4 +1,4 @@
-import { baseUrl, createIssue } from "./api";
+import { baseUrl, createIssue, devSignInPath } from "./api";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import {
@@ -9,6 +9,7 @@ import {
   type Request,
   type Response,
 } from "./test";
+import type { Point } from "./touch";
 
 export const viewport = { width: 1440, height: 900 };
 
@@ -31,6 +32,44 @@ export const summary = (page: Page) => page.getByText(/open issues? in board ord
 export const isListRead = (url: URL) => url.pathname === "/api/v2/issues";
 export const isMoveOf = (key: string) => (request: Request) =>
   request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1/issues/${key}`;
+
+export function itemKeys(body: string): unknown[] {
+  const items: unknown = JSON.parse(body).items;
+  return (Array.isArray(items) ? items : []).map((item: unknown) =>
+    typeof item === "object" && item !== null && "key" in item ? item.key : null
+  );
+}
+
+export async function signInOnNextStart(page: Page, login: string): Promise<void> {
+  await page.route(
+    "**/auth/start?*",
+    async (route) => {
+      const start = new URL(route.request().url());
+      const dev = new URL(devSignInPath(login), start);
+      dev.searchParams.set("next", start.searchParams.get("next") ?? "/");
+      await route.fulfill({ headers: { location: dev.href }, status: 302 });
+    },
+    { times: 1 }
+  );
+}
+
+export async function grabPoint(row: Locator): Promise<Point> {
+  await row.scrollIntoViewIfNeeded();
+  const point = await row.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    for (let step = 1; step < 24; step += 1) {
+      const x = box.left + (box.width * step) / 24;
+      const y = box.top + box.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      if (hit !== null && element.contains(hit) && hit.closest("a,button") === null) {
+        return { x, y };
+      }
+    }
+    return null;
+  });
+  if (point === null) throw new Error("The row has no spot outside its links and buttons.");
+  return point;
+}
 
 export async function seedInOrder(project: string, titles: readonly string[]): Promise<string[]> {
   const keys: string[] = [];

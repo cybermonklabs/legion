@@ -36,17 +36,16 @@ export type NeighbourRank =
   | { readonly before: string; readonly after?: never }
   | { readonly after: string; readonly before?: never };
 
-export interface ListMove {
-  readonly input: { readonly rank: NeighbourRank };
-  readonly rows: IssueSummary[];
+export interface RankMove {
+  readonly rank: NeighbourRank;
 }
 
 export function planListMove(
   shown: readonly IssueSummary[],
   key: string,
   rank: NeighbourRank
-): ListMove | undefined {
-  const neighbourKey = rank.before ?? rank.after;
+): readonly IssueSummary[] | undefined {
+  const neighbourKey = rank.before === undefined ? rank.after : rank.before;
   const from = shown.findIndex((issue) => issue.key === key);
   const moved: IssueSummary | undefined = shown[from];
   const rows = shown.filter((issue) => issue.key !== key);
@@ -55,7 +54,7 @@ export function planListMove(
   const to = rank.before === undefined ? beside + 1 : beside;
   if (to === from) return undefined;
   rows.splice(to, 0, moved);
-  return { input: { rank }, rows };
+  return rows;
 }
 
 export function withListOrder(

@@ -29,9 +29,6 @@ export const ISSUE_ROW_ATTRIBUTE = "data-issue-row";
 export const ISSUE_GROUP_ATTRIBUTE = "data-issue-group";
 export const ISSUE_LINK_ATTRIBUTE = "data-issue-link";
 
-/** The List's own words, which the table core reads and never invents: the attributes its rows
- *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
- *  and labels the palette and the shortcut help have always shown. */
 export const ISSUE_TABLE_NAMES: DataTableNames = {
   groupAttribute: ISSUE_GROUP_ATTRIBUTE,
   keymap: {
@@ -46,8 +43,6 @@ export const ISSUE_TABLE_NAMES: DataTableNames = {
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
 };
 
-/** What the List's rows are, which its header filters count in and its pager counts: issues, in
- *  groups, over rows. */
 export const ISSUE_TABLE_NOUN: RowNoun = {
   group: { one: "group", many: "groups" },
   line: { one: "row", many: "rows" },

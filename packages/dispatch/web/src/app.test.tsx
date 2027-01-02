@@ -17,6 +17,7 @@ import { answerAgentStates, answerIssuePatches } from "./__tests__/send-answers"
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import { issuesAcrossKey } from "./api/issue-query";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
 import { AuthGate } from "./app";
@@ -190,9 +191,11 @@ test("a sign-in from another tab drops every write of the person before, stops i
   jest.useFakeTimers();
   const sockets = installFakeLiveSockets();
   let login = "alice";
+  const bobIdentity = Promise.withResolvers<void>();
   const purposes: string[] = [];
   const whoAmI = spyOn(api, "whoAmI").mockImplementation(async () => {
     purposes.push(readContext().purpose);
+    if (login === "bob") await bobIdentity.promise;
     return { event_head: "0", kind: "user", login };
   });
   const spies = [
@@ -236,10 +239,15 @@ test("a sign-in from another tab drops every write of the person before, stops i
     );
     expect(keptWrites()).toHaveLength(2);
     expect(await refused).toBeInstanceOf(ApiError);
+    const ranked = [...issuesAcrossKey, "alice", "open-rank"];
+    queryClient.setQueryData(ranked, { pages: [{ items: [{ key: "PRIVATE-1" }] }] });
 
     login = "bob";
     purposes.splice(0);
     act(() => otherTab.postMessage("bob"));
+    await waitFor(() => expect(queryClient.getQueryData(ranked)).toBeUndefined());
+    expect(screen.queryByText(wholeText("Signed in as alice"))).toBeNull();
+    await act(async () => bobIdentity.resolve());
     await screen.findByText(wholeText("Signed in as bob"));
     expect(purposes[0]).not.toBe("background");
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
@@ -259,6 +267,7 @@ test("a sign-in from another tab drops every write of the person before, stops i
     await waitFor(() => expect(purposes).toHaveLength(2));
     expect(purposes).not.toContain("background");
   } finally {
+    bobIdentity.resolve();
     realClock();
     otherTab.close();
     view.unmount();

@@ -3,7 +3,6 @@ import {
   baseUrl,
   createIssue,
   createProject,
-  devSignInPath,
   getIssue,
   patchIssue,
   putProjectAccessPerson,
@@ -17,12 +16,15 @@ import {
   holdLiveEvents,
   isListRead,
   isMoveOf,
+  itemKeys,
   listReads,
   readToTheEnd,
   reportWords,
   rowsOf,
+  seedInOrder,
   seedMany,
   shownOn,
+  signInOnNextStart,
   storedOrder,
   summary,
   viewport,
@@ -147,16 +149,7 @@ test("when Alice signs out and Bob signs in, no tab shows a key, title or count 
         answers.push(response.text().catch(() => ""));
       }
     });
-    await tab.route(
-      "**/auth/start?*",
-      async (route) => {
-        const start = new URL(route.request().url());
-        const dev = new URL(devSignInPath("bob"), start);
-        dev.searchParams.set("next", start.searchParams.get("next") ?? "/");
-        await route.fulfill({ headers: { location: dev.href }, status: 302 });
-      },
-      { times: 1 }
-    );
+    await signInOnNextStart(tab, "bob");
     await signIn.click();
     await expect(tab).toHaveURL(/\/issues$/);
     for (const page of [tab, sibling]) {
@@ -206,10 +199,7 @@ test("no list answer the reader's page receives names a hidden issue, in a row o
   await readToTheEnd(page, 110);
   await expectContinued(reads, 2);
   const bodies = await Promise.all(reads.map(({ body }) => body));
-  const keys = bodies
-    .flatMap((body): unknown[] => JSON.parse(body).items ?? [])
-    .map((item) => (typeof item === "object" && item !== null && "key" in item ? item.key : null));
-  expect(keys).toEqual(visible);
+  expect(bodies.flatMap(itemKeys)).toEqual(visible);
   for (const body of bodies) {
     for (const word of hidden) expect(body).not.toContain(word);
   }
@@ -260,4 +250,134 @@ test("a move the server refuses shows the server's reason and then the server's 
   const body = page.locator("body");
   await expect(body).not.toContainText(s1.key);
   await expect(body).not.toContainText(s1.title);
+});
+
+// SLOW(>=2s): it holds Alice's committed move, queues a second, signs her out and Bob in across two tabs, then moves as Bob.
+test("a move queued behind Alice's held move is never sent once she signs out and Bob signs in, and Bob sees the committed order", async ({
+  browser,
+}) => {
+  await createProject({ key: "AA", name: "Alpha" });
+  const [a1, a2, a3, a4] = await seedInOrder("AA", ["One", "Two", "Three", "Four"]);
+  if (a1 === undefined || a2 === undefined || a3 === undefined || a4 === undefined) {
+    throw new Error("The seed holds fewer than four issues.");
+  }
+  const context = await asUser(browser, "alice", { viewport });
+  try {
+    const lister = await context.newPage();
+    const shell = await context.newPage();
+    for (const tab of [lister, shell]) {
+      await tab.goto("/issues");
+      await expect.poll(shownOn(tab)).toEqual([a1, a2, a3, a4]);
+    }
+    const sent: unknown[] = [];
+    const committed = Promise.withResolvers<number>();
+    const released = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<string>();
+    await context.route(/\/api\/v1\/issues\//, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      sent.push(route.request().postDataJSON());
+      if (sent.length > 1) return route.fallback();
+      const response = await route.fetch();
+      committed.resolve(response.status());
+      await released.promise;
+      answered.resolve(
+        await route.fulfill({ response }).then(
+          () => "delivered to the page",
+          (error: Error) => `refused by the browser: ${error.message}`
+        )
+      );
+    });
+
+    await rowsOf(lister).nth(0).focus();
+    await lister.keyboard.press("Shift+J");
+    expect(await committed.promise).toBe(200);
+    const committedOrder = [a2, a1, a3, a4];
+    expect(await boardOrder()).toEqual(committedOrder);
+    await expect(rowsOf(lister).nth(1)).toBeFocused();
+    await lister.keyboard.press("Shift+J");
+    await expect.poll(shownOn(lister)).toEqual([a2, a3, a1, a4]);
+    expect(sent).toEqual([{ rank: { after: a2 } }]);
+
+    lister.on("dialog", (dialog) => void dialog.accept());
+    await (await openSignOut(lister)).click();
+    for (const tab of [lister, shell]) {
+      await expect(tab.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    }
+    await signInOnNextStart(shell, "bob");
+    await shell.getByRole("link", { name: "Sign in with Google" }).click();
+    for (const tab of [shell, lister]) {
+      await expect(tab.getByText("Signed in as bob", { exact: true })).toBeVisible();
+      await expect.poll(shownOn(tab)).toEqual(committedOrder);
+    }
+
+    released.resolve();
+    test.info().annotations.push({ description: await answered.promise, type: "held answer" });
+    await afterPress(lister);
+    await lister.waitForTimeout(500);
+    expect(sent).toEqual([{ rank: { after: a2 } }]);
+    expect(await boardOrder()).toEqual(committedOrder);
+    for (const tab of [shell, lister]) await expect.poll(shownOn(tab)).toEqual(committedOrder);
+
+    const bobMoved = lister.waitForResponse((response) => isMoveOf(a1)(response.request()));
+    await rowsOf(lister).nth(1).focus();
+    await lister.keyboard.press("Shift+K");
+    expect((await bobMoved).status()).toBe(200);
+    expect(sent).toEqual([{ rank: { after: a2 } }, { rank: { before: a2 } }]);
+    expect(await boardOrder()).toEqual([a1, a2, a3, a4]);
+    for (const tab of [lister, shell]) await expect.poll(shownOn(tab)).toEqual([a1, a2, a3, a4]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a move that rewrites a run of equal ranks with a hidden member sends the reader no key or title of that member", async ({
+  page,
+}) => {
+  await createProject({ key: "PUB", name: "Public" });
+  await createProject({ key: "HID", name: "Hidden" });
+  const above = await createIssue({ project: "PUB", title: "Rotate the staging keys" });
+  const first = await createIssue({ project: "PUB", title: "Archive old invoices" });
+  const hidden = await createIssue({ project: "HID", title: "Secret merger term sheet" });
+  const last = await createIssue({ project: "PUB", title: "Repaint the lobby wall" });
+  const below = await createIssue({ project: "PUB", title: "Order more coffee filters" });
+  await sql(
+    `update issues set rank = (select rank from issues where key = '${first.key}') where key in ('${hidden.key}', '${last.key}')`
+  );
+  await sql("update projects set owner = 'alice', visibility = 'private' where key = 'HID'");
+  expect(await boardOrder()).toEqual([above.key, first.key, hidden.key, last.key, below.key]);
+  const runRanks = () =>
+    sql(
+      `select string_agg(rank, ',' order by key) from issues where key in ('${hidden.key}', '${last.key}')`
+    );
+  const ranksBefore = await runRanks();
+  const words = [hidden.key, hidden.title];
+
+  const frames: string[] = [];
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => frames.push(payload.toString()))
+  );
+  await page.setViewportSize(viewport);
+  await page.goto("/issues");
+  const shown = shownOn(page);
+  await expect.poll(shown).toEqual([above.key, first.key, last.key, below.key]);
+  const framesBefore = frames.length;
+
+  const moved = page.waitForResponse((response) => isMoveOf(above.key)(response.request()));
+  await rowsOf(page).nth(0).focus();
+  await page.keyboard.press("Shift+J");
+  const answer = await moved;
+  expect(answer.request().postDataJSON()).toEqual({ rank: { after: first.key } });
+  expect(answer.status()).toBe(200);
+  const answerBody = await answer.text();
+  expect(await boardOrder()).toEqual([first.key, above.key, hidden.key, last.key, below.key]);
+  expect(await runRanks()).not.toBe(ranksBefore);
+  await expect.poll(shown).toEqual([first.key, above.key, last.key, below.key]);
+  await expect
+    .poll(() => frames.slice(framesBefore).some((frame) => frame.includes(last.key)))
+    .toBe(true);
+  for (const word of words) {
+    expect(answerBody).not.toContain(word);
+    for (const frame of frames) expect(frame).not.toContain(word);
+    await expect(page.locator("body")).not.toContainText(word);
+  }
 });

@@ -7,35 +7,46 @@ import { heldPress } from "../held-press";
 
 export interface IssueRowItem {
   readonly issue: IssueSummary;
-  readonly queue?: number;
+}
+
+export interface IssueRowProps<TItem extends IssueRowItem> {
+  readonly actions?: ReactNode;
+  readonly index: number;
+  readonly measure: (element: Element | null) => void;
+  readonly moved?: ReadonlySet<string>;
+  readonly row: Row<TItem>;
+  readonly rowProps?: Omit<
+    ComponentPropsWithoutRef<"tr">,
+    "aria-label" | "children" | "className" | "tabIndex"
+  >;
+}
+
+export function StartNextAction({
+  busy,
+  onPress,
+}: {
+  busy: boolean;
+  onPress: () => void;
+}): ReactNode {
+  return (
+    <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+      <Button onClick={heldPress(busy, onPress).onClick} pending={busy} variant="secondary-small">
+        Start next
+      </Button>
+    </span>
+  );
 }
 
 export function IssueRow<TItem extends IssueRowItem>({
   actions,
-  allIn,
-  busy,
   index,
   measure,
   moved,
-  onStartNext,
   row,
   rowProps,
-}: {
-  actions?: ReactNode;
-  allIn: boolean;
-  busy: boolean;
-  index: number;
-  measure: (element: Element | null) => void;
-  moved: ReadonlySet<string>;
-  onStartNext: ((key: string) => void) | undefined;
-  row: Row<TItem>;
-  rowProps?: Omit<
-    ComponentPropsWithoutRef<"tr">,
-    "aria-label" | "children" | "className" | "tabIndex"
-  >;
-}): ReactNode {
-  const { issue, queue } = row.original;
-  const changed = moved.has(issue.key);
+}: IssueRowProps<TItem>): ReactNode {
+  const { issue } = row.original;
+  const changed = moved?.has(issue.key) === true;
   return (
     <DataTableRow
       {...rowProps}
@@ -50,18 +61,7 @@ export function IssueRow<TItem extends IssueRowItem>({
       measure={measure}
       row={row}
     >
-      {actions ??
-        (onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-          <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
-            <Button
-              onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
-              pending={busy}
-              variant="secondary-small"
-            >
-              Start next
-            </Button>
-          </span>
-        ) : null)}
+      {actions}
     </DataTableRow>
   );
 }

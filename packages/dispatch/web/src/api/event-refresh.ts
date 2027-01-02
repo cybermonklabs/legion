@@ -106,6 +106,9 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
         ];
   }
   return [
+    ...(issue !== undefined && field(raw, "type") === "issue.deleted"
+      ? [{ queryKey: issuesAcrossKey }]
+      : []),
     {
       queryKey: [],
       when: (_data, query) =>
@@ -965,18 +968,10 @@ function issueWriteTargets(
   ) {
     targets.push(documentIssueQueries);
   }
-  if (
-    created ||
-    closed ||
-    moved("rank") ||
-    moved("parent") ||
-    moved("status") ||
-    moved("title") ||
-    moved("labels") ||
-    moved("assignee") ||
-    moved("closed_at")
-  ) {
+  if (created || closed || ["rank", "status", "closed_at"].some(moved)) {
     targets.push({ queryKey: issuesAcrossKey });
+  } else if (["parent", "title", "labels", "assignee", "claim", "route"].some(moved)) {
+    targets.push(acrossRowsOf(key));
   }
 
   if (changes === undefined || ancestors === undefined) {

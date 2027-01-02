@@ -144,9 +144,10 @@ On the **Issues** page (`/issues`), the keys act on the focused row:
 | `j` / `k` | Next / previous issue |
 | `o` | Open issue |
 | `Enter` | Open the focused issue (from the row) |
-| `Shift+J` / `Shift+K` | Move the issue down / up one place in the board order. The focus stays on it |
+| `Shift+J` / `Shift+K` | Move the issue below / above the next issue in the list. The focus stays on it |
 
-Each row also has an up and a down arrow button that move it one place, for a mouse or a touch screen.
+Each row also has an up and a down arrow button that do the same, for a mouse or a touch screen.
+At the end of the loaded rows, the down arrow or `Shift+J` reads the next page first, and the next press moves the issue past the row it now shows.
 
 ## Project
 

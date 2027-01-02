@@ -16,12 +16,14 @@ import { HttpResponse, http } from "msw";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { nextFrame } from "../../__tests__/frames";
 import { issueSummary } from "../../__tests__/issue-picks";
 import { layRowsOut } from "../../__tests__/laid-out-rows";
 import { answerRequests } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
+import { queryRetry } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
@@ -71,7 +73,9 @@ function renderPage(
       return readPage(Number(params.searchParams.get("page_token") ?? 0));
     })
   );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
+  });
   client.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Infinity });
   client.setQueryDefaults(userStateQuery().queryKey, { staleTime: Infinity });
   client.setQueryData(userStateQuery().queryKey, {});
@@ -127,17 +131,65 @@ test("/issues reads the first page of open issues of every project in board orde
   expect(shownKeys()).toEqual(["BB-1", "AA-2"]);
 });
 
-test("the page explains focused keyboard moves and phone dragging under Issues shortcuts", async () => {
-  renderPage([issue("AA-1")]);
+test("the count updates in a persistent status region and move instructions stay in shortcut help", async () => {
+  const page = Promise.withResolvers<void>();
+  const items = [issue("AA-1")];
+  renderPage(items, async (offset) => {
+    await page.promise;
+    return pageOf(items, offset);
+  });
+  const status = document.querySelector("p[role=status]");
+  expect(status).toBeEmptyDOMElement();
+  await act(async () => page.resolve());
   const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
   act(() => row.focus());
-  const description = screen.getByText(/^1 open issue in board order/);
-  expect(description).toHaveTextContent("On a phone, press and hold");
-  expect(description).toHaveTextContent("With a row focused, press Shift+J");
+  expect(screen.getByText(/^1 open issue in board order/) === status).toBe(true);
+  expect(screen.getByText(/^Legion reads this order/)).toBeTruthy();
+  expect(screen.queryByText(/On a phone, press and hold|With a row focused/)).toBeNull();
+  expect(screen.getByText(/focus an issue row and press shift\+j/i)).toBeTruthy();
+  expect(screen.getByRole("table").querySelector(".cursor-col-resize")).toBeNull();
   expect(appKeymap.describe().filter(({ id }) => id.startsWith("issues-move-"))).toMatchObject([
     { scope: "issues" },
     { scope: "issues" },
   ]);
+});
+
+test("the first up and last down arrows are held while they retain keyboard focus", async () => {
+  renderPage([issue("AA-1"), issue("BB-1")]);
+  const up = await screen.findByRole("button", { name: "Move AA-1 up" });
+  const down = screen.getByRole("button", { name: "Move BB-1 down" });
+  for (const button of [up, down]) {
+    act(() => button.focus());
+    expect(button).toHaveFocus();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await userEvent.setup().keyboard("{Enter}");
+    expect(button).toHaveFocus();
+  }
+  expect(shownKeys()).toEqual(["AA-1", "BB-1"]);
+});
+
+test("a drag keeps its preview when the original row scrolls out of the virtual table", async () => {
+  const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
+  const restoreLayout = layRowsOut("[data-issue-row]", 0);
+  renderPage(items);
+  try {
+    const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    await act(async () => fireEvent.mouseDown(row, { button: 0, clientX: 10, clientY: 50 }));
+    await act(async () => fireEvent.mouseMove(document, { clientX: 10, clientY: 70 }));
+    const box = screen.getByTestId("issues-across-scroll");
+    await act(async () => {
+      box.scrollTop = 4_000;
+      fireEvent.scroll(box);
+      await nextFrame();
+    });
+    await waitFor(() => expect(row.isConnected).toBe(false));
+    expect(screen.getByTestId("ranked-issue-drag-preview")).toHaveTextContent("AA-1 Work AA-1");
+  } finally {
+    await act(async () => {
+      fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+    });
+    restoreLayout();
+  }
 });
 
 test.each([
@@ -316,32 +368,42 @@ test("a rank event during a move preserves the pending order and reads after set
   }
 });
 
-test("Shift+J on the last loaded row fetches its neighbour and keeps the moved row focused", async () => {
-  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
-  const secondPage = Promise.withResolvers<void>();
-  const writes: unknown[] = [];
-  answerRequests(
-    http.patch("/api/v1/issues/BB-1", async ({ request }) => {
-      writes.push(await request.json());
-      items.push(...items.splice(1, 1));
-      return Response.json({});
-    })
-  );
-  renderPage(items, async (offset) => {
-    if (offset === 2) await secondPage.promise;
-    return pageOf(items, offset, 2);
-  });
-  await screen.findByRole("row", { name: "BB-1 Work BB-1" });
-  focusIssue("BB-1");
-  try {
-    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
-    await act(async () => secondPage.resolve());
-    await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1" } }]));
-    expect(screen.getByRole("row", { name: "BB-1 Work BB-1" })).toHaveFocus();
-  } finally {
-    await act(async () => secondPage.resolve());
+test.each(["keyboard", "arrow"] as const)(
+  "%s movement at the page boundary loads the next row before a second press moves it",
+  async (control) => {
+    const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+    const secondPage = Promise.withResolvers<void>();
+    const writes: unknown[] = [];
+    answerRequests(
+      http.patch("/api/v1/issues/BB-1", async ({ request }) => {
+        writes.push(await request.json());
+        items.push(...items.splice(1, 1));
+        return Response.json({});
+      })
+    );
+    renderPage(items, async (offset) => {
+      if (offset === 2) await secondPage.promise;
+      return pageOf(items, offset, 2);
+    });
+    await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+    focusIssue("BB-1");
+    try {
+      const user = userEvent.setup();
+      const press = () =>
+        control === "keyboard"
+          ? user.keyboard("{Shift>}J{/Shift}")
+          : user.click(screen.getByRole("button", { name: "Move BB-1 down" }));
+      await press();
+      await act(async () => secondPage.resolve());
+      await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+      expect(writes).toEqual([]);
+      await press();
+      await waitFor(() => expect(writes).toEqual([{ rank: { after: "CC-1" } }]));
+    } finally {
+      await act(async () => secondPage.resolve());
+    }
   }
-});
+);
 
 test.each(["PAGE_TOKEN_EXPIRED", "PAGE_TOKEN_INVALID", "PAGE_TOKEN_FILTERS"])(
   "%s starts a new continued list from the first page",
@@ -368,7 +430,7 @@ test.each(["PAGE_TOKEN_EXPIRED", "PAGE_TOKEN_INVALID", "PAGE_TOKEN_FILTERS"])(
 test("a refused refresh hides the list and its count while the reader has no access", async () => {
   const items = [issue("AA-1"), issue("BB-1")];
   let allowed = true;
-  const { client } = renderPage(items, (offset) =>
+  const { client, reads } = renderPage(items, (offset) =>
     allowed ? pageOf(items, offset) : Response.json({ error: "Access denied" }, { status: 403 })
   );
   await screen.findByRole("row", { name: "AA-1 Work AA-1" });
@@ -380,9 +442,10 @@ test("a refused refresh hides the list and its count while the reader has no acc
   expect(screen.queryByText(/^2 open issues/)).toBeNull();
   expect(screen.getByRole("alert")).toHaveTextContent("Could not load open issues.");
   expect(client.getQueryData(issuesAcrossListKey("alice"))).toBeUndefined();
+  expect(reads).toHaveLength(2);
 });
 
-test("access loss discards visible rows and drops moves queued under the old access", async () => {
+test("an access change drops queued moves and keeps the in-flight refusal's reason", async () => {
   const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
   const reply = Promise.withResolvers<void>();
   const writes: unknown[] = [];
@@ -391,7 +454,10 @@ test("access loss discards visible rows and drops moves queued under the old acc
     http.patch("/api/v1/issues/AA-1", async ({ request }) => {
       writes.push(await request.json());
       await reply.promise;
-      return Response.json({}, { status: 403 });
+      return Response.json(
+        { code: "ISSUE_FORBIDDEN", error: "This issue can no longer be moved" },
+        { status: 403 }
+      );
     })
   );
   const { client } = renderPage(items, (offset) => pageOf(allowed ? items : [], offset));
@@ -407,6 +473,7 @@ test("access loss discards visible rows and drops moves queued under the old acc
     expect(screen.queryByText(/3 open issues/)).toBeNull();
     await act(async () => reply.resolve());
     await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This issue can no longer be moved");
     expect(writes).toEqual([{ rank: { after: "BB-1" } }]);
     expect(shownKeys()).toEqual([]);
   } finally {
@@ -527,15 +594,21 @@ test.each([
   async (status, code, reason) => {
     const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
     const reply = Promise.withResolvers<void>();
+    const reread = Promise.withResolvers<void>();
     let attempts = 0;
+    let refused = false;
     answerRequests(
       http.patch("/api/v1/issues/AA-1", async () => {
         attempts += 1;
         await reply.promise;
+        refused = true;
         return Response.json({ code, error: reason }, { status });
       })
     );
-    const { reads } = renderPage(items);
+    const { reads } = renderPage(items, async (offset) => {
+      if (refused) await reread.promise;
+      return pageOf(items, offset);
+    });
     await screen.findByRole("row", { name: "AA-1 Work AA-1" });
     focusIssue("AA-1");
     try {
@@ -543,16 +616,22 @@ test.each([
       await waitFor(() => expect(attempts).toBe(1));
       await act(async () => reply.resolve());
       expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+      expect(screen.getByRole("alert")).toHaveTextContent("1 later move was not sent.");
+      expect(shownKeys()).toEqual(status === 409 ? ["AA-1", "BB-1", "CC-1"] : []);
+      await act(async () => reread.resolve());
       await waitFor(() => expect(shownKeys()).toEqual(["AA-1", "BB-1", "CC-1"]));
       expect(reads).toHaveLength(2);
       expect(attempts).toBe(1);
     } finally {
-      await act(async () => reply.resolve());
+      await act(async () => {
+        reply.resolve();
+        reread.resolve();
+      });
     }
   }
 );
 
-test("a rank-input refusal restores the old order and shows the server's reason during the reread", async () => {
+test("a missing neighbour refusal hides old rows and their count until sight is checked again", async () => {
   const items = [issue("AA-1"), issue("BB-1")];
   const nextRead = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<void>();
@@ -579,8 +658,8 @@ test("a rank-input refusal restores the old order and shows the server's reason 
     await waitFor(() => expect(shownKeys()).toEqual(["BB-1", "AA-1"]));
     await act(async () => reply.resolve());
     expect(await screen.findByRole("alert")).toHaveTextContent("rank neighbor does not exist");
-    expect(shownKeys()).toEqual(["AA-1", "BB-1"]);
-    expect(screen.getByText(/^2 open issues/)).toBeTruthy();
+    expect(shownKeys()).toEqual([]);
+    expect(screen.queryByText(/^2 open issues/)).toBeNull();
     await act(async () => nextRead.resolve());
     await waitFor(() => expect(shownKeys()).toEqual(["AA-1"]));
   } finally {
@@ -661,26 +740,33 @@ test("a drop on a row from a later page writes that row as the neighbour", async
   }
 });
 
-test("a keypress names the drawn neighbour if a fresh cache no longer has it", async () => {
+test("a keypress immediately places the issue beside the drawn neighbour even after a refresh", async () => {
   const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
   const writes: unknown[] = [];
+  const reply = Promise.withResolvers<void>();
   answerRequests(
     http.patch("/api/v1/issues/AA-1", async ({ request }) => {
       writes.push(await request.json());
+      await reply.promise;
       return Response.json({});
     })
   );
   const { client } = renderPage(items);
   const row = await screen.findByRole("row", { name: "AA-1 Work AA-1" });
   focusIssue("AA-1");
-  await act(async () => {
-    client.setQueryData(issuesAcrossListKey("alice"), {
-      pageParams: [undefined],
-      pages: [{ items: [issue("AA-1"), issue("CC-1")], next: undefined, total: 2 }],
+  try {
+    await act(async () => {
+      client.setQueryData(issuesAcrossListKey("alice"), {
+        pageParams: [undefined],
+        pages: [{ items: [issue("AA-1"), issue("CC-1")], next: undefined, total: 2 }],
+      });
+      fireEvent.keyDown(row, { key: "J", code: "KeyJ", shiftKey: true });
     });
-    fireEvent.keyDown(row, { key: "J", code: "KeyJ", shiftKey: true });
-  });
-  await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    await waitFor(() => expect(writes).toEqual([{ rank: { after: "BB-1" } }]));
+    expect(shownKeys()).toEqual(["BB-1", "AA-1", "CC-1"]);
+  } finally {
+    await act(async () => reply.resolve());
+  }
 });
 
 test("a failed reread after a refused move offers Retry alongside the restored order", async () => {
@@ -717,6 +803,73 @@ test("a terminal continuation with a mismatched total shows an error instead of 
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load open issues.");
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   expect(shownKeys()).toEqual([]);
+});
+
+test("a move waiting for an expired page explains why it stopped", async () => {
+  const items = [issue("AA-1"), issue("BB-1"), issue("CC-1")];
+  const page = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  let expired = false;
+  answerRequests(
+    http.patch("/api/v1/issues/BB-1", async ({ request }) => {
+      writes.push(await request.json());
+      return Response.json({});
+    })
+  );
+  renderPage(items, async (offset) => {
+    if (offset > 0 && !expired) {
+      await page.promise;
+      expired = true;
+      return Response.json({ code: "PAGE_TOKEN_EXPIRED", error: "Read again" }, { status: 410 });
+    }
+    return pageOf(items, offset, 2);
+  });
+  await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+  focusIssue("BB-1");
+  try {
+    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+    await act(async () => page.resolve());
+    await screen.findByRole("row", { name: "CC-1 Work CC-1" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /could not load the next page.*try again/i
+    );
+    expect(writes).toEqual([]);
+  } finally {
+    await act(async () => page.resolve());
+  }
+});
+
+test.each([false, true])(
+  "a malformed third-page link restarts the list once (repeats: %s)",
+  async (repeats) => {
+    const items = [issue("AA-1"), issue("BB-1"), issue("CC-1"), issue("DD-1")];
+    let malformed = false;
+    const { reads } = renderPage(items, (offset) => {
+      if (offset !== 2 || (malformed && !repeats)) return pageOf(items, offset, 1);
+      malformed = true;
+      return Response.json({ items: items.slice(2, 3), next: "http://[", total: 4 });
+    });
+    if (repeats) {
+      await waitFor(() => expect(reads).toHaveLength(6));
+      await screen.findByText("Could not load open issues.");
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(shownKeys()).toEqual([]);
+    } else {
+      await screen.findByRole("row", { name: "DD-1 Work DD-1" });
+    }
+    expect(reads.map((read) => new URLSearchParams(read).get("page_token"))).toEqual(
+      repeats ? [null, "1", "2", null, "1", "2"] : [null, "1", "2", null, "1", "2", "3"]
+    );
+  }
+);
+
+test("a continuation skips an issue closed since the first page", async () => {
+  const closed = { ...issue("CC-1"), closed_at: issueSummary.created_at, status: "done" } as const;
+  const items = [issue("AA-1"), issue("BB-1"), closed, issue("DD-1")];
+  renderPage(items, (offset) => pageOf(items, offset, 2));
+  await screen.findByRole("row", { name: "DD-1 Work DD-1" });
+  expect(shownKeys()).toEqual(["AA-1", "BB-1", "DD-1"]);
+  expect(screen.getByText(/^3 open issues/)).toBeTruthy();
 });
 
 test("rows use the reader's last read sequence for the unread mark", async () => {
@@ -826,3 +979,172 @@ test("Show more pressed during a refresh uses the next token from the refresh", 
     await act(async () => refresh.resolve());
   }
 });
+
+test("a missing-issue refusal hides the old page while access is checked again", async () => {
+  const items = [issue("AA-1"), issue("BB-1")];
+  const reread = Promise.withResolvers<void>();
+  let lostAccess = false;
+  answerRequests(
+    http.patch("/api/v1/issues/AA-1", () => {
+      lostAccess = true;
+      return Response.json(
+        { code: "ISSUE_NOT_FOUND", error: "The issue does not exist" },
+        {
+          status: 404,
+        }
+      );
+    })
+  );
+  const { client } = renderPage(items, async (offset) => {
+    if (!lostAccess) return pageOf(items, offset);
+    await reread.promise;
+    return pageOf(items.slice(1), offset);
+  });
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  try {
+    focusIssue("AA-1");
+    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+    await screen.findByText("The issue does not exist");
+    expect(shownKeys()).toEqual([]);
+    expect(screen.queryByText(/^2 open issues/)).toBeNull();
+    expect(client.getQueryData(issuesAcrossListKey("alice"))).toBeUndefined();
+    await act(async () => reread.resolve());
+    await screen.findByRole("row", { name: "BB-1 Work BB-1" });
+    expect(shownKeys()).toEqual(["BB-1"]);
+  } finally {
+    await act(async () => reread.resolve());
+  }
+});
+
+test("a paging token owned by another login hides the old rows until sign-in is checked", async () => {
+  const items = [issue("AA-1"), issue("BB-1")];
+  const identity = Promise.withResolvers<void>();
+  const checking = Promise.withResolvers<void>();
+  let signedInAsBob = false;
+  answerRequests(
+    http.get("/auth/whoami", async () => {
+      checking.resolve();
+      await identity.promise;
+      return Response.json({ login: "bob", kind: "user", event_head: "0" });
+    })
+  );
+  const { reads } = renderPage(items, (offset) => {
+    if (offset !== 0) {
+      signedInAsBob = true;
+      return Response.json({ code: "PAGE_TOKEN_CALLER", error: "Wrong caller" }, { status: 400 });
+    }
+    return signedInAsBob ? pageOf([issue("ZZ-1")], offset) : pageOf(items, offset, 1);
+  });
+  try {
+    await waitFor(() => {
+      expect(reads).toHaveLength(2);
+      expect(shownKeys()).toEqual([]);
+    });
+    await act(async () => checking.promise);
+    expect(screen.queryByText(/^Showing 1 of 2/)).toBeNull();
+    expect(reads).toHaveLength(2);
+    await act(async () => identity.resolve());
+    await screen.findByRole("row", { name: "ZZ-1 Work ZZ-1" });
+  } finally {
+    await act(async () => identity.resolve());
+  }
+});
+
+test("a rank write from the previous login waits for sign-in before rereading", async () => {
+  const items = [issue("AA-1"), issue("BB-1")];
+  const identity = Promise.withResolvers<void>();
+  let signedInAsBob = false;
+  answerRequests(
+    http.get("/auth/whoami", async () => {
+      await identity.promise;
+      return Response.json({ login: "bob", kind: "user", event_head: "0" });
+    }),
+    http.patch("/api/v1/issues/AA-1", () => {
+      signedInAsBob = true;
+      return Response.json({ code: "LOGIN_CHANGED", error: "Sign-in changed" }, { status: 409 });
+    })
+  );
+  const { client, reads } = renderPage(items, (offset) =>
+    pageOf(signedInAsBob ? [issue("ZZ-1")] : items, offset)
+  );
+  try {
+    await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+    focusIssue("AA-1");
+    await userEvent.setup().keyboard("{Shift>}J{/Shift}");
+    await screen.findByText("Sign-in changed");
+    await waitFor(() =>
+      expect(client.isFetching({ queryKey: issuesAcrossListKey("alice") })).toBe(1)
+    );
+    expect(reads).toHaveLength(1);
+    expect(shownKeys()).toEqual([]);
+    await act(async () => identity.resolve());
+    await screen.findByRole("row", { name: "ZZ-1 Work ZZ-1" });
+  } finally {
+    await act(async () => identity.resolve());
+  }
+});
+
+test("Retry checks sign-in again after the first identity read fails", async () => {
+  const items = [issue("AA-1"), issue("BB-1")];
+  let identityAvailable = false;
+  answerRequests(
+    http.get("/auth/whoami", () =>
+      identityAvailable
+        ? Response.json({ login: "alice", kind: "user", event_head: "0" })
+        : Response.json({ error: "Try later" }, { status: 503 })
+    ),
+    http.patch("/api/v1/issues/AA-1", () =>
+      Response.json({ code: "LOGIN_CHANGED", error: "Sign-in changed" }, { status: 409 })
+    )
+  );
+  renderPage(items);
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+  focusIssue("AA-1");
+  const user = userEvent.setup();
+  await user.keyboard("{Shift>}J{/Shift}");
+  await screen.findByText("Could not load open issues.");
+  expect(shownKeys()).toEqual([]);
+  identityAvailable = true;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByRole("row", { name: "AA-1 Work AA-1" });
+});
+
+test.each(["wheel", "focus"] as const)(
+  "Show more leaves the scroll in place after a reader %s change",
+  async (change) => {
+    const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+    const next = Promise.withResolvers<void>();
+    renderPage(items, async (offset) => {
+      if (offset > 0) await next.promise;
+      return pageOf(items, offset);
+    });
+    const button = await screen.findByRole("button", { name: "Show more" });
+    const box = screen.getByTestId("issues-across-scroll");
+    Object.defineProperty(box, "scrollHeight", { value: items.length * 64 });
+    Object.defineProperty(box, "scrollTo", {
+      value: (options: ScrollToOptions) => {
+        box.scrollTop = options.top ?? 0;
+        queueMicrotask(() => box.dispatchEvent(new Event("scroll")));
+      },
+    });
+    try {
+      await userEvent.setup().click(button);
+      if (change === "wheel") {
+        fireEvent.wheel(box, { deltaY: -500 });
+      } else {
+        const heading = screen.getByRole("heading", { name: "Issues" });
+        heading.tabIndex = -1;
+        act(() => {
+          heading.focus();
+          button.focus();
+        });
+      }
+      await act(async () => next.resolve());
+      await screen.findByText(/^101 open issues/);
+      expect(box.scrollTop).toBe(0);
+      expect(screen.queryByRole("row", { name: "AA-101 Work AA-101" })).toBeNull();
+    } finally {
+      await act(async () => next.resolve());
+    }
+  }
+);

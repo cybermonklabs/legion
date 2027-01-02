@@ -1,5 +1,6 @@
 import {
   DndContext,
+  DragOverlay,
   MouseSensor,
   pointerWithin,
   TouchSensor,
@@ -18,13 +19,18 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
-import { ApiError, api, isUnauthorized } from "../../api/client";
+import { ApiError, api, isReadRefusal, isUnauthorized } from "../../api/client";
+import type { Result } from "../../api/paths";
 import { userStateQuery, whoAmIQuery } from "../../api/queries";
+import { queryRetry } from "../../api/query-client";
 import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
 import { DataTable, type DataTableState, useDataTable } from "../../components/DataTable";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
+import { useDelayedFocus } from "../../components/reader-acts";
 import { ShowMore } from "../../components/ShowMore";
 import { focusedTableRow } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
@@ -71,14 +77,27 @@ const TABLE_STATE: DataTableState = {
 };
 const SHOWN_COLUMNS = new Set<string>(COLUMNS);
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
-const NO_MOVES: ReadonlySet<string> = new Set();
 const ignoreTableChange = () => {};
+const MOVE_BINDINGS = [
+  { id: "issues-move-down", keys: "Shift+J", label: "Move issue down", step: 1 },
+  { id: "issues-move-up", keys: "Shift+K", label: "Move issue up", step: -1 },
+] as const;
 
 const PAGING_REFUSALS: Readonly<Record<string, true>> = {
+  PAGE_TOKEN_CALLER: true,
   PAGE_TOKEN_EXPIRED: true,
   PAGE_TOKEN_FILTERS: true,
   PAGE_TOKEN_INVALID: true,
 };
+
+class InvalidContinuation extends Error {}
+
+function continuationRefused(cause: unknown): boolean {
+  return (
+    cause instanceof InvalidContinuation ||
+    (cause instanceof ApiError && Object.hasOwn(PAGING_REFUSALS, cause.code ?? ""))
+  );
+}
 
 function dragRank(
   keys: readonly string[],
@@ -91,7 +110,26 @@ function dragRank(
   return to < from ? { before: over } : { after: over };
 }
 
-type LoadMore = () => Promise<readonly IssueSummary[] | undefined>;
+function issuesPageOf(
+  answer: Result<"/api/v2/issues", "get">,
+  pageParam: string | undefined
+): IssuesPage {
+  if (answer.total === null) throw new Error("The issue list did not report a total.");
+  const items = answer.items ?? [];
+  const next =
+    answer.next != null && URL.canParse(answer.next, window.location.origin)
+      ? (new URL(answer.next, window.location.origin).searchParams.get("page_token") ?? undefined)
+      : undefined;
+  if (answer.next != null && (!next || next === pageParam || items.length === 0)) {
+    throw new InvalidContinuation("The issue list did not supply a valid next page.");
+  }
+  if (pageParam === undefined && next === undefined && answer.total !== items.length) {
+    throw new Error("The issue list did not supply a valid next page.");
+  }
+  return { items, next, total: answer.total };
+}
+
+type LoadMore = (reason?: "move") => Promise<void>;
 
 function IssuesAcrossTable({
   hasMore,
@@ -132,6 +170,7 @@ function IssuesAcrossTable({
           ...column,
           enableColumnFilter: false,
           enableGrouping: false,
+          enableResizing: false,
           enableSorting: false,
         })),
     [allColumns]
@@ -156,58 +195,37 @@ function IssuesAcrossTable({
     origin: Element;
     previous: readonly IssueSummary[];
   } | null>(null);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const focusedKey = () =>
     focusedTableRow(layout.scrollRef.current, ISSUE_ROW_ATTRIBUTE)?.getAttribute(
       ISSUE_ROW_ATTRIBUTE
     );
-  const moveRow = async (key: string, step: 1 | -1) => {
+  const moveRow = (key: string, step: 1 | -1) => {
     const origin = document.activeElement;
     const from = issues.findIndex((issue) => issue.key === key);
     if (from < 0) return;
-    let neighbour: IssueSummary | undefined = issues[from + step];
-    if (neighbour === undefined && step === 1 && hasMore) {
-      const loaded = await onLoadMore();
-      const index = loaded?.findIndex((issue) => issue.key === key) ?? -1;
-      if (index >= 0) neighbour = loaded?.[index + 1];
+    const neighbour = issues[from + step];
+    if (neighbour === undefined) {
+      if (step === 1 && hasMore) void onLoadMore("move");
+      return;
     }
-    if (neighbour === undefined || !mounted.current) return;
     if (move(key, step < 0 ? { before: neighbour.key } : { after: neighbour.key })) {
       if (origin !== null && document.activeElement === origin) {
         followed.current = { key, origin, previous: issues };
       }
     }
   };
-  useKeymap(TABLE_NAMES.keymap.scope, [
-    {
+  useKeymap(
+    TABLE_NAMES.keymap.scope,
+    MOVE_BINDINGS.map(({ step, ...binding }) => ({
+      ...binding,
       effect: "moves the reader",
-      id: "issues-move-down",
-      keys: "Shift+J",
-      label: "Move issue down",
       when: () => focusedKey() != null,
       run: () => {
         const key = focusedKey();
-        if (key != null) void moveRow(key, 1);
+        if (key != null) void moveRow(key, step);
       },
-    },
-    {
-      effect: "moves the reader",
-      id: "issues-move-up",
-      keys: "Shift+K",
-      label: "Move issue up",
-      when: () => focusedKey() != null,
-      run: () => {
-        const key = focusedKey();
-        if (key != null) void moveRow(key, -1);
-      },
-    },
-  ]);
+    }))
+  );
   const { focusRow } = model;
   useLayoutEffect(() => {
     const focus = followed.current;
@@ -228,6 +246,8 @@ function IssuesAcrossTable({
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
   );
   const dragKeys = useMemo(() => issues.map(({ key }) => key), [issues]);
+  const [draggedKey, setDraggedKey] = useState<string>();
+  const dragged = issues.find(({ key }) => key === draggedKey);
   const accessibility: ComponentProps<typeof DndContext>["accessibility"] = {
     screenReaderInstructions: {
       draggable: "Focus an issue row and press Shift+J to move it down or Shift+K to move it up.",
@@ -266,13 +286,22 @@ function IssuesAcrossTable({
     rowAttribute: ISSUE_ROW_ATTRIBUTE,
     stopIn: (row) => (row instanceof HTMLElement ? row : undefined),
   });
-  const pagePress = useRef<{ control: HTMLButtonElement; last: string | undefined } | undefined>(
-    undefined
-  );
+  const watchPagePress = useDelayedFocus();
+  const pagePress = useRef<
+    | {
+        control: HTMLButtonElement;
+        last: string | undefined;
+        landing: AbortController;
+      }
+    | undefined
+  >(undefined);
   useLayoutEffect(() => {
     if (hasMore || pagePress.current === undefined) return;
-    const { control, last } = pagePress.current;
+    const { control, last, landing } = pagePress.current;
     pagePress.current = undefined;
+    const relevant = !landing.signal.aborted;
+    landing.abort();
+    if (!relevant) return;
     const active = document.activeElement;
     if (active !== control && active !== section.current && active !== document.body) return;
     const at = issues.findIndex(({ key }) => key === last);
@@ -285,18 +314,16 @@ function IssuesAcrossTable({
       <section aria-label="Ranked issues" ref={section} tabIndex={-1}>
         <div className="mb-3" ref={layout.attachAbove}>
           <p className={`text-sm ${textSecondaryOnCanvas}`}>
-            {allIn ? "" : `Showing ${issues.length} of `}
-            {total} {total === 1 ? "open issue" : "open issues"} in board order, across every
-            project you can see. Legion reads this order to choose which issue to start and merge
-            next. To move an issue, drag its row or press its up or down arrow. On a phone, press
-            and hold the row before dragging. With a row focused, press Shift+J to move it down or
-            Shift+K to move it up.
+            Legion reads this order to choose which issue to start and merge next.
           </p>
         </div>
         <DndContext
           accessibility={accessibility}
           collisionDetection={pointerWithin}
+          onDragCancel={() => setDraggedKey(undefined)}
+          onDragStart={({ active }) => setDraggedKey(String(active.id))}
           onDragEnd={({ active, over }) => {
+            setDraggedKey(undefined);
             if (over === null) return;
             const key = String(active.id);
             const rank = dragRank(dragKeys, key, String(over.id));
@@ -325,35 +352,48 @@ function IssuesAcrossTable({
                     actions={
                       <span className="inline-flex gap-1">
                         <IconButton
-                          aria-disabled={index === 0 || undefined}
+                          {...heldPress(index === 0, () => moveRow(key, -1))}
+                          refused={index === 0 ? "This issue is first in the list." : undefined}
                           data-rank-step="up"
                           icon="chevron-up"
                           label={`Move ${key} up`}
-                          onClick={() => void moveRow(key, -1)}
                           variant="secondary-small"
                         />
                         <IconButton
-                          aria-disabled={(!hasMore && index === rows.length - 1) || undefined}
+                          {...heldPress(!hasMore && index === rows.length - 1, () =>
+                            moveRow(key, 1)
+                          )}
+                          refused={
+                            !hasMore && index === rows.length - 1
+                              ? "This issue is last in the list."
+                              : undefined
+                          }
                           data-rank-step="down"
                           icon="chevron-down"
                           label={`Move ${key} down`}
-                          onClick={() => void moveRow(key, 1)}
                           variant="secondary-small"
                         />
                       </span>
                     }
-                    allIn={allIn}
-                    busy={false}
                     index={index}
                     measure={measure}
-                    moved={NO_MOVES}
-                    onStartNext={undefined}
                     row={row}
                   />
                 );
               }}
             </DataTable>
           </SortableContext>
+          <DragOverlay dropAnimation={null}>
+            {dragged === undefined ? null : (
+              <div
+                aria-hidden="true"
+                className="truncate rounded-lg border border-line bg-canvas px-3 py-2 text-sm shadow-lg"
+                data-testid="ranked-issue-drag-preview"
+              >
+                {dragged.key} {dragged.title}
+              </div>
+            )}
+          </DragOverlay>
         </DndContext>
         {moreError === undefined ? (
           <ShowMore
@@ -362,7 +402,11 @@ function IssuesAcrossTable({
             hasMore={hasMore}
             onFetch={onLoadMore}
             onPagePress={(control) => {
-              pagePress.current = { control, last: issues.at(-1)?.key };
+              pagePress.current = {
+                control,
+                last: issues.at(-1)?.key,
+                landing: watchPagePress((into) => into === section.current),
+              };
               onPagePress(control);
             }}
           />
@@ -382,8 +426,18 @@ function IssuesAcrossTable({
 function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   const list = useMemo(() => issuesAcrossList(viewer), [viewer]);
   const listKey = list.queryKey;
-  const { error: moveError, isViewer, move, pending, waitForMoves } = useListMoves(listKey, viewer);
+  const {
+    accessEpoch,
+    checkIdentity,
+    error: moveError,
+    isViewer,
+    move: sendMove,
+    pending,
+    waitForIdentity,
+    waitForMoves,
+  } = useListMoves(listKey, viewer);
   const client = useQueryClient();
+  const [pagingMoveStopped, setPagingMoveStopped] = useState(false);
   useEffect(
     () => () => client.removeQueries({ exact: true, queryKey: listKey }),
     [client, listKey]
@@ -394,6 +448,9 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
       const read = sameRead();
       const moving = waitForMoves();
       if (moving !== undefined) await moving;
+      const checking = waitForIdentity();
+      if (checking !== undefined) await checking;
+      if (!isViewer()) throw new Error("The list's sign-in changed.");
       signal.throwIfAborted();
       const page = await read(() =>
         api.get(
@@ -408,60 +465,75 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
           { signal }
         )
       );
-      if (page.total === null) throw new Error("The issue list did not report a total.");
-      const items = page.items ?? [];
-      const next =
-        page.next == null
-          ? undefined
-          : (new URL(page.next, window.location.origin).searchParams.get("page_token") ??
-            undefined);
-      if (
-        (page.next != null && (next === undefined || next === pageParam || items.length === 0)) ||
-        (pageParam === undefined && next === undefined && page.total !== items.length)
-      ) {
-        throw new Error("The issue list did not supply a valid next page.");
-      }
-      return { items, next, total: page.total };
+      if (!isViewer()) throw new Error("The list's sign-in changed.");
+      return issuesPageOf(page, pageParam);
     },
     refetchOnWindowFocus: false,
+    retry: (count, cause) =>
+      !continuationRefused(cause) && !isReadRefusal(cause) && queryRetry(count, cause),
     staleTime: 0,
   });
+  const shownAt = accessEpoch.current;
+  const move = (key: string, rank: NeighbourRank) => {
+    const sent = issues.data !== undefined && sendMove(key, rank, issues.data, shownAt);
+    if (sent) setPagingMoveStopped(false);
+    return sent;
+  };
   const { fetchNextPage, refetch } = issues;
-  const loadMore = useCallback<LoadMore>(async () => {
-    const read = sameRead();
-    const moving = waitForMoves();
-    if (moving !== undefined) await moving;
-    const state = client.getQueryState(listKey);
-    if (!isViewer() || state?.data === undefined) return undefined;
-    const nextPage = () => read(() => fetchNextPage({ cancelRefetch: false }));
-    let result = await nextPage();
-    if (!isViewer() || result.isError) return undefined;
-    if (
-      state.fetchStatus !== "idle" &&
-      result.hasNextPage &&
-      (result.data?.pages.length ?? 0) <= state.data.pages.length
-    ) {
-      result = await nextPage();
-    }
-    return isViewer() && !result.isError ? listedIssues(result.data?.pages ?? []) : undefined;
-  }, [client, fetchNextPage, isViewer, listKey, waitForMoves]);
-  const rows = useMemo(() => listedIssues(issues.data?.pages ?? []), [issues.data]);
-  const tokenRefused =
-    issues.error instanceof ApiError && Object.hasOwn(PAGING_REFUSALS, issues.error.code ?? "");
+  const loadMore = useCallback<LoadMore>(
+    async (reason) => {
+      const read = sameRead();
+      const moving = waitForMoves();
+      if (moving !== undefined) await moving;
+      const state = client.getQueryState(listKey);
+      if (!isViewer() || state?.data === undefined) return;
+      if (reason === "move") setPagingMoveStopped(false);
+      const nextPage = () =>
+        read(() => fetchNextPage({ cancelRefetch: false, throwOnError: true }));
+      try {
+        const result = await nextPage();
+        if (!isViewer()) return;
+        if (
+          state.fetchStatus !== "idle" &&
+          result.hasNextPage &&
+          (result.data?.pages.length ?? 0) <= state.data.pages.length
+        ) {
+          await nextPage();
+        }
+      } catch (cause) {
+        if (reason === "move" && isViewer() && continuationRefused(cause)) {
+          setPagingMoveStopped(true);
+        }
+      }
+    },
+    [client, fetchNextPage, isViewer, listKey, waitForMoves]
+  );
+  const keptRows = useMemo(() => listedIssues(issues.data?.pages ?? []), [issues.data]);
+  const rows = useMemo(() => keptRows.filter(({ closed_at }) => closed_at == null), [keptRows]);
+  const tokenRefused = continuationRefused(issues.error);
+  const callerRefused =
+    issues.error instanceof ApiError && issues.error.code === "PAGE_TOKEN_CALLER";
   const accessLost = lostListAccess(issues.error);
-  const restarted = useRef(false);
+  const restartedAt = useRef<number | undefined>(undefined);
   const restart = useCallback(
-    () => client.resetQueries({ exact: true, queryKey: listKey }),
-    [client, listKey]
+    async (confirmViewer = false) => {
+      const read = sameRead();
+      if ((confirmViewer || waitForIdentity() !== undefined) && !(await checkIdentity())) return;
+      if (isViewer()) await read(() => client.resetQueries({ exact: true, queryKey: listKey }));
+    },
+    [checkIdentity, client, isViewer, listKey, waitForIdentity]
   );
   useEffect(() => {
-    if (tokenRefused && !restarted.current) {
-      restarted.current = true;
-      void readingAs(backgroundRead(), restart);
-    } else if (issues.isSuccess && (issues.data.pages.length > 1 || !issues.hasNextPage)) {
-      restarted.current = false;
+    if (tokenRefused && restartedAt.current === undefined) {
+      restartedAt.current = issues.data?.pages.length ?? 0;
+      void readingAs(backgroundRead(), () => restart(callerRefused));
+    } else if (
+      issues.isSuccess &&
+      (issues.data.pages.length > (restartedAt.current ?? 0) || !issues.hasNextPage)
+    ) {
+      restartedAt.current = undefined;
     }
-  }, [issues.data, issues.hasNextPage, issues.isSuccess, restart, tokenRefused]);
+  }, [callerRefused, issues.data, issues.hasNextPage, issues.isSuccess, restart, tokenRefused]);
   useLayoutEffect(() => {
     if (accessLost || tokenRefused) {
       client
@@ -473,26 +545,44 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   const total = issues.data?.pages[0]?.total;
   const wrongTotal =
     total !== undefined &&
-    ((issues.hasNextPage ? rows.length >= total : rows.length !== total) ||
+    ((issues.hasNextPage ? keptRows.length >= total : keptRows.length !== total) ||
       issues.data?.pages.some((page) => page.total !== total) === true);
+  const visibleTotal =
+    total === undefined || accessLost || tokenRefused || wrongTotal
+      ? undefined
+      : total - (keptRows.length - rows.length);
   const moreError = issues.isFetchNextPageError ? issues.error : undefined;
   const refetchError = issues.isRefetchError ? issues.error : undefined;
+  const moveNotice =
+    moveError ??
+    (pagingMoveStopped
+      ? "Could not load the next page. Try again after the list reloads."
+      : undefined);
 
   return (
     <>
-      {moveError === undefined ? null : (
+      <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
+        {visibleTotal === undefined
+          ? null
+          : `${rows.length === visibleTotal ? "" : `Showing ${rows.length} of `}${visibleTotal} ${visibleTotal === 1 ? "open issue" : "open issues"} in board order, across every project you can see.`}
+      </p>
+      {moveNotice === undefined ? null : (
         <p className={`mb-2 text-sm ${dangerText}`} role="alert">
-          {moveError}
+          {moveNotice}
         </p>
       )}
       {accessLost || tokenRefused || wrongTotal || (total === undefined && issues.isError) ? (
         <QueryError
           error={tokenRefused ? undefined : issues.error}
           message="Could not load open issues."
-          onRetry={tokenRefused || wrongTotal ? restart : () => void refetch()}
+          onRetry={() =>
+            tokenRefused || wrongTotal || waitForIdentity() !== undefined
+              ? restart(callerRefused)
+              : refetch()
+          }
           retrying={issues.isFetching}
         />
-      ) : total === undefined ? (
+      ) : visibleTotal === undefined ? (
         <LoadingSkeleton label="Loading open issues" />
       ) : (
         <>
@@ -513,7 +603,7 @@ function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
             move={move}
             onLoadMore={loadMore}
             pending={pending}
-            total={total}
+            total={visibleTotal}
           />
         </>
       )}
