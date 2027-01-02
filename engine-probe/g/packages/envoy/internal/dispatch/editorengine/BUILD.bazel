@@ -92,17 +92,13 @@ go_tagged_test(
 # keep
 go_tagged_inner(
     name = "faults_program",
-    data = [],
     of = "editorengine_test",
+    data = [],
     standalone = True,
     tag = "editorengine",
 )
 
 _FAULTS = {
-    "compile-in-the-background": (
-        "TestAHeapStaysInItsRoomUntilItsCallEnds",
-        "a call ends when its list holds 762 MiB, and its memory limit is 128 MiB",
-    ),
     "one-limit-per-instance": (
         "TestEnginesShareTheRoomOfTheProcess",
         "7 instances of 128 MiB, which can hold 3.5 GiB, are taken",
@@ -114,6 +110,10 @@ _FAULTS = {
     "stopped-instance-not-replaced": (
         "TestAStoppedInstanceIsReplacedWithNoCallThatWaitsForIt",
         "no instance took the place of the stopped one, and no call asked for it",
+    ),
+    "turbofan-on": (
+        "TestAHeapStaysInItsRoomUntilItsCallEnds",
+        "a call ends when its list holds 762 MiB, and its memory limit is 128 MiB",
     ),
 }
 

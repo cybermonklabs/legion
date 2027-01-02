@@ -14,8 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var compileInTheCallingThread = sync.OnceFunc(func() {
-	v8.SetFlags("--no-concurrent-recompilation", "--no-concurrent-osr")
+var keepTheStopCheckOfEachLoop = sync.OnceFunc(func() {
+	v8.SetFlags("--no-turbofan")
 })
 
 const askCode = `(host, name) => {

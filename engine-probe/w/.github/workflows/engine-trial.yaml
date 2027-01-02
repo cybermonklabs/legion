@@ -89,5 +89,4 @@ jobs:
         run: bazel test --keep_going --test_output=errors //:gazelle_test //:changelog_fragments_test //bazel/go:check_go_work_sum //bazel/go:check_go_modules_listed //bazel/go:go_name_lists_coverage_test //bazel:configured_tags_test //packages/envoy:go_vet_linux_tag_sets //packages/envoy:go_vet_darwin_tag_sets //packages/envoy/checks/dead-code:all //packages/proof-editor:typecheck //packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test
       - if: success() || failure()
         run: |
-          bazel query 'kind(".*_test rule", //packages/envoy/cmd/dispatch:all)' | head -60
-          bazel test --test_output=errors //packages/envoy/cmd/dispatch:dispatch_test --test_filter='Setting|ConfigCheck|EditorsCode'
+          bazel test --test_output=errors --test_filter='Setting|ConfigCheck|EditorsCode' $(bazel query 'filter("dispatch_test_shard_[0-9]+$", //packages/envoy/cmd/dispatch:all)')
