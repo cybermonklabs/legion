@@ -66,7 +66,7 @@ func TestALauncherHelloIsAdmittedOnlyWithItsOwnActorsLauncherToken(t *testing.T)
 	worker["worker-for-actor.ate.dev"] = map[string]string{"atespace": a.Atespace, "actorName": a.Name, "actorUID": a.UID}
 
 	role := func(tok string, at Owner, slot string) shimwire.LauncherHello {
-		return shimwire.LauncherHello{Token: tok, Sandbox: at.Name, PodUID: at.UID, Role: slot, LauncherID: "test-" + slot}
+		return shimwire.LauncherHello{Token: tok, Sandbox: at.Name, PodUID: at.UID, Role: slot, LauncherID: "test-" + slot, ActivationUID: at.Activation}
 	}
 	if err := role("", a, "tester").Validate(); err == nil {
 		t.Fatal("a launcher hello with no token is valid, want the stream to refuse it as malformed first")
@@ -962,10 +962,13 @@ func TestAnActorsRoleReplacesItsLiveGenerationOnlyAfterStoppingIt(t *testing.T) 
 // v-launcher-registration through the daemon's worker stream, and the review's finding that the
 // actor token controls role streams: each refused hello gets no launcher_hello_ack, its connection
 // closes, and it adds no launcher session or link. A role hello is admitted only in the activation
-// of its actor's open link, and only once that link's launcher is adopted: by the daemon's adoption
-// on that connection, or by the adoption the launcher names in its actor hello, as after a daemon
-// restart. The control is a resolver that compares no activation and waits for no adoption: it
-// admits the hello of the earlier activation.
+// of its actor's open link, only when the actor's owner record holds that activation, the one Agent
+// Substrate answered the resume with, and only once that link's launcher is adopted: by the
+// daemon's adoption on that connection, or by the adoption the launcher names in its actor hello,
+// as after a daemon restart. A record that holds no activation admits no role, even on a link of
+// none. The controls are a resolver that compares no activation and waits for no adoption, which
+// admits the hello of the earlier activation, and a resolver that reads no record's activation,
+// which admits the hello the record refuses.
 func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -988,9 +991,16 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		return shimwire.LauncherHello{Token: tok, Sandbox: at.Name, PodUID: at.UID, Role: string(claim.RoleReviewer),
 			LauncherID: "listener-reviewer", ActivationUID: activation}
 	}
-	actorHello := func(adopted string) shimwire.LauncherHello {
+	actorHello := func(activation, adopted string) shimwire.LauncherHello {
 		return shimwire.LauncherHello{Token: token(a, audience), Sandbox: a.Name, PodUID: a.UID, LauncherID: "listener-pid1", Actor: true,
-			ActivationUID: "act-2", AdoptedIssue: adopted}
+			ActivationUID: activation, AdoptedIssue: adopted}
+	}
+	// recordHolds sets the activation that A's owner record holds before a row's hello.
+	recordHolds := func(activation string) func() {
+		return func() { g.owners.setActivation(a.UID, activation) }
+	}
+	if a.Activation != "act-2" || b.Activation != "act-2" {
+		t.Fatalf("the owner records of A and B hold the activations %q and %q, want act-2, which their resumes answered", a.Activation, b.Activation)
 	}
 	opened := func() []string {
 		var all []string
@@ -1007,21 +1017,30 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		name  string
 		hello shimwire.LauncherHello
 		want  string
+		setup func()
 	}{
-		{"no token", role("", a, "act-2"), "malformed launcher hello"},
-		{"a worker-for-actor token", role(g.issuer.mint(t, workerClaims(g, a, audience)), a, "act-2"), refuseToken},
-		{"issue B's token at issue A's actor", role(token(b, audience), a, "act-2"), refuseActor},
-		{"issue A's token for the model gateway's audience", role(token(a, config.ModelGatewayAudience), a, "act-2"), refuseToken},
-		{"a hello that names issue B from issue A's actor", role(token(a, audience), b, "act-2"), refuseActor},
-		{"A's role in an earlier activation", role(token(a, audience), a, "act-1"), refuseActivation},
-		{"A's role naming no activation", role(token(a, audience), a, ""), refuseActivation},
-		{"A's role in its actor's activation", role(token(a, audience), a, "act-2"), ""},
-		{"A's actor hello adopted for issue B", actorHello(otherIssue), refuseOtherIssue},
-		{"A's actor hello before any adoption", actorHello(""), ""},
-		{"A's role on an actor link its launcher has not adopted", role(token(a, audience), a, "act-2"), refuseUnadopted},
-		{"A's actor hello that names its adoption, as after a daemon restart", actorHello(testIssue), ""},
-		{"A's role on the link that names its adoption", role(token(a, audience), a, "act-2"), ""},
+		{"no token", role("", a, "act-2"), "malformed launcher hello", nil},
+		{"a worker-for-actor token", role(g.issuer.mint(t, workerClaims(g, a, audience)), a, "act-2"), refuseToken, nil},
+		{"issue B's token at issue A's actor", role(token(b, audience), a, "act-2"), refuseActor, nil},
+		{"issue A's token for the model gateway's audience", role(token(a, config.ModelGatewayAudience), a, "act-2"), refuseToken, nil},
+		{"a hello that names issue B from issue A's actor", role(token(a, audience), b, "act-2"), refuseActor, nil},
+		{"A's role in an earlier activation", role(token(a, audience), a, "act-1"), refuseActivation, nil},
+		{"A's role naming no activation", role(token(a, audience), a, ""), refuseActivation, nil},
+		{"A's role in its link's activation, which A's owner record does not hold", role(token(a, audience), a, "act-2"), refuseRecorded, recordHolds("act-3")},
+		{"A's role in its link's activation while A's owner record holds none", role(token(a, audience), a, "act-2"), refuseRecorded, recordHolds("")},
+		{"A's role in its actor's activation", role(token(a, audience), a, "act-2"), "", recordHolds("act-2")},
+		{"A's actor hello adopted for issue B", actorHello("act-2", otherIssue), refuseOtherIssue, nil},
+		{"A's actor hello before any adoption", actorHello("act-2", ""), "", nil},
+		{"A's role on an actor link its launcher has not adopted", role(token(a, audience), a, "act-2"), refuseUnadopted, nil},
+		{"A's actor hello that names its adoption, as after a daemon restart", actorHello("act-2", testIssue), "", nil},
+		{"A's role on the link that names its adoption", role(token(a, audience), a, "act-2"), "", nil},
+		{"A's actor hello that names no activation", actorHello("", testIssue), "", nil},
+		{"A's role naming no activation on a link of none, while A's owner record holds none", role(token(a, audience), a, ""), refuseRecorded, recordHolds("")},
+		{"A's role naming no activation on a link of none, while A's owner record holds act-2", role(token(a, audience), a, ""), refuseRecorded, recordHolds("act-2")},
 	} {
+		if tc.setup != nil {
+			tc.setup()
+		}
 		before := opened()
 		acknowledged := dialHello(t, g.ctx, ln.Addr(), tc.hello)
 		switch {

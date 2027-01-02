@@ -83,7 +83,7 @@ func TestAnActorsAdoptionKeepsEachSlotItsLauncherNamesInItsHello(t *testing.T) {
 	actor := substrate.Actor{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
 	token := g.issuer.actorToken(t, actor, g.actors.LauncherAudience())
 	if _, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: "auditor-9",
-		LauncherID: "role-auditor-9-again", ActivationUID: g.activation, CredentialWait: true}); refusal != "" {
+		LauncherID: "role-auditor-9-again", ActivationUID: owner.Activation, CredentialWait: true}); refusal != "" {
 		t.Errorf("the role hello of the served slot auditor-9 was refused: %s", refusal)
 	}
 }

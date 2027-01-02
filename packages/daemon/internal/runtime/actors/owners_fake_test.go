@@ -265,6 +265,16 @@ func (f *fakeOwners) setVolumes(uid string, volumes []string) {
 	}
 }
 
+// setActivation puts activation in the record of uid, as a record holds before its actor's first resume answers, or
+// once a later resume has answered another.
+func (f *fakeOwners) setActivation(uid, activation string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row := f.byUID(uid); row != nil {
+		row.Activation, row.Revision = activation, f.next()
+	}
+}
+
 // setWorkerPool puts pool in the record of uid, as a record written before the worker pool was recorded holds none.
 func (f *fakeOwners) setWorkerPool(uid, pool string) {
 	f.mu.Lock()

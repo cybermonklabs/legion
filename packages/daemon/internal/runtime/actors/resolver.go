@@ -28,6 +28,7 @@ const (
 	refuseOtherIssue = "actor launcher is adopted for another issue than its owner record's"
 	refuseNoLink     = "actor has no launcher link open"
 	refuseActivation = "launcher role hello is of another activation than its actor's launcher link"
+	refuseRecorded   = "launcher role hello is not of the activation its actor's owner record holds"
 	refuseUnadopted  = "actor is not adopted on its launcher link"
 )
 
@@ -35,10 +36,13 @@ const (
 // audience: the token proves the actor (its atespace, name and UID), never a role. The hello must
 // name that actor, and the actor must be one this daemon owns, by its live owner record. An actor
 // hello takes the actor link; a role hello is admitted only for a slot that the daemon adopts into
-// an actor of the record's kind, only in the activation of the actor's open link, and only once
-// that link's launcher is adopted for the record's key: by the daemon's adoption on that
-// connection, or by the first adoption the launcher names in its hello. Its claim is the record's:
-// the issue's role, or the project's controller.
+// an actor of the record's kind, only in the activation of the actor's open link, only when that
+// is the activation the owner record holds (Owner.Activation: the UID Agent Substrate answered
+// the daemon's last resume with, which the daemon writes before it waits for the link), and only
+// once that link's launcher is adopted for the record's key: by the daemon's adoption on that
+// connection, or by the first adoption the launcher names in its hello. A record that holds no
+// activation admits no role. Its claim is the record's: the issue's role, or the project's
+// controller.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), helloBound)
@@ -91,6 +95,19 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			r.log.Info("actor runtime: a role hello is refused: it is of another activation than the actor's launcher link",
 				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "linkActivation", link.ActivationUID)
 			return nil, shimwire.LauncherHelloAck{}, refuseActivation
+		}
+		// The record is read again: the wait for the link may span the resume whose answer the daemon records.
+		recorded, ok, err := r.owners.ByUID(ctx, owner.UID)
+		switch {
+		case err != nil:
+			r.log.Warn("actor runtime: a role hello is refused: its owner record cannot be read again", "actor", actor.Name, "uid", owner.UID, "error", err)
+			return nil, shimwire.LauncherHelloAck{}, refuseOwner
+		case !ok || recorded.Deleting():
+			return nil, shimwire.LauncherHelloAck{}, refuseUnowned
+		case recorded.Activation == "" || hello.ActivationUID != recorded.Activation:
+			r.log.Info("actor runtime: a role hello is refused: it is not of the activation its actor's owner record holds",
+				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "recordedActivation", recorded.Activation)
+			return nil, shimwire.LauncherHelloAck{}, refuseRecorded
 		case link.AdoptedIssue != owner.Key && !r.awaitAdopted(ctx, link):
 			return nil, shimwire.LauncherHelloAck{}, refuseUnadopted
 		}

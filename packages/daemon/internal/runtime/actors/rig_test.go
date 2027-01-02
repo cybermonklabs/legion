@@ -176,7 +176,9 @@ type rig struct {
 	loseDelete atomic.Bool
 	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
 	// its first adoption has said hello.
-	rolesUp      map[string]chan struct{}
+	rolesUp map[string]chan struct{}
+	// activation, when set, is the activation UID Agent Substrate answers at each resume in place of
+	// the fake's own; each launcher of the resumed actor says the activation its resume answered.
 	activation   string
 	adoptedRoles []string
 	options      Options
@@ -248,6 +250,11 @@ type spyClient struct {
 func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	actor, err := c.Client.ResumeActor(ctx, ref)
 	if err == nil {
+		c.g.mu.Lock()
+		if c.g.activation != "" {
+			actor.ActivationUID = c.g.activation
+		}
+		c.g.mu.Unlock()
 		c.g.launch(actor)
 	}
 	return actor, err
@@ -391,7 +398,7 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: g.activation, AdoptedRoles: g.adoptedRoles})
+		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
@@ -465,7 +472,7 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 	leakCheckTag := g.leakCheckTag
 	g.mu.Unlock()
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, Role: string(slot),
-		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: g.activation, LeakCheckTag: leakCheckTag, CredentialWait: true})
+		LauncherID: "role-" + string(slot) + "-" + actor.UID, ActivationUID: actor.ActivationUID, LeakCheckTag: leakCheckTag, CredentialWait: true})
 	if refusal != "" {
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
