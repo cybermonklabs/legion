@@ -25,6 +25,7 @@ type pendingEvent struct {
 	owner          string
 	due            bool
 	nextAttempt    *time.Time
+	parked         bool
 	attempts       int
 	destinations   []string
 	marked         bool
@@ -141,7 +142,8 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 	       e.seq, e.type, e.actor, e.notify, e.created_at, ` + payload + `, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + recipients.IssueSessionClaimantSQL + `,
-	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
+	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due,
+	       nullif(r.next_attempt_at, 'infinity'::timestamptz), coalesce(r.next_attempt_at = 'infinity'::timestamptz, false), r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
 	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `,
 	       ` + roleTriedForSQL + `,
@@ -366,6 +368,7 @@ func scanEvent(rows pgx.Rows, extra ...any) (item pendingEvent, scanned bool) {
 		&owner,
 		&item.due,
 		&item.nextAttempt,
+		&item.parked,
 		&item.candidates,
 		&item.windowSize,
 		&recordKey,

@@ -455,8 +455,8 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 			}
 			add(node, "payload.nodes."+strconv.Itoa(index), "text", mode)
 		}
-	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "handoff.recorded",
-		"issue.pull_request_attribution_changed", "issue.role_holders_changed",
+	case "architecture.synced", "artifact.created", "artifact.version", "check_in.changed", "check_in.reminded", "controller.feed",
+		"handoff.recorded", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"priority.updated", "project.created", "project.updated", "pull_request.finalized",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated",

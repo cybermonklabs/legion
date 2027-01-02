@@ -1617,8 +1617,9 @@ Removing the schema is an offline step for every build, older ones included.
 Stop every process that serves, publishes or writes to the database before the first down file, and start none until the last one has committed.
 The last file compares the eight values of every event of the history under an `access exclusive` lock on `events`, so for as long as that comparison runs no build can read or write an event.
 A release that carries these migrations may start again only once `migrate` has applied them again.
-Run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
-Without the first, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
+First run `20270102043911_event_delivery_record_parked.down.sql`: without it, its version stays recorded, and a later upgrade makes `event_delivery_record` again with no parked outcome, which records a parked controller feed as a release.
+Then run `20270101120238_event_delivery_caused_by.down.sql`, then `20261230085001_delivery_trigger_owners.down.sql`, then `20261230085000_delivery_trigger_functions_closed.down.sql`, then `20261230035500_dispatch_reader_event_row_version.down.sql`, then `20261229085820_event_delivery_record.down.sql`, then `20261229085819_event_delivery_state.down.sql`.
+Without the first of those six, its version stays recorded, and a later upgrade makes the view `event_delivery` again without the column `caused_by`.
 Without the second and the third, their versions stay recorded, and a later upgrade makes the trigger functions again with the rights of the writer and open to `PUBLIC`.
 The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
 The last file locks events, state and rollout in writer order before comparing the eight values.

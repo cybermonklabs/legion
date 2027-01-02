@@ -3,10 +3,12 @@ package graphcensus
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -395,9 +397,11 @@ func recordedSessions(authors string) string {
 // names. The rows are a comment mention's target, a message's target and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
 // every message event recorded, the target of each mention a comment's create or edit event named,
-// and each role an answer's text named (an ask.answered event's named_targets). A node is history
-// and never goes, so an issue routed to one role and then re-routed to another still owes the first
-// its node and its page: issues.route names only the second, and the issue's own events name both.
+// each role an answer's text named (an ask.answered event's named_targets), and the controller
+// role of the project of each controller feed (contracts.ControllerRoleToken), to which the outbox
+// sends it. A node is history and never goes, so an issue routed to one role and then re-routed to
+// another still owes the first its node and its page: issues.route names only the second, and the
+// issue's own events name both.
 //
 // It is one definition read by two: the census's role and page row side (roleNames)
 // and the backfill's role pass (backfillRoles), so the roles the backfill gives a node are
@@ -407,9 +411,9 @@ func recordedSessions(authors string) string {
 // the two sides agree once the outbox has read the log; a role named by an event the outbox has
 // not read yet is a row with no node until it does.
 //
-// It reads every event of eight types, which no index narrows, so a census reads it once and binds
+// It reads every event of nine types, which no index narrows, so a census reads it once and binds
 // the names into every statement that reads the role and page rows (projection.names).
-const addressedRoles = `
+var addressedRoles = `
 	select name, min(event) as event from (
 		select substring(d.target from 6) as name, null::bigint as event
 		from comment_deliveries d where d.target like 'role:%'
@@ -438,13 +442,19 @@ const addressedRoles = `
 		where e.type in ('issue.created', 'issue.updated', 'issue.closed',
 		                 'message.created', 'message.answered', 'comment.created', 'comment.edited', 'ask.answered')
 		  and addressed.target like 'role:%'
+		union all
+		select '` + controllerRolePrefix + `' || lower(e.project_key) || '` + controllerRoleSuffix + `', e.id
+		from events e
+		where e.type = '` + model.ControllerFeedEventType + `' and e.project_key is not null
 	) roles
 	where name <> ''
 	group by name`
 
+var controllerRolePrefix, controllerRoleSuffix, _ = strings.Cut(contracts.ControllerRoleToken("\x00"), "\x00")
+
 // roleNames is the role row side as a kind binds it (projection.names): the name of every role
 // addressedRoles names, which the role kind and the page kind both read.
-const roleNames = `select addressed.name from (` + addressedRoles + `) addressed`
+var roleNames = `select addressed.name from (` + addressedRoles + `) addressed`
 
 // readNames reads the row side a kind binds (projection.names) once for a run of the census, in
 // one statement, so the event log is scanned once however many statements then read the kind's

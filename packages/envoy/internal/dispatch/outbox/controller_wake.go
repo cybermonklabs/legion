@@ -3,11 +3,15 @@ package outbox
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 const (
@@ -30,6 +34,14 @@ func (w *controllerWakes) offer(project string) {
 	select {
 	case w.ready <- struct{}{}:
 	default:
+	}
+}
+
+func (w *controllerWakes) restore(projects []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, project := range projects {
+		w.projects[project] = struct{}{}
 	}
 }
 
@@ -66,7 +78,7 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 			if err == nil {
 				wait, level = controllerWatchRetry, slog.LevelWarn
 			}
-			o.deps.log().Log(ctx, level, "dispatch outbox: the controller claim watch ended and starts again after a wait; pending controller feeds keep their timed retries", "instance", o.instance, "wait", wait, "error", err)
+			o.deps.log().Log(ctx, level, "dispatch outbox: the controller claim watch ended and starts again after a wait, reading every current claim", "instance", o.instance, "wait", wait, "error", err)
 			if o.clock.Sleep(ctx, wait) != nil {
 				return
 			}
@@ -79,11 +91,11 @@ func (o *Outbox) startControllerWakes(ctx context.Context) (*controllerWakes, fu
 	}
 }
 
-func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) {
+func makeControllerFeedsDue(ctx context.Context, deps Deps, projects []string) error {
 	if len(projects) == 0 {
-		return
+		return nil
 	}
-	if _, err := o.deps.Store.Pool.Exec(ctx, `
+	_, err := deps.Store.Pool.Exec(ctx, `
 		with legacy_ids as materialized (
 			select e.id from events e
 			where (select legacy_writes from event_delivery_rollout where one)
@@ -112,7 +124,29 @@ func (o *Outbox) makeControllerFeedsDue(ctx context.Context, projects []string) 
 		update outbox_role_copy_expiries x set next_attempt_at = now()
 		from events e where e.id = x.event_id and e.type = $2 and e.project_key = any($1::text[])
 		  and x.settled_at is null and x.next_attempt_at > now()
-	`, projects, model.ControllerFeedEventType); err != nil && ctx.Err() == nil {
-		o.deps.log().Debug("dispatch outbox: could not wake pending controller feeds; timed retries remain active", "error", err)
+	`, projects, model.ControllerFeedEventType)
+	return err
+}
+
+func parkedProjects(events []*batchEvent) []string {
+	var projects []string
+	for _, event := range events {
+		if (event.outcome.state == parked || !event.due && event.parked) && !slices.Contains(projects, event.project()) {
+			projects = append(projects, event.project())
+		}
+	}
+	return projects
+}
+
+func recheckParkedFeeds(ctx context.Context, deps Deps, projects []string) {
+	var claimed []string
+	for _, project := range projects {
+		resolution, err := resolveRole(ctx, deps, contracts.ControllerRoleToken(strings.ToLower(project)))
+		if err == nil && resolution.State != roles.Unclaimed {
+			claimed = append(claimed, project)
+		}
+	}
+	if err := makeControllerFeedsDue(ctx, deps, claimed); err != nil && ctx.Err() == nil {
+		deps.log().Warn("dispatch outbox: could not release the parked controller feeds of a role claimed while they were parked", "projects", claimed, "error", err)
 	}
 }

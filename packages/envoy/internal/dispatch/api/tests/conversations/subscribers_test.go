@@ -2014,6 +2014,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: rig.database, Publisher: client, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
+			RoleClaims: apitest.ClaimedRole{}, Sessions: apitest.ClaimedRole{},
 		}).Run(ctx)
 	}()
 	defer func() {

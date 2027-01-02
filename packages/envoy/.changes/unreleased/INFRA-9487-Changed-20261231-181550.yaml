@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch now writes a project's controller feeds whether or not a Legion daemon has published the project's controller record, so the feeds wait for the project's first controller as they wait for its next one.
+  A rename, move or deletion of a priority now gives a feed to each project with an issue that serves the priority, also where every such issue is closed.
+  A change of an issue's `advances` that leaves every issue serving the same priorities, such as serving a priority that the issue already serves through its parent, gives no feed.
+  A priority write that gives no feed, such as a description or owner edit, no longer takes the row of each project whose issues serve the priority.
+  While no session claims a project's controller role, an outbox that watches the role claims parks the project's controller feeds: they count no attempt, wait for no timed retry and do not age `envoy_dispatch_outbox_oldest_unsent_seconds`, and the role's next claim sends them in order.
+  The load test's `loadgen seed-finish` and `replay.sh` no longer wait for parked controller feeds.
+time: 2026-12-31T18:15:50Z
+custom:
+  Issue: INFRA-9487

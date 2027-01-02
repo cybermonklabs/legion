@@ -144,7 +144,7 @@ func (w addressingWrites) writeCausing(
 }
 
 // createIssue writes an issue as the API's createIssue does: the row, and the issue.created event
-// whose payload is the issue it made, routed to no one.
+// whose payload is the issue it made in its project, routed to no one.
 func (w addressingWrites) createIssue(t *testing.T, key string, number int, rank string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -161,7 +161,7 @@ func (w addressingWrites) createIssue(t *testing.T, key string, number int, rank
 		return model.Event{
 			IssueKey: new(key), Type: "issue.created", Actor: by,
 			Payload: model.IssueEventPayload{
-				Issue:   model.Issue{Key: key, Title: "Routed and re-routed", Status: "todo"},
+				Issue:   model.Issue{Key: key, Project: "CENS", Title: "Routed and re-routed", Status: "todo"},
 				Changed: []string{"title", "status"},
 			},
 		}, nil
@@ -453,7 +453,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 // The store census holds the people and agents of the store to every role a row addresses now and
 // every role an event of the log ever addressed (R19), and the outbox writes a role's node and its
 // page for every role an event it publishes addresses. A node is history and never goes, so this
-// drives the six ways a role is addressed through the writes that address it, and requires the
+// drives the seven ways a role is addressed through the writes that address it, and requires the
 // census to read zero differences over the roles and pages they named, and each of those roles
 // and pages to stand in the store.
 //
@@ -476,6 +476,9 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     comment's mentions after the edit. So the outbox writes the role's node and its page from
 //     that event, before the backfill fills in anything, and the census dates the role by it: the
 //     first event its row side (addressedRoles) reads naming the role.
+//   - The controller feed the database writes for each issue's creation in the project: the outbox
+//     sends it to the project's controller role (contracts.ControllerRoleToken) and writes that
+//     role's node and its page, and no row and no other event names the role, only the feed.
 //
 // The rows and events are written as the API's handlers write them (addressingWrites), since this
 // package cannot run the API; the events are published by the real outbox (outbox.New, Run). A
@@ -528,7 +531,8 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	}
 	requireRoleHistoryOnly(t, rig.database, routedFirst)
 	requireRoleHistoryOnly(t, rig.database, answered)
-	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded)
+	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded,
+		contracts.ControllerRoleToken("cens"))
 }
 
 // requireRoleCausedBy fails unless the store holds role's node and its page live, with the page

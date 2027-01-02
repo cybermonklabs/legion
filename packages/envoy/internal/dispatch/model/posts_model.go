@@ -623,6 +623,11 @@ func ConnectedOnlyColumn(connectedOnly bool) *string {
 
 var ControllerFeedActor = Actor{Kind: "system", ID: "controller-feed"}
 
+// EventParkedSQL is true of an events row the outbox parked: a controller.feed of a project whose
+// controller role no session has claimed, which waits with no attempt counted and no retry timed
+// until a claim releases it. It is false, never null, for every other row.
+const EventParkedSQL = "(next_attempt_at is not distinct from 'infinity'::timestamptz)"
+
 // ControllerFeedEventPayload records the destination and evidence before the issue graph can move.
 type ControllerFeedEventPayload struct {
 	Project string                 `json:"project"`

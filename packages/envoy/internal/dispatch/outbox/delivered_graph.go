@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -265,10 +266,11 @@ func resolvedHolder(forward *roleForward) (string, time.Time, bool) {
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes
 // it to them: the route an issue event records the issue under (model.IssueEventPayload), the
 // target of a message event (model.MessageEventPayload), the target of each mention a comment's
-// create or edit names (model.CommentEventPayload), and each role an answer's text names
-// (model.AskAnsweredEventPayload.NamedTargets). graphcensus's addressedRoles reads the same fields
-// of the same events as a role's row side, so the census holds a role to a node exactly where
-// this writes one.
+// create or edit names (model.CommentEventPayload), each role an answer's text names
+// (model.AskAnsweredEventPayload.NamedTargets), and the controller role of a controller feed's
+// project (contracts.ControllerRoleToken), which eventDestinations sends it to. graphcensus's
+// addressedRoles reads the same fields of the same events as a role's row side, so the census holds
+// a role to a node exactly where this writes one.
 func addressedRoles(event model.Event) []string {
 	var roles []string
 	add := func(target string) {
@@ -291,6 +293,10 @@ func addressedRoles(event model.Event) []string {
 	case "ask.answered":
 		for _, target := range namedTargets(event) {
 			add(target)
+		}
+	case model.ControllerFeedEventType:
+		if event.Project != "" {
+			roles = append(roles, contracts.ControllerRoleToken(strings.ToLower(event.Project)))
 		}
 	}
 	return roles

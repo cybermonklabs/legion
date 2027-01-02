@@ -94,6 +94,7 @@ type roleForward struct {
 	keepAttempt int
 	busAnswer   <-chan error
 	service     *serviceSend
+	unclaimed   bool
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -138,6 +139,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
+		forward.unclaimed = deps.WatchControllerClaims != nil && result.err == nil && result.resolution.State == roles.Unclaimed
 	}
 	if deps.atService() {
 		if result.resolution.State == roles.Unclaimed && roles.Valid(role) {

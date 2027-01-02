@@ -172,22 +172,71 @@ func requireForeignWriteHidden(t *testing.T, what string, feed controllerFeed, h
 	}
 }
 
+// requireFeedText holds that feed's message reads want, which names the issue and what changed.
+func requireFeedText(t *testing.T, what string, feed controllerFeed, want string) {
+	t.Helper()
+	if feed.payload.Text != want {
+		t.Errorf("%s: %s's feed reads %q, want %q", what, feed.payload.Project, feed.payload.Text, want)
+	}
+}
+
+// feedWrites makes the issue and priority writes of a controller feed test as alice. With a tally,
+// each write then waits until the process counted every event it stored, each feed among them.
+type feedWrites struct {
+	t       *testing.T
+	handler http.Handler
+	tally   *apitest.EventTally
+}
+
+func (w feedWrites) counted(what string) {
+	w.t.Helper()
+	if w.tally != nil {
+		w.tally.AwaitCounted(w.t, what)
+	}
+}
+
+func (w feedWrites) create(fields map[string]any) model.Issue {
+	w.t.Helper()
+	created := apitest.DispatchRequest(w.t, w.handler, http.MethodPost, "/api/v1/issues", fields, "alice")
+	apitest.RequireTaken(w.t, "create "+fields["title"].(string), created, http.StatusCreated)
+	w.counted("create " + fields["title"].(string))
+	return apitest.DecodeBody[model.Issue](w.t, created)
+}
+
+func (w feedWrites) patch(what, key string, fields map[string]any) {
+	w.t.Helper()
+	apitest.RequireTaken(w.t, what, apitest.DispatchRequest(w.t, w.handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice"), http.StatusOK)
+	w.counted(what)
+}
+
+func (w feedWrites) priority(what, method, path string, fields map[string]any, status int) {
+	w.t.Helper()
+	apitest.RequireTaken(w.t, what, apitest.DispatchRequest(w.t, w.handler, method, path, fields, "alice"), status)
+	w.counted(what)
+}
+
+func (w feedWrites) serve(what, key string, priorities ...string) {
+	w.t.Helper()
+	w.patch(what, key, map[string]any{"advances": priorities, "advances_revision": apitest.ReadIssue(w.t, w.handler, key, "alice").AdvancesRevision})
+}
+
 // TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAndPriorityChange: an
 // issue created or closed, a change of an issue's own priority that issues below it in two
 // projects take, a move under another parent that changes an issue's inherited priority, a change
 // of which priorities an issue serves, a move under a parent that serves a priority, and a rename,
 // a move and a deletion of a priority that open issues serve each write exactly one
-// controller.feed to each project they touch whose controller a daemon published, naming the
-// write's event. A feed of another project names only that project's issues, and the writer as
-// the feed's system actor. No feed names a priority: for a change of one, or of those an issue
-// serves, it names the issues of its project that the change touches. The process that made the
-// write counts each feed once. A title edit, an edit of a priority's description, a rename to the
-// title a priority has, a project whose issues serve the priority already, a project nobody
-// touched and a project with no published controller get none.
+// controller.feed to each project they touch, naming the write's event. A feed of another project
+// names only that project's issues, and the writer as the feed's system actor. No feed names a
+// priority: for a change of one, or of those an issue serves, it names the issues of its project
+// that the change touches. The process that made the write counts each feed once. A title edit, an
+// edit of a priority's description, a rename to the title a priority has, a project whose issues
+// serve the priority already and a project nobody touched get none. QUIET, which has no controller
+// record, gets the feed of an issue created in it like every other project.
 //
 // Negative controls: without the migration's trigger, every step that wants a feed fails on the
 // projects it reaches; with its WHEN letting a quiet issue.updated through, the own-priority step
-// fails on two feeds for OTHER; without the published-controller filter, QUIET's create gets one.
+// fails on two feeds for OTHER; with the published-controller filter of
+// 20261231161220_controller_feed_recipient_check, QUIET's create gets none.
 func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAndPriorityChange(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -195,31 +244,8 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	apitest.PublishControllers(t, database, "ACME", "OTHER", "UNRELATED", "SERVES")
 	tally, end := apitest.TallyEvents(t, deps.Events, database)
 	t.Cleanup(end)
-	counted := func(what string) {
-		t.Helper()
-		tally.AwaitCounted(t, what)
-	}
-	create := func(fields map[string]any) model.Issue {
-		t.Helper()
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
-		apitest.RequireTaken(t, "create "+fields["title"].(string), created, http.StatusCreated)
-		counted("create " + fields["title"].(string))
-		return apitest.DecodeBody[model.Issue](t, created)
-	}
-	patch := func(what, key string, fields map[string]any) {
-		t.Helper()
-		apitest.RequireTaken(t, what, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice"), http.StatusOK)
-		counted(what)
-	}
-	priority := func(what, method, path string, fields map[string]any, status int) {
-		t.Helper()
-		apitest.RequireTaken(t, what, apitest.DispatchRequest(t, handler, method, path, fields, "alice"), status)
-		counted(what)
-	}
-	serve := func(what, key string, priorities ...string) {
-		t.Helper()
-		patch(what, key, map[string]any{"advances": priorities, "advances_revision": apitest.ReadIssue(t, handler, key, "alice").AdvancesRevision})
-	}
+	w := feedWrites{t: t, handler: handler, tally: tally}
+	create, patch, priority, serve := w.create, w.patch, w.priority, w.serve
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	since := newestEventID(t, database)
@@ -316,38 +342,235 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 		map[string][]string{"ACME": {sameChild.Key}})
 
 	since = newestEventID(t, database)
-	create(map[string]any{"project": "QUIET", "title": "An issue of a project with no controller"})
-	if feeds := feedsSince(t, database, since); len(feeds) != 0 {
-		t.Fatalf("a create in a project with no published controller wrote feeds %+v, want none", feeds)
+	quiet := create(map[string]any{"project": "QUIET", "title": "An issue of a project with no controller"})
+	quietFeeds := requireOneFeedEach(t, database, "a create in a project with no controller record", since, "issue.created",
+		sourceEventID(t, database, quiet.Key, "issue.created"), "created", map[string][]string{"QUIET": {quiet.Key}})
+	requireFeedText(t, "a create in a project with no controller record", quietFeeds["QUIET"],
+		"Created "+quiet.Key+": An issue of a project with no controller")
+}
+
+// TestEveryProjectGetsItsControllerFeedsWhateverItsControllerRecord: LONE, whose controller record
+// a session wrote before any daemon published one, or whose published record was withdrawn after
+// it got a feed, gets exactly one controller.feed for an issue created, a priority it takes from an
+// issue of another project, a change of its own priority alone, a priority it starts to serve
+// through its parent, a rename of that priority and an issue closed, each naming its issue and
+// what changed.
+//
+// Negative control: with the published-controller check of
+// 20261231161220_controller_feed_recipient_check, LONE's create gets no feed in either case.
+func TestEveryProjectGetsItsControllerFeedsWhateverItsControllerRecord(t *testing.T) {
+	t.Parallel()
+	for _, record := range []struct {
+		name  string
+		write func(t *testing.T, database *store.Store, w feedWrites)
+	}{
+		{"never published", func(t *testing.T, database *store.Store, _ feedWrites) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into project_controllers (project_key, session, written_at) values ('LONE', 'ses_before_publication', now())`); err != nil {
+				t.Fatalf("record a controller of LONE that no daemon published: %v", err)
+			}
+		}},
+		{"released after publication", func(t *testing.T, database *store.Store, w feedWrites) {
+			apitest.PublishControllers(t, database, "LONE")
+			since := newestEventID(t, database)
+			published := w.create(map[string]any{"project": "LONE", "title": "An issue while the controller is published"})
+			requireOneFeedEach(t, database, "a create while LONE's controller is published", since, "issue.created",
+				sourceEventID(t, database, published.Key, "issue.created"), "created", map[string][]string{"LONE": {published.Key}})
+			if _, err := database.Pool.Exec(t.Context(), `
+				update project_controllers set session = null, published_session = null, publication_revision = null
+				where project_key = 'LONE'`); err != nil {
+				t.Fatalf("withdraw the published controller record of LONE: %v", err)
+			}
+		}},
+	} {
+		t.Run(record.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "HUB", "LONE")
+			apitest.PublishControllers(t, database, "HUB")
+			w := feedWrites{t: t, handler: handler}
+			record.write(t, database, w)
+			requireFeedsOfEveryKind(t, database, w)
+		})
+	}
+}
+
+// requireFeedsOfEveryKind holds that LONE gets one feed for each kind of write that touches it,
+// beside HUB, whose issue is the parent of LONE's.
+func requireFeedsOfEveryKind(t *testing.T, database *store.Store, w feedWrites) {
+	t.Helper()
+	root := w.create(map[string]any{"project": "HUB", "title": "A root in another project", "priority": 3})
+	w.priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+
+	since := newestEventID(t, database)
+	child := w.create(map[string]any{"project": "LONE", "title": "A child of the root", "parent": root.Key})
+	feeds := requireOneFeedEach(t, database, "a create", since, "issue.created",
+		sourceEventID(t, database, child.Key, "issue.created"), "created", map[string][]string{"LONE": {child.Key}})
+	requireFeedText(t, "a create", feeds["LONE"], "Created "+child.Key+": A child of the root")
+
+	since = newestEventID(t, database)
+	w.patch("a change of the root's own priority", root.Key, map[string]any{"priority": 2})
+	feeds = requireOneFeedEach(t, database, "an inherited priority change", since, "issue.updated", sourceEventID(t, database, root.Key, "issue.updated"), "level",
+		map[string][]string{"HUB": {root.Key}, "LONE": {child.Key}})
+	requireFeedText(t, "an inherited priority change", feeds["LONE"], "The priority of "+child.Key+" is now P2")
+
+	since = newestEventID(t, database)
+	w.patch("an own priority equal to the inherited one", child.Key, map[string]any{"priority": 2})
+	feeds = requireOneFeedEach(t, database, "an own priority change", since, "issue.updated",
+		sourceEventID(t, database, child.Key, "issue.updated"), "level", map[string][]string{"LONE": {child.Key}})
+	requireFeedText(t, "an own priority change", feeds["LONE"], "The own priority of "+child.Key+" is now P2")
+
+	since = newestEventID(t, database)
+	w.serve("the root serves the board", root.Key, "board")
+	feeds = requireOneFeedEach(t, database, "a membership change", since, "issue.updated", sourceEventID(t, database, root.Key, "issue.updated"), "membership",
+		map[string][]string{"HUB": {root.Key}, "LONE": {child.Key}})
+	requireFeedText(t, "a membership change", feeds["LONE"], "The strategic priorities of "+child.Key+" changed")
+
+	since = newestEventID(t, database)
+	w.priority("a rename", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK)
+	feeds = requireOneFeedEach(t, database, "a priority rename", since, "priority.updated",
+		apitest.CountRows(t, database, `select id from events where type = 'priority.updated' and payload->>'id' = 'board' order by id desc limit 1`),
+		"priority", map[string][]string{"HUB": {root.Key}, "LONE": {child.Key}})
+	requireFeedText(t, "a priority rename", feeds["LONE"], "A strategic priority of "+child.Key+" changed")
+
+	since = newestEventID(t, database)
+	w.patch("a close", child.Key, map[string]any{"status": "done"})
+	feeds = requireOneFeedEach(t, database, "a close", since, "issue.closed",
+		sourceEventID(t, database, child.Key, "issue.closed"), "closed", map[string][]string{"LONE": {child.Key}})
+	requireFeedText(t, "a close", feeds["LONE"], "Closed "+child.Key+": A child of the root")
+}
+
+// TestAPriorityChangeReachesAProjectWhoseOnlyServingIssueIsClosed: a rename, a move and a deletion
+// of a priority each give exactly one controller.feed to DONE, whose only issue that serves the
+// priority is closed, as to OPEN, whose issue that serves it is open, each naming the issue of its
+// project that serves the priority.
+//
+// Negative control: with the open-issue filter of 20261231161220_controller_feed_recipient_check
+// on the projects a priority.updated reaches, each step's feeds go to OPEN alone.
+func TestAPriorityChangeReachesAProjectWhoseOnlyServingIssueIsClosed(t *testing.T) {
+	t.Parallel()
+	for _, step := range []struct {
+		what, method, path string
+		fields             map[string]any
+		status             int
+	}{
+		{"a rename", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"title": "The release board"}, http.StatusOK},
+		{"a move", http.MethodPatch, "/api/v1/priorities/board", map[string]any{"rank": map[string]any{"after": "later"}}, http.StatusOK},
+		{"a deletion", http.MethodDelete, "/api/v2/priorities/board", nil, http.StatusNoContent},
+	} {
+		t.Run(step.what, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "DONE", "OPEN")
+			apitest.PublishControllers(t, database, "DONE", "OPEN")
+			w := feedWrites{t: t, handler: handler}
+			w.priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+			w.priority("create a second priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
+			closed := w.create(map[string]any{"project": "DONE", "title": "A served issue that is done"})
+			open := w.create(map[string]any{"project": "OPEN", "title": "A served issue that is open"})
+			w.serve("the closed issue serves the board", closed.Key, "board")
+			w.serve("the open issue serves the board", open.Key, "board")
+			w.patch("close the issue that serves the board", closed.Key, map[string]any{"status": "done"})
+
+			since := newestEventID(t, database)
+			w.priority(step.what, step.method, step.path, step.fields, step.status)
+			feeds := requireOneFeedEach(t, database, step.what, since, "priority.updated",
+				apitest.CountRows(t, database, `select id from events where type = 'priority.updated' and payload->>'id' = 'board' order by id desc limit 1`),
+				"priority", map[string][]string{"DONE": {closed.Key}, "OPEN": {open.Key}})
+			for project, key := range map[string]string{"DONE": closed.Key, "OPEN": open.Key} {
+				requireFeedText(t, step.what+" for "+project, feeds[project], "A strategic priority of "+key+" changed")
+			}
+		})
+	}
+}
+
+// TestAnAdvancesWriteThatChangesNoMembershipGivesNoControllerFeed: an issue that starts to serve
+// itself a priority it serves through its parent, or stops serving it itself while its parent still
+// serves it, changes its `advances` and no priority's issues, and no project gets a
+// controller.feed. Serving a priority it did not serve then gives its project one, naming the
+// issue.
+//
+// Negative control: with the membership line of 20261231161220_controller_feed_recipient_check,
+// written for each change of `advances`, each no-op write gives TEAM a feed.
+func TestAnAdvancesWriteThatChangesNoMembershipGivesNoControllerFeed(t *testing.T) {
+	t.Parallel()
+	for _, step := range []struct {
+		what           string
+		before, serves []string
+	}{
+		{"the child serves the board itself", nil, []string{"board"}},
+		{"the child stops serving the board itself", []string{"board"}, []string{}},
+	} {
+		t.Run(step.what, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			apitest.CreateTestProject(t, handler, "BOARD", "TEAM")
+			apitest.PublishControllers(t, database, "BOARD", "TEAM")
+			w := feedWrites{t: t, handler: handler}
+			w.priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+			w.priority("create a second priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "later", "title": "Later"}, http.StatusCreated)
+			parent := w.create(map[string]any{"project": "BOARD", "title": "A parent that serves the board"})
+			w.serve("the parent serves the board", parent.Key, "board")
+			child := w.create(map[string]any{"project": "TEAM", "title": "A child that serves the board through its parent", "parent": parent.Key})
+			if step.before != nil {
+				w.serve("the child first serves the board itself", child.Key, step.before...)
+			}
+
+			since := newestEventID(t, database)
+			w.serve(step.what, child.Key, step.serves...)
+			if wrote := apitest.CountRows(t, database, `select count(*) from events
+				where issue_key = $1 and type = 'issue.updated' and id > $2 and payload->'changed' ? 'advances'`, child.Key, since); wrote != 1 {
+				t.Fatalf("%s wrote %d issue.updated events that change advances, want 1", step.what, wrote)
+			}
+			if feeds := feedsSince(t, database, since); len(feeds) != 0 {
+				t.Fatalf("%s changed no priority's issues but wrote feeds %+v, want none", step.what, feeds)
+			}
+
+			since = newestEventID(t, database)
+			w.serve("the child serves a second priority", child.Key, append(slices.Clone(step.serves), "later")...)
+			feeds := requireOneFeedEach(t, database, "a membership change", since, "issue.updated", sourceEventID(t, database, child.Key, "issue.updated"), "membership",
+				map[string][]string{"TEAM": {child.Key}})
+			requireFeedText(t, "a membership change", feeds["TEAM"], "The strategic priorities of "+child.Key+" changed")
+		})
 	}
 }
 
 // TestAFeedToAnotherProjectAndACreateInItCommitAtOnce: a write that changes what an issue of
-// another project serves, and a create in that project that numbered its issue first, both commit.
-// The create holds its project's row from its numbering to its commit, and its commit takes the
-// advisory lock of priority_members, which the write's commit takes before its feed numbers the
-// same project. The feed's row is taken when the write appends its event, so the write waits for
-// the create there, holding nothing the create's commit needs.
+// another project serves, and a create in that project that numbered its issue first, both commit,
+// whether or not a daemon published the projects' controllers. The create holds its project's row
+// from its numbering to its commit, and its commit takes the advisory lock of priority_members,
+// which the write's commit takes before its feed numbers the same project. The feed's row is taken
+// when the write appends its event, so the write waits for the create there, holding nothing the
+// create's commit needs.
 //
 // Negative control: without events_controller_feed_lock the write's commit holds the advisory lock
 // and waits for the project's row, the create's commit waits for the advisory lock, and one of the
 // two ends in a deadlock (SQLSTATE 40P01).
 func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 	t.Parallel()
+	for _, published := range []bool{true, false} {
+		name := "published controllers"
+		if !published {
+			name = "no controller records"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireAFeedAndACreateCommitAtOnce(t, published)
+		})
+	}
+}
+
+func requireAFeedAndACreateCommitAtOnce(t *testing.T, published bool) {
 	ctx := testwait.Context(t)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "SECRET", "TEAM")
-	apitest.PublishControllers(t, database, "SECRET", "TEAM")
-	create := func(fields map[string]any) model.Issue {
-		t.Helper()
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
-		apitest.RequireTaken(t, "create "+fields["title"].(string), created, http.StatusCreated)
-		return apitest.DecodeBody[model.Issue](t, created)
+	if published {
+		apitest.PublishControllers(t, database, "SECRET", "TEAM")
 	}
-	parent := create(map[string]any{"project": "SECRET", "title": "A parent in one project"})
-	child := create(map[string]any{"project": "TEAM", "title": "A child in another project", "parent": parent.Key})
-	apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities",
-		map[string]any{"id": "board", "title": "The board"}, "alice"), http.StatusCreated)
+	w := feedWrites{t: t, handler: handler}
+	parent := w.create(map[string]any{"project": "SECRET", "title": "A parent in one project"})
+	child := w.create(map[string]any{"project": "TEAM", "title": "A child in another project", "parent": parent.Key})
+	w.priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	since := newestEventID(t, database)
 
@@ -413,5 +636,75 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 	slices.Sort(kinds)
 	if want := []string{"created " + madeKey, "membership " + child.Key}; !slices.Equal(kinds, want) {
 		t.Fatalf("TEAM's feeds name %v, want %v: %+v", kinds, want, feeds)
+	}
+}
+
+// TestAPriorityEditThatGivesNoFeedWaitsForNoProjectRow: a description edit of a priority that an
+// issue of TEAM serves gives no feed, so it commits while another write holds TEAM's row. A rename
+// of the same priority, the control, waits for the row and then gives TEAM its feed.
+func TestAPriorityEditThatGivesNoFeedWaitsForNoProjectRow(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "TEAM")
+	w := feedWrites{t: t, handler: handler}
+	served := w.create(map[string]any{"project": "TEAM", "title": "An issue that serves the board"})
+	w.priority("create a priority", http.MethodPost, "/api/v2/priorities", map[string]any{"id": "board", "title": "The board"}, http.StatusCreated)
+	w.serve(served.Key+" serves the board", served.Key, "board")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for _, edit := range []struct {
+		what  string
+		patch prioritystore.AttributesPatch
+		waits bool
+		feeds int
+	}{
+		{"a description edit", prioritystore.AttributesPatch{Description: new("What the board is for")}, false, 0},
+		{"a rename", prioritystore.AttributesPatch{Title: new("The renamed board")}, true, 1},
+	} {
+		since := newestEventID(t, database)
+		held, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin the write that holds TEAM's row: %v", edit.what, err)
+		}
+		defer held.Rollback(ctx)
+		if _, err := held.Exec(ctx, `select 1 from projects where key = 'TEAM' for no key update`); err != nil {
+			t.Fatalf("%s: hold TEAM's row: %v", edit.what, err)
+		}
+		write, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin: %v", edit.what, err)
+		}
+		defer write.Rollback(ctx)
+		if err := prioritystore.SetAttributes(ctx, write, "board", edit.patch, alice, time.Now().UTC()); err != nil {
+			t.Fatalf("%s: write the board: %v", edit.what, err)
+		}
+		written := make(chan error, 1)
+		go func() {
+			_, err := events.NewBroker().Append(ctx, write, model.PriorityUpdated.New(model.Event{}, alice,
+				model.PriorityEventPayload{ID: "board", Change: model.PriorityChanged}))
+			if err == nil {
+				err = write.Commit(ctx)
+			}
+			written <- err
+		}()
+		answer, early := storetest.WaitForQueuedBehind(t, held, write.Conn().PgConn().PID(), written)
+		switch {
+		case early && edit.waits:
+			t.Errorf("%s ended without waiting for TEAM's row: %v", edit.what, answer)
+		case !early && !edit.waits:
+			t.Errorf("%s gives no feed, yet it waited for TEAM's row", edit.what)
+		}
+		if err := held.Rollback(ctx); err != nil {
+			t.Fatalf("%s: release TEAM's row: %v", edit.what, err)
+		}
+		if !early {
+			answer = testwait.Receive(t, edit.what, written)
+		}
+		if answer != nil {
+			t.Fatalf("%s: %v", edit.what, answer)
+		}
+		if feeds := feedsSince(t, database, since); len(feeds["TEAM"]) != edit.feeds || len(feeds) > 1 {
+			t.Errorf("%s wrote the feeds %+v, want %d to TEAM alone", edit.what, feeds, edit.feeds)
+		}
 	}
 }

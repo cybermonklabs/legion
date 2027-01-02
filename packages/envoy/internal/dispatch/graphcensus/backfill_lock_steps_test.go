@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -250,8 +251,11 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 	report := followTheBackfill(t, database, "writeRoleBatch", []*lockstep.Hold{owner, project, pageNode, roleNode, partOf})
 
 	requireBackfilledRole(t, database, role, routed.ID)
-	if done := reportedKind(t, report, graphstore.KindRole); done.Rows != 1 || done.Nodes != 2 || !done.Complete {
-		t.Errorf("the backfill reports %#v for roles, want 1 row, 2 nodes and every role complete", done)
+	controller := contracts.ControllerRoleToken("cens")
+	requireBackfilledRole(t, database, controller, firstControllerFeed(t, database, "CENS"))
+	if done := reportedKind(t, report, graphstore.KindRole); done.Rows != 2 || done.Nodes != 4 || !done.Complete {
+		t.Errorf("the backfill reports %#v for roles, want 2 rows (role %s and project CENS's controller role %s), 4 nodes and every role complete",
+			done, role, controller)
 	}
 }
 

@@ -653,7 +653,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links, projects`); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }

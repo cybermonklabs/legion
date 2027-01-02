@@ -13,6 +13,7 @@ import (
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *testing.T) {
@@ -62,7 +63,29 @@ func TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt(t *t
 		requireOwnDismissalClears(t)
 	})
 	t.Run("the census reads zero differences", func(t *testing.T) {
+		requireEveryEventPublished(t, f)
 		apitest.RequireStoreCensusZero(t, f.Database, "after own answers, declines and replies")
+	})
+}
+
+// requireEveryEventPublished runs the relay beside the fixture's server and waits until the outbox
+// has published every event it reads, which is every event but a parked controller feed and one
+// whose payload is still pending. The census holds a role an event names to a node the outbox
+// writes when it publishes that event, so it reads the store only after the outbox has read the
+// log; the last inventory row's writes give project ACME controller feeds that no relay of an
+// earlier subtest is left running to publish.
+func requireEveryEventPublished(t *testing.T, f *testserver.OwnDismissFixture) {
+	t.Helper()
+	testserver.RelayBesideOnce(t, f.Database)
+	testwait.Until(t, "the outbox to publish every event it reads (the ids still unpublished)", func() ([]int64, bool) {
+		var unpublished []int64
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select coalesce(array_agg(id order by id), '{}') from event_delivery
+			where published_at is null and not `+model.EventParkedSQL+` and (payload ->> 'pending') is distinct from 'true'`,
+		).Scan(&unpublished); err != nil {
+			t.Fatalf("read the unpublished events: %v", err)
+		}
+		return unpublished, len(unpublished) == 0
 	})
 }
 

@@ -88,9 +88,9 @@ owed_work() {
   OWED=0
   OWED_WHAT=""
   if has_table "$db" event_delivery; then
-    owe "unpublished events" "$(sql "$db" 'select count(*) from public.event_delivery where published_at is null')"
+    owe "unpublished events" "$(sql "$db" "select count(*) from public.event_delivery where published_at is null and not (next_attempt_at is not distinct from 'infinity'::timestamptz)")"
   elif has_table "$db" events; then
-    owe "unpublished events" "$(sql "$db" 'select count(*) from public.events where published_at is null')"
+    owe "unpublished events" "$(sql "$db" "select count(*) from public.events where published_at is null and not (next_attempt_at is not distinct from 'infinity'::timestamptz)")"
   fi
   if has_table "$db" comment_deliveries; then
     owe "pending comment deliveries" "$(sql "$db" "select count(*) from public.comment_deliveries where state = 'pending'")"

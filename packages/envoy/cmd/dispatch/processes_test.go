@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -224,7 +225,7 @@ func asReaderOfAsks(login string) http.Header {
 	return header
 }
 
-const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
+const unpublishedEventPredicate = `published_at is null and not ` + model.EventParkedSQL + ` and (payload ->> 'pending') is distinct from 'true'`
 
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()

@@ -32,12 +32,13 @@ func requireWrite(t *testing.T, handler http.Handler, method, target string, bod
 }
 
 // Every event an API write commits is counted once under its type: after writes that commit events
-// of at least ten types, each type's count equals the rows it gained in the events table. Two of
-// them, a priority change and a close, also give the project's controller a feed, which the database
-// stores as they commit. A write whose commit fails after it appended its event (a deferred trigger
-// refuses a comment and an issue at commit) adds neither a row nor a count, and a second server on
-// the same database, whose relay carries every one of those events to its subscribers, counts none
-// of them.
+// of at least ten types, each type's count equals the rows it gained in the events table. Three of
+// them, the issue's creation, a priority change and a close, also give the project a controller feed,
+// which the database stores as they commit, though no daemon published the project's controller
+// record before the creation. A write whose commit fails after it appended its event (a deferred
+// trigger refuses a comment and an issue at commit) adds neither a row nor a count, and a second
+// server on the same database, whose relay carries every one of those events to its subscribers,
+// counts none of them.
 func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -83,8 +84,8 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	if len(gained) < 10 {
 		t.Fatalf("the writes committed events of %d types (%v), want at least 10", len(gained), slices.Sorted(maps.Keys(gained)))
 	}
-	if gained["comment.created"] != 1 || gained["issue.created"] != 1 || gained[model.ControllerFeedEventType] != 2 {
-		t.Fatalf("the events table gained %v, want one comment.created and one issue.created, since the refused ones rolled back, and the two feeds of the priority change and the close", gained)
+	if gained["comment.created"] != 1 || gained["issue.created"] != 1 || gained[model.ControllerFeedEventType] != 3 {
+		t.Fatalf("the events table gained %v, want one comment.created and one issue.created, since the refused ones rolled back, and the three feeds of the issue's creation, the priority change and the close", gained)
 	}
 
 	var last int64

@@ -592,6 +592,43 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 }
 
+// TestTheSeedTurnsTheControllerFeedTriggersOffOnlyWhileItCopiesEvents seeds the head's schema and
+// one without the controller feed triggers. The seed copies events with explicit ids, so it turns
+// events_controller_feed_lock and events_controller_feed off for that copy; on the head's schema
+// both stand enabled after the seed, and on the other schema the seed finds no trigger to turn off
+// and runs to its end.
+func TestTheSeedTurnsTheControllerFeedTriggersOffOnlyWhileItCopiesEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	head, without := storetest.Open(t), storetest.Open(t)
+	if _, err := without.Pool.Exec(ctx, `
+		drop trigger events_controller_feed_lock on public.events;
+		drop trigger events_controller_feed on public.events`); err != nil {
+		t.Fatalf("drop the controller feed triggers: %v", err)
+	}
+	runs := seedAtOnce(t, oldSchemaScale, head, without)
+	if off := runs[0].feedTriggers.off; len(off) != 1 {
+		t.Fatalf("on the head's schema the seed read the controller feed switch %q, want one alter of events", off)
+	}
+	rows, err := head.Pool.Query(ctx, `
+		select tgname::text || ' ' || tgenabled::text from pg_trigger
+		 where tgrelid = 'public.events'::regclass and tgname in ('events_controller_feed_lock', 'events_controller_feed')
+		 order by tgname`)
+	if err != nil {
+		t.Fatalf("read the controller feed triggers: %v", err)
+	}
+	states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the controller feed triggers: %v", err)
+	}
+	if want := []string{"events_controller_feed O", "events_controller_feed_lock O"}; !slices.Equal(states, want) {
+		t.Fatalf("after the seed the controller feed triggers stand %q, want %q", states, want)
+	}
+	if switched := runs[1].feedTriggers; switched.off != nil || switched.on != nil {
+		t.Fatalf("on a schema without the controller feed triggers the seed read the switch %+v", switched)
+	}
+}
+
 // TestSeedOnTheSchemaBeforeTheFileText seeds a database whose schema has the version form and no
 // file_text, the schema of a release between 20261222010748 and 20261224024523, which the
 // measurement protocol seeds with --no-migrate (Seed). The run reads the catalogue for the table

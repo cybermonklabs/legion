@@ -2581,13 +2581,15 @@ The four share one module, which pins their dependency versions, and one image; 
   Deploy recorder grants still bind its verified service and session to a repository/program pair, with a refusal distinct from route admission.
 
 - Dispatch writes the `controller.feed` events itself, in a trigger on `events` that runs at commit as the table's owner.
-  A write gives one feed to each project it touches whose controller a daemon has published: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an open issue serves.
-  An issue below that already serves the priority some other way does not count as touched.
+  A write gives one feed to each project it touches, whether or not a daemon has published the project's controller: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an issue of the project serves, open or closed.
+  An issue below that already serves the priority some other way does not count as touched, and a change of an issue's `advances` that leaves every issue serving the same priorities touches no project.
   A feed names only its own project's issues, and names the writer of another project's issue as the feed's system actor.
   A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches.
   It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
+  An issue created, and an issue closed or edited with no change of its inherited priority or of the priorities it serves, touch only the issue's project, so both triggers take that project without planning the reads of priorities and of the issues below.
+  A priority created, or written with no title, rank or deletion in its transaction, touches no project, so both triggers end before they read the issues that serve it.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
   No writer can hand the broker an event that a trigger stored, so the process that committed the write looks its feeds up after the commit, in the background, to count them among its committed events.
   The lookup runs only for an event that meets the trigger's condition, no request waits for it, and a process that relays the event counts nothing.
@@ -2599,7 +2601,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` leave out every copy, for every reader; a replay sends none and counts none toward its bounds.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
-  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  While no session claims the role, an outbox that watches the role claims parks the project's feeds: it counts no attempt, times no retry, and leaves them out of `envoy_dispatch_outbox_oldest_unsent_seconds`.
+  A feed whose claim names a session that is gone or not answering, or whose claim cannot be read, waits on the outbox's back-off instead.
+  A new claim releases that project's parked and pending feeds, which then go in the order of their writes.
+  The claim watch reads every current claim each time it starts, a release that fails is tried again until it commits, and a batch that parks a feed reads the role again, so a claim made while no publisher runs or while a batch parks the feed still releases it.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
 - Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.

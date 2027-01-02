@@ -167,6 +167,41 @@ func TestSeedFinishCountsEventsOnThePreviousSchema(t *testing.T) {
 	}
 }
 
+func TestSeedFinishWaitsForEveryEventButAParkedControllerFeed(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const feed = `'controller.feed', '{"kind": "system", "id": "controller-feed"}', '{"project": "FEED", "text": "Created FEED-1: Seeded issue"}', true`
+	if _, err := db.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee, last_seq) values ('FEED', 'Feed', 'alice', 1);
+		insert into events (project_key, seq, type, actor, payload, notify, next_attempt_at)
+		values ('FEED', 1, `+feed+`, 'infinity')`); err != nil {
+		t.Fatalf("write a controller feed the outbox parked: %v", err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "5s"}); err != nil {
+		t.Errorf("seed-finish waited for a parked controller feed, which waits for a claim of its project's controller role that a seed never makes: %v", err)
+	}
+	if _, err := db.Pool.Exec(t.Context(), `
+		update projects set last_seq = 2 where key = 'FEED';
+		insert into events (project_key, seq, type, actor, payload, notify, attempt_count, next_attempt_at)
+		values ('FEED', 2, `+feed+`, 3, now() + interval '1 hour')`); err != nil {
+		t.Fatalf("write a controller feed backed off for its role's holder: %v", err)
+	}
+	const stillOne = "the outbox still holds 1 unpublished events, and that number has not fallen below 1"
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "3s"}); err == nil || !strings.Contains(err.Error(), stillOne) {
+		t.Errorf("seed-finish beside a feed backed off for its role's holder ended with %v, want its wait refused with that 1 feed still held", err)
+	}
+	if _, err := db.Pool.Exec(t.Context(), `
+		update events set published_at = now(), next_attempt_at = null where project_key = 'FEED' and seq = 2;
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'result.recorded', '{"kind": "session", "id": "legion-daemon:TT"}', '{}', false)`); err != nil {
+		t.Fatalf("publish the backed-off feed and write an event the outbox publishes with no holder: %v", err)
+	}
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "3s"}); err == nil || !strings.Contains(err.Error(), stillOne) {
+		t.Errorf("seed-finish beside an unpublished result.recorded ended with %v, want its wait refused with that 1 event still held", err)
+	}
+}
+
 type sessionThatWritesTheWindows struct {
 	*store.Pool
 	reindexed bool

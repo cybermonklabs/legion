@@ -195,8 +195,9 @@ func (e *batchEvent) skippedSubject(subject string) bool {
 // themselves, so the batch reads a blocker only for the owner's later events, and the outcome read
 // of one is always an outcome the batch has settled already (planChains, holdBack).
 type blocker struct {
-	event *batchEvent
-	until *time.Time
+	event  *batchEvent
+	until  *time.Time
+	parked bool
 }
 
 type sendState int

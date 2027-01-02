@@ -15,7 +15,8 @@ const OtherControllerProject = "OTH"
 
 func ControllerAPIPath(project string) string { return "/api/v1/projects/" + project + "/controller" }
 
-// PublishControllers stores the record by which Dispatch writes a project's feeds.
+// PublishControllers stores a published controller record for each project. Dispatch writes a
+// project's feeds whether or not it has one.
 func PublishControllers(t *testing.T, database *store.Store, projects ...string) {
 	t.Helper()
 	for revision, project := range projects {

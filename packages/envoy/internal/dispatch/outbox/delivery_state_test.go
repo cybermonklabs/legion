@@ -359,7 +359,9 @@ func TestDeliveryStateControllerWakeInBothPhases(t *testing.T) {
 				activateStateOnly(t, database)
 			}
 			before := committedEvent(t, database, id)
-			New(Deps{Store: database}).makeControllerFeedsDue(t.Context(), []string{"TT"})
+			if err := makeControllerFeedsDue(t.Context(), New(Deps{Store: database}).deps, []string{"TT"}); err != nil {
+				t.Fatalf("wake the controller feeds: %v", err)
+			}
 			var due bool
 			if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at <= now() from event_delivery_state where id = $1`, id).Scan(&due); err != nil || !due {
 				t.Fatalf("controller wake due %t: %v", due, err)

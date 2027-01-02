@@ -62,7 +62,7 @@ func planChains(events []*batchEvent) []*chain {
 			key := dest.orderKey(event)
 			if !event.due {
 				if _, ok := blocked[event.owner][key]; !ok {
-					blocked[event.owner][key] = blocker{until: event.nextAttempt}
+					blocked[event.owner][key] = blocker{until: event.nextAttempt, parked: event.parked}
 				}
 				continue
 			}
@@ -102,7 +102,7 @@ func planChains(events []*batchEvent) []*chain {
 		if event.incomplete {
 			hold := unknownSessions{named: make(map[string]struct{}, len(event.destinationsOf)+len(event.delivered)), by: blocker{event: event}}
 			if !event.due {
-				hold.by = blocker{until: event.nextAttempt}
+				hold.by = blocker{until: event.nextAttempt, parked: event.parked}
 			}
 			for _, dest := range event.destinationsOf {
 				if event.delivered.has(dest.subject) {

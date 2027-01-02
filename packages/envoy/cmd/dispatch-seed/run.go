@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -36,7 +37,8 @@ type seedRun struct {
 
 	searchItems, fileText, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed, deliveryState bool
 
-	upkeepTriggers upkeepTriggerSwitch
+	upkeepTriggers triggerSwitch
+	feedTriggers   triggerSwitch
 
 	subject subjects
 }
@@ -106,6 +108,9 @@ func (r *seedRun) do(ctx context.Context) error {
 	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {
 		return err
 	}
+	if r.feedTriggers, err = readControllerFeedTriggers(ctx, r.database); err != nil {
+		return err
+	}
 
 	planned := time.Now()
 	if err := r.startDraw(); err != nil {
@@ -135,7 +140,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"asks", r.writeAsks},
 		{"comments", r.writeComments},
 		{"messages", r.writeMessages},
-		{"events", r.writeEvents},
+		{"events", r.withTriggersOff(r.feedTriggers, "controller feed", r.writeEvents)},
 		{"deliveries", r.writeDeliveries},
 		{"legion", r.writeLegion},
 		{"event counters", r.settleEventCounters},
@@ -216,17 +221,43 @@ func (r *seedRun) inItemBatches(ctx context.Context, label string, total, size i
 	})
 }
 
-type upkeepTriggerSwitch struct{ off, on []string }
+func (r *seedRun) withTriggersOff(triggers triggerSwitch, what string, step func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		for _, statement := range triggers.off {
+			if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("turn off the %s triggers: %w", what, err)
+			}
+		}
+		err := step(ctx)
+		for _, statement := range triggers.on {
+			if _, onErr := r.database.Pool.Exec(context.WithoutCancel(ctx), statement); onErr != nil {
+				return errors.Join(err, fmt.Errorf("turn the %s triggers on again: %w", what, onErr))
+			}
+		}
+		return err
+	}
+}
 
-func readUpkeepTriggers(ctx context.Context, database *store.Store) (upkeepTriggerSwitch, error) {
+type triggerSwitch struct{ off, on []string }
+
+func readUpkeepTriggers(ctx context.Context, database *store.Store) (triggerSwitch, error) {
+	return readTriggers(ctx, database, "search upkeep",
+		[]string{"embeddings", "embedding_queue"}, `^search_upkeep_(embeddings|embedding_queue)_`)
+}
+
+func readControllerFeedTriggers(ctx context.Context, database *store.Store) (triggerSwitch, error) {
+	return readTriggers(ctx, database, "controller feed", []string{"events"}, `^events_controller_feed(_lock)?$`)
+}
+
+func readTriggers(ctx context.Context, database *store.Store, what string, relations []string, names string) (triggerSwitch, error) {
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname::text, array_agg(t.tgname::text order by t.tgname)
 		  from pg_trigger t join pg_class c on c.oid = t.tgrelid
-		 where c.relnamespace = 'public'::regnamespace and c.relname in ('embeddings', 'embedding_queue')
-		   and not t.tgisinternal and t.tgname ~ '^search_upkeep_(embeddings|embedding_queue)_'
-		 group by c.relname order by c.relname`)
+		 where c.relnamespace = 'public'::regnamespace and c.relname = any($1)
+		   and not t.tgisinternal and t.tgname ~ $2
+		 group by c.relname order by c.relname`, relations, names)
 	if err != nil {
-		return upkeepTriggerSwitch{}, fmt.Errorf("read the search upkeep triggers: %w", err)
+		return triggerSwitch{}, fmt.Errorf("read the %s triggers: %w", what, err)
 	}
 	type table struct {
 		name     string
@@ -237,9 +268,9 @@ func readUpkeepTriggers(ctx context.Context, database *store.Store) (upkeepTrigg
 		return t, row.Scan(&t.name, &t.triggers)
 	})
 	if err != nil {
-		return upkeepTriggerSwitch{}, fmt.Errorf("read the search upkeep triggers: %w", err)
+		return triggerSwitch{}, fmt.Errorf("read the %s triggers: %w", what, err)
 	}
-	var triggers upkeepTriggerSwitch
+	var triggers triggerSwitch
 	for _, t := range tables {
 		off := make([]string, len(t.triggers))
 		on := make([]string, len(t.triggers))
