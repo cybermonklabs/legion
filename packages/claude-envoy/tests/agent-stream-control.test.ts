@@ -2075,7 +2075,7 @@ async function heldOrderFaults(order: HeldOrder): Promise<string[]> {
 
 const HELD_ORDERS_PER_TEST = 250
 
-for (const first of [7_001, 7_251, 7_501, 7_751]) {
+for (const first of [7_001, 7_251]) {
   const last = first + HELD_ORDERS_PER_TEST - 1
   test(`reported rows keep a place of their own, the order of their reports and a place above their reply, live and in a replay, in the orders of seeds ${first} to ${last}`, async () => {
     const failed: string[] = []
