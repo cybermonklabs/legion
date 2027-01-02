@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -35,7 +36,12 @@ type lineFacts struct {
 
 type lineRun struct{ ID, Kind, Role, Run, Task, Result, Session, Forgotten string }
 
-const lineLookWaits = 4 * time.Minute
+const (
+	lineLookWaits = 4 * time.Minute
+	// ownNamePlan defines a role of the plan's own that is only named as Legion's retrospective is.
+	ownNamePrompt = "# The plan's own retro\n\nProbe the change under the name retro."
+	ownNamePlan   = ":::plan_role{#retro type=\"testing\" model=\"" + planProberModel + "\"}\n" + ownNamePrompt + "\n:::\n\n"
+)
 
 func TestLineLeave(t *testing.T) {
 	owner := []string{"implementer", "tester", "reviewer"}
@@ -68,6 +74,12 @@ func TestLineLeave(t *testing.T) {
 		{name: "twotasks", stands: "twotasks"},
 		{name: "retroopen", stands: "retroopen", plan: owner},
 		{name: "reopened", stands: "reopened", plan: owner},
+		{name: "retrolive", stands: "retrolive", plan: owner},
+		{name: "retroqueued", stands: "retroqueued", plan: owner},
+		{name: "retrostopped", stands: "retrostopped", plan: owner},
+		{name: "retronosource", stands: "retronosource", forget: "implementer", plan: owner},
+		{name: "ownnamestep", stands: "ownnamestep", plan: []string{"implementer"}},
+		{name: "ownnameboth", stands: "ownnameboth", plan: []string{"implementer"}},
 	} {
 		t.Run(row.name, func(t *testing.T) { leaveTheLine(t, row.name, row.stands, row.forget, row.pushed, row.plan) })
 	}
@@ -135,6 +147,11 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
 		steps = ownerStepsDefault
+	} else if stands == "ownnamestep" || stands == "ownnameboth" {
+		artifact = r.document("plan.md", ownNamePlan+planOf("implementer", string(claim.RoleRetro)))
+		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+			t.Fatalf("register_plan of a plan whose own role is named retro = %d %s, want 200", status, body)
+		}
 	} else {
 		artifact = r.givePlan(steps...)
 	}
@@ -305,6 +322,18 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			return lingers
 		})
 		time.Sleep(5 * time.Second)
+	case "ownnamestep", "ownnameboth":
+		r.runStep("implementer", answerPass, phase.Step)
+		own := r.worker(claim.RoleRetro)
+		own.take()
+		if stands == "ownnamestep" {
+			own.endTurn()
+			last = own
+			break
+		}
+		r.finish(own, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+		idle(claim.RoleImplementer)
+		last = idle(claim.RoleMerger)
 	case "accepting":
 		for i, step := range steps[:len(steps)-1] {
 			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
@@ -334,6 +363,12 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 				waits := func(context.Context) error { return supervise.ErrLaunchWaits }
 				r.spawnHold.Store(&waits)
 			}
+			if stands == "retroqueued" && i+1 == len(steps) {
+				busy := r.worker(claim.RoleImplementer)
+				busy.send(shimwire.AgentStart{})
+				busy.ownTurnStarted()
+				busy.waitState(supervise.StateWorking)
+			}
 			switch {
 			case pushed != "" && step == "tester":
 				testsAndMoves(next)
@@ -346,15 +381,34 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 				r.runStep(step, answerPass, next)
 			}
 		}
-		if stands == "retroopen" {
+		switch stands {
+		case "retroopen", "retrostopped", "retronosource":
 			idle(claim.RoleImplementer)
-		} else {
+		case "retrolive":
+			r.worker(claim.RoleImplementer).take()
+		case "retroqueued":
+			testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the retro's text to wait behind the turn of its agent", func() bool {
+				var waits bool
+				if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from pending_task_deliveries where claim_token = $1 and (to_jsonb(pending_task_deliveries)->>'retro_run')::bigint > 0 and confirmed_at is null)
+					or exists (select 1 from outbox where kind = 'supervise' and payload->>'role' = 'implementer')`, string(r.token(claim.RoleImplementer))).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return waits
+			})
+		default:
 			r.retro()
 		}
 		if stands == "mergerwaits" {
 			last = r.worker(claim.RoleImplementer)
 		} else {
 			last = idle(claim.RoleMerger)
+		}
+		if stands == "retrolive" {
+			last = r.worker(claim.RoleImplementer)
+		}
+		if stands == "retrostopped" {
+			stopTask(t, r, r.worker(claim.RoleArchitect), "a")
+			time.Sleep(3 * time.Second)
 		}
 		if stands == "reopened" {
 			mergeAs(r, heads[len(heads)-1], lineMergeCommit)
@@ -449,6 +503,8 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		`select 'phase ' || (jsonb_strip_nulls(to_jsonb(p) - 'entry_task' - 'handoff_report'))::text from phases p order by step_place`,
 		`select 'check ' || (jsonb_strip_nulls(to_jsonb(c)))::text from production_checks c`,
 		`select 'outbox ' || id || ' ' || kind || ' ' || payload::text from outbox order by id`,
+		`select 'claim ' || (jsonb_strip_nulls(to_jsonb(c) - 'session_run'))::text from claims c order by token`,
+		`select 'delivery ' || (jsonb_strip_nulls(to_jsonb(d) - 'task'))::text from pending_task_deliveries d order by claim_token`,
 	} {
 		for _, line := range texts(query) {
 			fmt.Printf("OLD %s ROW %.1400s\n", name, line)
