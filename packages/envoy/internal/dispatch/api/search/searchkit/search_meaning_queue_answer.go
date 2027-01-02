@@ -130,7 +130,7 @@ func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
 	for index, row := range exact {
 		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
 	}
-	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
+	return []any{walkProjects, walkIDs, walkOwners, projects, exactProjects, exactIDs, exactOwners, distances}
 }
 
 func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {
