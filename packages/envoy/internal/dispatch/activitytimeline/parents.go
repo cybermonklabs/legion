@@ -20,7 +20,7 @@ type sessionSpans struct {
 	parent    map[string]string
 }
 
-func readSessionSpans(ctx context.Context, source SpanSource, sessions []string, window activity.Window, cut time.Time) (sessionSpans, error) {
+func readSessionSpans(ctx context.Context, source SpanSource, sessions []string, window activity.Window, cut time.Time, scope map[string]bool) (sessionSpans, error) {
 	var spans []Span
 	sessions = slices.Compact(slices.Sorted(slices.Values(sessions)))
 	for start := 0; start < len(sessions); start += spanChunk {
@@ -30,7 +30,9 @@ func readSessionSpans(ctx context.Context, source SpanSource, sessions []string,
 		}
 		spans = append(spans, read...)
 	}
-	spans = slices.DeleteFunc(spans, func(span Span) bool { return strings.TrimSpace(span.SessionID) == "" })
+	spans = slices.DeleteFunc(spans, func(span Span) bool {
+		return strings.TrimSpace(span.SessionID) == "" || span.Issue != "" && !scope[span.Issue]
+	})
 	out := sessionSpans{bySession: spansBySession(latestSpans(spans, cut)), figures: map[string]figures{}}
 	for _, session := range sessions {
 		out.figures[session] = measure(out.bySession[session], window)

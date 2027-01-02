@@ -53,6 +53,10 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 		v.ClaimedAt == nil || !v.ClaimedAt.Equal(at(2)) || got.Items[0].ClaimedAt != nil {
 		t.Errorf("reviewer = %+v, want a released agent with no spans", v)
 	}
+	if calls := got.Items[0].LongestToolCalls; len(calls) != 1 || calls[0].CallID != "r1" || calls[0].Tool != "task" ||
+		len(v.LongestToolCalls) != 0 || v.LongestToolCalls == nil {
+		t.Errorf("longest calls R %+v, V %+v; want R's task call and an empty list for V", calls, v.LongestToolCalls)
+	}
 	if got.Items[0].Cost == nil || got.Items[0].Cost.Calls != 0 {
 		t.Errorf("R's cost = %+v, want a known zero-call cost", got.Items[0].Cost)
 	}

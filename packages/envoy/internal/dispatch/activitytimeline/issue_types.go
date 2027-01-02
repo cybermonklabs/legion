@@ -26,25 +26,26 @@ type IssueSessions struct {
 }
 
 // IssueAgent is one agent of an issue inside the window, with the figures SessionDetail gives it
-// save its longest calls and its events, and the sum over the subagents below it.
+// save its events, and the sum over the subagents below it.
 type IssueAgent struct {
-	SessionID    string              `json:"session_id"`
-	Role         *string             `json:"role"`
-	Title        *string             `json:"title"`
-	Alive        *bool               `json:"alive"`
-	AliveUnknown *activity.Unknown   `json:"alive_unknown"`
-	ClaimedAt    *time.Time          `json:"claimed_at"`
-	Ended        *SessionEnd         `json:"ended"`
-	StartedAt    *time.Time          `json:"started_at"`
-	LastEventAt  *time.Time          `json:"last_event_at"`
-	LastStep     *SessionStep        `json:"last_step"`
-	Errors       *int                `json:"errors"`
-	TimeByPart   *SpanTime           `json:"time_by_part"`
-	Activity     []SpanBucket        `json:"activity" nullable:"false"`
-	Compactions  []SessionCompaction `json:"compactions" nullable:"false"`
-	Cost         *SessionCost        `json:"cost"`
-	CostUnknown  *activity.Unknown   `json:"cost_unknown"`
-	Subagents    SubagentSum         `json:"subagents"`
+	SessionID        string              `json:"session_id"`
+	Role             *string             `json:"role"`
+	Title            *string             `json:"title"`
+	Alive            *bool               `json:"alive"`
+	AliveUnknown     *activity.Unknown   `json:"alive_unknown"`
+	ClaimedAt        *time.Time          `json:"claimed_at"`
+	Ended            *SessionEnd         `json:"ended"`
+	StartedAt        *time.Time          `json:"started_at"`
+	LastEventAt      *time.Time          `json:"last_event_at"`
+	LastStep         *SessionStep        `json:"last_step"`
+	Errors           *int                `json:"errors"`
+	TimeByPart       *SpanTime           `json:"time_by_part"`
+	Activity         []SpanBucket        `json:"activity" nullable:"false"`
+	Compactions      []SessionCompaction `json:"compactions" nullable:"false"`
+	LongestToolCalls []SessionToolCall   `json:"longest_tool_calls" nullable:"false"`
+	Cost             *SessionCost        `json:"cost"`
+	CostUnknown      *activity.Unknown   `json:"cost_unknown"`
+	Subagents        SubagentSum         `json:"subagents"`
 }
 
 // SubagentSum is the sum over a set of subagents inside the window: how many there were and

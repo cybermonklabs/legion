@@ -83,7 +83,7 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 	for _, session := range agents {
 		f := spans.figures[session]
 		item := IssueAgent{SessionID: session, Role: roleOf(tiesOf[session], f.role), Title: titleOf(titles, session),
-			Activity: []SpanBucket{}, Compactions: []SessionCompaction{}}
+			Activity: []SpanBucket{}, Compactions: []SessionCompaction{}, LongestToolCalls: []SessionToolCall{}}
 		if role != "" && (item.Role == nil || *item.Role != role) {
 			continue
 		}
@@ -98,7 +98,8 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 		if f.spans > 0 {
 			item.StartedAt, item.LastEventAt, item.LastStep, item.Errors, item.TimeByPart = f.startedAt, f.lastEventAt, f.lastStep, &f.errors, &f.time
 		}
-		item.Activity, item.Compactions, item.Cost, item.CostUnknown = f.activity, f.compactions, f.cost, f.costUnknown
+		item.Activity, item.Compactions, item.LongestToolCalls = f.activity, f.compactions, f.longest
+		item.Cost, item.CostUnknown = f.cost, f.costUnknown
 		item.Subagents = subagentSum(below[session], spans.figures)
 		out.Items = append(out.Items, item)
 	}

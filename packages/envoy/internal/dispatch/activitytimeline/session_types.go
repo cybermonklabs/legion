@@ -4,7 +4,8 @@
 // subagents.
 //
 // Every figure of work comes from the spans the store records of a session (SpanSource), keyed by
-// the session's ID alone. A span is stored when its work ends, so a reader knows the last step a
+// the session's ID alone, save the spans that name an issue out of the viewer's scope, which count
+// for nothing. A span is stored when its work ends, so a reader knows the last step a
 // session ended and never the step it runs now; a session with no span in the window has no record
 // there, which the answer says with a null StartedAt, never with 0. A subagent's parent is the
 // session of the span that the subagent's first span names as its parent; where that span is not

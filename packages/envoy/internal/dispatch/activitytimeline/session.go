@@ -151,7 +151,7 @@ func readIssueSpans(ctx context.Context, read Read, issues, also []string) (sess
 			sessions = append(sessions, row.SessionID)
 		}
 	}
-	spans, err := readSessionSpans(ctx, read.Spans, sessions, read.Window, read.Now)
+	spans, err := readSessionSpans(ctx, read.Spans, sessions, read.Window, read.Now, issueSet(read.Scope.Issues))
 	if err != nil {
 		return sessionSpans{}, spansRefused()
 	}

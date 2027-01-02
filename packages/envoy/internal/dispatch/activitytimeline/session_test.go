@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -181,6 +182,26 @@ func TestARefusedSpanReadLeavesTheFiguresUnknown(t *testing.T) {
 	record.err = errStore
 	if _, err := Session(context.Background(), readOf(sourceOf(), record), "S"); !errors.Is(err, errStore) {
 		t.Errorf("a refused record read answered %v, want the error", err)
+	}
+}
+
+func TestWorkOnAnIssueOutOfTheScopeCountsForNothing(t *testing.T) {
+	hidden := span("R", "r2", SpanTool, "bash", 10, 20)
+	hidden.Issue = "ACME-2"
+	helper := sub(span("X", "x1", SpanAgent, "helper", 11, 19), "helper", "r2")
+	helper.Issue = "ACME-2"
+	source := sourceOf(span("R", "r1", SpanTool, "task", 0, 5), hidden, helper)
+	d, err := Session(context.Background(), readOf(source, acme), "R")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.TimeByPart == nil || d.TimeByPart.ToolMs != 5*60000 || len(d.Subagents) != 0 || len(d.LongestToolCalls) != 1 {
+		t.Errorf("time %+v, subagents %+v, longest %+v; want the 5 minutes on ACME-1 alone and no subagent", d.TimeByPart, d.Subagents, d.LongestToolCalls)
+	}
+	for _, issues := range source.issueReads {
+		if slices.Contains(issues, "ACME-2") {
+			t.Errorf("the spans of issues %v were read, want none of ACME-2", issues)
+		}
 	}
 }
 

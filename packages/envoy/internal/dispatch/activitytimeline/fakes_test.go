@@ -22,11 +22,12 @@ func activityWindow(length time.Duration) activity.Window {
 }
 
 type fakeSpans struct {
-	spans     []Span
-	issues    []IssueSpanSession
-	err       error
-	issueErr  error
-	spanReads [][]string
+	spans      []Span
+	issues     []IssueSpanSession
+	err        error
+	issueErr   error
+	spanReads  [][]string
+	issueReads [][]string
 }
 
 func (f *fakeSpans) Spans(_ context.Context, sessions []string, window activity.Window) ([]Span, error) {
@@ -44,6 +45,7 @@ func (f *fakeSpans) Spans(_ context.Context, sessions []string, window activity.
 }
 
 func (f *fakeSpans) IssueSessions(_ context.Context, issues []string, window activity.Window) ([]IssueSpanSession, error) {
+	f.issueReads = append(f.issueReads, slices.Clone(issues))
 	if f.issueErr != nil {
 		return nil, f.issueErr
 	}
