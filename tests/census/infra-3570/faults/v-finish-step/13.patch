@@ -1,5 +1,5 @@
 Fault: The dispatch command sends a saved request a second time itself when Dispatch gives no answer, so the agent's call retries instead of leaving every retry to the launcher.
-Expect: expect\(received\)\.toEqual\(expected\)
+Expect: \(fail\) report sends once, launcher files after > report makes exactly one PUT, no GET, no retry
 diff --git a/packages/envoy-client/src/dispatch-launcher-send.ts b/packages/envoy-client/src/dispatch-launcher-send.ts
 index 2705da4e391..78b355961f2 100644
 --- a/packages/envoy-client/src/dispatch-launcher-send.ts
