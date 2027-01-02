@@ -58,11 +58,10 @@ func (s *Store) RequestWithContext(ctx context.Context, subject string, data []b
 	if _, stream, asksIndex := strings.Cut(subject, infoRequest); asksIndex {
 		return s.askIndex(ctx, conn, stream, subject, data)
 	}
-	return Request(ctx, conn, s.places, s.kind, func() (*nats.Msg, error) {
-		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
-			return bus.RequestConfirmedOnConn(ctx, conn, subject, data)
-		})
+	reply, _, err := bus.Bounded(ctx, conn, func() (*nats.Msg, error) {
+		return s.readStored(ctx, conn, strings.TrimPrefix(subject, valueRequest), subject, data)
 	})
+	return reply, err
 }
 
 // Request holds this kind's place until call ends, including a call that outlives its caller's wait.

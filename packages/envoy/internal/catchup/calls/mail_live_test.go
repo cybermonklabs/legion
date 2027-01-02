@@ -835,7 +835,7 @@ func TestAWithheldCopyIsNotedBeforeThePage(t *testing.T) {
 	during := func(change func()) answer {
 		t.Helper()
 		release, answers, ctx := make(chan struct{}), make(chan answer, 1), s.context()
-		relay.HoldNext(release)
+		relay.HoldNextAndRepeats(release)
 		go func() {
 			page, err := s.mailOf(ctx, slow, session, nil)
 			answers <- answer{page, err}

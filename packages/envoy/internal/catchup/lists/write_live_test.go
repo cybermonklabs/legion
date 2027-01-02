@@ -288,7 +288,7 @@ func TestAListThatLandsWhileASessionIsReadIsNoLoss(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.URLs()[0], "$JS.API.STREAM.MSG.GET.KV_"+topology.SessionRecordsBucket)
 	slow := r.replica(relay.URL())
 	release := make(chan struct{})
-	relay.HoldNext(release)
+	relay.HoldNextAndRepeats(release)
 	type answer struct {
 		at  State
 		err error

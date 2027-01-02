@@ -3,17 +3,18 @@
 # must fail: TestAnInfoStartedBeforeAReadEndsCannotValidateIt
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -109,7 +109,12 @@
+@@ -104,7 +104,13 @@
+ 			return bus.StreamInfo{}, err
  		}
  		p.snapshotMu.Lock()
- 		state := p.snapshotsFor(stream)
--		flight := s.queueSnapshot(ctx, stream, state, wait)
+-		flight := s.queueSnapshot(ctx, stream, p.snapshotsFor(stream))
++		state := p.snapshotsFor(stream)
 +		flight := state.kinds[s.kind].current
 +		if flight == nil {
-+			flight = s.queueSnapshot(ctx, stream, state, wait)
++			flight = s.queueSnapshot(ctx, stream, state)
 +		} else {
 +			flight.waiters++
 +		}
  		p.snapshotMu.Unlock()
  		info, err := s.awaitSnapshot(ctx, flight)
- 		if err == nil || ctx.Err() != nil || (!flight.unanswered && flight.sharesConnectionWith(s)) {
+ 		if err == nil || ctx.Err() != nil || flight.sharesConnectionWith(s) {

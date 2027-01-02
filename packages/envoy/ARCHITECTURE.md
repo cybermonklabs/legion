@@ -156,6 +156,13 @@ The six share one module, which pins their dependency versions, and one image; t
   A store that names no `envoy_stream_id` is refused.
   The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects`.
 
+- While a store has no leader, no server answers a question for it, and one that went out then stays without an answer once the next leader is there.
+  So in `internal/catchup/stores` a question for a stored value that has no answer after a second gives its place back and stays open, and its call waits for the one question for the store's state that all calls of its kind share.
+  That one goes out again each second until its answer; then each call takes a place again and asks anew, and while a store is known to be silent, a new call begins with that wait.
+  So a silent store gets one question a second from each kind of call, however many calls wait, and a kind never has more than two open questions for each of its places.
+  A read for a page of mail waits for a place as long as its call has time, and every other read for a second.
+  The store of the CI events is asked for its values alone, since the login may not ask for that store's state.
+
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
   It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
   No question waits for the one before, so one lost answer hides no change.

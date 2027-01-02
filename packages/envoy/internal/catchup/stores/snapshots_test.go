@@ -313,7 +313,7 @@ func TestOneDroppedInfoAnswerStillFinishesAReadWithinFiveSeconds(t *testing.T) {
 				require.Len(t, api.infos, 1)
 				request := <-api.infos
 				if dropped == "before" {
-					time.Sleep(2 * time.Second)
+					time.Sleep(time.Second)
 					synctest.Wait()
 					require.Empty(t, results)
 					require.Len(t, api.infos, 1)
@@ -329,7 +329,7 @@ func TestOneDroppedInfoAnswerStillFinishesAReadWithinFiveSeconds(t *testing.T) {
 				require.Len(t, api.infos, 1)
 				request = <-api.infos
 				if dropped == "after" {
-					time.Sleep(2 * time.Second)
+					time.Sleep(time.Second)
 					synctest.Wait()
 					require.Empty(t, results)
 					require.Len(t, api.infos, 1)
@@ -372,7 +372,7 @@ func TestSharedSnapshotWaitersKeepTheirOwnDeadlines(t *testing.T) {
 		<-api.infos
 		go func() { _, err := store.beforeInfo(long, "ENVOY_MAILBOXES"); longResult <- err }()
 		synctest.Wait()
-		time.Sleep(2 * time.Second)
+		time.Sleep(time.Second)
 		synctest.Wait()
 		require.ErrorIs(t, <-shortResult, context.DeadlineExceeded)
 		require.Empty(t, longResult)
@@ -384,7 +384,7 @@ func TestSharedSnapshotWaitersKeepTheirOwnDeadlines(t *testing.T) {
 	})
 }
 
-func TestALeaderSlowerThanTheFirstWaitAnswersTheSecondQuestion(t *testing.T) {
+func TestASlowLeaderStillAnswersTheFirstQuestion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		api := newSnapshotAPI()
 		store := snapshotStore(api, NewPlaces())
@@ -393,16 +393,12 @@ func TestALeaderSlowerThanTheFirstWaitAnswersTheSecondQuestion(t *testing.T) {
 		result := make(chan error, 1)
 		go func() { _, err := store.afterInfo(ctx, "ENVOY_MAILBOXES"); result <- err }()
 		synctest.Wait()
-		<-api.infos
-		time.Sleep(2 * time.Second)
+		first := <-api.infos
+		time.Sleep(3500 * time.Millisecond)
 		synctest.Wait()
-		require.Len(t, api.infos, 1)
-		second := <-api.infos
-		time.Sleep(3 * time.Second)
-		synctest.Wait()
-		require.Empty(t, api.infos)
+		require.Len(t, api.infos, 3, "one more question each second")
 		require.Empty(t, result)
-		second.answer <- snapshotAnswer{body: snapshotInfo(native.MailboxStream, "mail-a", 9)}
+		first.answer <- snapshotAnswer{body: snapshotInfo(native.MailboxStream, "mail-a", 9)}
 		synctest.Wait()
 		require.NoError(t, <-result)
 	})
@@ -422,7 +418,7 @@ func TestAnUnansweredSnapshotStopsAfterItsLastWaiterLeaves(t *testing.T) {
 		require.ErrorIs(t, <-result, context.DeadlineExceeded)
 		asked := len(api.infos)
 		require.GreaterOrEqual(t, asked, 2)
-		require.LessOrEqual(t, asked, 5)
+		require.LessOrEqual(t, asked, 6)
 		time.Sleep(2 * bus.RequestTimeout)
 		synctest.Wait()
 		require.Len(t, api.infos, asked)
@@ -441,56 +437,59 @@ func (a infoAsk) RequestWithContext(ctx context.Context, subject string, _ []byt
 
 func TestAnInfoWhoseTimeIsUpIsAskedAgain(t *testing.T) {
 	timeIsUp := errors.New("the window elapsed")
-	for _, row := range []struct {
-		name string
-		read func(context.Context, infoAsk) error
-	}{
-		{"in the shared reading", func(ctx context.Context, ask infoAsk) error {
-			store := &Store{places: NewPlaces(), infoAPI: bus.JetStreamAPI{Requests: ask}}
-			_, err := store.afterInfo(ctx, "ENVOY_MAILBOXES")
-			return err
-		}},
-		{"in a request of its own", func(ctx context.Context, ask infoAsk) error {
-			_, err := askInfo(ctx, ask)
-			return err
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var asked, beforeItsContext atomic.Int32
-				read := func(unheard int32, early time.Duration) (int32, time.Duration, error) {
-					asked.Store(0)
-					ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-					defer cancel()
-					began := time.Now()
-					err := row.read(ctx, func(question context.Context) (*nats.Msg, error) {
-						if asked.Add(1) > unheard {
-							return &nats.Msg{Data: snapshotInfo(native.MailboxStream, "mail-a", 9)}, nil
-						}
-						deadline, _ := question.Deadline()
-						time.Sleep(time.Until(deadline) - early)
-						if question.Err() == nil {
-							beforeItsContext.Add(1)
-						}
-						return nil, timeIsUp
-					})
-					return asked.Load(), time.Since(began), err
+	synctest.Test(t, func(t *testing.T) {
+		var asked, beforeItsContext atomic.Int32
+		read := func(unheard int32, early time.Duration) (int32, time.Duration, error) {
+			asked.Store(0)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			began := time.Now()
+			_, err := askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
+				if asked.Add(1) > unheard {
+					return &nats.Msg{Data: snapshotInfo(native.MailboxStream, "mail-a", 9)}, nil
 				}
-				times, took, err := read(1, time.Nanosecond)
-				require.ErrorIs(t, err, timeIsUp)
-				require.Equal(t, int32(1), times)
-				require.Equal(t, infoWait-time.Nanosecond, took)
-				beforeItsContext.Store(0)
-				for range 100 {
-					times, took, err := read(1, 0)
-					require.NoError(t, err)
-					require.Equal(t, int32(2), times)
-					require.Equal(t, infoWait, took)
+				deadline, _ := question.Deadline()
+				time.Sleep(time.Until(deadline) - early)
+				if question.Err() == nil {
+					beforeItsContext.Add(1)
 				}
-				require.NotZero(t, beforeItsContext.Load(), "no question ended before its context had an error")
+				return nil, timeIsUp
 			})
-		})
-	}
+			return asked.Load(), time.Since(began), err
+		}
+		times, took, err := read(1, time.Nanosecond)
+		require.ErrorIs(t, err, timeIsUp)
+		require.Equal(t, int32(1), times)
+		require.Equal(t, infoWait-time.Nanosecond, took)
+		beforeItsContext.Store(0)
+		for range 100 {
+			times, took, err := read(1, 0)
+			require.NoError(t, err)
+			require.Equal(t, int32(2), times)
+			require.Equal(t, infoWait, took)
+		}
+		require.NotZero(t, beforeItsContext.Load(), "no question ended before its context had an error")
+	})
+}
+
+func TestASharedQuestionWhoseTimeIsUpEndsNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		store := &Store{places: NewPlaces(), infoAPI: bus.JetStreamAPI{Requests: infoAsk(func(question context.Context) (*nats.Msg, error) {
+			if asked.Add(1) > 6 {
+				return &nats.Msg{Data: snapshotInfo(native.MailboxStream, "mail-a", 9)}, nil
+			}
+			<-question.Done()
+			return nil, errors.New("the window elapsed")
+		})}}
+		ctx, cancel := context.WithTimeout(t.Context(), 9*time.Second)
+		defer cancel()
+		began := time.Now()
+		_, err := store.afterInfo(ctx, native.MailboxStream)
+		require.NoError(t, err)
+		require.Equal(t, 6*time.Second, time.Since(began))
+	})
 }
 
 func TestTheQuestionThatTheCallersLimitCutsIsTheLast(t *testing.T) {

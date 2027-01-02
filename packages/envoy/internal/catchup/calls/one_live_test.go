@@ -300,7 +300,7 @@ func (s ciRig) holdsTheNextText() (p *replica, sent func() int, release func()) 
 	p = s.equips(s.startReplica(relay.URL()))
 	moves(p.calls)
 	released := make(chan struct{})
-	relay.HoldNext(released)
+	relay.HoldNextAndRepeats(released)
 	return p, relay.Sent, sync.OnceFunc(func() { close(released) })
 }
 

@@ -3,12 +3,11 @@
 # must fail: TestAStreamRemembersThatNoLeaderAnswersForItsState
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -239,8 +239,5 @@
- 	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
- 		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
+@@ -282,7 +282,6 @@
+ 		return reply, err
  	})
--	if err == nil {
+ 	if err == nil {
 -		state.asks.LeaderAnswered()
--	}
+ 		s.places.leaderAnswers(stream)
+ 	}
  	return reply, err
- }

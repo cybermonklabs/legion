@@ -1,14 +1,14 @@
 # nats-stores-each-message-asks-for-a-second: each read of a call asks for a second of its own while no leader answers.
 # package: ./internal/catchup/stores/
 # must fail: TestTheLaterReadsOfACallTakeTheFirstAnswer
---- a/packages/envoy/internal/catchup/stores/store.go
-+++ b/packages/envoy/internal/catchup/stores/store.go
-@@ -59,7 +59,7 @@
- 		return s.askIndex(ctx, conn, stream, subject, data)
- 	}
- 	return Request(ctx, conn, s.places, s.kind, func() (*nats.Msg, error) {
--		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
-+		return new(bus.LeaderAsks).Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
- 			return bus.RequestConfirmedOnConn(ctx, conn, subject, data)
- 		})
- 	})
+--- a/packages/envoy/internal/catchup/stores/silence.go
++++ b/packages/envoy/internal/catchup/stores/silence.go
+@@ -96,7 +96,7 @@
+ 		var heard atomic.Bool
+ 		asked := time.Now()
+ 		go func() {
+-			reply, err := s.asks.Request(open, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
++			reply, err := new(bus.LeaderAsks).Request(open, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+ 				reply, err := bus.RequestConfirmedOnConn(ctx, conn, subject, data)
+ 				if err == nil {
+ 					heard.Store(true)
