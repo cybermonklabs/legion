@@ -879,15 +879,18 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 	return r.admission.ReadTaskAdmission(ctx, keys)
 }
 
-// settle pays the admission's owed passes and answers its rank asks, each under the Dispatch
-// workflow read of its own moment, as the daemon's owed-pass and rank loops do.
+// settle pays the admission's owed passes and gives it the project's order, each under the Dispatch
+// workflow read of its own moment, as the daemon's owed-pass loop does.
 func (r *childArchitectRig) settle() {
 	r.t.Helper()
 	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
 	if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
+	if err := testrank.Order(r.admissionCtx(ctx), r.pool, "LEGION", r.handlers...); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
 		r.t.Fatal(err)
 	}
 }

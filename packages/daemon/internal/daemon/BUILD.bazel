@@ -111,7 +111,6 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchwire/documents",
-        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",

@@ -102,10 +102,54 @@ func Answer(ctx context.Context, pool store.TxPool, project string, read func(co
 	return fmt.Errorf("the daemon did not take the fixture's order of %s in 10 reads", project)
 }
 
-// Drain is Order for a test.
-func Drain(t testing.TB, pool store.TxPool, project string, handlers ...intake.Handler) {
+// Drain is Order for a test, of each project whose issues the daemon records and whose order handlers take.
+func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 	t.Helper()
-	if err := Order(pg.Worker(t.Context(), pg.ClassSupervise), pool, project, handlers...); err != nil {
+	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
+	projects, err := store.ReadOnly(ctx, pool, "list the fixture's projects", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select distinct project from issues order by project`)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	for _, project := range projects {
+		taken, err := firstOrder(ctx, pool, project, handlers...)
+		if err == nil && taken {
+			err = Order(ctx, pool, project, handlers...)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// firstOrder gives handlers the order of project as an event, which only the daemon of that project takes.
+func firstOrder(ctx context.Context, pool store.TxPool, project string, handlers ...intake.Handler) (taken bool, err error) {
+	read := func() (work issues.ProjectWork, ordered bool, err error) {
+		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			state, err := record.NewStore().RankState(ctx, tx, project)
+			if err != nil || state.Decision != nil {
+				ordered = state.Decision != nil
+				return err
+			}
+			work, err = Work(ctx, tx, record.NewStore(), project)
+			return err
+		})
+		return work, ordered, err
+	}
+	work, ordered, err := read()
+	if err != nil || ordered {
+		return ordered, err
+	}
+	id := fmt.Sprintf("fixture-order:%s:%d", project, reads.Add(1))
+	result, err := intake.ApplyFact(ctx, pool, "fixture", id, intake.RankOrder{Project: project, Keys: work.Keys}, handlers...)
+	if err != nil || result.Refusal != nil {
+		return false, fmt.Errorf("apply the fixture's first order of %s: %+v, %v", project, result, err)
+	}
+	_, ordered, err = read()
+	return ordered, err
 }

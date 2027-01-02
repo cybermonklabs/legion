@@ -37,6 +37,7 @@ go_library(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
+        "//packages/envoy/dispatchwire/issues",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -104,6 +105,7 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",

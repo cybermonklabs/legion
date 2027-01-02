@@ -234,8 +234,8 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read Dispatch's admission answers after %s: %v", id, err)
 			}
-			if err := testrank.DrainAdmission(answers, w.pool, w.admission, w.handlers...); err != nil {
-				t.Fatalf("answer the rank asks after %s: %v", id, err)
+			if err := testrank.Order(answers, w.pool, w.dispatchProject, w.handlers...); err != nil {
+				t.Fatalf("give the daemon its order after %s: %v", id, err)
 			}
 			owed, settled, last := w.admission.OwedPasses()
 			if owed <= settled {

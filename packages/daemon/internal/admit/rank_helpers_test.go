@@ -152,7 +152,9 @@ func applyOwedPass(t testing.TB, pool store.TxPool, a *Admission, since time.Tim
 
 func drainRank(t testing.TB, pool store.TxPool, a *Admission) {
 	t.Helper()
-	testrank.Drain(t, testpg.ForProject(pool), a.project, a)
+	if err := testrank.Order(pg.Worker(t.Context(), pg.ClassSupervise), testpg.ForProject(pool), a.project, a); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func readTestRank(t testing.TB, pool store.TxPool, a *Admission) record.RankState {

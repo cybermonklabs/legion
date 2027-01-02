@@ -2671,7 +2671,7 @@ func (r *keptRun) readRank() error {
 	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
 		return err
 	}
-	return testrank.DrainAdmission(r.ctx, r.pool, r.admission, r.engine, r.admission)
+	return testrank.Order(r.ctx, r.pool, "LEGION", r.engine, r.admission)
 }
 
 func (r *keptRun) relaunchAfterRefusal() bool {
