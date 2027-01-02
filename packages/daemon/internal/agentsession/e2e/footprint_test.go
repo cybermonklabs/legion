@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -1103,8 +1104,10 @@ func (r *rig) diagPreload(n int) func() {
 	cpu0, began := diagCPU(), time.Now()
 	pg0 := r.diagPG()
 	procs0, pid0 := diagProcCPU(), diagLastPID()
+	stopProfiles := diagProfiles(t)
 	return func() {
 		took := time.Since(began)
+		stopProfiles()
 		cpu1 := diagCPU()
 		diagTurns.mu.Lock()
 		diagTurns.on = false
@@ -1191,6 +1194,40 @@ func (r *rig) diagPreload(n int) func() {
 		for _, name := range slices.Sorted(maps.Keys(counts)) {
 			diagSummary(t, "count(ms=1)", name, counts[name])
 		}
+	}
+}
+
+// diagProfiles starts a CPU profile of the test process and tells each harness process to start
+// one; the returned function stops them all. The profiles land in the test's undeclared outputs.
+// DIAGNOSTIC ONLY.
+func diagProfiles(t *testing.T) func() {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return func() {}
+	}
+	f, err := os.Create(filepath.Join(dir, fmt.Sprintf("cpu-test-%d.pprof", os.Getpid())))
+	if err == nil && pprof.StartCPUProfile(f) != nil {
+		_ = f.Close()
+		f = nil
+	}
+	_ = os.WriteFile(filepath.Join(dir, "diag-profile.start"), nil, 0o600)
+	return func() {
+		_ = os.WriteFile(filepath.Join(dir, "diag-profile.stop"), nil, 0o600)
+		if f != nil {
+			pprof.StopCPUProfile()
+			_ = f.Close()
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			started, _ := filepath.Glob(filepath.Join(dir, "cpu-*-*.pprof"))
+			done, _ := filepath.Glob(filepath.Join(dir, "cpu-*-*.pprof.done"))
+			if len(done) >= len(started)-1 {
+				t.Logf("DIAG cpu profiles: %d harness profiles done of %d", len(done), len(started)-1)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Logf("DIAG cpu profiles: not every harness profile finished within 3s")
 	}
 }
 
