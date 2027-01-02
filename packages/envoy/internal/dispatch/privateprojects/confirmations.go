@@ -93,17 +93,12 @@ func (c Confirmations) Await(ctx context.Context, project string, until time.Tim
 			case readBy.IsZero():
 				readBy = now.Add(read)
 			}
-			if c.List != nil {
+			unlisted, unheld = nil, nil
+			if c.List != nil && (readBy.IsZero() || now.Before(readBy)) {
 				unlisted = errNotListed
-				if !readBy.IsZero() && !now.Before(readBy) {
-					unlisted = nil
-				}
 			}
-			if c.SessionDatabases {
+			if c.SessionDatabases && !held {
 				unheld = errNotHeld
-				if held {
-					unheld = nil
-				}
 			}
 		}
 

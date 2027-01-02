@@ -131,7 +131,10 @@ func TestASwitchIsAwaitedUntilBothConfirmItOrTheirTimeIsOver(t *testing.T) {
 	madePublic := func(at time.Duration) change { return change{at, func(w *world) { w.public = true }} }
 	var again []change
 	for revision := range int64(40) {
-		again = append(again, switches(time.Duration(revision)*second+half, revision+2), lists(time.Duration(revision)*second+half, revision+2))
+		again = append(again, change{half + time.Duration(revision)*(second+half), func(w *world) {
+			w.newest = revision + 2
+			w.lists(w.newest)
+		}})
 	}
 	const list, sessions, both = "the list", "the session database", "both"
 	for _, row := range []struct {
